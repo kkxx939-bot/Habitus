@@ -14,6 +14,9 @@ const LOCK_UNVERIFIED_LIVE_MAX_STALE_MS = 300_000;
 // 稍等就好；POSIX 上这几个码是真的没权限，不重试
 const WINDOWS_TRANSIENT_RENAME_CODES = ["EPERM", "EACCES", "EBUSY"];
 const RELEASE_RENAME_RETRY_DELAYS_MS = [10, 20, 40, 80, 160];
+// 改名成功后锁已经放了 / 收了，隔离目录删不掉只剩一个不会被读到的残留目录：rm 自己按这组参数退避重试，用完也不让调用失败
+const QUARANTINE_RM_MAX_RETRIES = 5;
+const QUARANTINE_RM_RETRY_DELAY_MS = 20;
 const execFileAsync = promisify(execFile);
 
 export function sessionKey(host, nativeSessionId) {
@@ -134,9 +137,14 @@ export async function writeState(root, host, nativeSessionId, value) {
   await replaceJsonDurably(target.state, { ...value, schemaVersion: 3 });
 }
 
-// io 只给测试换掉锁目录的改名与平台判断；平时不传
+// io 只给测试换掉锁目录的改名、删除、读 owner.json 与平台判断；平时不传
 export async function withSessionLock(root, host, nativeSessionId, callback, io = {}) {
-  const lockIo = { rename: io.rename ?? rename, platform: io.platform ?? process.platform };
+  const lockIo = {
+    rename: io.rename ?? rename,
+    rm: io.rm ?? rm,
+    readFile: io.readFile ?? readFile,
+    platform: io.platform ?? process.platform,
+  };
   const target = paths(root, host, nativeSessionId);
   await mkdir(target.directory, { recursive: true, mode: DIR_MODE });
   const deadline = Date.now() + 5000;
@@ -153,7 +161,7 @@ export async function withSessionLock(root, host, nativeSessionId, callback, io 
       });
       break;
     } catch (error) {
-      if (error?.code !== "EEXIST") { await discardUninitializedLock(target, ownerToken); throw error; }
+      if (error?.code !== "EEXIST") { await discardUninitializedLock(target, ownerToken, lockIo); throw error; }
       if (await reclaimAbandonedLock(target, ownerToken, lockIo)) continue;
       if (Date.now() >= deadline) throw new Error("timed out waiting for the plugin session lock");
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -179,11 +187,20 @@ function isWindowsTransientRename(error, platform) {
   return platform === "win32" && WINDOWS_TRANSIENT_RENAME_CODES.includes(error?.code);
 }
 
-async function discardUninitializedLock(target, ownerToken) {
+async function discardUninitializedLock(target, ownerToken, lockIo) {
   const quarantine = `${target.lock}.failed-${ownerToken}`;
-  try { await rename(target.lock, quarantine); }
-  catch (error) { if (["ENOENT", "EEXIST", "ENOTEMPTY"].includes(error?.code)) return; return; }
-  await rm(quarantine, { recursive: true, force: true });
+  try { await lockIo.rename(target.lock, quarantine); }
+  catch { return; }
+  await removeQuarantine(quarantine, lockIo);
+}
+
+// 只在隔离目录改名成功之后调：锁这时已经不在原地了，删不掉（Windows 上被杀毒软件或还没关的句柄占着）不算这次拿锁 / 放锁失败
+async function removeQuarantine(quarantine, lockIo) {
+  try {
+    await lockIo.rm(quarantine, {
+      recursive: true, force: true, maxRetries: QUARANTINE_RM_MAX_RETRIES, retryDelay: QUARANTINE_RM_RETRY_DELAY_MS,
+    });
+  } catch {}
 }
 
 async function reclaimAbandonedLock(target, contenderToken, lockIo) {
@@ -193,11 +210,12 @@ async function reclaimAbandonedLock(target, contenderToken, lockIo) {
     if (error?.code !== "ENOENT") return false;
     try { metadata = await stat(target.lock); } catch { return false; }
   }
-  let owner;
-  try { owner = JSON.parse(await readFile(target.owner, "utf8")); } catch {}
   const staleAge = Date.now() - metadata.mtimeMs;
-  // 心跳仍新鲜的锁不论持有者是谁都不回收；先判它，正常争锁就不必去查进程身份（Windows 上那要起一次 PowerShell）。
+  // 心跳仍新鲜的锁不论持有者是谁都不回收；先判它，正常争锁就不必打开 owner.json（Windows 上开着它会挡住持锁者改名放锁），
+  // 也不必去查进程身份（Windows 上那要起一次 PowerShell）。
   if (staleAge <= LOCK_STALE_MS) return false;
+  let owner;
+  try { owner = JSON.parse(await lockIo.readFile(target.owner, "utf8")); } catch {}
   if (owner?.schemaVersion === 2 && processIsAlive(owner.pid)) {
     const currentIdentity = await readProcessIdentity(owner.pid);
     if (currentIdentity !== null && typeof owner.processIdentity === "string" && currentIdentity === owner.processIdentity) return false;
@@ -215,7 +233,7 @@ async function reclaimAbandonedLock(target, contenderToken, lockIo) {
     if (["ENOENT", "EEXIST", "ENOTEMPTY"].includes(error?.code) || isWindowsTransientRename(error, lockIo.platform)) return false;
     throw error;
   }
-  await rm(quarantine, { recursive: true, force: true });
+  await removeQuarantine(quarantine, lockIo);
   return true;
 }
 
@@ -271,7 +289,7 @@ async function readWindowsProcessStart(pid) {
 
 async function releaseOwnedLock(target, ownerToken, lockIo) {
   let owner;
-  try { owner = JSON.parse(await readFile(target.owner, "utf8")); } catch { return; }
+  try { owner = JSON.parse(await lockIo.readFile(target.owner, "utf8")); } catch { return; }
   if (![1, 2].includes(owner?.schemaVersion) || owner.ownerToken !== ownerToken) return;
   const quarantine = `${target.lock}.released-${ownerToken}`;
   // 放锁只能自己做：Windows 上一时改不了名就退避重试，用完仍不行照样报错（锁留着，等陈旧后由别人回收）
@@ -283,5 +301,5 @@ async function releaseOwnedLock(target, ownerToken, lockIo) {
       await new Promise((resolve) => setTimeout(resolve, RELEASE_RENAME_RETRY_DELAYS_MS[attempt]));
     }
   }
-  await rm(quarantine, { recursive: true, force: true });
+  await removeQuarantine(quarantine, lockIo);
 }

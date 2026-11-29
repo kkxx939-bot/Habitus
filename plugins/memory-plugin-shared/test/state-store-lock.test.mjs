@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -301,4 +301,73 @@ test("on Windows a stale lock that briefly cannot be renamed away is reclaimed o
   await withSessionLock(root, "test-host", "session", async () => { entered = true; }, { rename: flaky.rename, platform: "win32" });
   assert.equal(entered, true);
   assert.equal(flaky.calls(), 2);
+});
+
+// 删含 marker 的隔离目录时一律按 code 失败，记下每次传的选项
+function failingRm(marker, code) {
+  const options = [];
+  const failing = async (path, value) => {
+    if (path.includes(marker)) {
+      options.push(value);
+      throw Object.assign(new Error(`${code}: simulated rm failure`), { code });
+    }
+    return rm(path, value);
+  };
+  return { rm: failing, options: () => options };
+}
+
+test("a released lock whose quarantine cannot be deleted still returns the callback result", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "habitus-plugin-lock-release-rm-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const failing = failingRm(".released-", "EPERM");
+  const result = await withSessionLock(root, "test-host", "session", async () => "done", { rm: failing.rm, platform: "win32" });
+  assert.equal(result, "done");
+  assert.equal(failing.options().length, 1);
+  assert.ok(failing.options()[0].maxRetries > 0);
+  await assert.rejects(stat(lockPath(root)), { code: "ENOENT" });
+  let entered = false;
+  await withSessionLock(root, "test-host", "session", async () => { entered = true; });
+  assert.equal(entered, true);
+});
+
+test("a stale lock is still reclaimed when its quarantine cannot be deleted", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "habitus-plugin-lock-reclaim-rm-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(lockPath(root), { recursive: true });
+  const owner = join(lockPath(root), "owner.json");
+  await writeFile(owner, JSON.stringify({
+    schemaVersion: 2, ownerToken: "crashed-owner", pid: DEAD_PID, processIdentity: null, acquiredAt: new Date(0).toISOString(),
+  }));
+  const stale = new Date(Date.now() - 61_000);
+  await utimes(owner, stale, stale);
+  const failing = failingRm(".stale-", "EBUSY");
+  let entered = false;
+  await withSessionLock(root, "test-host", "session", async () => { entered = true; }, { rm: failing.rm, platform: "win32" });
+  assert.equal(entered, true);
+  assert.equal(failing.options().length, 1);
+});
+
+// 心跳新鲜的锁，等锁的一方只看修改时间、不打开 owner.json（Windows 上开着它会挡住持锁者改名放锁）
+test("a contender does not open owner.json while the lock's heartbeat is fresh", { timeout: 4000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "habitus-plugin-lock-fresh-read-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let entered;
+  const holding = new Promise((resolve) => { entered = resolve; });
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const holder = withSessionLock(root, "test-host", "session", async () => { entered(); await gate; });
+  t.after(async () => { release(); await holder; });
+  await holding;
+  let ownerReads = 0;
+  const countingReadFile = async (path, ...rest) => {
+    if (String(path).endsWith("owner.json")) ownerReads += 1;
+    return readFile(path, ...rest);
+  };
+  const restore = jumpClockAfterFirstRead(t);
+  await assert.rejects(
+    withSessionLock(root, "test-host", "session", async () => "entered", { readFile: countingReadFile }),
+    /timed out waiting for the plugin session lock/,
+  );
+  restore();
+  assert.equal(ownerReads, 0);
 });
