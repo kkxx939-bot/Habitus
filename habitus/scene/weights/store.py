@@ -92,10 +92,12 @@ class WeightStore(SceneStore):
         except (UnicodeDecodeError, WeightDocumentError) as exc:
             raise WeightStoreError(f"weight table of lane {self.lane!r} through {day} is corrupt: {exc}") from exc
 
-    def latest(self) -> WeightTable | None:
-        """盘上最晚一张读得出的表；最晚的坏了往前退一代，一张都读不出是 None。"""
+    def latest(self, *, before: date | None = None) -> WeightTable | None:
+        """盘上最晚一张读得出的表（给了 ``before`` 就只看截止日早于它的）；最晚的坏了往前退一代，一张都读不出是 None。"""
 
         for day in reversed(self.days()):
+            if before is not None and day >= before:
+                continue
             try:
                 return self.read(day)
             except WeightStoreError:

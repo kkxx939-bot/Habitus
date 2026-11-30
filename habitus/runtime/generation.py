@@ -1,4 +1,4 @@
-"""换代：一天定稿之后，把"截至昨天的历史"算好（语义树、权重表、关系卡片、习惯卡片）。
+"""换代：一天定稿之后，把"截至昨天的历史"算好（语义树、权重表、昨天的过线、关系卡片、习惯卡片）。
 
 触发（``ready``）：今天的完成标记还没有，且
 
@@ -26,9 +26,11 @@
         算复现
  6      算权重表（截至昨天的全部历史从头训练、整张写盘；     否          盘上最晚的一张照旧；语义树没交出概念集也算没成
         锁外，概念集用语义树一步交出的那一份）
- 7      关系卡片（只做记录；锁外）                          否          卡片停在上一次；这一代没有表就不对
- 8      习惯卡片（只做记录，裁定 113；锁外）                否          卡片停在上一次，下一代再对
- 9      完成标记 ``generation/<今天>.json``                  是          —
+ 7      昨天的过线（裁定 118；锁外）：漏掉的日子起到昨天，   否          下一代从盘上最晚一份的后一天补起；
+        每天用截止日早于它的最晚一张表算、一天一份写盘                  语义树没交出概念集也算没成
+ 8      关系卡片（只做记录；锁外）                          否          卡片停在上一次；这一代没有表就不对
+ 9      习惯卡片（只做记录，裁定 113；锁外）                否          卡片停在上一次，下一代再对
+ 10     完成标记 ``generation/<今天>.json``                  是          —
 =====  ==================================================  ==========  ==================================================
 
 只有必须成的那几步失败才算"今天没有这一代"（不写完成标记，下一眼从头再做：各步本来可重做）；其余失败大声报出（step 的结局、
@@ -59,11 +61,13 @@ from habitus.behavior.retry import RetryStage
 from habitus.behavior.tree import BehaviorTree
 from habitus.foundation.tracing import current_span, set_attributes, span
 from habitus.runtime import generation_steps as steps
+from habitus.runtime.generation_crossings import LaneCrossings
 from habitus.runtime.generation_marks import GenerationMarkError, GenerationMarks
 from habitus.runtime.generation_result import (
     ACTIVE,
     ALREADY_DONE,
     CALENDAR,
+    CROSSINGS,
     DEGRADED,
     DONE,
     FAILED,
@@ -128,6 +132,7 @@ class Generation:
         habits: HabitCards | None = None,
         weights: LaneWeights | None = None,
         relation_cards: RelationCards | None = None,
+        crossings: LaneCrossings | None = None,
         lane: str = "",
     ) -> None:
         _require_wired(behavior_tree, scene, series)
@@ -156,6 +161,7 @@ class Generation:
         self.habits = habits  # 这一支的习惯卡片（只做记录，裁定 113）；没接是 None
         #: 这一支的权重表、关系卡片（只做记录）；没接是 None。
         self.weights, self.relation_cards = weights, relation_cards
+        self.crossings = crossings  # 这一支昨天的过线（裁定 118）；没接是 None
         self.clock: Callable[[], datetime] = clock if clock is not None else lambda: datetime.now(UTC)
 
     def today(self) -> date:
@@ -250,6 +256,9 @@ class Generation:
             tables: list[WeightTable] = []
             await self._step(
                 result, WEIGHTS, lambda report: steps.weights_step(self, report, series, scene, result, tables)
+            )
+            await self._step(
+                result, CROSSINGS, lambda report: steps.crossings_step(self, report, series, scene, result)
             )
             await self._step(
                 result, RELATION_CARDS, lambda report: steps.relation_cards_step(self, report, tables, result)

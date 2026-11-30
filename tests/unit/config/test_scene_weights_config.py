@@ -79,3 +79,20 @@ def test_the_example_yaml_lists_every_field_of_the_group(tmp_path: Path) -> None
     payload = yaml.safe_load(text)
     payload["storage"]["root"] = str(tmp_path / "data")
     assert HabitusConfig.from_mapping(payload).scene.weights == SceneWeightsConfig()
+
+
+def test_the_line_defaults_to_two_thirds_and_takes_a_number_strictly_between_zero_and_one() -> None:
+    assert SceneConfig.from_mapping({"enabled": True}).weights.line == 0.67
+    assert SceneConfig.from_mapping({"weights": {"line": 0.8}}).weights.line == 0.8
+
+
+@pytest.mark.parametrize("value", [0, 1, 1.5, -0.2, 0.0, 1.0])
+def test_a_line_outside_zero_and_one_is_refused(value: object) -> None:
+    with pytest.raises(ConfigError, match="scene.weights.line"):
+        SceneConfig.from_mapping({"weights": {"line": value}})
+
+
+@pytest.mark.parametrize("value", ["0.67", True, None, [0.67]])
+def test_a_line_of_the_wrong_type_is_refused(value: object) -> None:
+    with pytest.raises(ConfigError, match="scene.weights.line"):
+        SceneConfig.from_mapping({"weights": {"line": value}})

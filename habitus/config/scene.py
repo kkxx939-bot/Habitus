@@ -13,7 +13,7 @@ from habitus.config.loader import construct_config, group_fields
 
 @dataclass(frozen=True)
 class SceneWeightsConfig:
-    """换代算权重表与写关系卡片用的数。并成一次的窗口不在这里，从 ``temporal.merge_window_seconds`` 抄。"""
+    """换代算权重表、算昨天的过线与写关系卡片用的数。并成一次的窗口不在这里，从 ``temporal.merge_window_seconds`` 抄。"""
 
     # 每段更新的步子 α 与整份历史放几遍 K：第一版不挑，固定 0.1、10。
     step: float = 0.1
@@ -24,6 +24,8 @@ class SceneWeightsConfig:
     card_signals: int = 5
     # 一样信息出现过的段数少于它就不列在卡片上（和"至少做过几次才说"同一个数，先取 10）。
     min_occurrences: int = 10
+    # 说出口的线：把握不低于它算过线（换代算昨天的过线用，裁定 118）。
+    line: float = 0.67
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "gap_bands", tuple(self.gap_bands))
@@ -42,6 +44,8 @@ class SceneWeightsConfig:
             raise ValueError("scene.weights.card_signals must be an integer between 1 and 100")
         if not 1 <= self.min_occurrences <= 100_000:
             raise ValueError("scene.weights.min_occurrences must be an integer between 1 and 100000")
+        if not 0.0 < float(self.line) < 1.0:
+            raise ValueError("scene.weights.line must be a number above 0 and below 1")
 
     @classmethod
     def from_mapping(cls, value: Any) -> SceneWeightsConfig:

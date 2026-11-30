@@ -1,0 +1,86 @@
+"""换代里"昨天的过线"那一步要的材料怎么搬（裁定 118）：这一代的序列、语义树一步交出的概念集（上下级）、当地日历、盘上的权重表
+→ ``scene.weights`` 算出每一天的过线 → 一天一份写盘、按天数清旧的。算法全在 ``scene.weights``，这里只取材料、调用、落盘。
+
+- 算哪几天：盘上最晚一份过线记录的后一天起到昨天，每一天一份（漏掉的日子在这里补上）；一份都没有、或最晚一份就是昨天，
+  只算昨天（同一天重算整份盖掉）。
+- 某一天用哪张表：盘上截止日早于那一天的最晚一张；没有就那一天不算、不写，数进"没有表的日子"；截止日不是前一天的照算，数进
+  "用了更早的表的日子"。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, timedelta
+
+from habitus.conditions import DayTypeCalendar
+from habitus.runtime.generation_weights import parents_of
+from habitus.scene.concepts.model import ConceptSet
+from habitus.scene.weights import WeightsConfig, day_calendar, lane_history
+from habitus.scene.weights.crossing_store import CrossingStore
+from habitus.scene.weights.crossings import CrossedDay, CrossingRule, crossings_of_day, tally
+from habitus.scene.weights.store import WeightStore
+from habitus.series import EventSeries
+
+
+@dataclass(frozen=True)
+class CrossingRun:
+    """这一代算出来的：算了的每一天、没有表的日子、用了更早的表的日子。"""
+
+    days: tuple[CrossedDay, ...]
+    no_table_days: tuple[date, ...]
+    earlier_table_days: tuple[date, ...]
+
+    def report(self) -> dict[str, object]:
+        """这一步的报告：只有数与日子，不带词和信息的文字（进本地报告，也压平进 span）。"""
+
+        computed = [item.record.day for item in self.days]
+        return {
+            "days": {
+                "count": len(computed),
+                "first": computed[0].isoformat() if computed else None,
+                "last": computed[-1].isoformat() if computed else None,
+            },
+            "no_table_days": len(self.no_table_days),
+            "earlier_table_days": len(self.earlier_table_days),
+            **tally([item.record for item in self.days], unlisted=sum(item.unlisted for item in self.days)),
+        }
+
+
+class LaneCrossings:
+    """一支的过线记录：``weights`` 是这一支的权重表存储（只读），``store`` 是过线记录的存储，数值由组合根抄好。"""
+
+    def __init__(
+        self, weights: WeightStore, store: CrossingStore, config: WeightsConfig, rule: CrossingRule, kept_days: int
+    ) -> None:
+        if weights.lane != store.lane:
+            raise ValueError("the weight tables and the crossing records must belong to the same lane")
+        self.weights, self.store, self.config, self.rule, self.kept_days = weights, store, config, rule, kept_days
+
+    def refresh(
+        self, series: EventSeries, concepts: ConceptSet, calendar: DayTypeCalendar, *, yesterday: date
+    ) -> CrossingRun:
+        history = lane_history(series, lane=self.store.lane, parents=parents_of(concepts), calendar=calendar)
+        latest = self.store.latest_day()
+        day = yesterday if latest is None else min(latest + timedelta(days=1), yesterday)
+        crossed: list[CrossedDay] = []
+        missing: list[date] = []
+        earlier: list[date] = []
+        while day <= yesterday:
+            table = self.weights.latest(before=day)
+            if table is None:
+                missing.append(day)
+            else:
+                if table.through != day - timedelta(days=1):
+                    earlier.append(day)
+                events = [event for event in history.events if abs((event.day - day).days) <= 1]
+                found = crossings_of_day(
+                    table, events, day_calendar(day, calendar), history.unseen, self.config, self.rule
+                )
+                self.store.write(found.record)
+                crossed.append(found)
+            day += timedelta(days=1)
+        self.store.prune(yesterday, self.kept_days)
+        return CrossingRun(tuple(crossed), tuple(missing), tuple(earlier))
+
+
+__all__ = ["CrossingRun", "LaneCrossings"]

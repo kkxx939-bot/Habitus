@@ -14,13 +14,13 @@ from habitus.runtime.generation_summary import UNREACHABLE, reason_code
 
 CALENDAR, RETRY = "calendar", "retry"
 SERIES, ACTIVE, SCENE, MARK = "series", "active", "scene", "mark"
-WEIGHTS, RELATION_CARDS = "weights", "relation_cards"
+WEIGHTS, CROSSINGS, RELATION_CARDS = "weights", "crossings", "relation_cards"
 HABITS = "habits"
 #: 换代的各步，按先后。"数在用的词"在读序列之后、语义树之前（裁定 101：要按日子数就得先有序列；
 #: 数出来的集合显式交给这一代的语义树）。
-#: 算权重表、关系卡片（只做记录）排在语义树之后（要它交出的概念集）、习惯卡片之前；习惯卡片（裁定 113）只做记录、
-#: 排在完成标记之前。
-STEPS = (CALENDAR, RETRY, SERIES, ACTIVE, SCENE, WEIGHTS, RELATION_CARDS, HABITS, MARK)
+#: 算权重表、昨天的过线（裁定 118）、关系卡片（只做记录）排在语义树之后（要它交出的概念集）、习惯卡片之前；昨天的过线
+#: 排在算权重表之后（盘上的表已按这一代留好）；习惯卡片（裁定 113）只做记录、排在完成标记之前。
+STEPS = (CALENDAR, RETRY, SERIES, ACTIVE, SCENE, WEIGHTS, CROSSINGS, RELATION_CARDS, HABITS, MARK)
 #: 必须成的几步：失败 = 今天没有这一代。
 MUST = frozenset({SERIES, MARK})
 LABELS = {
@@ -30,6 +30,7 @@ LABELS = {
     ACTIVE: "数在用的词",
     SCENE: "语义树",
     WEIGHTS: "权重表",
+    CROSSINGS: "昨天的过线",
     RELATION_CARDS: "关系卡片",
     HABITS: "习惯卡片",
     MARK: "完成标记",
@@ -44,6 +45,7 @@ LOCK_BUSY = "锁被另一进程拿着"
 NO_RECORDS = "序列里还没有记录"
 NO_MATERIALS = "语义树没有交出材料"
 NO_TABLE = "这一代没有算出权重表"
+NO_EARLIER_TABLE = "盘上还没有截止日早于要算的日子的权重表"
 #: ``Generation.ready`` 的两个"不换代"原因：worker 按它们清掉过时的失败、记下日期回退（健康面报）。
 ALREADY_DONE = "今天这一代已经做完"
 REWOUND = "日期回到了已换代的日子之前"
@@ -55,6 +57,7 @@ FALLBACK_ACTIVE = "active_count_failed"  # 数在用的词没做成：语义树�
 FALLBACK_HABITS = "habit_cards_failed"  # 习惯卡片没对成：卡片停在上一次，下一代再对
 FALLBACK_WEIGHTS = "weight_table_failed"  # 权重表没算成：盘上最晚的一张照旧（白天用它）
 FALLBACK_RELATION_CARDS = "relation_cards_failed"  # 关系卡片没对成：卡片停在上一次，下一代再对
+FALLBACK_CROSSINGS = "crossings_failed"  # 昨天的过线没算成：漏掉的日子下一代补
 FALLBACKS = (
     FALLBACK_CALENDAR,
     FALLBACK_SCENE,
@@ -62,6 +65,7 @@ FALLBACKS = (
     FALLBACK_HABITS,
     FALLBACK_WEIGHTS,
     FALLBACK_RELATION_CARDS,
+    FALLBACK_CROSSINGS,
 )
 
 #: 线上任何一处调模型碰到它就是模型整个调不通：触点抛的 ``ModelUnreachable``，以及模型客户端原样抛出的"整个用不了"。
@@ -209,6 +213,7 @@ def generation_attributes(result: GenerationResult) -> dict[str, object]:
 __all__ = [
     "ALREADY_DONE",
     "CALENDAR",
+    "CROSSINGS",
     "DEGRADED",
     "DONE",
     "FAILED",
@@ -221,6 +226,7 @@ __all__ = [
     "MARK",
     "MODEL_UNREACHABLE",
     "MUST",
+    "NO_EARLIER_TABLE",
     "NO_MATERIALS",
     "NO_RECORDS",
     "NO_TABLE",

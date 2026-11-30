@@ -3,7 +3,8 @@
 算法只依赖自己、``series.model``、``temporal``、``conditions`` 与标准库；数值从 ``WeightsConfig`` 进。
 对外三件事：``train_table``（一条 lane 的历史 → 权重表）、``cut_day``（某一天完整的事 → 每个词的段和时刻）、
 ``read_moment``（白天某个词这一刻的把握）。后两件和训练用同一套切段（``cut_word_day``）。
-``cards`` 从表里挑关系卡片上的内容（纯函数）；落盘只在 ``document``（编码）与 ``store``（按代存），包根不导出它们。
+``cards`` 从表里挑关系卡片上的内容，``crossings`` 算某一天每一段第一次过线（都是纯函数）；落盘只在 ``document``、
+``crossing_document``（编码）与 ``store``、``crossing_store``（存），包根不导出它们。
 """
 
 from habitus.scene.weights.adapter import day_calendar, events_of, lane_history, unseen_of

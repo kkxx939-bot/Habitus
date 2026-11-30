@@ -4,7 +4,7 @@
 ``<scene_root>/<lane>``（裁定 42：``scene/<lane>/``，两支各一整套，不共用任何东西）；算复现的时间尺子只认
 ``config.temporal``。未启用时返回 None。
 
-换代的串法（重读放假数据 → 重试收尾 → 读序列 → 数在用的词 → 语义树 → 算权重表 → 关系卡片 → 习惯卡片 → 完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
+换代的串法（重读放假数据 → 重试收尾 → 读序列 → 数在用的词 → 语义树 → 算权重表 → 昨天的过线 → 关系卡片 → 习惯卡片 → 完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
 （``runtime.generation_runner.GenerationRunner``：连续定稿到昨天、预测拍水位过了余量后做今天这一代），交给预测 worker
 每槽先调（``runtime.foresight_worker``，同一次预测根租约之内先换代、再做那一拍）。完成标记、每代报告与
 trace 都在这一支的 ``<scene_root>/<lane>/generation`` 下。换代里没有模型调用：调模型的活（出错重试、物理 lane 未封口判断的选词）
@@ -36,6 +36,7 @@ from habitus.runtime.foresight import ForesightRuntimeComponents
 from habitus.runtime.foresight_tick import ForesightTick
 from habitus.runtime.foresight_worker import ForesightWorker, SlotBranch
 from habitus.runtime.generation import Generation
+from habitus.runtime.generation_crossings import LaneCrossings
 from habitus.runtime.generation_lease import Lease
 from habitus.runtime.generation_marks import GenerationMarks
 from habitus.runtime.generation_report import GenerationReports
@@ -55,6 +56,8 @@ from habitus.runtime.scene_vocabulary import VocabularyCatalog, kind_resolution
 from habitus.runtime.unsealed import UnsealedFromJudgements, unreduced_gaps
 from habitus.scene.concepts.store import ConceptStore
 from habitus.scene.weights import WeightsConfig
+from habitus.scene.weights.crossing_store import CrossingStore
+from habitus.scene.weights.crossings import CrossingRule
 from habitus.scene.weights.store import WeightStore
 from habitus.series.reader import SeriesReader
 from habitus.temporal import Rulers
@@ -150,6 +153,7 @@ def build_generation(
         habits=habit_cards(config, kind_store.lane.value),
         weights=lane_weights(config, kind_store.lane.value),
         relation_cards=relation_cards(config, kind_store.lane.value),
+        crossings=lane_crossings(config, kind_store.lane.value),
         lane=kind_store.lane.value,  # 是哪一支：记在 span 与报告上
     )
 
@@ -174,6 +178,21 @@ def lane_weights(config: HabitusConfig, lane: str) -> LaneWeights:
         scene_branch_root(config, lane), lane=lane, fallback_generations=config.lifecycle.fallback_generations
     )
     return LaneWeights(store, weights_config(config))
+
+
+def lane_crossings(config: HabitusConfig, lane: str) -> LaneCrossings:
+    """一支昨天的过线（裁定 118）：记录存在这一支的语义树根下（``<scene_root>/<lane>/crossings/<lane>/``），和权重表读同一个
+    根；线与"够不够多"的门槛从 ``scene.weights`` 抄，留几天用换代报告的 ``scene.generation_kept_days``。"""
+
+    root = scene_branch_root(config, lane)
+    weights = config.scene.weights
+    return LaneCrossings(
+        WeightStore(root, lane=lane, fallback_generations=config.lifecycle.fallback_generations),
+        CrossingStore(root, lane=lane),
+        weights_config(config),
+        CrossingRule(line=float(weights.line), min_occurrences=weights.min_occurrences),
+        kept_days=config.scene.generation_kept_days,
+    )
 
 
 def relation_cards(config: HabitusConfig, lane: str) -> RelationCards:
@@ -461,6 +480,7 @@ __all__ = [
     "generation_settings",
     "generation_traces",
     "habit_cards",
+    "lane_crossings",
     "lane_weights",
     "model_queue_lease_key",
     "model_queue_settings",

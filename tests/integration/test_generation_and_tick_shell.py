@@ -1,9 +1,9 @@
-"""旧预测层删掉以后（预测重做片 2a）经组合根装出来的样子：换代九步（旧的关系卡片一步片 2b 删了，片 3 加了算权重表与新的关系卡片两步）、完成标记新版本，那一拍只剩空壳，
+"""旧预测层删掉以后（预测重做片 2a）经组合根装出来的样子：换代十步（旧的关系卡片一步片 2b 删了，片 3 加了算权重表与新的关系卡片两步，片 4a 加了昨天的过线）、完成标记新版本，那一拍只剩空壳，
 提醒出口取回空。
 
 预测层开着（``foresight.enabled``）装一份全开的运行时，行为树里写几天记录，跑一代换代、两拍：
 
-- 换代正好 ``calendar → retry → series → active → scene → weights → relation_cards → habits → mark`` 九步、都做成，必须成的只有 ``series`` 与 ``mark``；
+- 换代正好 ``calendar → retry → series → active → scene → weights → crossings → relation_cards → habits → mark`` 十步、第一代"昨天的过线"跳过、别的都做成，必须成的只有 ``series`` 与 ``mark``；
   完成标记是 ``generation_mark_v3``、没有 ``relation_nights``、``stamped_days``；
 - 两拍隔 40 分钟（容差 2 槽 = 30 分钟）：中间那段写成会话一支的「未观测」，水位推到第二拍；
 - 预测根下面只有水位文件（与出口的传输状态）：不建预期、不写账、不写机会表与单元历史；
@@ -33,7 +33,9 @@ from tests.lock_store import ProcessLocalLockStore
 from tests.unit.scene.fixtures import CST, publish
 
 START = date(2026, 4, 1)
-NINE = ["calendar", "retry", "series", "active", "scene", "weights", "relation_cards", "habits", "mark"]
+TEN = ["calendar", "retry", "series", "active", "scene", "weights", "crossings", "relation_cards", "habits", "mark"]
+#: 第一代盘上还没有截止日早于昨天的权重表："昨天的过线"跳过，别的都做成。
+FIRST = {"crossings": "skipped"}
 
 
 def _runtime(tmp_path: Path):  # type: ignore[no-untyped-def]
@@ -70,17 +72,17 @@ def _generate(runtime, days: int) -> tuple[date, object]:  # type: ignore[no-unt
     return today, asyncio.run(generation.run(today))
 
 
-def test_a_generation_runs_the_nine_steps_and_writes_a_v3_mark(tmp_path: Path) -> None:
-    assert list(STEPS) == NINE
+def test_a_generation_runs_the_ten_steps_and_writes_a_v3_mark(tmp_path: Path) -> None:
+    assert list(STEPS) == TEN
     assert MUST == frozenset({"series", "mark"})
     runtime = _runtime(tmp_path)
     try:
         today, result = _generate(runtime, 5)
-        assert [(item.step, item.outcome) for item in result.steps] == [(step, "done") for step in NINE]  # type: ignore[attr-defined]
+        assert [(item.step, item.outcome) for item in result.steps] == [(step, FIRST.get(step, "done")) for step in TEN]  # type: ignore[attr-defined]
         mark = json.loads((runtime.config.scene_root / "session" / "generation" / f"{today}.json").read_text("utf-8"))
         assert mark["schema"] == "generation_mark_v3"
         assert "relation_nights" not in mark and "stamped_days" not in mark
-        assert sorted(mark["steps"]) == sorted(NINE[:-1])  # 标记里记的是它之前的八步
+        assert sorted(mark["steps"]) == sorted(TEN[:-1])  # 标记里记的是它之前的九步
     finally:
         asyncio.run(runtime.close())
 

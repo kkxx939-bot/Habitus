@@ -4,7 +4,7 @@
 
 实时化阶段 2（A1）起换代里没有模型调用：探模型、词表的每晚新增与定期拆改、语义树里调模型的那几段归模型队列
 （``test_model_queue.py``），重试收尾只丢弃不试。这里原来守着"换代里调模型"的那几条按新行为改了（各条的文档串里写了改了
-什么）。预测重做片 2b 起语义树一步只同步词表、算复现；片 3 在它之后加了算权重表、关系卡片两步，换代九步。"""
+什么）。预测重做片 2b 起语义树一步只同步词表、算复现；片 3 在它之后加了算权重表、关系卡片两步，片 4a 在两步之间加了昨天的过线，换代十步。"""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from habitus.runtime.generation_marks import GenerationMark, GenerationMarkError
 from habitus.runtime.generation_result import (
     ACTIVE,
     CALENDAR,
+    CROSSINGS,
     DEGRADED,
     DONE,
     FALLBACK_CALENDAR,
@@ -160,6 +161,7 @@ def test_a_generation_runs_its_steps_in_the_ruled_order_and_writes_its_mark(tmp_
         ACTIVE,
         SCENE,
         WEIGHTS,
+        CROSSINGS,
         RELATION_CARDS,
         HABITS,
         MARK,
