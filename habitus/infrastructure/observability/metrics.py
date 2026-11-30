@@ -144,14 +144,12 @@ LONG_DURATION_BUCKETS = (1.0, 10.0, 30.0, 60.0, 300.0, 600.0, 1800.0, 3600.0, 72
 _LONG_DURATION_METRICS = frozenset(
     {"generation_step_duration_seconds", "generation_duration_seconds", "model_queue_item_duration_seconds"}
 )
-#: 关系变化计数的标签（取值都是封闭枚举：lane、变化种类、状态、跨度段、带不带条件）。
-_RELATION_CHANGE_LABELS = ("lane", "kind", "status_from", "status_to", "segment", "conditioned")
 
 
 def _domain_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, ...]:
     if event.category == "behavior":
         return _behavior_metric_updates(event)
-    if event.category in ("generation", "scene"):
+    if event.category == "generation":
         return _by_lane(event, _generation_metric_updates(event))
     if event.category == "foresight" and event.operation == "tick":
         return _by_lane(event, _tick_metric_updates(event))
@@ -261,14 +259,6 @@ def _generation_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, .
     if operation == ("generation", "model_call"):
         touch = (("step", _label_value(attributes.get("step"))), ("touch", _label_value(attributes.get("touch"))))
         return (MetricUpdate("generation_model_calls_total", "counter", 1.0, touch),)
-    if operation == ("scene", "relation_change"):
-        count = _non_negative_number(attributes.get("count")) or 0.0
-        change = tuple((name, _label_value(attributes.get(name))) for name in _RELATION_CHANGE_LABELS)
-        return (MetricUpdate("scene_relations_changed_total", "counter", count, change),) if count else ()
-    if operation == ("scene", "relation_rows"):
-        rows = _non_negative_number(attributes.get("count"))
-        labels = (("lane", _label_value(attributes.get("lane"))), ("kind", _label_value(attributes.get("kind"))))
-        return (MetricUpdate("scene_relation_rows", "gauge", rows, labels),) if rows is not None else ()
     return ()
 
 

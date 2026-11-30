@@ -22,11 +22,8 @@ from habitus.memory.model import MemoryAddress, MemoryDirectory, MemoryKind, Mem
 from habitus.memory.uri import MemoryURI
 from habitus.runtime import build_runtime
 from habitus.runtime.runtime_lifecycle import TwoTreeLayoutError
-from habitus.runtime.scene import habit_cards, relation_cards
+from habitus.runtime.scene import habit_cards
 from habitus.scene.habits import HabitNumbers
-from habitus.scene.relations.engine import RelationKey
-from habitus.scene.relations.spans import Segment
-from habitus.scene.relations.state import LaneState, Relation, Status
 from habitus.scene.views.index import DayIndex
 from habitus.series.reader import admitted
 from tests.helpers import document
@@ -125,13 +122,10 @@ def test_cards_ignore_the_occurrence_and_gap_directories_at_the_root(tmp_path) -
         {"p-k0001": HabitNumbers(DAY, DAY, 1, 0, 0, 0, 0, None)},
         now=datetime.now(UTC),
     )
-    # 再放一张关系卡片（裁定 115）：同样看不到
-    key = RelationKey("physical", "p-k0001", "p-k0002", Segment.CHAIN)
-    relation_cards(config, "physical").sync(
-        LaneState("physical", DAY, 1, (Relation(key, Status.RETIRED, True, retired_on=DAY),)),
-        {"p-k0001": "喝水", "p-k0002": "周报"},
-        now=datetime.now(UTC),
-    )
+    # 再放一张盘上留着的旧关系卡片（关系卡片的写法预测重做片 2b 删了，目录名留着）：同样看不到
+    old_card = config.tree_root / "relations" / "physical" / "p-k0001" / "p-k0002--chain.md"
+    old_card.parent.mkdir(parents=True)
+    old_card.write_text("# 喝水 → 周报\n", encoding="utf-8")
     memory = runtime.components.memory
     tree = memory.tree
     assert {path.name for path in tree.root.iterdir()} >= {

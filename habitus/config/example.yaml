@@ -370,14 +370,12 @@ workflow:
 #   observation_max_files: 100000      # 观测存储最多多少份交付（保护闸；观测在发布后即释放，常态远低于它）
 #   fusion_max_receipt_files: 100000   # 回执最多多少份（保护闸；按覆盖窗口过期）
 #   fusion_max_judgement_files: 1000000  # 判断最多多少份（保护闸；发布即释放）
-#   tree_max_children_per_directory: 10000  # 事件与空白、习惯卡片、提醒记录与关系卡片的单个目录最多多少个子项（保护闸）
+#   tree_max_children_per_directory: 10000  # 事件与空白、习惯卡片的单个目录最多多少个子项（保护闸）
 #   document_max_markdown_body_chars: 24000  # 一篇事件或空白的正文最多多少字（保护闸）
-#   document_max_encoded_bytes: 512000  # 一篇事件或空白、一张习惯卡片或关系卡片、一条提醒记录编码后最多多少字节（保护闸；归约发布前的干跑同样查）
+#   document_max_encoded_bytes: 512000  # 一篇事件或空白、一张习惯卡片编码后最多多少字节（保护闸；归约发布前的干跑同样查）
 #   write_lock_ttl_seconds: 30         # 事件与空白的文档写锁的租约（秒，1–3600）
 
 # 语义关联层。缺省未启用；置 enabled: true 即启用（行为侧必须也启用）。
-# relations 是关系检验的统计门槛（裁定 26）：每一项都可以不写，不写就是下面注释里的默认值（用户 10-07 定的起点，
-# 跑真实数据后再校）。和时间有关的数（槽宽、转移窗口）只认 temporal 那一组，这里不另配。
 # scene:
 #   enabled: true
 #   generation_kept_days: 366            # 完成标记、每代报告、trace 文件留几天（scene/generation/{<日>.json,reports,traces}）
@@ -390,26 +388,11 @@ workflow:
 #   model_queue_shutdown_timeout_seconds: 30 # 停机时等模型队列当前这一项多久，超时取消（下次从盘上重新认出来）
 #   model_queue_backlog_warning_items: 50    # 欠账到这么多项，健康面报降级（non-critical；清完自动消掉）
 #   model_queue_backlog_warning_seconds: 21600 # ……或最老一项等了这么久（秒）
-#   relations:
-#     fdr: 0.10                        # 第 1 道：当晚检验族的假发现率
-#     forward_alpha: 0.05              # 前向验证的单侧显著性
-#     forward_power: 0.80              # 前向验证与维持检验要攒几次按功效定（没有固定下限；前向按发现时效应区间离 0 近的一端算）
-#     forward_max_antecedents: 40      #   ……至多攒这么多次
-#     min_absolute_lift: 0.05          # 第 3 道"影响够大"：差值区间下限的绝对差
-#     min_relative_lift: 0.20          #   ……与相对差（两样都要够）
-#     heterogeneity_alpha: 0.05        # 第 2 道：各块效应异质性的显著性
-#     interval_level: 0.95             # 差值区间的置信度
-#     bootstrap_rounds: 400            #   ……按块重抽样的次数
-#     exact_strata_limit: 400          # 有信息的层不超过这么多时 p 值精确算，超过用正态近似
-#     first_seen_min_days: 14          # 长跨度"新类第一次出现"：记录开始后至少过这么多天
-#     first_seen_min_blocks: 3         #   ……并且至少这么多个这一类自己的块长
-#     max_combined_conditions: 3       # 一条关系最多挂几个条件（第二个起只长在已成立的带条件关系上；保护闸）
 
 # 读行为记录时间用的尺子（裁定 59）：语义树与预测层都经 habitus.temporal 用它们，全系统只此一处。
 # temporal:
 #   slot_minutes: 15                 # 槽宽，须整除一天（待定档：min(提醒精度目标, 链内相邻间隔低分位)）
-#   merge_window_minutes: 45         # 同一类相邻两条开始时刻相隔不超过这么多分钟算同一次（按秒判断）；须是槽宽的整数倍，
-#                                    #   关系检验"同一条链"那一段的槽数由它换算
+#   merge_window_minutes: 45         # 同一类相邻两条开始时刻相隔不超过这么多分钟算同一次（按秒判断）；须是槽宽的整数倍
 #   pool_half_width: 3               # 日内分布收缩的邻域：本槽 ← 前后各这么多槽 ← 全天（待定档）
 #   shrink_slot_to_pool: 5           # 本槽向邻域收缩的先验分量（待定档）
 #   shrink_pool_to_all_day: 5        # 邻域向全天收缩的先验分量（待定档）
@@ -427,7 +410,6 @@ workflow:
 #                                    #   null 时读随包附带的（目前有 CN 2025、2026，照国务院办公厅通知原文；
 #                                    #   SG 2025、2026，照新加坡人力部公布的公共假期原文）；
 #                                    #   哪年没有数据，那年日型是未知（不当普通工作日），周几、几号照常答。
-#   nominal_weekend: [5, 6]          # 没有放假数据时建预期的兜底周末（0=周一 … 6=周日）；统计里不用它
 
 # 预测层。缺省未启用；置 enabled: true 即启用（语义树必须已启用——那一拍随语义树的下游管线一起装）。
 # 现在只有那一拍（推水位、写没在看的时段、给还没封口的判断选词）与提醒出口的传输；不建预期、不提醒，宿主来取是空的。
@@ -437,7 +419,6 @@ workflow:
 #   worker_shutdown_timeout_seconds: 30
 #   unwatched_tolerance_slots: 2     # 两拍之间隔了超过这么多槽，那一段记成会话一支的「未观测」空白（关机、合盖、进程没跑）
 #   generation_margin_slots: 2       # 换代要等那一拍的水位过了 max(今天零点, 最后一段跨过零点的「未观测」结尾) 再这么多槽（给归约留时间把空白落树）
-#   half_life_opportunities: 8       # 关系行退休的"久没来"：空白至少这么多个典型间隔
 #   outlet_lease_minutes: 30         # 提醒出口：一条请求被一个会话取走后多久内别的会话取不到（不超过最晚时限）
 #   outlet_claim_limit: 3            # 宿主一次最多取几条
 #   store:                           # 落盘的容量闸（运维边界）
@@ -457,7 +438,6 @@ workflow:
 #     backoff_base_seconds: 60.0
 #     backoff_cap_seconds: 86400.0
 #     given_up_days: 30              # 放弃了超过这么多天的条目回收
-#   fallback_generations: 2          # 派生物（关系表）当前一代之外留几代备用
-#   transitions_rotate_files: 4      # 关系迁移日志按大小轮转时留几份
+#   fallback_generations: 2          # 派生物当前一代之外留几代备用
 #   capacity_warning_share: 0.8      # 有上限的量到这个占比报告警（non-critical）
 #   physical_max_backfill_days: 7    # 物理 lane 上游最多补发多少天前的单位

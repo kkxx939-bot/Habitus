@@ -1,54 +1,21 @@
 """语义关联层的运行配置。
 
 本模块只有纯标量、不 import ``scene``（与 ``config/behavior.py`` 同一纪律）。
-
-``relations``：关系检验的统计门槛（裁定 26）。每一项都可以不写，不写就是 ``scene.relations.config.RelationThresholds``
-的默认值（组合根只把写了的换算过去，默认值不在这里抄第二份）。和时间有关的尺子（槽宽、合并窗口）不在这一组：
-它们只认 ``config.temporal``（裁定 59），语义树不另配一份。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass
 from typing import Any
 
-from habitus.config.loader import construct_config, require_override_types
-
-
-@dataclass(frozen=True)
-class SceneRelationsConfig:
-    """关系检验的统计门槛覆盖值；``None`` = 用默认值。"""
-
-    fdr: float | None = None
-    forward_alpha: float | None = None
-    forward_power: float | None = None
-    forward_max_antecedents: int | None = None
-    min_absolute_lift: float | None = None
-    min_relative_lift: float | None = None
-    heterogeneity_alpha: float | None = None
-    interval_level: float | None = None
-    bootstrap_rounds: int | None = None
-    exact_strata_limit: int | None = None
-    first_seen_min_days: int | None = None
-    first_seen_min_blocks: int | None = None
-    max_combined_conditions: int | None = None
-
-    def __post_init__(self) -> None:
-        # 这里只查类型；值域只在 scene/relations/config.py，组合根构造 RelationThresholds 时拒（带配置键）。
-        require_override_types(self, path="scene.relations")
-
-    def overrides(self) -> dict[str, Any]:
-        """写了的字段 → ``RelationThresholds`` 的同名字段。"""
-
-        return {item.name: getattr(self, item.name) for item in fields(self) if getattr(self, item.name) is not None}
+from habitus.config.loader import construct_config
 
 
 @dataclass(frozen=True)
 class SceneConfig:
-    """语义关联层是否启用、关系检验的统计门槛，以及换代与模型队列的运维数（语义树没开就没有它们，所以归这里）。"""
+    """语义关联层是否启用，以及换代与模型队列的运维数（语义树没开就没有它们，所以归这里）。"""
 
     enabled: bool = False
-    relations: SceneRelationsConfig = field(default_factory=SceneRelationsConfig)
     # 换代什么时候做不是配置：预测 worker 每个槽边界看一眼，连续定稿到昨天、预测拍水位过了余量就做。
     # 完成标记、每代报告、trace 文件留几天（一年）：结算认"那天没有这一代"只往回看到过期待决的预期还没裁的那一段。
     generation_kept_days: int = 366
@@ -97,10 +64,7 @@ class SceneConfig:
 
     @classmethod
     def from_mapping(cls, value: Any) -> SceneConfig:
-        data = dict(value) if isinstance(value, dict) else value
-        if isinstance(data, dict) and "relations" in data:
-            data["relations"] = construct_config(SceneRelationsConfig, data["relations"], "config.scene.relations")
-        return construct_config(cls, data, "config.scene")
+        return construct_config(cls, value, "config.scene")
 
 
-__all__ = ["SceneConfig", "SceneRelationsConfig"]
+__all__ = ["SceneConfig"]

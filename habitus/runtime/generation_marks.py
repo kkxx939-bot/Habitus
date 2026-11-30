@@ -2,7 +2,7 @@
 
 标记存在、读得出来就是"这一天的换代做完了"：同一代不再做（中途被杀的那一代没有标记，下一眼从头做）。标记坏了明确报错，
 不当"做过"（换代把它当没做、重做时整份重写；健康面报出）。内容只放给健康面与报告看的东西：
-日子、完成时刻、这一代用的序列截止日 / 词表版本 / 已盖章天数、各步的结局、各个退路的计数。
+日子、完成时刻、这一代用的序列截止日 / 词表版本、各步的结局、各个退路的计数。
 
 "这天处理了没有"（``finished``，三值）：有标记 True；晚于留存里第一个标记、没有标记 False；更早
 （或一个标记都没有）None——认不出，调用方各按各的保守口径。问到的那一天的标记要读出、校验，坏了抛错。
@@ -27,7 +27,7 @@ from habitus.infrastructure.store.filesystem import (
     real_directory_exists,
 )
 
-_SCHEMA = "generation_mark_v2"
+_SCHEMA = "generation_mark_v3"
 _MAX_BYTES = 1_048_576
 _MAX_FILES = 8_192
 _KEYS = frozenset(
@@ -37,7 +37,6 @@ _KEYS = frozenset(
         "finished_at",
         "series_cutoff",
         "vocabulary_version",
-        "stamped_days",
         "steps",
         "fallbacks",
         "problems",
@@ -58,7 +57,6 @@ class GenerationMark:
     finished_at: datetime
     series_cutoff: date | None = None
     vocabulary_version: int | None = None
-    stamped_days: int | None = None
     steps: Mapping[str, Mapping[str, str | None]] = field(default_factory=dict)
     fallbacks: Mapping[str, int] = field(default_factory=dict)
     problems: tuple[str, ...] = ()
@@ -168,7 +166,6 @@ def encode_mark(mark: GenerationMark) -> bytes:
         "finished_at": mark.finished_at.isoformat(),
         "series_cutoff": None if mark.series_cutoff is None else mark.series_cutoff.isoformat(),
         "vocabulary_version": mark.vocabulary_version,
-        "stamped_days": mark.stamped_days,
         "steps": {step: dict(value) for step, value in mark.steps.items()},
         "fallbacks": dict(sorted(mark.fallbacks.items())),
         "problems": list(mark.problems),
@@ -191,10 +188,9 @@ def decode_mark(raw: bytes, *, day: date) -> GenerationMark:
             raise GenerationMarkError("generation mark sections must be objects")
         if not isinstance(problems, list) or not all(isinstance(item, str) for item in problems):
             raise GenerationMarkError("generation mark problems must be a list of text")
-        version, stamped = data["vocabulary_version"], data["stamped_days"]
-        for number in (version, stamped):
-            if number is not None and (isinstance(number, bool) or not isinstance(number, int)):
-                raise GenerationMarkError("generation mark counters must be integers")
+        version = data["vocabulary_version"]
+        if version is not None and (isinstance(version, bool) or not isinstance(version, int)):
+            raise GenerationMarkError("generation mark counters must be integers")
         decoded_steps: dict[str, dict[str, str | None]] = {}
         for step, value in steps.items():
             if not isinstance(value, dict) or not all(
@@ -213,7 +209,6 @@ def decode_mark(raw: bytes, *, day: date) -> GenerationMark:
             finished_at=datetime.fromisoformat(data["finished_at"]),
             series_cutoff=None if cutoff is None else date.fromisoformat(cutoff),
             vocabulary_version=version,
-            stamped_days=stamped,
             steps=decoded_steps,
             fallbacks=decoded_fallbacks,
             problems=tuple(problems),

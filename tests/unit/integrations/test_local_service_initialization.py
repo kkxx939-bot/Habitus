@@ -119,14 +119,14 @@ def test_initializer_refuses_to_write_an_out_of_range_override(tmp_path: Path) -
     """值域归领域配置（配置层只查类型）：init 写配置前照旧拒越界值，报错带配置键，什么都不写。"""
 
     payload = yaml.safe_load(EXAMPLE_CONFIG.read_text(encoding="utf-8"))
-    payload["scene"] = {"relations": {"fdr": 1.0}}
+    payload["behavior"] = {"kinds_active_cap": 0}
     source = tmp_path / "source.yaml"
     source.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8")
     destination = tmp_path / "habitus" / "config.yaml"
 
-    with pytest.raises(ValueError, match="invalid 'config.scene.relations.fdr'"):
+    with pytest.raises(ValueError, match="invalid 'config.behavior.kinds_active_cap'"):
         initialize_config(destination, source=source)
-    with pytest.raises(ValueError, match="invalid 'config.scene.relations.fdr'"):
+    with pytest.raises(ValueError, match="invalid 'config.behavior.kinds_active_cap'"):
         initialize_config_from_mapping(destination, payload)
     assert not destination.exists()
 

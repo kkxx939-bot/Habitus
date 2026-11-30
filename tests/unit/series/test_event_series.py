@@ -12,10 +12,6 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from habitus.behavior.kinds.ids import Lane, not_event_token, pending_token
-from habitus.scene.concepts import ConceptSet
-from habitus.scene.occurrences import ConceptHitStore
-from habitus.scene.occurrences.daily import apply_seal, plan_seal
-from habitus.scene.occurrences.situations import SituationOutcome
 from habitus.scene.recurrence import recurrences_of
 from habitus.series import (
     EventSeries,
@@ -26,7 +22,7 @@ from habitus.series import (
 )
 from habitus.temporal import Rulers
 from tests.series_helpers import read_series
-from tests.unit.scene.concept_fixtures import BEDTIME, BREAKFAST, CODING, every_kind
+from tests.unit.scene.concept_fixtures import every_kind
 from tests.unit.scene.fixtures import DAY1, Site, at, publish, publish_gap
 
 NOW = datetime(2026, 9, 1, 3, 0, tzinfo=UTC)
@@ -113,9 +109,10 @@ def test_appending_data_from_the_cutoff_on_changes_nothing_on_night_n(tmp_path) 
     assert read_series(site.behavior_tree, cutoff=day(6)) != before[0]
 
 
-def test_the_semantic_layer_and_the_recurrences_read_the_same_records(tmp_path) -> None:
-    """同一条记录各个读者读法一致：语义树封口生成的有类记录，就是复现里数到的那几类；待定的两边都不当成一类的发生
-    （同一份序列给的）。以前就是两处各写一遍写反了（「待定」在一处是占位、在另一处被当成"没来"）。
+def test_the_series_and_the_recurrences_read_the_same_records(tmp_path) -> None:
+    """同一条记录各个读者读法一致：序列里有类的记录，就是复现里数到的那几类；待定的不当成一类的发生（同一份序列给的）。
+    以前就是两处各写一遍写反了（「待定」在一处是占位、在另一处被当成"没来"）。预测重做片 2b 起语义树不再封口生成命中记录，
+    这里只比序列与复现。
     """
 
     site = Site(tmp_path, now=NOW)
@@ -133,21 +130,11 @@ def test_the_semantic_layer_and_the_recurrences_read_the_same_records(tmp_path) 
     series = read_series(site.behavior_tree, cutoff=day(7))
     recurrences = recurrences_of(series, RULERS, every_kind(series))
 
-    hits = ConceptHitStore(tmp_path / "scene", lane="session")
-    concepts = ConceptSet([BEDTIME, BREAKFAST, CODING])
-    for offset in range(7):
-        plan = plan_seal(hits, day(offset), series.on(day(offset)), concepts, SituationOutcome((), ()), now=NOW)
-        apply_seal(hits, plan, now=NOW)
-    mapped = {record.occurrence_uri: record for offset in range(7) for record in hits.read_day(day(offset))}
-    assert set(mapped) == {record.uri for record in series.records}
-    # 类 / 待定两边分得一样：复现里的类 = 语义树里有类的记录的类，待定的不在复现里
-    assert set(recurrences) == {record.kind_token for record in mapped.values() if record.classified}
-    assert PENDING not in recurrences and NOT_EVENT not in recurrences
-    assert not mapped[pending].classified and mapped[pending].kind_token == PENDING
-    # 编号与 lane 一致
     by_uri = {record.uri: record for record in series.records}
-    for uri, record in mapped.items():
-        assert (record.kind_token, record.lane) == (by_uri[uri].kind_token, by_uri[uri].lane)
+    # 类 / 待定两边分得一样：复现里的类 = 序列里有类的记录的类，待定的不在复现里
+    assert set(recurrences) == {record.kind_token for record in series.records if record.classified}
+    assert PENDING not in recurrences and NOT_EVENT not in recurrences
+    assert not by_uri[pending].classified and by_uri[pending].kind_token == PENDING
 
 
 def test_a_reminded_record_is_carried_and_the_recurrence_counts_it_as_done_but_not_natural(tmp_path) -> None:
@@ -168,12 +155,8 @@ def test_a_series_refuses_what_it_cannot_hold() -> None:
 
 
 def test_a_disproved_unreadable_gap_is_dropped_once_for_every_reader(tmp_path) -> None:
-    """「没读懂」10:15–10:30 里读出了 10:20 那条行为的开始：这段空白被证伪、整段作废。序列这一处消解，temporal 与关系检验读到
-    同一份——关系时间线上 10:15 那一槽算人在场（以前关系时间线不作废，"同一条链"丢掉的恰好是后果出现的那一次）。
+    """「没读懂」10:15–10:30 里读出了 10:20 那条行为的开始：这段空白被证伪、整段作废。序列这一处消解，每个读者读到同一份。
     「未观测」不被证伪（那段照样算没在看，目前没有哪一处单独报这种矛盾）。"""
-
-    from habitus.scene.relations import RelationConfig, build_timelines
-    from tests.unit.scene.concept_fixtures import concept_set
 
     site = Site(tmp_path, now=datetime(2026, 8, 20, tzinfo=UTC))
     publish(site.behavior_tree, DAY1, "写代码", 10, 0, kind="修改代码")
@@ -182,13 +165,6 @@ def test_a_disproved_unreadable_gap_is_dropped_once_for_every_reader(tmp_path) -
     publish_gap(site.behavior_tree, DAY1, (6, 0), (7, 0), kind="未观测")
     series = read_series(site.behavior_tree, cutoff=DAY1 + timedelta(days=1))
     assert [gap.kind for gap in series.gaps] == [GapKind.UNOBSERVED]
-    line = build_timelines(
-        series,
-        concept_set(),
-        {},
-        RelationConfig(slot_minutes=15, transition_window_slots=3, absence_typical_multiple=8.0, absence_min_gaps=2),
-    )["session"]
-    assert 41 in line.present[DAY1]
 
 
 @pytest.mark.parametrize(
@@ -286,14 +262,12 @@ def test_a_record_starting_exactly_where_an_unreadable_gap_ends_does_not_void_it
 
 
 def test_a_last_seen_written_with_another_offset_is_read_in_the_start_offset(tmp_path) -> None:
-    """开始 23:00 +08:00、最后所见写成 00:55 +09:00（= 23:55 +08:00，同一天）：读出来统一到开始的偏移，还是当天、不当跨午夜，
-    关系时间线上做完的那一槽是 23:45 那一槽。"""
+    """开始 23:00 +08:00、最后所见写成 00:55 +09:00（= 23:55 +08:00，同一天）：读出来统一到开始的偏移，还是当天、不当跨午夜。"""
 
     from datetime import timezone
 
     from habitus.behavior.model import BehaviorKind
     from habitus.behavior.tree.writer import BehaviorDocumentWriter
-    from habitus.scene.relations import RelationConfig, build_timelines
     from tests.lock_store import ProcessLocalLockStore
     from tests.unit.behavior.tree_payloads import occurrence_payload
     from tests.unit.kind_ids import kind_id
@@ -319,14 +293,7 @@ def test_a_last_seen_written_with_another_offset_is_read_in_the_start_offset(tmp
     series = read_series(site.behavior_tree, cutoff=day(1))
     (record,) = series.records
     assert record.last_observed_at == last and record.last_observed_at.utcoffset() == started.utcoffset()
-    line = build_timelines(
-        series,
-        ConceptSet([]),
-        {},
-        RelationConfig(slot_minutes=15, transition_window_slots=3, absence_typical_multiple=8.0, absence_min_gaps=2),
-    )["session"]
-    ((ended, _uri),) = line.ends[DAY1]
-    assert ended == DAY1.toordinal() * 96 + 95
+    assert record.day == DAY1 and record.last_observed_at.date() == DAY1
 
 
 def test_active_days_count_skipped_records_too() -> None:

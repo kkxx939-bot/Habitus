@@ -106,7 +106,7 @@ def imported_modules(path: Path) -> set[str]:
                 anchor = ".".join(parts[: len(parts) - (node.level - 1)]) if node.level > 1 else base
                 resolved = f"{anchor}.{node.module}" if node.module else anchor
                 modules.add(resolved)
-            # ``from habitus.scene.relations import store`` 拿到的是子模块：只记包名会让白名单放过它。
+            # ``from habitus.scene.concepts import store`` 拿到的是子模块：只记包名会让白名单放过它。
             # 名字是仓库里真实存在的子模块的，一并记下。
             for alias in node.names:
                 candidate = f"{resolved}.{alias.name}"
@@ -537,8 +537,8 @@ def _scene_module_graph() -> dict[str, Path]:
 def _scene_closure(module: str, graph: dict[str, Path]) -> set[str]:
     """从 ``module`` 出发**传递性**触达的全部模块名（scene 内的按图走，外部的只记名字）。
 
-    一跳检查放不过"经包根转手"这条路：``occurrences/__init__`` 一旦 import 映射器，任何
-    ``from habitus.scene.occurrences import ConceptHitStore`` 都把 ``model_client`` 拖进来，而写着 import 的
+    一跳检查放不过"经包根转手"这条路：``concepts/__init__`` 一旦 import 一个调模型的模块，任何
+    ``from habitus.scene.concepts import ConceptSet`` 都把 ``model_client`` 拖进来，而写着 import 的
     只有 ``__init__``。同一份文件里 fusion / foresight 都算了闭包，这里同理。
     """
 
@@ -615,7 +615,6 @@ MODEL_FREE_ENTRIES = (
     "habitus.temporal",
     "habitus.conditions",
     "habitus.scene.concepts",
-    "habitus.scene.occurrences.store",
     "habitus.series",
     "habitus.series.reader",
 )
@@ -645,31 +644,15 @@ def test_importing_read_side_entries_does_not_load_the_model_client() -> None:
     assert result.stdout.strip() == ""
 
 
-def scene_reach_of(graph: dict[str, Path], branch: str) -> set[str]:
-    """scene 里一支（传递性）触达的 scene 模块。"""
-
-    prefix = f"habitus.scene.{branch}"
-    return {
-        name
-        for module in graph
-        if module == prefix or module.startswith(f"{prefix}.")
-        for name in _scene_closure(module, graph)
-        if name.startswith("habitus.scene.")
-    }
-
-
 def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
     """语义关联层只读行为树、只用基础设施与模型契约；不知道预测层、记忆树与组合根。
 
-    语义树按新方案（``13-语义树新方案``，裁定 22）重建：旧的假设、账本、关系投影、闭环、安慰剂、继承已删，
-    现有 ``concepts / occurrences`` 两支加行为树读侧 ``views``。**全部按传递闭包判**：
+    旧的假设、账本、关系投影、闭环、安慰剂、继承已删；命中记录、关系检验、先验预测重做片 2b 删了，现有 ``concepts`` 一支、
+    权重表 ``weights``（它的边界另有测试）加行为树读侧 ``views``。**全部按传递闭包判**：
 
-    - scene 里触达 ``model_client`` 的只有模型触点（写概念、映射器、先验、候选调节条件）与它们共用的调模型那一段
-      （``model_client.asking``，与预测层同一份），而且它们都不从包根导出；
+    - scene 里没有模块触达 ``model_client``；
     - 没有任何模块触达 foresight——节律、复现由 ``temporal`` 算，预测层读语义树，反过来不行；
-    - 引用单向：``concepts`` 不引用别支；``occurrences`` 只引用 ``concepts``；``relations``（关系检验与状态）只引用前两支，
-      不调模型；只有 ``relations.store`` 碰存储，其余（检验、折叠、编码）是纯算法，包根也不转手存储；三支不触达 ``views``
-      也不触达包根（包根导出 views）——读侧可整个删掉重建，底层引用它就删不掉了；
+    - ``concepts`` 不引用别支，不触达 ``views`` 也不触达包根（包根导出 views）——读侧可整个删掉重建，底层引用它就删不掉了；
     - 只读行为树：不触达写侧（编辑器、归约、融合、词表、观测、语义层）——"行为树一个字不动"要由边界保证。
     """
 
@@ -688,19 +671,8 @@ def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
     assert _scene_modules_reaching(graph, "habitus.foresight") == []
     # 语义树读事件序列的纯值（``habitus.series``），不读行为树的那一半（``series.reader`` 只给组合根）。
     assert _scene_modules_reaching(graph, "habitus.series.reader") == []
-    # 模型触点一个都不许多：只剩先验（概念层只留词表节点与日历之后没有写概念、映射这两个触点，2026-11-14；
-    # 候选调节条件 2026-11-15 删了）。**不从包根导出**——包根一 import 它们，任何 ``from habitus.scene.advice import ...`` 都把 model_client 拖进来，
-    # 这条边界就只剩一句注释了。命中记录由封口直接生成（``occurrences.daily``），不碰模型客户端。
-    assert _scene_modules_reaching(graph, "habitus.model_client") == ["habitus.scene.advice.prior"]
-    # 建议（先验）只引用概念与关系检验里纯的那几块：看不到命中、看不到关系表，也碰不到行为树
-    assert scene_reach_of(graph, "advice") <= {
-        name
-        for name in graph
-        if name.startswith(("habitus.scene.concepts", "habitus.scene.advice", "habitus.scene.relations"))
-        or name
-        in {"habitus.scene.storage", "habitus.scene.codec", "habitus.scene.occurrences.model"}
-    } - {"habitus.scene.relations.store"}
-    assert "habitus.scene.advice.prior" not in imported_modules(scene_root / "advice" / "__init__.py")
+    # 模型触点一个都没有（最后一个先验预测重做片 2b 删了）
+    assert _scene_modules_reaching(graph, "habitus.model_client") == []
     # 同步词表、词表口是纯算法（裁定 20）：它们在图里、却不在上面之列。
     for pure in ("habitus.scene.concepts.sync", "habitus.scene.concepts.catalog"):
         assert pure in graph, pure
@@ -713,7 +685,7 @@ def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
         if module in {"habitus.scene", "habitus.scene.views"}
     )
     assert detours == []
-    branches = ("concepts", "occurrences", "relations")
+    branches = ("concepts",)
     shared = {"habitus.scene.codec", "habitus.scene.storage"}
 
     def branch_modules(branch: str) -> list[str]:
@@ -735,24 +707,6 @@ def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
         return {name for branch in allowed for name in branch_modules(branch)}
 
     assert scene_reach("concepts") <= branch_names("concepts"), scene_reach("concepts")
-    assert scene_reach("occurrences") <= branch_names("concepts", "occurrences"), scene_reach("occurrences")
-    assert scene_reach("relations") <= branch_names("concepts", "occurrences", "relations"), scene_reach("relations")
-    impure = {
-        name
-        for module in branch_modules("relations")
-        if module != "habitus.scene.relations.store"
-        for name in _scene_closure(module, graph)
-        if name.startswith(
-            ("habitus.model_client", "habitus.infrastructure", "habitus.scene.storage")
-        )
-        or name
-        in {"habitus.scene.occurrences.store", "habitus.scene.concepts.store"}
-    }
-    assert impure == set(), impure
-    assert not any(
-        name.startswith("habitus.model_client")
-        for name in _scene_closure("habitus.scene.relations.store", graph)
-    )
     for branch in branches:
         assert "habitus.scene" not in scene_reach(branch), branch
         assert not any(name.startswith("habitus.scene.views") for name in scene_reach(branch)), branch
@@ -766,8 +720,19 @@ def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
     )
     assert _scene_modules_reaching(graph, *behavior_write_side) == []
     # 旧树不许回来：目录名与模块名一起钉（2026-09-26 删的旧语义树，2026-10-07 删的假设 / 账本 / 关系投影，
-    # 2026-10-22 删的上下文视图投影与槽位邻域序列）。
-    for gone in ("association", "regularity", "backlog.py", "model.py", "uri.py", "hypotheses", "ledger"):
+    # 2026-10-22 删的上下文视图投影与槽位邻域序列，预测重做片 2b 删的命中记录、关系检验、先验）。
+    for gone in (
+        "association",
+        "regularity",
+        "backlog.py",
+        "model.py",
+        "uri.py",
+        "hypotheses",
+        "ledger",
+        "occurrences",
+        "relations",
+        "advice",
+    ):
         assert not (scene_root / gone).exists(), gone
     for gone in (
         "gloss",
@@ -782,15 +747,12 @@ def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
         "neighbourhood",
     ):
         assert not (scene_root / "views" / f"{gone}.py").exists(), gone
-    # views 只剩行为树读侧：一个模块都不许触达 concepts / occurrences（关系表另建，不住在这里）。
+    # views 只剩行为树读侧：一个模块都不许触达 concepts。
     assert [
         module
         for module in graph
         if module.startswith("habitus.scene.views")
-        and any(
-            name.startswith(("habitus.scene.concepts", "habitus.scene.occurrences"))
-            for name in _scene_closure(module, graph)
-        )
+        and any(name.startswith("habitus.scene.concepts") for name in _scene_closure(module, graph))
     ] == []
 
 
@@ -1132,7 +1094,6 @@ def test_every_package_entry_exports_only_things_that_exist() -> None:
         "habitus.scene",
         "habitus.scene.views",
         "habitus.scene.concepts",
-        "habitus.scene.occurrences",
         "habitus.scene.weights",
         "habitus.foresight",
         "habitus.temporal",
@@ -1347,19 +1308,14 @@ def test_the_shared_tree_layer_knows_no_domain() -> None:
     assert defining == ["infrastructure/tree/address.py"]
 
 
-def test_habit_and_relation_cards_are_written_only_and_never_read_by_prediction() -> None:
-    """习惯卡片（裁定 113）、关系卡片（裁定 115）只做记录：生产代码里引用这几类读写模块的文件只有写它们的那几处与装配；
-    目录名只在布局与各自的读写模块里出现——预测、语义树、归约、记忆这半边都没有路径读到它们。提醒记录的目录名只留在布局里
-    （写它的那一层随旧预测层删了，盘上的旧目录照样认得，不当成未知的东西）。"""
+def test_habit_cards_are_written_only_and_never_read_by_prediction() -> None:
+    """习惯卡片（裁定 113）只做记录：生产代码里引用它的读写模块的文件只有写它的那几处与装配；目录名只在布局与它的读写模块里
+    出现——预测、语义树、归约、记忆这半边都没有路径读到它们。提醒记录、关系卡片的目录名只留在布局里（写它们的那一层随旧预测层、
+    关系检验删了，盘上的旧目录照样认得，不当成未知的东西）。"""
 
     owners = {
         "habitus.scene.habits": ["runtime/generation_steps.py", "runtime/habit_cards.py"],
-        "habitus.runtime.record_files": [
-            "runtime/habit_cards.py",
-            "runtime/relation_cards.py",
-        ],
-        "habitus.scene.relations.cards": ["runtime/relation_cards.py"],
-        "habitus.runtime.relation_cards": ["runtime/generation.py", "runtime/generation_steps.py", "runtime/scene.py"],
+        "habitus.runtime.record_files": ["runtime/habit_cards.py"],
         "habitus.runtime.habit_cards": ["runtime/generation.py", "runtime/generation_steps.py", "runtime/scene.py"],
     }
     for module, expected in owners.items():
@@ -1368,10 +1324,9 @@ def test_habit_and_relation_cards_are_written_only_and_never_read_by_prediction(
         )
         assert importers == expected, module
     for constant, expected in (
-        # 关系卡片只拿它拼指向习惯卡片的地址（普通字符串），不读习惯卡片（裁定 115 第 7 条）
-        ("HABITS_DIRECTORY", ["infrastructure/tree/layout.py", "runtime/habit_cards.py", "runtime/relation_cards.py"]),
+        ("HABITS_DIRECTORY", ["infrastructure/tree/layout.py", "runtime/habit_cards.py"]),
         ("REMINDERS_DIRECTORY", ["infrastructure/tree/layout.py"]),
-        ("RELATION_CARDS_DIRECTORY", ["infrastructure/tree/layout.py", "runtime/relation_cards.py"]),
+        ("RELATION_CARDS_DIRECTORY", ["infrastructure/tree/layout.py"]),
     ):
         users = sorted(
             path.relative_to(SRC).as_posix()

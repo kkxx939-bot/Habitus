@@ -3,8 +3,8 @@
 昨天与预测拍水位过了余量、必须成 / 尽力而为、各个退路的计数、完成标记的三值。
 
 实时化阶段 2（A1）起换代里没有模型调用：探模型、词表的每晚新增与定期拆改、语义树里调模型的那几段归模型队列
-（``test_model_queue.py``），重试收尾只丢弃不试，关系沿用上一代的条件来自"模型队列是不是在整体退避"。这里原来守着
-"换代里调模型"的那几条按新行为改了（各条的文档串里写了改了什么）。"""
+（``test_model_queue.py``），重试收尾只丢弃不试。这里原来守着"换代里调模型"的那几条按新行为改了（各条的文档串里写了改了
+什么）。预测重做片 2b 起语义树一步只同步词表、算复现，换代七步。"""
 
 from __future__ import annotations
 
@@ -26,11 +26,10 @@ from habitus.runtime.generation_result import (
     DEGRADED,
     DONE,
     FALLBACK_CALENDAR,
-    FALLBACK_UNSTAMPED,
+    FALLBACK_SCENE,
     HABITS,
     MARK,
     NO_RECORDS,
-    RELATION_CARDS,
     RETRY,
     SCENE,
     SERIES,
@@ -39,7 +38,8 @@ from habitus.runtime.generation_result import (
 from habitus.runtime.generation_vocabulary import Counted
 from habitus.runtime.generation_watermark import TickWatermark
 from habitus.scene.concepts.catalog import ClassCatalog
-from tests.unit.runtime.test_scene_night import NOW, nightly, publish_tonight, site_with_three_bedtimes
+from tests.unit.runtime.test_scene_night import NOW, nightly, publish_tonight
+from tests.unit.scene.fixtures import Site
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 TODAY = NOW.astimezone(SHANGHAI).date()
@@ -67,8 +67,8 @@ class StubVocabulary:
 
 
 def assembled(tmp_path, *, clock=lambda: NOW, closed_days=None, vocabulary=None, **options):  # type: ignore[no-untyped-def]
-    site, hits = site_with_three_bedtimes(tmp_path)
-    scene, _provider = nightly(tmp_path, hits, site)
+    site = Site(tmp_path, now=NOW)
+    scene = nightly(tmp_path, site)
     return site, Generation(
         behavior_tree=site.behavior_tree,
         scene=scene,
@@ -154,11 +154,10 @@ def test_a_generation_runs_its_steps_in_the_ruled_order_and_writes_its_mark(tmp_
     assert [item.step for item in result.steps] == [
         CALENDAR,
         RETRY,
-            SERIES,
+        SERIES,
         ACTIVE,
         SCENE,
-                HABITS,
-        RELATION_CARDS,
+        HABITS,
         MARK,
     ]
     assert result.complete and run.marks.finished(TODAY) is True
@@ -183,8 +182,7 @@ def test_one_read_feeds_the_semantic_layer_and_is_done_off_the_event_loop(tmp_pa
     assert reads == [TODAY] and threads == [False]
     scene = result.step(SCENE)
     assert scene is not None and scene.outcome == DONE
-    # 换代的封口直接生成命中记录、盖章：今晚封口的那天两条记录都有命中记录，没有"还没封好的记录"
-    assert "mapped_days" not in scene.report and result.fallbacks[FALLBACK_UNSTAMPED] == 0
+    assert "mapped_days" not in scene.report
 
 
 def test_nothing_to_build_on_an_empty_tree_still_writes_the_mark(tmp_path) -> None:
@@ -275,44 +273,36 @@ def test_the_calendar_is_refreshed_first_and_a_failing_refresh_is_a_fallback(tmp
     assert result.complete and order == ALL
 
 
-def test_a_generation_makes_no_model_call_and_completes_while_the_model_throws(tmp_path) -> None:
-    """A1（实时化方案第 4 节"换代里没有模型调用"）：模型客户端一调就抛，这一代照样写成——关系表、完成标记都写出，
-    而且一次都没调到模型（把换代里任一处模型调用放回去，``attempts`` 就不是 0）。取代原来的"探模型、每晚新增词表失败不停
-    这一代"：那两步不在换代里了。"""
+def test_a_generation_records_what_the_model_queue_owes_and_completes(tmp_path) -> None:
+    """A1（实时化方案第 4 节"换代里没有模型调用"）：语义树一步不接模型，这一代照样写成；换代那一刻模型队列各类还欠着几项
+    记进结果。"""
 
     order: list[str] = []
-    site, hits = site_with_three_bedtimes(tmp_path)
-    scene, provider = nightly(tmp_path, hits, site)
-    attempts: list[str] = []
-
-    async def exploding(request):  # type: ignore[no-untyped-def]
-        attempts.append("call")
-        raise RuntimeError("the model must not be called inside a generation")
-
-    provider.complete_async = exploding  # type: ignore[method-assign]
+    site = Site(tmp_path, now=NOW)
+    scene = nightly(tmp_path, site)
     publish_tonight(site)
-    run = assembled_with(tmp_path, site, scene, models_down=lambda: False, queue_owed=lambda: {"mapping": 1})
+    run = assembled_with(tmp_path, site, scene, queue_owed=lambda: {"sync": 1})
     run.retry = StubRetry(order=order)  # type: ignore[assignment]
     result = generate(run)
-    assert result.complete and run.marks.finished(TODAY) is True and attempts == []
+    assert result.complete and run.marks.finished(TODAY) is True
     assert order == ["重试"]
-    assert outcomes(result)[SCENE] == DONE and run.scene.relations.nights("session") == (TODAY,)
-    assert result.queue_owed == {"mapping": 1}  # 换代时模型队列各类还欠着几项记进结果
+    assert outcomes(result)[SCENE] == DONE
+    assert result.queue_owed == {"sync": 1}
 
 
 def test_a_scene_step_failing_falls_back_and_the_generation_goes_on(tmp_path) -> None:
-    """E3 / E4：语义树那一步里抛了（关系判定）——走退路，后面的步照做、这一代照样写成。"""
+    """E3 / E4：语义树那一步里抛了（同步词表）——走退路（按盘上的概念集算复现），后面的步照做、这一代照样写成。"""
 
     order: list[str] = []
     run = wired(tmp_path, order)
-    stage = run.scene.relation_stage
 
     async def broken(*_args, **_kwargs):  # type: ignore[no-untyped-def]
         raise ModelUnreachable("model: ModelAuthenticationError: denied")
 
-    stage.run = broken  # type: ignore[method-assign]
+    run.scene.syncing.run = broken  # type: ignore[method-assign]
     result = generate(run)
-    assert outcomes(result)[SCENE] == DEGRADED and "b4" in str(result.step(SCENE).reason)  # type: ignore[union-attr]
+    assert outcomes(result)[SCENE] == DEGRADED and "b1" in str(result.step(SCENE).reason)  # type: ignore[union-attr]
+    assert result.fallbacks[FALLBACK_SCENE] == 1
     assert result.complete and outcomes(result)[MARK] == DONE
 
 
@@ -365,42 +355,17 @@ def test_a_corrupt_mark_is_reported_not_taken_for_done(tmp_path) -> None:
     assert run.ready().day == TODAY  # 坏的标记不当"今天做过"
 
 
-# ── 第二轮修复（06-第二轮修复清单 G1）────────────────────────────────────
-
-
-def test_a_backing_off_model_queue_holds_the_relations_to_the_previous_generation(tmp_path) -> None:
-    """G1（实时化方案第 2 节"模型调不通 → 关系沿用上一次判定的"，裁定 96）：A1 起换代自己看不到模型通不通——换代那一刻同一
-    进程的模型队列正在整体退避，这一代不判关系：不写这一代的关系表（同一代不重写，判出来就一直留着），报出原因，这一代照样写成。
-    队列没在退避（模型只是慢）照判。"""
-
-    for name, down in (("ok", False), ("down", True)):
-        order: list[str] = []
-        run = wired(tmp_path / name, order, models_down=lambda down=down: down)
-        result = generate(run)
-        assert result.complete, name
-        scene = result.step(SCENE)
-        assert scene is not None
-        if not down:
-            assert run.scene.relations.nights("session") == (TODAY,), name
-            assert scene.report["relations_held"] == "", name
-            continue
-        assert run.scene.relations.nights("session") == (), name  # 这一代不写关系表
-        assert scene.outcome == DEGRADED and "b4: 关系沿用上一代" in str(scene.reason), name
-        assert "模型调不通" in str(scene.report["relations_held"]), name
-        assert any("关系沿用上一代" in item for item in result.problems), name
-
-
-def test_the_mark_is_version_two_without_relation_nights_and_an_old_one_is_refused_naming_its_file(tmp_path) -> None:
-    """完成标记去掉了 ``relation_nights``、升到 ``generation_mark_v2``（预测重做片 2a）。盘上旧版本的标记不迁移：读的时候明确报错、
-    点名是哪个文件，``exists`` / ``finished`` 也不把它当成做过或没做过。"""
+def test_the_mark_is_version_three_without_stamped_days_and_an_old_one_is_refused_naming_its_file(tmp_path) -> None:
+    """完成标记去掉了 ``stamped_days``、升到 ``generation_mark_v3``（预测重做片 2b；片 2a 去掉了 ``relation_nights``）。盘上旧版本的
+    标记不迁移：读的时候明确报错、点名是哪个文件，``exists`` / ``finished`` 也不把它当成做过或没做过。"""
 
     import json
 
     marks = GenerationMarks(tmp_path / "generation", artifact_root=tmp_path)
     marks.write(GenerationMark(day=TODAY - timedelta(days=1), finished_at=NOW))
     written = json.loads(marks.path(TODAY - timedelta(days=1)).read_text(encoding="utf-8"))
-    assert written["schema"] == "generation_mark_v2" and "relation_nights" not in written
-    old = {**written, "schema": "generation_mark_v1", "day": TODAY.isoformat(), "relation_nights": {"session": None}}
+    assert written["schema"] == "generation_mark_v3" and "stamped_days" not in written
+    old = {**written, "schema": "generation_mark_v2", "day": TODAY.isoformat(), "stamped_days": 3}
     marks.path(TODAY).write_text(json.dumps(old), encoding="utf-8")
     for read in (marks.read, marks.exists, marks.finished):
         with pytest.raises(GenerationMarkError, match=re.escape(str(marks.path(TODAY)))):

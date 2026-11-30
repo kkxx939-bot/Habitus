@@ -1,9 +1,9 @@
 """换代并进预测 worker、三把锁（实时化阶段 2 第二小步；``立项-A2.md`` 第 4 节里单测守得住的那几行）。
 
 - A2-4：换代那一槽的预测拍在换代做完之后、同一槽里做，``lateness_seconds`` 是换代用时；换代占用的那一段不写成「未观测」；
-- A2-6：换代的语义树一步持着语义树写锁时，模型队列的落盘等它做完；锁内没有模型调用；
+- A2-6：换代的语义树一步持着语义树写锁时，模型队列的落盘等它做完；
 - A2-7：换代在做时队列不取下一项，做完后继续；
-- A2-8：队列一项的模型调用卡住时，语义树写锁是放开的（换代不等这次调用）；
+- A2-8（队列一项调模型时放开语义树写锁）随先验补问删了（预测重做片 2b）：写语义树的那一类不调模型；
 - A2-9：换代必须成的那一步失败、或那一眼抛了：这一拍照做，按退避在之后的槽再试，健康面报出；
 - 只开语义树、不开预测层：同一个 worker 每槽持预测根租约只看换代。
 
@@ -18,8 +18,6 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from habitus.foresight import NoUnsealed
-from habitus.model_client import ChatClient
-from habitus.model_client.structured import StructuredChatClient
 from habitus.runtime.foresight_tick import LEDGER_BUSY, ForesightTick
 from habitus.runtime.foresight_worker import NO_TICK, ForesightWorker, SlotBranch
 from habitus.runtime.generation_lease import Lease
@@ -27,9 +25,8 @@ from habitus.runtime.generation_trace import GENERATION_SPAN, TraceFiles
 from habitus.runtime.generation_watermark import TickTrack, TickWatermark, TickWatermarkStore
 from habitus.runtime.health import _generation_state_checks
 from habitus.runtime.model_queue import ModelQueueState
-from habitus.runtime.scene_lock import SceneWriteLock, unlocked
+from habitus.runtime.scene_lock import SceneWriteLock
 from tests.lock_store import ProcessLocalLockStore
-from tests.unit.foresight.scripted_model import model_config
 from tests.unit.runtime.test_foresight_tick import TODAY as TICK_DAY
 from tests.unit.runtime.test_generation import wired
 from tests.unit.runtime.test_generation_runner import worker_for
@@ -255,29 +252,11 @@ def test_the_generation_raises_the_flag_while_it_runs_and_lowers_it_even_when_it
     assert seen == [True, True]
 
 
-def advised(tmp_path, client=None):  # type: ignore[no-untyped-def]
-    """``site_and_scene`` 的现场接上先验（队列里会调模型、会写语义树的那一项）；返回（现场, 语义树, 先验的替身模型）。"""
-
-    from habitus.runtime.scene_advice import RelationAdvice
-    from habitus.scene.advice.prior import PriorAdvisor, PriorConfig
-    from habitus.scene.advice.store import AdviceStore
-    from tests.unit.scene.advice_fixtures import Answering
-
-    site, scene, _provider = site_and_scene(tmp_path)
-    advisor = Answering()
-    chat = client(advisor) if client is not None else StructuredChatClient(ChatClient(model_config(), advisor))
-    scene.advice = RelationAdvice(
-        store=AdviceStore(tmp_path / "scene"),
-        prior=PriorAdvisor(chat, config=PriorConfig()),
-    )
-    return site, scene, advisor
-
-
 def test_a2_7_the_queue_takes_no_item_while_a_generation_runs_and_goes_on_afterwards(tmp_path) -> None:
-    """同一进程的换代在做（标志立着）：队列认了欠账也不取第一项，一次模型都不调；标志撤掉后接着做完。队列不看标志时
+    """同一进程的换代在做（标志立着）：队列认了欠账也不取第一项，盘上一个字节都不动；标志撤掉后接着做完。队列不看标志时
     这里会变红。"""
 
-    site, scene, provider = advised(tmp_path)
+    site, scene = site_and_scene(tmp_path)
     queue = queue_for(tmp_path, scene, site)
     queue.state.set_generating(True)
     before = scene_files(tmp_path)
@@ -285,16 +264,16 @@ def test_a2_7_the_queue_takes_no_item_while_a_generation_runs_and_goes_on_afterw
     async def main():  # type: ignore[no-untyped-def]
         draining = asyncio.create_task(queue.drain())
         await asyncio.sleep(0.6)
-        assert not draining.done() and provider.calls == 0 and scene_files(tmp_path) == before
+        assert not draining.done() and scene_files(tmp_path) == before
         queue.state.set_generating(False)
         return await draining
 
     report = asyncio.run(main())
-    assert report.clear and report.done and provider.calls > 0
+    assert report.clear and report.done and scene_files(tmp_path) != before
 
 
 def test_a_queue_told_to_stop_while_waiting_for_the_generation_returns(tmp_path) -> None:
-    site, scene, provider = site_and_scene(tmp_path)
+    site, scene = site_and_scene(tmp_path)
     queue = queue_for(tmp_path, scene, site)
     queue.state.set_generating(True)
     stop = [False]
@@ -306,106 +285,46 @@ def test_a_queue_told_to_stop_while_waiting_for_the_generation_returns(tmp_path)
         return await asyncio.wait_for(draining, timeout=5.0)
 
     report = asyncio.run(main())
-    assert report.done == () and provider.calls == 0 and not report.clear
+    assert report.done == () and not report.clear
 
 
-# ── A2-6、A2-8：语义树写锁 ──────────────────────────────────────────────
+# ── A2-6：语义树写锁 ──────────────────────────────────────────────
 
 
-def locked_queue(tmp_path, *, gate: asyncio.Event | None = None):  # type: ignore[no-untyped-def]
-    """带语义树写锁的队列；先验走 ``unlocked`` 包过的客户端。``asked`` 记每次模型调用那一刻队列是不是持着锁，
-    ``wrote`` 记每次写先验缓存 / 同步到的版本那一刻是不是持着锁。"""
+def locked_queue(tmp_path):  # type: ignore[no-untyped-def]
+    """带语义树写锁的队列；``wrote`` 记每次写同步到的版本那一刻是不是持着锁。"""
 
     lock = scene_lock()
-    asked: list[bool] = []
     wrote: list[bool] = []
+    site, scene = site_and_scene(tmp_path)
+    inner = scene.concepts.write_synced_version
 
-    class Probed(StructuredChatClient):
-        async def complete_json_async(self, *args, **kwargs):  # type: ignore[no-untyped-def]
-            asked.append(lock.writing_now)
-            if gate is not None:
-                await gate.wait()
-            return await super().complete_json_async(*args, **kwargs)
+    def probed(version):  # type: ignore[no-untyped-def]
+        wrote.append(lock.writing_now)
+        return inner(version)
 
-    site, scene, provider = advised(
-        tmp_path, lambda fake: unlocked(Probed(ChatClient(model_config(), fake), validation_retries=1), lock)
-    )
-    store = scene.advice.store
-    for owner, name in (
-        (store, "write_prior"),
-        (store, "write_prior_by_antecedent"),
-        (scene.concepts, "write_synced_version"),
-    ):
-        inner = getattr(owner, name)
-
-        def probed(*args, _inner=inner, **kwargs):  # type: ignore[no-untyped-def]
-            wrote.append(lock.writing_now)
-            return _inner(*args, **kwargs)
-
-        setattr(owner, name, probed)
-    return queue_for(tmp_path, scene, site, scene_lock=lock), lock, provider, asked, wrote
+    scene.concepts.write_synced_version = probed  # type: ignore[method-assign]
+    return queue_for(tmp_path, scene, site, scene_lock=lock), lock, wrote
 
 
-def test_a2_6_the_queue_writes_only_after_the_generations_scene_step_and_never_asks_the_model_inside_the_lock(
-    tmp_path,
-) -> None:
-    """换代的语义树一步持着语义树写锁：队列要落盘的那一项等着，盘上一个字节都不动、一次模型都不调；这一步做完后队列接着做，
-    每一次落盘都在锁内、每一次模型调用都在锁外。队列的落盘不拿写锁、或调模型时不放锁，这里都会变红。"""
+def test_a2_6_the_queue_writes_only_after_the_generations_scene_step_and_inside_the_lock(tmp_path) -> None:
+    """换代的语义树一步持着语义树写锁：队列要落盘的那一项等着，盘上一个字节都不动；这一步做完后队列接着做，每一次落盘都在
+    锁内。队列的落盘不拿写锁，这里会变红。"""
 
-    queue, lock, provider, asked, wrote = locked_queue(tmp_path)
+    queue, lock, wrote = locked_queue(tmp_path)
     before = scene_files(tmp_path)
 
     async def main():  # type: ignore[no-untyped-def]
         async with lock.held():  # 换代的语义树一步
             draining = asyncio.create_task(queue.drain())
             await asyncio.sleep(0.6)
-            assert not draining.done() and provider.calls == 0 and scene_files(tmp_path) == before
+            assert not draining.done() and scene_files(tmp_path) == before
         return await draining
 
     report = asyncio.run(main())
     assert report.clear and scene_files(tmp_path) != before
-    assert asked and not any(asked)  # 调模型的那一刻都没持锁
     assert wrote and all(wrote)  # 落盘的那一刻都持着锁
     assert lock.writing_now is False
-
-
-def test_a2_8_a_model_call_that_hangs_leaves_the_scene_lock_free_for_the_generation(tmp_path) -> None:
-    """队列一项的模型调用卡住：语义树写锁是放开的，换代的语义树一步马上拿得到（不等这次调用）；这一步做完、模型答复回来，
-    队列拿回锁接着写完。"""
-
-    # 现场在事件循环外搭好：生效时点（阶段 2 C）之后现场里先由"换代"同步概念（``site_and_scene`` 里自己 ``asyncio.run``）
-    gate = asyncio.Event()
-    queue, lock, _provider, asked, wrote = locked_queue(tmp_path, gate=gate)
-
-    async def main():  # type: ignore[no-untyped-def]
-        draining = asyncio.create_task(queue.drain())
-        while not asked:
-            await asyncio.sleep(0.01)
-        async with asyncio.timeout(2.0):
-            async with lock.held():  # 换代的语义树一步：不等卡住的那次调用
-                written = len(wrote)
-                gate.set()  # 这一步还没做完，模型答复回来了：队列得等这一步做完才落盘
-                await asyncio.sleep(0.3)
-                assert len(wrote) == written
-        report = await draining
-        return report, wrote, written, lock
-
-    report, wrote, written, lock = asyncio.run(main())
-    assert report.clear and len(wrote) > written and all(wrote) and lock.writing_now is False
-
-
-def test_a_model_call_outside_a_queue_item_passes_straight_through(tmp_path) -> None:
-    """不在队列的一项里的调用方（离线一次做完的那条路）经同一个客户端调模型：锁没人持，原样过、不去拿锁。"""
-
-    lock = scene_lock()
-
-    async def main() -> bool:
-        async with lock.asking():
-            async with asyncio.timeout(1.0):
-                async with lock.held():
-                    return lock.writing_now
-
-    assert asyncio.run(main()) is False
 
 
 # ── 只开语义树、不开预测层 ──────────────────────────────────────────────

@@ -18,7 +18,6 @@ from habitus.scene.concepts.model import (
     ConceptRole,
     ConceptSource,
 )
-from habitus.scene.concepts.situation import SituationRule
 
 MARKER = "HABITUS_CONCEPT"
 RECORD_TYPE = "concept"
@@ -32,20 +31,17 @@ _KEYS = frozenset(
         "lane",
         "title",
         "retired",
-        "situation",
         "source",
         "created_at",
     }
 )
-_ROLE_LABELS = {ConceptRole.BEHAVIOR: "行为", ConceptRole.DAY_TYPE: "情境·日历"}
-_ORIGIN_LABELS = {ConceptOrigin.VOCABULARY: "同步词表自动生成", ConceptOrigin.CALENDAR: "日历机械生成"}
+_ROLE_LABELS = {ConceptRole.BEHAVIOR: "行为"}
+_ORIGIN_LABELS = {ConceptOrigin.VOCABULARY: "同步词表自动生成"}
 
 
 def _method_of(definition: ConceptDefinition) -> str:
-    """行为概念看记录的类编号；日历情境按日历算。"""
+    """看记录的类编号。"""
 
-    if definition.situation is not None:
-        return "算法按日历算——" + definition.situation.criterion()
     return "类已停用，不再命中" if definition.retired else "看记录的类编号（不判）"
 
 
@@ -69,7 +65,6 @@ def encode(definition: ConceptDefinition) -> str:
         "lane": definition.lane,
         "title": definition.title,
         "retired": definition.retired,
-        "situation": None if definition.situation is None else definition.situation.payload(),
         "source": {"origin": definition.source.origin.value},
         "created_at": definition.created_at,
     }
@@ -95,7 +90,6 @@ def decode(text: str, *, expected_identity: str | None = None) -> ConceptDefinit
             lane=lane,
             title=title,
             retired=_flag(payload, "retired"),
-            situation=_situation(payload.get("situation")),
             source=_source(payload.get("source")),
             created_at=datetime.fromisoformat(_text(payload, "created_at")),
         )
@@ -134,17 +128,6 @@ def _list(payload: dict[str, Any], key: str) -> list[Any]:
     if not isinstance(value, list):
         raise SceneRecordError(f"concept record field {key!r} must be a list")
     return value
-
-
-def _situation(item: object) -> SituationRule | None:
-    if item is None:
-        return None
-    if not isinstance(item, dict) or set(item) != {"value", "values"}:
-        raise SceneRecordError("concept situation must be an object with value and values")
-    value, values = item["value"], item["values"]
-    if not isinstance(value, str) or not isinstance(values, list) or any(not isinstance(v, str) for v in values):
-        raise SceneRecordError("concept situation value must be text and values a list of text")
-    return SituationRule(value=value, values=tuple(values))
 
 
 def _source(item: object) -> ConceptSource:

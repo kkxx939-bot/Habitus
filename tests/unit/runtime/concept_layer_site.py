@@ -1,15 +1,14 @@
-"""概念层只留"词表节点 + 日历"（2026-11-14）的测试共用现场：一棵真实行为树、一份真实词表、按组合根装好的语义树。
+"""概念层只留词表节点（2026-11-14；日历情境预测重做片 2b 删掉）的测试共用现场：一棵真实行为树、一份真实词表、按组合根装好的
+语义树。
 
-只通过会留下来的口子驱动：组合根 ``build_scene_nightly`` 装语义树、``generate`` 做换代的语义树一步、命中仓读命中记录与日完成章。
-不碰映射器、映射这一段与模型队列——改动之后命中记录在封口时由代码直接生成，这些口子都不在了。
+只通过会留下来的口子驱动：组合根 ``build_scene_nightly`` 装语义树、``generate`` 做换代的语义树一步。
 
-模型一律用"被调用就报错"的替身：它把每次调用的名字记下来再抛错。换代里本来就不该调模型。
+``ModelMustNotBeCalled`` 是"被调用就报错"的模型替身：它把每次调用的名字记下来再抛错。
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -25,7 +24,6 @@ from habitus.model_client import ChatClient
 from habitus.model_client.structured import StructuredChatClient
 from habitus.runtime.scene import build_scene_nightly, scene_branch_root
 from habitus.runtime.scene_night import NightReport, SceneNightlyRun
-from habitus.scene.occurrences.model import ConceptHits
 from tests.series_helpers import read_series
 from tests.unit.foresight.scripted_model import ScriptedProvider, model_config
 from tests.unit.scene.fixtures import Site
@@ -98,7 +96,7 @@ def vocabulary(tmp_path: Path) -> BehaviorKindStore:
     return store
 
 
-def scene_run(tmp_path: Path, site: Site, client: StructuredChatClient) -> SceneNightlyRun:
+def scene_run(tmp_path: Path, site: Site) -> SceneNightlyRun:
     """一支语义树，由组合根装（``runtime.scene.build_scene_nightly``）；日历用 ``LocalCalendar``（只给周几、几号）。"""
 
     config = scene_config(tmp_path)
@@ -107,7 +105,6 @@ def scene_run(tmp_path: Path, site: Site, client: StructuredChatClient) -> Scene
         root=scene_branch_root(config, "session"),
         behavior_tree=site.behavior_tree,
         kind_store=vocabulary(tmp_path),
-        structured_chat=client,
         calendar=LocalCalendar(),
     )
     assert run is not None
@@ -122,10 +119,6 @@ def generate(run: SceneNightlyRun, night: date, now: datetime) -> NightReport:
     )
 
 
-def hits_on(run: SceneNightlyRun, day: date) -> Sequence[ConceptHits]:
-    return run.hits.read_day(day)
-
-
 __all__ = [
     "CLASSES",
     "CST",
@@ -137,7 +130,6 @@ __all__ = [
     "ModelMustNotBeCalled",
     "example_mapping",
     "generate",
-    "hits_on",
     "scene_config",
     "scene_run",
     "vocabulary",

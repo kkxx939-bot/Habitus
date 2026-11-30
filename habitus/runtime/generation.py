@@ -1,4 +1,4 @@
-"""换代：一天定稿之后，把"截至昨天的历史"算好（语义树、习惯卡片、关系卡片）。
+"""换代：一天定稿之后，把"截至昨天的历史"算好（语义树、习惯卡片）。
 
 触发（``ready``）：今天的完成标记还没有，且
 
@@ -10,9 +10,8 @@
   空白先写成判断、再给归约留几槽把它落树，读序列才看得到它（必须边"没在看的空白写进树 → 读那天的记录"）。这一代只读
   到昨天，所以只等伸进昨天的那一段；今天合盖写的空白不让等待重来。
 
-换代里没有模型调用：出错重试、先验的补问都归模型队列
-（``runtime.model_queue``），模型多慢、调不通都不影响这里写出今天这一代。换代不等队列：队列没做完的按"不知道"算（缺的先验
-权重按 1），下一代补上。
+换代里没有模型调用：出错重试、未封口判断的选词都归模型队列
+（``runtime.model_queue``），模型多慢、调不通都不影响这里写出今天这一代。换代不等队列。
 
 先后（各步一个子 span ``generation.<步>``，挂在 ``generation.run`` 下；每步记它读到的输入是哪一代）：
 
@@ -23,12 +22,10 @@
  2      重试收尾（through = 昨天；只丢弃、撤回，不试）      否          下一代再收
  3      读序列                                              是          这一代不成，下一眼从头
  4      数在用的词（纯计数、落盘，裁定 101）                否          语义树按盘上已有的在用状态
- 5      语义树（整步持语义树写锁）：同步词表（概念落盘）→    否          关系判定没做成、或换代那一刻模型队列在整体退避 →
-        按缓存判关系 → 关系表 → 补日历取值                              这一代不写关系表
+ 5      语义树（整步持语义树写锁）：同步词表（概念落盘）→    否          同步词表没做成 → 按盘上现有的概念集算复现
+        算复现
  6      习惯卡片（只做记录，裁定 113；锁外）                否          卡片停在上一次，下一代再对
- 7      关系卡片（只做记录，裁定 115；锁外；读盘上最晚      否          卡片停在上一次，下一代再对
-        那张关系表）
- 8      完成标记 ``generation/<今天>.json``                  是          —
+ 7      完成标记 ``generation/<今天>.json``                  是          —
 =====  ==================================================  ==========  ==================================================
 
 只有必须成的那几步失败才算"今天没有这一代"（不写完成标记，下一眼从头再做：各步本来可重做）；其余失败大声报出（step 的结局、
@@ -73,7 +70,6 @@ from habitus.runtime.generation_result import (
     MARK,
     MODEL_UNREACHABLE,
     MUST,
-    RELATION_CARDS,
     RETRY,
     REWOUND,
     SCENE,
@@ -94,7 +90,6 @@ from habitus.runtime.generation_trace import GENERATION_SPAN, STEP_SPAN_PREFIX
 from habitus.runtime.generation_vocabulary import Counted, VocabularyCounter
 from habitus.runtime.generation_watermark import TickWatermark
 from habitus.runtime.habit_cards import HabitCards
-from habitus.runtime.relation_cards import RelationCards
 from habitus.runtime.scene_lock import SceneWriteLock
 from habitus.runtime.scene_night import NightReport, SceneNightlyRun
 from habitus.series import EventSeries
@@ -115,7 +110,6 @@ class Generation:
         refresh_calendar: Callable[[], object] | None = None,
         series: SeriesReader | None = None,
         retry: RetryStage | None = None,
-        models_down: Callable[[], bool] | None = None,
         queue_owed: Callable[[], Mapping[str, int]] | None = None,
         watermark: Callable[[], TickWatermark] | None = None,
         margin: timedelta = timedelta(0),
@@ -124,7 +118,6 @@ class Generation:
         closed_at: Callable[[date], datetime | None] | None = None,
         unreduced_gaps: Callable[[date], int] | None = None,
         habits: HabitCards | None = None,
-        relation_cards: RelationCards | None = None,
         lane: str = "",
     ) -> None:
         _require_wired(behavior_tree, scene, series)
@@ -142,8 +135,8 @@ class Generation:
         self.marks = marks
         self.retry = retry
         self.refresh_calendar = refresh_calendar
-        #: 同一进程的模型队列：对话熔断是不是开着（是就这一代不判关系、沿用上一代，裁定 108）、各类此刻还欠着几项。没接是 None。
-        self.models_down, self.queue_owed = models_down, queue_owed
+        #: 同一进程的模型队列各类此刻还欠着几项。没接是 None。
+        self.queue_owed = queue_owed
         #: 预测拍的水位（没接预测层就没有：触发不看它）与要过的余量。
         self.watermark, self.margin = watermark, margin
         #: 语义树写锁（语义树一步整步持有）、换代开始 / 做完时立撤的标志（模型队列看它）；没接都是 None。
@@ -151,7 +144,6 @@ class Generation:
         #: 某一天什么时候定的稿（归约的定稿日账：量"从昨天定稿到今天这一代写出"）；截止日之前还没归约的空判断条数。
         self.closed_at, self.unreduced_gaps = closed_at, unreduced_gaps
         self.habits = habits  # 这一支的习惯卡片（只做记录，裁定 113）；没接是 None
-        self.relation_cards = relation_cards  # 这一支的关系卡片（只做记录，裁定 115）；没接是 None
         self.clock: Callable[[], datetime] = clock if clock is not None else lambda: datetime.now(UTC)
 
     def today(self) -> date:
@@ -244,7 +236,6 @@ class Generation:
         if result.nothing is None:
             await self._step(result, SCENE, lambda report: steps.scene_step(self, report, series, words, result, scene))
         await self._step(result, HABITS, lambda report: steps.habits_step(self, report, series, scene, result))
-        await self._step(result, RELATION_CARDS, lambda report: steps.relation_cards_step(self, report, result))
         await self._step(result, MARK, lambda report: steps.mark_step(self, report, result))
 
     async def _step(

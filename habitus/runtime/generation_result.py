@@ -1,8 +1,7 @@
 """换代的结果与口径（``runtime.generation``）：各步与它们的先后、哪几步必须成、一步的结局、各个退路的计数名、做一代的结果。
 
-换代里没有模型调用：语义树里调模型的那几段都归模型队列
-（``runtime.model_queue``），步骤表里没有它们；换代只记下"换代时模型队列各类还欠着几项"（``GenerationResult.queue_owed``）
-与"换代那一刻模型队列是不是在整体退避"（是就不判关系、沿用上一代）。"""
+换代里没有模型调用：调模型的活都归模型队列（``runtime.model_queue``），步骤表里没有它们；换代只记下"换代时模型队列各类
+还欠着几项"（``GenerationResult.queue_owed``）。"""
 
 from __future__ import annotations
 
@@ -15,11 +14,11 @@ from habitus.runtime.generation_summary import UNREACHABLE, reason_code
 
 CALENDAR, RETRY = "calendar", "retry"
 SERIES, ACTIVE, SCENE, MARK = "series", "active", "scene", "mark"
-HABITS, RELATION_CARDS = "habits", "relation_cards"
+HABITS = "habits"
 #: 换代的各步，按先后。"数在用的词"在读序列之后、语义树之前（裁定 101：要按日子数就得先有序列；
 #: 数出来的集合显式交给这一代的语义树）。
-#: 习惯卡片（裁定 113）与关系卡片（裁定 115）只做记录：排在语义树之后、完成标记之前。
-STEPS = (CALENDAR, RETRY, SERIES, ACTIVE, SCENE, HABITS, RELATION_CARDS, MARK)
+#: 习惯卡片（裁定 113）只做记录：排在语义树之后、完成标记之前。
+STEPS = (CALENDAR, RETRY, SERIES, ACTIVE, SCENE, HABITS, MARK)
 #: 必须成的几步：失败 = 今天没有这一代。
 MUST = frozenset({SERIES, MARK})
 LABELS = {
@@ -29,7 +28,6 @@ LABELS = {
     ACTIVE: "数在用的词",
     SCENE: "语义树",
     HABITS: "习惯卡片",
-    RELATION_CARDS: "关系卡片",
     MARK: "完成标记",
 }
 
@@ -40,27 +38,21 @@ DONE, DEGRADED, SKIPPED, FAILED, HELD = "done", "degraded", "skipped", "failed",
 MODEL_UNREACHABLE = UNREACHABLE
 LOCK_BUSY = "锁被另一进程拿着"
 NO_RECORDS = "序列里还没有记录"
-QUEUE_BACKING_OFF = "模型队列在整体退避"
 NO_MATERIALS = "语义树没有交出材料"
-NO_RELATION_TABLE = "还没有关系表"
 #: ``Generation.ready`` 的两个"不换代"原因：worker 按它们清掉过时的失败、记下日期回退（健康面报）。
 ALREADY_DONE = "今天这一代已经做完"
 REWOUND = "日期回到了已换代的日子之前"
 
 #: 各个退路的计数名（``fallbacks``；指标 ``generation_fallbacks_total{kind}``、span 属性 ``fallback.<名>``）。
-FALLBACK_UNSTAMPED = "unstamped_records"  # 换代时序列里还没封好（那一天没有日完成章）的记录数
 FALLBACK_CALENDAR = "calendar_stale"  # 放假数据重读失败，照用上一次的
-FALLBACK_SCENE = "scene_step_failed"  # 语义树那一步里没做成的段数（同步词表、关系判定）
+FALLBACK_SCENE = "scene_step_failed"  # 语义树那一步里没做成的段数（同步词表）
 FALLBACK_ACTIVE = "active_count_failed"  # 数在用的词没做成：语义树按盘上已有的在用状态
 FALLBACK_HABITS = "habit_cards_failed"  # 习惯卡片没对成：卡片停在上一次，下一代再对
-FALLBACK_RELATION_CARDS = "relation_cards_failed"  # 关系卡片没对成（含关系表读不出）：卡片停在上一次，下一代再对
 FALLBACKS = (
-    FALLBACK_UNSTAMPED,
     FALLBACK_CALENDAR,
     FALLBACK_SCENE,
     FALLBACK_ACTIVE,
     FALLBACK_HABITS,
-    FALLBACK_RELATION_CARDS,
 )
 
 #: 线上任何一处调模型碰到它就是模型整个调不通：触点抛的 ``ModelUnreachable``，以及模型客户端原样抛出的"整个用不了"。
@@ -113,7 +105,6 @@ class GenerationResult:
     deleted_words: int | None = None
     exited_words: int | None = None
     candidate_words: int | None = None
-    stamped_days: int | None = None
     #: 截止日之前还没归约的空判断条数（按槽留余量的读数：正常为 0）。
     unreduced_gaps: int | None = None
     #: 昨天「未观测」的时段（从这一代读到的序列里取）。
@@ -194,7 +185,6 @@ def generation_attributes(result: GenerationResult) -> dict[str, object]:
         "series_cutoff": "" if result.series_cutoff is None else result.series_cutoff.isoformat(),
         "vocabulary_version": -1 if result.vocabulary_version is None else result.vocabulary_version,
         **word_counts(result),
-        "stamped_days": -1 if result.stamped_days is None else result.stamped_days,
         "unreduced_gaps": -1 if result.unreduced_gaps is None else result.unreduced_gaps,
         "unwatched_spans": len(result.unwatched),
         "unwatched_minutes": round(sum((end - start).total_seconds() for start, end in result.unwatched) / 60, 1),
@@ -223,9 +213,6 @@ __all__ = [
     "MODEL_UNREACHABLE",
     "MUST",
     "NO_RECORDS",
-    "NO_RELATION_TABLE",
-    "QUEUE_BACKING_OFF",
-    "RELATION_CARDS",
     "RETRY",
     "REWOUND",
     "SCENE",

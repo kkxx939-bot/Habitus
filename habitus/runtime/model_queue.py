@@ -1,7 +1,7 @@
 """模型队列：换代之外调模型的活都在这里做，一项一项；换代里没有模型调用。
 
-欠账每一轮从盘上现算，不记"做到哪了"的账：关机、杀进程之后不恢复任何队列状态，重起就接着做。一轮按固定先后看各类
-（后一类要用前一类的结果）；前一类里有一项没做成，后面的类照做（尽力而为）：
+欠账每一轮从盘上现算，不记"做到哪了"的账：关机、杀进程之后不恢复任何队列状态，重起就接着做。一轮按固定先后看各类；
+前一类里有一项没做成，后面的类照做（尽力而为）：
 
 ==========  ==========================================  ====================================================
  类          欠着的判据（全部现读盘）                      一项是什么
@@ -9,13 +9,11 @@
  retry       重试堆里属于还没封口的日子、能重试的项        就近试一遍（``RetryStage.run_once``；会话轮、链各归各的处理器）
  unsealed    今天这一代还没做、有没选过词的未封口判断      选词一次（换代里的日子预期只读它的缓存；会话 lane 的判断
              （判断上没带选词结果的，即物理 lane）          都带着选词结果，不欠）
- advice      有 lane 缺先验（要问的题、孤儿缓存要清）      一条 lane 一项（``RelationAdvice.ask_priors``）
  sync        同步到的版本没记、又没有要写的概念            记下同步到的版本（``SyncStage.run``；不调模型）
 ==========  ==========================================  ====================================================
 
 retry 之外都是已封口的日子的活：只在"换代的触发条件里除今天的完成标记之外都满足"时才算欠着（``sealed_day``：
-早于这一刻读序列，「未观测」的空白可能还没落树）。命中记录不在这里建：换代的语义树一步封口时由代码直接生成、核条数、
-盖章；补问先验排在今天这一代完成之后，那时昨天已经封口，时间线读盘上盖了章的命中。
+早于这一刻读序列，「未观测」的空白可能还没落树）。sync 排在今天这一代完成之后。
 换代不等队列，换代先做完、队列后做是允许的；只有 unsealed 是专为今天这一代的日子预期备的，这一代做完之后归预测拍自己选。
 
 一项没做成分两种。
@@ -29,10 +27,7 @@ retry 之外都是已封口的日子的活：只在"换代的触发条件里除�
 重新认出来再试。"连着失败整个队列退避"由对话熔断承担（``model_client.breaker``）：熔断开着时这一轮到此为止、``drain``
 直接返回，到试探的时候再做；试探成功就接着做。排在后面的各类也从盘上认一遍"还欠几项"（只认、不做）。
 
-同一进程的换代在那一刻问"模型是不是此刻用不了"（``ModelQueueState.down``，读熔断），是就不判关系、沿用上一代（裁定 108）。
-
-与换代不抢盘：写语义树的那几类活（sync、advice）每一项在语义树写锁之内做，调模型
-的那几段先放开锁（``runtime.scene_lock``）；同一进程的换代在做时（``ModelQueueState.generating``），两项之间先不取下一项，等它
+与换代不抢盘：写语义树的那一类活（sync）每一项在语义树写锁之内做（``runtime.scene_lock``）；同一进程的换代在做时（``ModelQueueState.generating``），两项之间先不取下一项，等它
 做完。队列租约包着整趟，换代不拿它。
 
 做到没有欠账：``drain`` 一轮一轮做，直到没有可做的项、或进入整体退避，返回这一趟做了哪些、还欠哪些。常驻 worker
@@ -63,7 +58,6 @@ from habitus.runtime.generation_summary import flatten, reason_code
 from habitus.runtime.generation_trace import TraceFiles
 from habitus.runtime.model_queue_journal import QueueJournal, QueueRecorder
 from habitus.runtime.model_queue_state import (
-    ADVICE,
     CATEGORIES,
     DONE,
     FAILED,
@@ -92,8 +86,8 @@ from habitus.series.reader import SeriesReader
 _MAX_ROUNDS = 64
 #: 换代在做时队列隔多久看一眼它做完没有（进程内的一个标志，不读盘）。
 _GENERATING_POLL_SECONDS = 0.2
-#: 写语义树的那几类活：一项在语义树写锁之内做。
-_SCENE_CATEGORIES = frozenset({SYNC, ADVICE})
+#: 写语义树的那一类活：一项在语义树写锁之内做。
+_SCENE_CATEGORIES = frozenset({SYNC})
 #: 不等日子封口就能做的类：出错重试。
 _UNSEALED_CATEGORIES = frozenset({RETRY})
 
@@ -106,7 +100,6 @@ class ModelQueue:
         series: SeriesReader,
         today: Callable[[], date],
         sealed_day: Callable[[], date | None],
-        vocabulary: Callable[[], int],
         retries: RetryLedger,
         lease: Lease,
         state: ModelQueueState | None = None,
@@ -133,7 +126,7 @@ class ModelQueue:
         #: 队列租约（语义树根派生）：两个进程挂同一个根时同一时刻只有一个在做。
         self.lease = lease
         self.state = state if state is not None else ModelQueueState()
-        #: 语义树写锁：写语义树的那几类活每一项在它里面做，调模型的那几段除外（``runtime.scene_lock``）。没接就不持。
+        #: 语义树写锁：写语义树的那一类活每一项在它里面做（``runtime.scene_lock``）。没接就不持。
         self.scene_lock = scene_lock
         self.marks = marks
         self.settings = settings or QueueSettings()
@@ -154,7 +147,7 @@ class ModelQueue:
             unsealed=unsealed,
             marks=marks,
         )
-        self.sealed = SceneWork(state=self.state, scene=scene, reader=series, vocabulary=vocabulary, marks=marks)
+        self.sealed = SceneWork(state=self.state, scene=scene, reader=series, marks=marks)
 
     # ── 做到没有欠账 ─────────────────────────────────────────────────────────
 
@@ -303,7 +296,6 @@ class ModelQueue:
 
 
 __all__ = [
-    "ADVICE",
     "CATEGORIES",
     "DONE",
     "FAILED",

@@ -1,7 +1,6 @@
 """行为树读侧的两种值：时间轴上的一条原子行为（``FlowRow``）与一段观测空白（``ObservationGap``）。
 
-全部是从行为树机械读出来的观测事实，缺什么就是空，不推测、不打分。行为之间的关系由语义树的关系表提供，
-这里只剩行为树自己的读侧。
+全部是从行为树机械读出来的观测事实，缺什么就是空，不推测、不打分。
 """
 
 from __future__ import annotations
@@ -29,7 +28,7 @@ class FlowRow:
     status: str | None = None
     #: 谁发起的（行为树 ``prompted_by``：system / host_agent / self）；没写是 None。
     prompted_by: str | None = None
-    #: 地点与同在的人（行为树的结构字段；上游没给时为空）。预测层白天判带条件关系的条件要看它们。
+    #: 地点与同在的人（行为树的结构字段；上游没给时为空）。
     place: str | None = None
     subjects: tuple[str, ...] = ()
 

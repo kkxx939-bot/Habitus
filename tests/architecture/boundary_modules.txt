@@ -62,7 +62,6 @@ model_client/contracts.py
 model_client/json_parser.py
 model_client/schema_validation.py
 model_client/structured.py
-scene/advice/prior.py
 
 # E 外部服务的响应
 model_client/adapters/_http.py
@@ -135,16 +134,10 @@ behavior/tree/store.py
 behavior/uri.py
 
 # G4 读回落盘：语义树
-scene/advice/store.py
 scene/codec.py
 scene/concepts/document.py
 scene/concepts/model.py
 scene/concepts/store.py
-scene/occurrences/document.py
-scene/occurrences/store.py
-scene/relations/conditions.py
-scene/relations/document.py
-scene/relations/store.py
 scene/storage.py
 
 # G5 读回落盘：预测

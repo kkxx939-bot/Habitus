@@ -573,16 +573,16 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     assert isinstance(nightly, Generation)
     assert nightly.behavior_tree is behavior.tree and nightly.zone == runtime.config.locale.zone()
     assert nightly.refresh_calendar is not None
-    assert nightly.scene.behavior_tree is behavior.tree and nightly.scene.relations.root == scene_root
+    assert nightly.scene.behavior_tree is behavior.tree and nightly.scene.concepts.directory.parent == scene_root
     assert nightly.closed_days == behavior.reduction_runner.closed_days
-    # 模型队列（A1）：做的是换代那棵语义树的活，换代读它的状态认"是不是在整体退避""各类还欠着几项"；与换代共用重试堆的编排、
+    # 模型队列（A1）：做的是换代那棵语义树的活，换代读它的状态认"各类还欠着几项"；与换代共用重试堆的编排、
     # 未封口的桥、完成标记；租约与语义树写锁不同键
     queue_worker = runtime.components.model_queue
     assert queue_worker is not None
     queue = pipeline.queue
     assert queue_worker.queues == (queue, physical.queue)
     assert queue.scene is nightly.scene and queue.sealed_day == nightly.sealed_day
-    assert nightly.models_down == queue.state.down and nightly.queue_owed == queue.state.owed_now
+    assert nightly.queue_owed == queue.state.owed_now
     assert queue.daily.retry is nightly.retry and queue.daily.bridge is tick.unsealed
     assert queue.marks is nightly.marks
     assert queue.lease.key.startswith("scene:model-queue:") and queue.lease.key != scene_lock.lease.key
@@ -731,16 +731,6 @@ def test_the_runtime_starts_and_stops_the_generation_worker(tmp_path: Path) -> N
     )
     worker.generation.scene.calendar.problems = ()  # type: ignore[attr-defined]
     assert not [item for item in asyncio.run(runtime.health()).checks if item.name.startswith("opportunities")]
-
-
-def test_the_relation_table_keeps_the_configured_number_of_fallback_generations(tmp_path: Path) -> None:
-    """6.12：关系表留"当前一代 + ``lifecycle.fallback_generations`` 代"（L10.14 补测：默认值碰巧与存储自己的默认相等，接线
-    断了测试也看不出来——这里配一个不同于默认的数）。"""
-
-    runtime = _fully_enabled_runtime(tmp_path, lifecycle={"fallback_generations": 4})
-    pipeline = runtime.components.pipeline("session")
-    assert pipeline is not None
-    assert pipeline.scene.relations.fallback_generations == 4
 
 
 def test_a_host_transcript_with_parallel_tools_whose_times_go_backwards_is_remembered_over_http(tmp_path: Path) -> None:

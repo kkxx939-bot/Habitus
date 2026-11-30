@@ -14,7 +14,7 @@
 
 可查的痕迹：这一代一个 ``generation.run`` span、每步一个子 span（落本地 trace 文件，一天一份）；每步一条指标事件（耗时、结局）、
 每代一条（写成没有、多久、从昨天定稿到写出隔多久）、每个退路一条计数；开始 / 结束各一行 INFO 日志；每代一份报告（没写成的
-也写），写成时算一次关系表的双向变化。健康面读这里的 ``last_result``、``stuck``、``rewound``、``retry_at``、``last_error`` 与最新
+也写）。健康面读这里的 ``last_result``、``stuck``、``rewound``、``retry_at``、``last_error`` 与最新
 的完成标记。
 """
 
@@ -25,8 +25,7 @@ import logging
 import os
 import time
 import uuid
-from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -46,7 +45,6 @@ from habitus.runtime.generation_result import (
     word_counts,
 )
 from habitus.runtime.generation_trace import TraceFiles
-from habitus.scene.relations.diff import RelationChange
 
 logger = logging.getLogger("habitus.generation")
 
@@ -192,28 +190,15 @@ class GenerationRunner:
 
         self.last_result = result
         self._retries.count(result, self._clock())
-        relations: dict[str, object] | None = None
-        if self.reports is not None and result.complete:
-            relations = self._relation_changes(result.day)
         if self.reports is not None:
             try:
-                self.reports.write(result, now=self._clock(), relations=relations)
+                self.reports.write(result, now=self._clock())
             except Exception as exc:  # noqa: BLE001 - 报告是旁路：写不出不挡换代
                 self._observe("report", ObservationStatus.FAILURE, {"error_type": type(exc).__name__})
         self._record(result)
         if result.complete:
             self._prune(result.day)
         self._refresh_health(result)
-
-    def _relation_changes(self, day: date) -> dict[str, object] | None:
-        assert self.reports is not None
-        try:
-            section, changes = self.reports.relation_changes(day)
-        except Exception as exc:  # noqa: BLE001 - 报告是旁路：算不出关系变化不挡换代
-            self._observe("report", ObservationStatus.FAILURE, {"error_type": type(exc).__name__})
-            return None
-        _record_relation_metrics(self.observer, section, changes)
-        return section
 
     def _record(self, result: GenerationResult) -> None:
         day = result.day.isoformat()
@@ -320,52 +305,6 @@ class _Retries:
         elif result.held is None:
             count = 1 if self.state is None or self.state[0] != result.day else self.state[1] + 1
             self.state = (result.day, count, now + timedelta(seconds=self.backoff.delay(count)))
-
-
-def _record_relation_metrics(
-    observer: Observer, section: Mapping[str, object], changes: tuple[tuple[str, RelationChange], ...]
-) -> None:
-    """这一代关系表的指标：逐条变化按（lane、种类、前后状态、段、带不带条件）计数（``scene_relations_changed_total``）；
-    各 lane 的行数（gauge ``scene_relation_rows{lane, kind}``）：带着要读数的与退休的，取报告那一节的数。"""
-
-    grouped = Counter(
-        (
-            lane,
-            change.kind,
-            "none" if change.before is None else change.before.value,
-            "none" if change.after is None else change.after.value,
-            change.key.segment.value,
-            bool(change.key.condition),
-        )
-        for lane, change in changes
-    )
-    for (lane, kind, before, after, segment, conditioned), count in sorted(grouped.items()):
-        record_observation(
-            observer,
-            "scene",
-            "relation_change",
-            ObservationStatus.SUCCESS,
-            attributes={
-                "lane": lane,
-                "kind": kind,
-                "status_from": before,
-                "status_to": after,
-                "segment": segment,
-                "conditioned": conditioned,
-                "count": count,
-            },
-        )
-    for lane, numbers in sorted(section.items()):
-        if not isinstance(numbers, dict) or "carried" not in numbers:
-            continue  # 这条 lane 的表读不了：报告里记了原因，行数不报
-        for kind in ("carried", "retired"):
-            record_observation(
-                observer,
-                "scene",
-                "relation_rows",
-                ObservationStatus.SUCCESS,
-                attributes={"lane": lane, "kind": kind, "count": numbers[kind]},
-            )
 
 
 __all__ = ["GenerationRunner", "GenerationSettings"]

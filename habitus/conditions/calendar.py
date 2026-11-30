@@ -7,8 +7,6 @@
 
 - 周几、几号、月末是日期的确定函数，任何一天都答得出。
 - 日型要那一年的放假安排；没有那一年的数据就答不出（``None``）——不知道不是"普通工作日"（外部条件契约第 2 条）。
-  建预期时需要一个名义值的，由调用方用 ``nominal_day_type``（按配置的名义周末，``locale.nominal_weekend``）；做统计时未知的
-  日子从日型这一族里扣掉。
 - 不存每天的结果：日型是"日期 + 数据版本"的确定函数，调休表还会改；读时算，出处只记 ``version``。
 
 本模块只认日期：不读文件、不认识树（文件格式与读取在 ``conditions.calendar_data``）。
@@ -126,8 +124,7 @@ class HolidayTable:
 
 
 def nominal_day_type(day: date, *, weekend: Iterable[int]) -> DayType:
-    """名义日型：不在 ``weekend`` 里的日子算工作日。有数据时用那一年的周末；缺数据时只给建预期的兜底用（周末取配置的
-    ``locale.nominal_weekend``），统计里不用它（统计里未知就是未知）。"""
+    """名义日型：不在 ``weekend`` 里的日子算工作日（``weekend`` 是那一年放假数据里的周末）。"""
 
     return DayType.WEEKEND if day.weekday() in set(weekend) else DayType.WORKDAY
 
@@ -149,17 +146,12 @@ class DayTypeCalendar(Protocol):
 
     def of_day(self, day: date) -> Conditions: ...
 
-    def for_expectations(self, day: date) -> Conditions: ...
-
 
 class LocalCalendar:
     """按放假安排答日型的当地日历，同时是一个外部条件提供者（``FactProvider``）。表是空的就只答周几、几号、月末。"""
 
-    def __init__(self, table: HolidayTable | None = None, *, nominal_weekend: Iterable[int] = (5, 6)) -> None:
+    def __init__(self, table: HolidayTable | None = None) -> None:
         self.table = table if table is not None else HolidayTable()
-        self.nominal_weekend = tuple(sorted(set(nominal_weekend)))
-        if not self.nominal_weekend or any(not 0 <= day <= 6 for day in self.nominal_weekend):
-            raise CalendarDataError("nominal_weekend names weekdays 0–6")
 
     @property
     def version(self) -> str:
@@ -187,14 +179,6 @@ class LocalCalendar:
         kind = self.table.day_type(day)
         if kind is not None:
             found[DAY_TYPE_KEY] = kind.value
-        return tuple(sorted(found.items()))
-
-    def for_expectations(self, day: date) -> Conditions:
-        """建预期用的日历条件：日型答不出时按名义周末给一个（统计里不用它，统计用 ``of_day``，未知就是未知）。"""
-
-        found = dict(self.of_day(day))
-        if DAY_TYPE_KEY not in found:
-            found[DAY_TYPE_KEY] = nominal_day_type(day, weekend=self.nominal_weekend).value
         return tuple(sorted(found.items()))
 
     def day_type(self, day: date) -> DayType | None:

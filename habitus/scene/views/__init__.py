@@ -2,8 +2,6 @@
 
 - ``DayIndexCache``：一次查询里按日读一次行为树；``DayIndex.rows`` / ``by_uri`` 是一天的原子行为（``FlowRow``），
   ``gaps`` / ``DayIndexCache.has_gap`` / ``gaps_within`` 是观测空白（``ObservationGap``），``day_note`` 是当地日历的说法。
-
-语义树的关系读数不住在这里。
 """
 
 from habitus.scene.views.index import GAP_LOOKBACK_DAYS, DayIndex, DayIndexCache

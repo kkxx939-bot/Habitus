@@ -79,7 +79,7 @@ def test_c18_the_generation_reports_how_many_qualified_words_wait_behind_the_cap
         assert counting.report["waiting_words"] == 1 and counting.report["active_words"] == 2
         attributes = generation_attributes(result)
         assert (attributes["active_words"], attributes["waiting_words"]) == (2, 1)
-        reports = GenerationReports(tmp_path / "reports", artifact_root=tmp_path, relations=None)
+        reports = GenerationReports(tmp_path / "reports", artifact_root=tmp_path)
         reports.write(result, now=datetime(2026, 4, 17, 6, tzinfo=UTC))
         written = reports.read(D17)
         assert written is not None

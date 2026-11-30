@@ -5,8 +5,6 @@
 - ``model_queue_scan``：有的类认欠账时读盘出错（哪几类、原因码）——那一类的活这一趟没看成，后面的类照做。
 
 模型此刻用不了不在这里报：看 ``model_chat``（对话熔断，``runtime.model_health``，裁定 108）。
-
-另有一项读数（不是故障）``model_queue_pending``：先验两种问法各要问几题（``queue_pending``）。
 """
 
 from __future__ import annotations
@@ -35,15 +33,4 @@ def queue_problems(state: ModelQueueState, settings: QueueSettings, now: datetim
     return found
 
 
-def queue_pending(state: ModelQueueState) -> str:
-    """先验要问的题各有几份（不是故障，健康面上记一项读数）：先验两种问法各要问几题。
-    一样都没有是空串。"""
-
-    labels = (
-        ("priors_by_consequent", "prior questions by consequent"),
-        ("priors_by_antecedent", "prior questions by antecedent"),
-    )
-    return ", ".join(f"{label}={state.pending[key]}" for key, label in labels if state.pending.get(key))
-
-
-__all__ = ["queue_pending", "queue_problems"]
+__all__ = ["queue_problems"]

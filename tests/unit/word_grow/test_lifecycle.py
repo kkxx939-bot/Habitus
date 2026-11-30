@@ -1,4 +1,4 @@
-"""第二步乙：节点的生命周期（预期表 C20–C34、C36、C38、D2 的"已删"记号与退出日、D5；共享说明 3.3）。
+"""第二步乙：节点的生命周期（预期表 C20–C34、C36、D2 的"已删"记号与退出日、D5；共享说明 3.3）。
 
 换代用组合根装好的 ``Generation.run``（可以跳着日子跑：每一代按"这一代的日子 − 最后一次被直接选中的日子 ≥ 20"数）。
 看：下一次选词提示词里的词表（删掉的不出现）、语义树概念（在用 = 没停用的行为概念；退出 / 删掉以后概念停用）、
@@ -278,29 +278,6 @@ def test_c36_a_node_deleted_while_the_model_answers_sends_the_record_to_its_pare
     assert _deleted_mark(site, grown(1), WRITE_DOC, d(5, 3))
 
 
-def _hit_files(site: GrowSite, day: date) -> dict[str, bytes]:
-    folder = Path(site.runtime.config.scene_root) / "session" / "occurrences" / f"{day:%Y}" / f"{day:%m}" / f"{day:%d}"
-    if not folder.is_dir():
-        return {}
-    return {path.name: path.read_bytes() for path in sorted(folder.iterdir()) if path.is_file()}
-
-
-def test_c38_the_days_a_deleted_node_had_records_on_are_resealed_with_the_parent_and_other_days_are_untouched(
-    site: GrowSite,
-) -> None:
-    _grow_x(site, at(d(4, 13), 9))
-    site.record("conv-q", at(d(4, 14), 9), "查一下上个月的订单数", Named(NAMES[QUERY]))
-    site.generate(d(5, 2))
-    before_13, before_14 = _hit_files(site, d(4, 13)), _hit_files(site, d(4, 14))
-    assert any(grown(1).encode() in body for body in before_13.values())
-    site.generate(d(5, 3))
-    site.generate(d(5, 4))
-    after_13 = _hit_files(site, d(4, 13))
-    hits = [body for name, body in after_13.items() if not name.startswith(".")]
-    assert hits and all(grown(1).encode() not in body and WRITE_DOC.encode() in body for body in hits)
-    assert _hit_files(site, d(4, 14)) == before_14
-
-
 # ── D5：读数 ──────────────────────────────────────────────────────────────
 
 OLD_ATTRIBUTE_KEYS = frozenset(
@@ -376,7 +353,7 @@ def test_d5_the_generation_reports_deleted_left_use_and_candidate_counts(site: G
     assert _contains(attributes, expected), attributes
 
     root = tmp_path.resolve()
-    reports = GenerationReports(root / "reports", artifact_root=root, relations=None)
+    reports = GenerationReports(root / "reports", artifact_root=root)
     reports.write(result, now=datetime(2026, 5, 4, 6, tzinfo=UTC))
     written = reports.read(d(5, 4))
     assert written is not None

@@ -385,8 +385,7 @@ def _existing_berlin_config_with_calendar(destination: Path) -> None:
     calendar = destination.parent / "de-holidays"
     destination.write_text(
         text
-        + f"\nlocale:\n  timezone: Europe/Berlin\n  region: DE\n  calendar_path: {calendar}\n"
-        + "  nominal_weekend: [6]\n",
+        + f"\nlocale:\n  timezone: Europe/Berlin\n  region: DE\n  calendar_path: {calendar}\n",
         encoding="utf-8",
     )
     restrict_file_to_owner(destination)
@@ -401,7 +400,7 @@ def test_interactive_force_rebuild_that_changes_the_region_drops_the_old_calenda
 
     _interactive_init(monkeypatch, destination, ["Asia/Singapore"], "--force")
 
-    assert _locale_of(destination) == {"timezone": "Asia/Singapore", "region": "SG", "nominal_weekend": [6]}
+    assert _locale_of(destination) == {"timezone": "Asia/Singapore", "region": "SG"}
     output = capsys.readouterr().out
     assert "Removed locale.calendar_path" in output and "region DE" in output and "now SG" in output
     assert HabitusConfig.from_file(destination).locale.calendar_path is None

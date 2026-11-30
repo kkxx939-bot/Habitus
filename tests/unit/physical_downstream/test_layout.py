@@ -54,7 +54,7 @@ def test_d1_an_old_layout_directory_under_the_scene_root_is_refused_at_start_up_
     assert folder in str(caught.value)
 
 
-def test_d2_the_physical_branch_has_its_own_generation_concepts_relations_table_and_watermark(
+def test_d2_the_physical_branch_has_its_own_generation_concepts_and_watermark(
     tmp_path: Path,
 ) -> None:
     world = World(tmp_path, start=at(D13, 0))
@@ -63,10 +63,10 @@ def test_d2_the_physical_branch_has_its_own_generation_concepts_relations_table_
         scene, foresight = world.scene("physical"), world.foresight("physical")
         assert world.marks("physical") == ["2026-04-14", "2026-04-15", "2026-04-16", "2026-04-17"]
         assert (scene / "concepts").is_dir()
-        assert (scene / "relations" / "physical").is_dir()
+        assert not (scene / "relations").exists()  # 关系表随关系检验删了（预测重做片 2b）
         found = files_under(foresight)
         assert found == ["tick_watermark.json"], found  # 不建预期、不写账、不写机会表与单元历史
-        # 模型队列流水：今天这一代之后物理一支还没封口的一条判断，队列选一次词、记进物理一支的流水
+        # 模型队列：今天这一代之后物理一支又来一条还没封口的判断，两支的队列各做各的
         today = D13 + timedelta(days=4)
         world.deliver(
             {
@@ -86,7 +86,8 @@ def test_d2_the_physical_branch_has_its_own_generation_concepts_relations_table_
             now=at(today, 10, 15),
         )  # fmt: skip
         world.drain(at(today, 10, 20))
-        assert files_under(scene / "model_queue"), "the physical model queue journal is empty"
+        # 物理一支的流水原来只记着先验补问那一项（今天这一代之后未封口的选词归那一拍，不进队列）；先验删了（预测重做片 2b），
+        # 这里只守物理一支的东西不进会话一支的流水
         assert not files_under(world.scene("session") / "model_queue") or "p-k" not in texts_under(
             world.scene("session") / "model_queue"
         )

@@ -30,7 +30,6 @@ from habitus.runtime.memory_assembly import build_memory, build_memory_search
 from habitus.runtime.pipeline_assembly import assemble_downstream
 from habitus.runtime.runtime import Runtime
 from habitus.runtime.scene import model_tracer
-from habitus.runtime.scene_config import relation_thresholds
 from habitus.runtime.workflow_assembly import build_lifecycle, build_memory_workflow
 
 
@@ -42,7 +41,6 @@ def validate_domain_configs(config: HabitusConfig) -> None:
     """
 
     behavior_domain_configs(config.behavior)
-    relation_thresholds(config)
 
 
 def build_runtime(

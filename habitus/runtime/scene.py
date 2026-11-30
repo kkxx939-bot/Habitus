@@ -1,15 +1,15 @@
 """语义树与换代在组合根的组装。
 
-一支一份 ``SceneNightlyRun``：词表口是行为树那一支的词表（``VocabularyCatalog``），概念集、命中记录、关系表、先验建议都住
-这一支的语义树根 ``<scene_root>/<lane>``（裁定 42：``scene/<lane>/``，两支各一整套，不共用任何东西）；模型触点（先验）走同一个 ``StructuredChatClient``；关系检验的时间尺子只认
-``config.temporal``（``relation_config``）。未启用时返回 None。
+一支一份 ``SceneNightlyRun``：词表口是行为树那一支的词表（``VocabularyCatalog``），概念集住这一支的语义树根
+``<scene_root>/<lane>``（裁定 42：``scene/<lane>/``，两支各一整套，不共用任何东西）；算复现的时间尺子只认
+``config.temporal``。未启用时返回 None。
 
-换代的串法（重读放假数据 → 重试收尾 → 读序列 → 数在用的词 → 语义树 → 习惯卡片 → 关系卡片 → 完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
+换代的串法（重读放假数据 → 重试收尾 → 读序列 → 数在用的词 → 语义树 → 习惯卡片 → 完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
 （``runtime.generation_runner.GenerationRunner``：连续定稿到昨天、预测拍水位过了余量后做今天这一代），交给预测 worker
 每槽先调（``runtime.foresight_worker``，同一次预测根租约之内先换代、再做那一拍）。完成标记、每代报告与
-trace 都在这一支的 ``<scene_root>/<lane>/generation`` 下。换代里没有模型调用：调模型的活（出错重试、物理 lane 未封口判断的选词、
-先验的补问）由模型队列做（``runtime.model_queue``，``build_model_queue``
-装好、交给 ``ModelQueueWorker``）；两边共用一份 ``ModelQueueState``——换代读"队列是不是在整体退避""各类还欠着几项"，
+trace 都在这一支的 ``<scene_root>/<lane>/generation`` 下。换代里没有模型调用：调模型的活（出错重试、物理 lane 未封口判断的选词）
+由模型队列做（``runtime.model_queue``，``build_model_queue``
+装好、交给 ``ModelQueueWorker``）；两边共用一份 ``ModelQueueState``——换代读"各类还欠着几项"，
 队列读"换代是不是在做"——与一把语义树写锁（``runtime.scene_lock``）。这几样都是一支一份：两支的换代、队列、锁、租约、
 完成标记各按自己的根派生，一支的失败、退避只算这一支的（``assemble_branch``）。
 """
@@ -47,25 +47,18 @@ from habitus.runtime.lifecycle_retry import retry_ledger
 from habitus.runtime.model_queue import ModelQueue, ModelQueueState, QueueJournal, QueueSettings
 from habitus.runtime.model_queue_worker import ModelQueueWorker
 from habitus.runtime.pipeline import ScenePipeline
-from habitus.runtime.relation_cards import RelationCards
-from habitus.runtime.scene_advice import RelationAdvice
-from habitus.runtime.scene_config import relation_config
-from habitus.runtime.scene_lock import SceneWriteLock, unlocked
+from habitus.runtime.scene_lock import SceneWriteLock
 from habitus.runtime.scene_night import SceneNightlyRun
 from habitus.runtime.scene_vocabulary import VocabularyCatalog, kind_resolution
 from habitus.runtime.unsealed import UnsealedFromJudgements, unreduced_gaps
-from habitus.scene.advice.prior import PriorAdvisor
-from habitus.scene.advice.store import AdviceStore
 from habitus.scene.concepts.store import ConceptStore
-from habitus.scene.occurrences.store import ConceptHitStore
-from habitus.scene.relations.store import RelationStore
 from habitus.series.reader import SeriesReader
 from habitus.temporal import Rulers
 
 
 def scene_branch_root(config: HabitusConfig, lane: str) -> Path:
-    """一支的语义树根 ``<scene_root>/<lane>``（裁定 42）：这一支的概念集、命中记录、关系表、先验缓存、完成标记、换代报告、
-    trace、模型队列流水与重试账都在它下面，锁与租约的键也由它派生。"""
+    """一支的语义树根 ``<scene_root>/<lane>``（裁定 42）：这一支的概念集、完成标记、换代报告、trace、模型队列流水与重试账
+    都在它下面，锁与租约的键也由它派生。"""
 
     return config.scene_root / lane
 
@@ -76,7 +69,6 @@ def build_scene_nightly(
     root: Path,
     behavior_tree: BehaviorTree,
     kind_store: BehaviorKindStore,
-    structured_chat: StructuredChatClient,
     calendar: DayTypeCalendar | None = None,
 ) -> SceneNightlyRun | None:
     """一支的语义树（换代里语义树那一段），住 ``root``（``scene_branch_root``）；``config.scene.enabled`` 关着就是 None。
@@ -88,19 +80,7 @@ def build_scene_nightly(
         behavior_tree=behavior_tree,
         catalog=VocabularyCatalog(kind_store),
         concepts=ConceptStore(root),
-        hits=ConceptHitStore(root, lane=behavior_tree.lane),
         calendar=calendar if calendar is not None else local_calendar(config),
-        relations=RelationStore(
-            root,
-            rotate_files=config.lifecycle.transitions_rotate_files,
-            fallback_generations=config.lifecycle.fallback_generations,
-        ),
-        relation_config=relation_config(config),
-        advice=RelationAdvice(
-            store=AdviceStore(root),
-            prior=PriorAdvisor(structured_chat),
-            zone=config.locale.zone(),
-        ),
         rulers=rhythm_rulers(config),
     )
 
@@ -156,7 +136,6 @@ def build_generation(
         marks=marks,
         clock=clock,
         retry=retry,
-        models_down=None if queue is None else queue.down,
         queue_owed=None if queue is None else queue.owed_now,
         watermark=None if foresight is None else foresight.watermark.read,
         margin=timedelta(minutes=config.foresight.generation_margin_slots * config.temporal.slot_minutes),
@@ -165,7 +144,6 @@ def build_generation(
         closed_at=closed_at,
         unreduced_gaps=unreduced_gaps,
         habits=habit_cards(config, kind_store.lane.value),
-        relation_cards=relation_cards(config, kind_store.lane.value),
         lane=kind_store.lane.value,  # 是哪一支：记在 span 与报告上
     )
 
@@ -176,18 +154,6 @@ def habit_cards(config: HabitusConfig, lane: str) -> HabitCards:
 
     domain = behavior_domain_configs(config.behavior)
     return HabitCards(
-        config.tree_root,
-        lane=lane,
-        max_children=domain.tree.max_children_per_directory,
-        max_bytes=domain.document.max_encoded_bytes,
-    )
-
-
-def relation_cards(config: HabitusConfig, lane: str) -> RelationCards:
-    """一支的关系卡片（``habitus/relations/<支>/``，裁定 115）：只做记录，上限与习惯卡片同一组，不另设。"""
-
-    domain = behavior_domain_configs(config.behavior)
-    return RelationCards(
         config.tree_root,
         lane=lane,
         max_children=domain.tree.max_children_per_directory,
@@ -217,9 +183,8 @@ def assemble_branch(
     root = scene_branch_root(config, lane)
     scene_lock = scene_write_lock(config, root, lock_store)
     scene = build_scene_nightly(
-        config, root=root, behavior_tree=branch.tree, calendar=calendar, kind_store=branch.kind_store,
-        structured_chat=unlocked(structured_chat, scene_lock),
-    )  # fmt: skip
+        config, root=root, behavior_tree=branch.tree, calendar=calendar, kind_store=branch.kind_store
+    )
     if scene is None:
         return None
     runner = branch.reduction_runner
@@ -315,7 +280,6 @@ def build_model_queue(
         ),
         today=generation.today,
         sealed_day=generation.sealed_day,
-        vocabulary=generation.vocabulary.revision,
         # 账的主人带支（生命周期按主人清两支的重试账）
         retries=retry_ledger(
             root, owner=f"model-queue-{branch.lane.value}", config=config.lifecycle.retry, clock=clock
@@ -427,7 +391,7 @@ def build_generation_runner(
     observer: Observer | None = None,
 ) -> GenerationRunner:
     """一支换代的那一眼：连续定稿到昨天、预测拍水位过了余量，就做今天这一代。预测 worker 每槽调它。
-    报告写在这一支的根下，关系表的双向变化读这一支的关系表。"""
+    报告写在这一支的根下。"""
 
     return GenerationRunner(
         generation,
@@ -435,7 +399,6 @@ def build_generation_runner(
         reports=GenerationReports(
             root / "generation" / "reports",
             artifact_root=root,
-            relations=RelationStore(root),
             lane=generation.lane,
         ),
         traces=traces,

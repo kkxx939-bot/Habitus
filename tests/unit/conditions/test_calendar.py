@@ -174,26 +174,6 @@ def test_regions_and_weekends_follow_where_the_person_is() -> None:
             parse_holiday_year(json.dumps(_year(**bad)))
 
 
-def test_expectations_get_a_nominal_day_type_when_the_holiday_data_cannot_say() -> None:
-    """建预期用的日历条件：日型答不出时按名义周末给（统计用的 ``of_day`` 照样是未知）；有数据就用数据。"""
-
-    from habitus.conditions import DAY_TYPE_KEY
-
-    wednesday, saturday = date(2026, 7, 22), date(2026, 7, 25)
-    plain = LocalCalendar()
-    assert DAY_TYPE_KEY not in dict(plain.of_day(wednesday))
-    assert dict(plain.for_expectations(wednesday))[DAY_TYPE_KEY] == "工作日"
-    assert dict(plain.for_expectations(saturday))[DAY_TYPE_KEY] == "周末"
-    friday_weekend = LocalCalendar(nominal_weekend=(4, 5))  # 周五周六休息的地方
-    assert dict(friday_weekend.for_expectations(date(2026, 7, 24)))[DAY_TYPE_KEY] == "周末"
-    year = HolidayYear("CN", 2026, "测试", "1", frozenset({5, 6}), {wednesday: "测试假"}, frozenset())
-    assert dict(LocalCalendar(HolidayTable({2026: year})).for_expectations(wednesday))[DAY_TYPE_KEY] == "节假日"
-    with pytest.raises(CalendarDataError):
-        LocalCalendar(nominal_weekend=(7,))
-    with pytest.raises(CalendarDataError):
-        LocalCalendar(nominal_weekend=())
-
-
 def test_the_day_note_says_unknown_only_when_the_day_type_cannot_be_told() -> None:
     from habitus.conditions import UNKNOWN_DAY_NOTE, day_note
 

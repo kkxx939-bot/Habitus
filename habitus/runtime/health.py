@@ -15,7 +15,7 @@ from habitus.runtime.health_model import RuntimeHealthCheck, RuntimeHealthStatus
 from habitus.runtime.lifecycle import LifecycleWorkerState
 from habitus.runtime.model_health import model_checks
 from habitus.runtime.model_queue import ModelQueue
-from habitus.runtime.model_queue_health import queue_pending, queue_problems
+from habitus.runtime.model_queue_health import queue_problems
 from habitus.runtime.resident import ResidentWorker
 from habitus.runtime.worker import MemoryWorkerState
 
@@ -406,7 +406,7 @@ def _generation_state_checks(worker: GenerationRunner) -> list[RuntimeHealthChec
 
 def _slot_loops(components: RuntimeComponents) -> tuple[tuple[str, ResidentWorker], ...]:
     """随换代一起有的两个循环（两支共用）：没开预测层时每槽看一眼换代的那个 worker（开了预测层时它是 ``foresight_worker`` 那一项）、
-    模型队列。模型队列停住不会让任何请求出错——只是新概念一直没有先验，换代照做、关系越来越旧。所以循环存活要上健康面。"""
+    模型队列。模型队列停住不会让任何请求出错——只是出错重试、物理一支的选词一直欠着。所以循环存活要上健康面。"""
 
     slots, queues = components.slot_worker, components.model_queue
     return (
@@ -418,15 +418,10 @@ def _slot_loops(components: RuntimeComponents) -> tuple[tuple[str, ResidentWorke
 def _model_queue_checks(queue: ModelQueue) -> list[RuntimeHealthCheck]:
     """一支的模型队列要人看的（``runtime.model_queue_health``；都是 non-critical，清完、恢复后各项自己消掉）。"""
 
-    checks = [
+    return [
         RuntimeHealthCheck(name, RuntimeHealthStatus.DEGRADED, detail[:500], critical=False)
         for name, detail in queue_problems(queue.state, queue.settings, datetime.now(UTC))
     ]
-    pending = queue_pending(queue.state)
-    if pending:
-        # 先验要问的题：等队列做完自己消掉，不算故障
-        checks.append(RuntimeHealthCheck("model_queue_pending", RuntimeHealthStatus.HEALTHY, pending, critical=False))
-    return checks
 
 
 def _branch_named(checks: list[RuntimeHealthCheck], lane: str) -> list[RuntimeHealthCheck]:

@@ -1,4 +1,4 @@
-"""行为侧、语义树与生命周期骨架自己的参与者，按配置组装。"""
+"""行为侧与生命周期骨架自己的参与者，按配置组装。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from habitus.infrastructure.lifecycle import LifecycleParticipant, RetryLedger
 from habitus.runtime.behavior import BehaviorBranches
 from habitus.runtime.lifecycle_behavior import BehaviorParticipant
 from habitus.runtime.lifecycle_housekeeping import LifecycleHousekeepingParticipant
-from habitus.runtime.lifecycle_scene import SceneParticipant
 from habitus.runtime.pipeline import ScenePipeline
 
 
@@ -18,11 +17,9 @@ def downstream_participants(
     *,
     source_retries: RetryLedger,
 ) -> tuple[LifecycleParticipant, ...]:
-    """语义树一支一个；行为侧一个；最后是重试账与重试的堆的统一回收（裁定 67）。"""
+    """行为侧一个；最后是重试账与重试的堆的统一回收（裁定 67）。"""
 
-    participants: list[LifecycleParticipant] = [
-        SceneParticipant(item.scene.relations, lane=item.lane) for item in pipelines
-    ]
+    participants: list[LifecycleParticipant] = []
     if behavior is not None:
         participants.append(BehaviorParticipant(behavior, backfill_days=config.lifecycle.physical_max_backfill_days))
     branches = () if behavior is None else tuple(behavior)

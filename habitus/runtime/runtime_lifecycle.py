@@ -128,11 +128,6 @@ class RuntimeLifecycle:
         if self.components.pipelines:
             # 语义树按支分根（裁定 42：``scene/<lane>/``）之前的旧布局不迁移：盘上还有就在启动时报错、点出目录
             refuse_single_branch_layout(self.config)
-        for item in self.components.pipelines:
-            # 已删的候选条件提议簿同样不迁移：盘上还有就在启动时报错、点出文件
-            advice = item.scene.advice
-            if advice is not None:
-                advice.store.refuse_proposal_books()
         return tree_root
 
     async def start(self, started: float) -> None:

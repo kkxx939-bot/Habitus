@@ -18,7 +18,6 @@ _INT_BOUNDS = (
 _FLOAT_BOUNDS = (
     ("tick_interval_seconds", 60.0, 86_400.0),
     ("worker_shutdown_timeout_seconds", 1.0, 3_600.0),
-    ("half_life_opportunities", 1.0, 200.0),
     ("outlet_lease_minutes", 1.0, 1_440.0),
 )
 _STORE_BOUNDS = (
@@ -63,8 +62,6 @@ class ForesightConfig:
     # 换代要等那一拍的水位过了 max(今天零点, 最后一段跨过零点的「未观测」的结尾) 再这么多槽，给归约留时间把昨天的空白
     # 落树，读序列才看得到它（裁定 99）。
     generation_margin_slots: int = 2
-    # 关系行退休的"久没来"：空白至少这么多个典型间隔（``runtime.scene_config``）。
-    half_life_opportunities: float = 8.0
     # ── 提醒出口（裁定 64）──
     # 一条请求被一个会话取走后多久内别的会话取不到（不超过这条的最晚时限）。
     outlet_lease_minutes: float = 30.0

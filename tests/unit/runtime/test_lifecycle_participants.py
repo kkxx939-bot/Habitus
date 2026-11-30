@@ -1,8 +1,7 @@
-"""语义树的生命周期参与者与重试账、重试的堆的统一回收。"""
+"""重试账、重试的堆的统一回收（语义树的参与者随关系表删了，预测重做片 2b）。"""
 
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime, timedelta
 
 
@@ -15,15 +14,6 @@ class _Context:
 
     def fence_token(self):  # type: ignore[no-untyped-def]
         raise AssertionError("not used")
-
-
-def test_the_scene_participant_releases_nothing_on_an_empty_root(tmp_path) -> None:
-    from habitus.runtime.lifecycle_scene import SceneParticipant
-    from habitus.scene.relations.store import RelationStore
-
-    relations = RelationStore(tmp_path / "scene")
-    report = asyncio.run(SceneParticipant(relations, lane="session").maintain(_Context(datetime.now(UTC))))  # type: ignore[arg-type]
-    assert report.released == 0
 
 
 def test_housekeeping_expires_what_was_given_up_long_ago_and_reports_the_backlogs(tmp_path) -> None:  # type: ignore[no-untyped-def]

@@ -46,9 +46,6 @@ class ScenePipeline:
             raise ValueError(f"the {self.lane} generation and model queue must work on the {self.lane} scene")
         if self.queue.lane != self.lane:
             raise ValueError(f"the {self.lane} branch must drive its own model queue")
-        # 换代问"对话熔断是不是开着"读的必须是这一支队列自己的状态（裁定 108：是就不判关系、沿用上一代）
-        if generation.models_down != self.queue.state.down:
-            raise ValueError("the generation must read its own model queue's backoff state")
         # 语义树写锁两边必须是同一把：各持各的话，换代读语义树时队列照写
         if self.queue.scene_lock is not generation.scene_lock:
             raise ValueError("the model queue and the generation must share one scene write lock")

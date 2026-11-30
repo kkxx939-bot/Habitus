@@ -16,11 +16,10 @@ from habitus.config.foresight import ForesightConfig
 from habitus.runtime.generation_watermark import TickWatermark
 from tests.integration.test_runtime_assembly import REPOSITORY_ROOT, _fully_enabled_runtime
 
-#: ``ForesightConfig`` 的全部字段（D2：没有新增的键；旧预测层那些键已删，预测重做片 2a）。
+#: ``ForesightConfig`` 的全部字段（D2：没有新增的键；旧预测层那些键已删，预测重做片 2a；半衰期预测重做片 2b 删）。
 FIELDS = {
     "enabled",
     "generation_margin_slots",
-    "half_life_opportunities",
     "outlet_claim_limit",
     "outlet_lease_minutes",
     "store",

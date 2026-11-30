@@ -1,6 +1,6 @@
 """换代各步原有报告的落盘摘要：只有数、日期与固定文案，进完成标记（``runtime.generation_marks``）、每代报告文件与 span 属性。
 
-各段的报告对象（``RetryReport``、``NightReport``）原样摊成 JSON 能存的字典，不另算什么；语义树的材料（概念集、时间线）不进摘要。
+各段的报告对象（``RetryReport``、``NightReport``）原样摊成 JSON 能存的字典，不另算什么；语义树的材料（复现）不进摘要。
 """
 
 from __future__ import annotations
@@ -12,8 +12,7 @@ from typing import cast
 from habitus.behavior.retry import RetryReport, RetryStage
 from habitus.runtime.scene_night import NightReport
 
-#: 只进本地每代报告、不进 span 属性（OTLP 与本地 trace）的报告键：信号是给人看的句子，带概念名、关系两端名、迁移原因这类
-#: 用户派生文字。
+#: 只进本地每代报告、不进 span 属性（OTLP 与本地 trace）的报告键：信号是给人看的句子，带概念名这类用户派生文字。
 LOCAL_ONLY_KEYS = frozenset({"signals"})
 #: 失败原因里"模型调不通"后面跟的是异常文字（可能带供应商返回的内容）：span 上只留这个原因码，全文在每代报告里。
 #: ``runtime.generation`` 记"模型调不通"用的就是这一句。
@@ -55,14 +54,6 @@ def scene_summary(report: NightReport) -> dict[str, object]:
     return {
         "night": report.night.isoformat(),
         "concepts": report.concepts,
-        # 封口：盖了章的日子、写了的命中记录、封不了的日子、用时
-        "sealed_days": report.sealed_days,
-        "seal_rewritten": report.seal_rewritten,
-        "unsealed_days": report.unsealed_days,
-        "seal_seconds": round(report.seal_seconds, 3),
-        "relations": {lane: dict(sorted(counts.items())) for lane, counts in sorted(report.relations.items())},
-        "transitions": report.transitions,
-        "relations_held": report.relations_held or "",
         "signals": list(report.signals[:_SIGNALS_KEPT]),
     }
 

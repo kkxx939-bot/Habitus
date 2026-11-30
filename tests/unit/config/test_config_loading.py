@@ -345,8 +345,8 @@ def test_behavior_kinds_fields_are_typed_and_derived_by_prefix() -> None:
             BehaviorConfig(**kwargs)
 
 
-def test_scene_config_is_a_switch_plus_the_relation_thresholds(tmp_path) -> None:
-    """旧语义树的那组旋钮随它删掉（2026-09-26）；新树只有开关与关系检验的统计门槛（裁定 26）。"""
+def test_scene_config_is_a_switch_plus_the_generation_and_queue_settings(tmp_path) -> None:
+    """旧语义树的那组旋钮随它删掉（2026-09-26）；关系检验的统计门槛（``relations``）随关系检验删掉（预测重做片 2b）。"""
 
     from habitus.config.scene import SceneConfig
 
@@ -364,44 +364,12 @@ def test_scene_config_is_a_switch_plus_the_relation_thresholds(tmp_path) -> None
         "max_targets_per_call",
         "association_per_candidate",
         "max_cause_rows",
+        "relations",
     ):
         with pytest.raises(ConfigError, match="unknown"):
             SceneConfig.from_mapping({gone: 3})
     with pytest.raises(ConfigError, match="scene.enabled"):
         SceneConfig.from_mapping({"enabled": "yes"})
-
-
-def test_relation_thresholds_come_from_config_and_the_clock_from_temporal(tmp_path) -> None:
-    """写了的门槛覆盖默认值、没写的用默认值；槽宽、转移窗口只认 ``config.temporal`` 那一组（语义树不另配，裁定 59）。"""
-
-    from habitus.config.scene import SceneConfig
-    from habitus.runtime.scene_config import relation_config
-    from habitus.scene.relations import RelationThresholds
-
-    scene = SceneConfig.from_mapping({"enabled": True, "relations": {"fdr": 0.2, "forward_max_antecedents": 30}})
-    assert scene.relations.overrides() == {"fdr": 0.2, "forward_max_antecedents": 30}
-    mapping = valid_mapping(tmp_path)
-    mapping["behavior"] = {"primary_subject": "用户"}
-    mapping["scene"] = {"enabled": True, "relations": {"fdr": 0.2, "forward_max_antecedents": 30}}
-    config = HabitusConfig.from_mapping(mapping)
-    built = relation_config(config)
-    assert built.thresholds == RelationThresholds(fdr=0.2, forward_max_antecedents=30)
-    # 时间尺子只认 config.temporal（裁定 59）
-    assert (built.slot_minutes, built.transition_window_slots) == (
-        config.temporal.slot_minutes,
-        config.temporal.transition_window_slots,
-    )
-    # 配置层只查类型；值域归 RelationThresholds，越界的值在组装时拒（见 test_out_of_range_overrides_are_refused_at_startup）
-    assert SceneConfig.from_mapping({"relations": {"fdr": 1.0}}).relations.overrides() == {"fdr": 1.0}
-    for bad, match in (
-        ({"fdr": "0.1"}, "scene.relations.fdr must be a number"),
-        ({"min_absolute_lift": True}, "scene.relations.min_absolute_lift must be a number"),
-        ({"max_combined_conditions": 4.0}, "scene.relations.max_combined_conditions must be an integer"),
-        ({"condition_ask_min_antecedents": 40}, "unknown"),  # 候选条件那一路 2026-11-15 删了：旧键出现即报错
-        ({"slot_minutes": 15}, "unknown"),  # 时间的数不在这一组
-    ):
-        with pytest.raises(ConfigError, match=match):
-            SceneConfig.from_mapping({"relations": bad})
 
 
 def test_locale_is_one_group_shared_by_the_scene_and_foresight_layers(tmp_path) -> None:
@@ -425,11 +393,13 @@ def test_locale_is_one_group_shared_by_the_scene_and_foresight_layers(tmp_path) 
     ):
         with pytest.raises(ConfigError, match=f"locale.{field_name}"):
             LocaleConfig.from_mapping({field_name: bad})
-    # 日历跟着这个人在哪（裁定 59）：州一级的地区码也认；名义周末可配
-    assert LocaleConfig.from_mapping({"region": "US-CA", "nominal_weekend": [6, 5]}).nominal_weekend == (5, 6)
-    for bad in ({"nominal_weekend": []}, {"nominal_weekend": [7]}, {"nominal_weekend": [5, 5]}, {"region": "us-ca"}):
-        with pytest.raises(ConfigError, match="locale"):
-            LocaleConfig.from_mapping(bad)
+    # 日历跟着这个人在哪（裁定 59）：州一级的地区码也认
+    assert LocaleConfig.from_mapping({"region": "US-CA"}).region == "US-CA"
+    with pytest.raises(ConfigError, match="locale"):
+        LocaleConfig.from_mapping({"region": "us-ca"})
+    # 名义周末只给建预期用，随它删了（预测重做片 2b）：写了按未知字段拒
+    with pytest.raises(ConfigError, match="unknown config field 'config.locale.nominal_weekend'"):
+        LocaleConfig.from_mapping({"nominal_weekend": [5, 6]})
     # 覆盖目录（裁定 59）：给了就收下，目录在不在由读取时查；空串直接拒。
     assert LocaleConfig.from_mapping({"calendar_path": "/srv/calendar"}).calendar_path == "/srv/calendar"
     with pytest.raises(ConfigError, match="locale.calendar_path"):
@@ -439,7 +409,7 @@ def test_locale_is_one_group_shared_by_the_scene_and_foresight_layers(tmp_path) 
 
 
 def test_foresight_carries_the_tick_the_outlet_and_its_limits_and_needs_the_semantic_layer(tmp_path) -> None:
-    """预测层这一组只剩开关、那一拍的节奏、提醒出口的取法与落盘的保护闸，外加关系行退休借的半衰期。
+    """预测层这一组只剩开关、那一拍的节奏、提醒出口的取法与落盘的保护闸（关系行退休借的半衰期预测重做片 2b 删了）。
 
     启用它却没启用语义树是**配置自相矛盾**：那一拍随语义树的下游管线一起装。
     """
@@ -454,7 +424,6 @@ def test_foresight_carries_the_tick_the_outlet_and_its_limits_and_needs_the_sema
         "worker_shutdown_timeout_seconds",
         "unwatched_tolerance_slots",
         "generation_margin_slots",
-        "half_life_opportunities",
         "outlet_lease_minutes",
         "outlet_claim_limit",
         "store",
@@ -589,15 +558,12 @@ def startup_yaml(tmp_path: Path, *, behavior: dict[str, object], scene: dict[str
         ({"primary_subject": "用户", "kinds_pick_retries": 6}, {}, "config.behavior.kinds_pick_retries"),
         # 行为侧没开：写错的值照样在启动时拒，不被静默收下
         ({"kinds_active_min_days": 0}, {}, "config.behavior.kinds_active_min_days"),
-        ({"primary_subject": "用户"}, {"enabled": True, "relations": {"fdr": 1.0}}, "config.scene.relations.fdr"),
-        ({}, {"relations": {"min_relative_lift": -0.1}}, "config.scene.relations.min_relative_lift"),
-        ({}, {"relations": {"max_combined_conditions": 0}}, "config.scene.relations.max_combined_conditions"),
     ],
 )
 def test_out_of_range_overrides_are_refused_at_startup(
     tmp_path: Path, behavior: dict[str, object], scene: dict[str, object], key: str
 ) -> None:
-    """kinds_* 与 scene.relations 的值域只在领域配置（配置层不 import 领域、不抄第二份）：配置文件照常读进来，
+    """kinds_* 的值域只在领域配置（配置层不 import 领域、不抄第二份）：配置文件照常读进来，
     ``build_runtime`` 组装时由领域配置拒，报错点得出是哪个配置键；不论那一侧开没开都拒。"""
 
     from habitus.infrastructure.store.contracts import PathLock
@@ -609,17 +575,6 @@ def test_out_of_range_overrides_are_refused_at_startup(
     providers = runtime_dependencies()
     with pytest.raises(ConfigError, match=f"invalid '{key}'"):
         build_runtime(config, providers=providers, path_lock=PathLock(ProcessLocalLockStore()))
-
-
-def test_the_scene_relations_group_lists_every_relation_threshold() -> None:
-    """配置组与 ``RelationThresholds`` 两边各列一份字段：钉住一致，给门槛加一项而忘了加进配置就报红。"""
-
-    from habitus.config.scene import SceneRelationsConfig
-    from habitus.scene.relations import RelationThresholds
-
-    assert {item.name for item in dataclasses.fields(SceneRelationsConfig)} == {
-        item.name for item in dataclasses.fields(RelationThresholds)
-    }
 
 
 def test_behaviour_store_capacity_limits_come_through_the_config_boundary() -> None:
@@ -773,8 +728,6 @@ def test_from_env_treats_a_blank_config_path_as_missing(raw_path: str) -> None:
         ("temporal", {"slot_minutes": True}, r"config\.temporal\.slot_minutes must be an integer"),
         ("foresight", {"enabled": "yes"}, r"config\.foresight\.enabled must be a boolean"),
         ("behavior", {"primary_subject": 1}, r"config\.behavior\.primary_subject must be text"),
-        ("locale", {"nominal_weekend": [5, "6"]}, r"config\.locale\.nominal_weekend must be a list of integers"),
-        ("locale", {"nominal_weekend": "5,6"}, r"config\.locale\.nominal_weekend must be a list of integers"),
         ("locale", {"calendar_path": 3}, r"config\.locale\.calendar_path must be text"),
     ],
 )

@@ -6,7 +6,7 @@
   替身两种都答，所以这一条两边都能走通。
 - S3：助手没答复也没调用的轮不出记录、不调模型。
 - S4：描述失败的轮写成「错误」、进重试堆。
-- S5：日历情境、封口（命中记录）、关系引擎的统计——给同一份序列和同一份概念集，结果逐项相同（快照同上）。
+- S5（日历情境、封口、关系引擎的统计不变）随这几样删了（预测重做片 2b）。
 - S6（记忆主链）不另写测试：``tests/unit/memory``、``tests/unit/conversation``、``tests/unit/editor``、
   ``tests/unit/retrieval``、``tests/integration`` 里的现有测试不动就过。
 """
@@ -15,33 +15,16 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
-from datetime import UTC, date, datetime, timedelta
+from datetime import date
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from habitus.behavior.fusion.lanes.session import SESSION_PROMPT_VERSION, SessionMessageRole, TurnDisposition
 from habitus.behavior.fusion.lanes.session.prompt import session_json_schema
 from habitus.behavior.model import BehaviorKind
 from habitus.behavior.retry import RetryCause, RetryKind
-from habitus.conditions import LocalCalendar
 from habitus.model_client import ModelAuthenticationError
-from habitus.scene.concepts.calendar_situations import calendar_concepts
-from habitus.scene.concepts.model import (
-    ConceptDefinition,
-    ConceptOrigin,
-    ConceptRole,
-    ConceptSet,
-    ConceptSource,
-)
-from habitus.scene.occurrences.daily import plan_seal
-from habitus.scene.occurrences.situations import SituationInputs, situation_hits
-from habitus.scene.occurrences.store import ConceptHitStore
-from habitus.scene.relations import LaneTests, RelationConfig, build_timelines
 from habitus.series.model import SkipReason
 from tests.series_helpers import read_series
-from tests.unit.scene.fixtures import Site as TreeSite
-from tests.unit.scene.fixtures import publish
 from tests.unit.word_pick.site import NONE, Raw, Site, at
 
 
@@ -154,106 +137,3 @@ def test_s4_an_invalid_description_is_an_error_kept_for_the_retry(tmp_path: Path
 def test_s4_an_unavailable_model_while_describing_is_an_error_kept_for_the_retry(tmp_path: Path) -> None:
     _failed_describe(tmp_path, ModelAuthenticationError("down"), RetryCause.UNAVAILABLE)
 
-
-# ── S5：日历情境、封口、命中记录、关系引擎的统计 ───────────────────────────────
-
-ZONE = ZoneInfo("Asia/Shanghai")
-NOW = datetime(2026, 4, 1, 1, 0, tzinfo=ZONE)
-MINUTES, WEEKLY, RUN = "s-k0040", "s-k0041", "s-k0023"
-RELATIONS = RelationConfig(slot_minutes=15, transition_window_slots=3, absence_typical_multiple=8.0, absence_min_gaps=2)
-START = date(2026, 3, 1)
-CUTOFF = date(2026, 3, 31)
-
-
-def _behaviour(identity: str, title: str, definition: str) -> ConceptDefinition:
-    return ConceptDefinition(
-        name=identity,
-        definition=definition,
-        role=ConceptRole.BEHAVIOR,
-        source=ConceptSource(ConceptOrigin.VOCABULARY),
-        created_at=NOW,
-        classes=(identity,),
-        lane="session",
-        title=title,
-    )
-
-
-def _tree(tmp_path: Path) -> TreeSite:
-    """「写会议纪要」20 天 09:00 做、其中 18 天 09:30 接「写周报」；「写周报」另有两天 16:00；每天 08:00、18:00 跑步。"""
-
-    site = TreeSite(tmp_path, now=NOW)
-    for offset in range(30):
-        day = START + timedelta(days=offset)
-        if offset < 20:
-            publish(site.behavior_tree, day, "写会议纪要", 9, 0, kind=MINUTES, lasts_minutes=20)
-            if offset not in (6, 13):
-                publish(site.behavior_tree, day, "写周报", 9, 30, kind=WEEKLY, lasts_minutes=20)
-        if offset in (22, 27):
-            publish(site.behavior_tree, day, "写周报", 16, 0, kind=WEEKLY, lasts_minutes=20)
-        publish(site.behavior_tree, day, "晨跑", 8, 0, kind=RUN, lasts_minutes=20)
-        publish(site.behavior_tree, day, "夜跑", 18, 0, kind=RUN, lasts_minutes=20)
-    return site
-
-
-def _concepts(days: Sequence[date]) -> ConceptSet:
-    observed = {item for day in days for item in dict(LocalCalendar().of_day(day)).items()}
-    return ConceptSet(
-        (
-            _behaviour(MINUTES, "写会议纪要", "整理会议的纪要"),
-            _behaviour(WEEKLY, "写周报", "写这一周的工作周报"),
-            _behaviour(RUN, "跑步", "户外或跑步机上跑步"),
-            *calendar_concepts(now=NOW, observed=sorted(observed)),
-        )
-    )
-
-
-def test_s5_calendar_situations_seal_hits_and_relation_statistics_are_unchanged(tmp_path: Path) -> None:
-    site = _tree(tmp_path)
-    series = read_series(site.behavior_tree, cutoff=CUTOFF)
-    days = sorted({record.day for record in series.records})
-    concepts = _concepts(days)
-    store = ConceptHitStore(tmp_path / "scene", lane="session")
-    sealed_at = datetime(2026, 4, 1, 0, 30, tzinfo=UTC)
-    hits = {}
-    seals = []
-    for day in days:
-        records = [record for record in series.records if record.day == day]
-        outcome = situation_hits(concepts, SituationInputs(day=day, calendar=dict(LocalCalendar().of_day(day))))
-        plan = plan_seal(store, day, records, concepts, outcome, now=sealed_at)
-        seals.append(
-            (
-                day.isoformat(),
-                # 日完成章的摘要值把这天每条记录的地址算进去，地址换成 habitus:// 之后它本来就变（裁定 112），不比
-                sorted(hit.concept for hit in outcome.hits),
-                sorted(outcome.checked),
-                [(item.kind_token, item.classified, item.lane, list(item.situation_hits)) for item in plan.records],
-            )
-        )
-        hits.update({item.occurrence_uri: item for item in plan.records})
-    line = build_timelines(series, concepts, hits, RELATIONS)["session"]
-    tests = LaneTests(line, concepts, RELATIONS, series.cutoff, established=())
-    night = tests.night()
-    readings = sorted(
-        (
-            test.key.antecedent,
-            test.key.consequent,
-            str(test.key.segment),
-            test.key.condition,
-            test.verdict.value,
-            test.antecedents,
-            test.blocks,
-            round(test.effect.treated_rate, 6),
-            round(test.effect.control_rate, 6),
-            None if test.interval is None else [round(value, 6) for value in test.interval],
-        )
-        for test in night.tests
-    )
-    assert sha(canonical(seals)) == SNAPSHOT_SEALS
-    assert sha(canonical(readings)) == SNAPSHOT_RELATIONS
-    assert len(readings) == SNAPSHOT_RELATION_COUNT
-
-
-#: 基线上量出来的（改动后必须逐项相同）。封口那一组去掉日完成章摘要后在 4b3ab8d 上重量过一遍，与合并后的代码相同。
-SNAPSHOT_SEALS = "38029f789059331335361913c82f24fb8fdc1311b7a5100eeee702783779f251"
-SNAPSHOT_RELATIONS = "c5b3b1579b270a51245b37603dc4ec4e010ac3a8677160340fd1c0fe7ba374ad"
-SNAPSHOT_RELATION_COUNT = 137

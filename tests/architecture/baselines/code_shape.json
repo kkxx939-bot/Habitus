@@ -22,8 +22,7 @@
     "habitus/runtime/health.py::RuntimeHealthService": 281,
     "habitus/runtime/lifecycle.py::LifecycleWorker": 271,
     "habitus/runtime/runtime.py::Runtime": 530,
-    "habitus/runtime/worker.py::MemoryWorker": 300,
-    "habitus/scene/relations/spans.py::Controls": 252
+    "habitus/runtime/worker.py::MemoryWorker": 300
   },
   "files": {
     "habitus/behavior/observation/model.py": 661,
@@ -86,8 +85,6 @@
     "habitus/pre/conversation/adapters.py::CodexRolloutConversationAdapter.adapt": 108,
     "habitus/pre/conversation/adapters.py::_add_anthropic_content": 76,
     "habitus/pre/conversation/messages/model.py::ConversationMessage.__post_init__": 67,
-    "habitus/runtime/behavior.py::_build_branch": 121,
-    "habitus/scene/relations/state.py::fold": 66,
-    "habitus/scene/relations/timeline.py::build_timelines": 74
+    "habitus/runtime/behavior.py::_build_branch": 121
   }
 }

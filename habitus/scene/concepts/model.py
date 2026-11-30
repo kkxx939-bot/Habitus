@@ -1,16 +1,13 @@
-"""概念定义：语义树的词汇层，一个概念一份。只有两种概念：
+"""概念定义：语义树的词汇层，一个概念一份。只有行为概念一种：
 
-- 行为概念：词表里一个在用的节点原样对应的概念（裁定 20），身份 = 节点编号（``s-k0004``），显示名是节点名，判据是
-  节点判据；同步词表时自动生成，不调模型。它管的编号（``classes``）是自己加词表里它全部活着的下级（第一个是自己）。
+- 词表里一个在用的节点原样对应的概念（裁定 20），身份 = 节点编号（``s-k0004``），显示名是节点名，判据是节点判据；同步词表时
+  自动生成，不调模型。它管的编号（``classes``）是自己加词表里它全部活着的下级（第一个是自己）。
   一条记录只算给它自己的概念（``base_for``）；对它的每一个在用上级，这条记录是"不知道"（``above``）：不算做了，也不算没做
-  （裁定 105）。上下级之间不量关系（``related``）。
-- 日历情境：周几、几号、月末、日型这类外部条件（裁定 59），由日历机械生成（``calendar_situations``），不由模型写；
-  只当前因或调节条件，不当后果。
-
-- 显示名不许重：给人看的是名字不是编号（裁定 21），同一条 lane 能一起出现的在用概念名字不许重。
-- 没有版本：定义变了就整个重算它的命中。
-- 停用：行为概念停用时 ``retired`` 置真（不再命中，历史命中留着读）；日历情境不退。来源是词表：词 20 天没被选中退出在用、
-  或自己长的节点被删（裁定 101），下一次同步词表停用它；又在用了改回来。
+  （裁定 105）。上下级关系由 ``related`` 判。
+- 显示名不许重：给人看的是名字不是编号（裁定 21），同一条 lane 的在用概念名字不许重。
+- 没有版本。
+- 停用：概念停用时 ``retired`` 置真（不再命中）。来源是词表：词 20 天没被选中退出在用、或自己长的节点被删（裁定 101），
+  下一次同步词表停用它；又在用了改回来。
 """
 
 from __future__ import annotations
@@ -24,14 +21,9 @@ from types import MappingProxyType
 
 from habitus.behavior.model import semantic_name
 from habitus.foundation.ids import canonical_path_identity, canonical_text_identity, require_safe_path_segment
-from habitus.foundation.integrity import canonical_digest
-from habitus.scene.concepts.situation import SituationError, SituationRule
 
 MAX_DEFINITION_CHARS = 400
 MAX_NOTE_CHARS = 400
-#: 概念身份会被拼进组合键（前因的集合、条件的集合），这几个分隔符不许出现在它里面，
-#: 否则两个不同的组合能拼出同一个键（例如概念名 ``出差中+晚睡`` 与集合 ``{出差中, 晚睡}``）。
-IDENTITY_SEPARATORS = ("+", "@", "--", "#")
 
 
 class ConceptError(ValueError):
@@ -46,25 +38,15 @@ class ConceptLookupError(ConceptError, KeyError):
 
 
 class ConceptRole(str, Enum):
-    """行为概念可当后件；日历情境（日型）只当前件或调节条件。"""
+    """概念的种类：只有行为概念。"""
 
     BEHAVIOR = "behavior"
-    DAY_TYPE = "day_type"
-
-    @property
-    def is_behavior(self) -> bool:
-        return self is ConceptRole.BEHAVIOR
-
-    @property
-    def is_situation(self) -> bool:
-        return not self.is_behavior
 
 
 class ConceptOrigin(str, Enum):
-    """概念从哪来：同步词表自动生成（行为概念），或日历机械生成（日历情境，裁定 59）。"""
+    """概念从哪来：同步词表自动生成。"""
 
     VOCABULARY = "vocabulary"
-    CALENDAR = "calendar"
 
 
 @dataclass(frozen=True)
@@ -78,7 +60,7 @@ class ConceptSource:
 
 
 def concept_identity(name: object) -> str:
-    """概念名的规范身份：与行为树叶名同一套做法（NFC + casefold，拒隐藏名与 ``.md`` 后缀），并拒分隔符。"""
+    """概念名的规范身份：与行为树叶名同一套做法（NFC + casefold，拒隐藏名与 ``.md`` 后缀）。"""
 
     try:
         return canonical_path_identity(
@@ -95,16 +77,14 @@ class ConceptDefinition:
     role: ConceptRole
     source: ConceptSource
     created_at: datetime
-    #: 行为概念管的编号：第一个是它自己，其余是词表里它全部活着的下级；日历情境为空。
+    #: 管的编号：第一个是它自己，其余是词表里它全部活着的下级。
     classes: tuple[str, ...] = ()
-    #: 行为概念所在的 lane；日历情境为 None（每条 lane 都看得见日历）。
+    #: 所在的 lane。
     lane: str | None = None
-    #: 行为概念的显示名（类名）；它的 ``name`` 是类编号，类改名身份不变。
+    #: 显示名（类名）；``name`` 是类编号，类改名身份不变。
     title: str | None = None
-    #: 行为概念的类在词表里不在用了（退出在用或被删）：它不再命中，历史命中留着读。
+    #: 它的类在词表里不在用了（退出在用或被删）：它不再命中。
     retired: bool = False
-    #: 日历情境怎么算（日历键与成立的取值）；行为概念为 None。
-    situation: SituationRule | None = None
 
     def __post_init__(self) -> None:
         identity = concept_identity(self.name)
@@ -119,14 +99,6 @@ class ConceptDefinition:
         object.__setattr__(self, "classes", classes)
         if self.title is not None:
             object.__setattr__(self, "title", _single_line(self.title, "concept title", MAX_DEFINITION_CHARS))
-        if self.role.is_situation:
-            if classes or self.lane is not None or self.title is not None or self.retired:
-                raise ConceptError("a calendar situation is not tied to vocabulary classes and never retires")
-            if self.situation is None or self.source.origin is not ConceptOrigin.CALENDAR:
-                raise ConceptError("a calendar situation is generated from the calendar and carries its calendar rule")
-            return
-        if self.situation is not None or self.source.origin is not ConceptOrigin.VOCABULARY:
-            raise ConceptError("a behaviour concept is generated from its vocabulary class and carries no situation")
         object.__setattr__(self, "lane", _single_line(self.lane, "concept lane", MAX_NOTE_CHARS))
         if not classes or identity != concept_identity(classes[0]) or self.title is None:
             raise ConceptError(
@@ -140,30 +112,15 @@ class ConceptDefinition:
 
     @cached_property
     def identity(self) -> str:
-        """规范身份。定义不可变，算一次就记住（两两检验每代要问几十万次，每次重新校验身份串很慢）。"""
+        """规范身份。定义不可变，算一次就记住。"""
 
         return concept_identity(self.name)
 
     @property
     def label(self) -> str:
-        """给人和模型看的名字：行为概念是类名，日历情境是自己的名字。"""
+        """给人和模型看的名字：类名。"""
 
         return self.title if self.title is not None else self.name
-
-    @property
-    def fingerprint(self) -> str:
-        """判据的内容指纹：会改变"什么算命中"的那些字段。来源、时间与显示名不在里面。"""
-
-        return canonical_digest(
-            {
-                "identity": self.identity,
-                "definition": self.definition,
-                "role": self.role.value,
-                "classes": list(self.classes),
-                "lane": self.lane,
-                "situation": None if self.situation is None else self.situation.payload(),
-            }
-        )[:16]
 
 
 class ConceptSet(Mapping[str, ConceptDefinition]):
@@ -200,7 +157,7 @@ class ConceptSet(Mapping[str, ConceptDefinition]):
             self._require_unique_labels(lane)
 
     def _require_unique_labels(self, lane: str) -> None:
-        """给模型看的是名字不是编号（裁定 21）：同一条 lane 能一起出现的概念（这条 lane 的 + 不属于任何 lane 的）名字不许重。
+        """给模型看的是名字不是编号（裁定 21）：同一条 lane 的概念名字不许重。
 
         停用了的不算（与词表同一口径：词表只要求在用的类不重名）：它们不再给模型看，并掉的「吃饭」之后又长出一个
         「吃饭」，两个概念各自留着、只有在用的那个会被问到。
@@ -208,7 +165,7 @@ class ConceptSet(Mapping[str, ConceptDefinition]):
 
         seen: dict[str, str] = {}
         for item in self._items.values():
-            if item.lane not in (lane, None) or item.retired:
+            if item.lane != lane or item.retired:
                 continue
             key = canonical_text_identity(item.label, "concept label")
             if key in seen:
@@ -218,7 +175,7 @@ class ConceptSet(Mapping[str, ConceptDefinition]):
             seen[key] = item.name
 
     def __getitem__(self, key: str) -> ConceptDefinition:
-        # 已是规范身份的直接命中，不再每次重新校验身份串（两两检验按名字查几十万次）；别的写法照常规范化
+        # 已是规范身份的直接命中，不再每次重新校验身份串；别的写法照常规范化
         found = self._items.get(key) if isinstance(key, str) else None
         if found is not None:
             return found
@@ -246,10 +203,7 @@ class ConceptSet(Mapping[str, ConceptDefinition]):
             return False
 
     def behaviors(self) -> tuple[str, ...]:
-        return tuple(identity for identity, item in self._items.items() if item.role.is_behavior)
-
-    def situations(self) -> tuple[str, ...]:
-        return tuple(identity for identity, item in self._items.items() if item.role.is_situation)
+        return tuple(self._items)
 
     def base_for(self, class_id: str) -> str | None:
         """以这个类为自己的行为概念的身份；这个类还没有行为概念时为 None。"""
@@ -262,14 +216,14 @@ class ConceptSet(Mapping[str, ConceptDefinition]):
         return self._above.get(class_id, ())
 
     def related(self, first: str, second: str) -> bool:
-        """两个行为概念一个是另一个的上级（不量关系、不互为时间线条件；裁定 105）。同一个概念不算。"""
+        """两个行为概念一个是另一个的上级（裁定 105）。同一个概念不算。"""
 
         if first == second or first not in self or second not in self:
             return False
         return _nested(self[first], self[second])
 
     def lane_of(self, name: str) -> str | None:
-        """概念属于哪条 lane：行为概念是自己的 lane；日历情境不属于任何一条 lane（None，两边都能用）。不在集里的也给 None。"""
+        """概念属于哪条 lane；不在集里的给 None。"""
 
         return self[name].lane if name in self else None
 
@@ -312,20 +266,17 @@ def _single_line(value: object, label: str, limit: int) -> str:
 
 
 def _identity_token(value: object, label: str, limit: int | None) -> str:
-    """会被拼进路径身份的名字：单行、路径安全、不含分隔符。"""
+    """会被拼进路径身份的名字：单行、路径安全。"""
 
     text = _single_line(value, label, limit if limit is not None else MAX_DEFINITION_CHARS)
     try:
         require_safe_path_segment(text, label)
     except ValueError as exc:
         raise ConceptError(str(exc)) from exc
-    if any(separator in text for separator in IDENTITY_SEPARATORS):
-        raise ConceptError(f"{label} must not contain any of {IDENTITY_SEPARATORS!r}")
     return text
 
 
 __all__ = [
-    "IDENTITY_SEPARATORS",
     "MAX_DEFINITION_CHARS",
     "ConceptDefinition",
     "ConceptError",
@@ -334,7 +285,5 @@ __all__ = [
     "ConceptRole",
     "ConceptSet",
     "ConceptSource",
-    "SituationError",
-    "SituationRule",
     "concept_identity",
 ]

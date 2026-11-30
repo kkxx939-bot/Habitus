@@ -1,6 +1,6 @@
 """模型队列各类活的欠账（``runtime.model_queue``）：每一类从盘上现读"还欠不欠"，给出这一轮能做的项，顺带把还欠几项记到
-``ModelQueueState``。``DayWork`` 是不读序列的三类（出错重试、词表、未封口判断的归类），``SceneWork`` 是语义树的两类
-（同步词表、先验的补问），读同一份序列、概念集从盘上现取。
+``ModelQueueState``。``DayWork`` 是不读序列的两类（出错重试、未封口判断的选词），``SceneWork`` 是语义树的一类（记下同步到的
+词表版本），读序列、概念集从盘上现取。
 """
 
 from __future__ import annotations
@@ -12,9 +12,7 @@ from datetime import date, datetime
 from habitus.behavior.retry import RetryStage
 from habitus.runtime.generation_marks import GenerationMarkError, GenerationMarks
 from habitus.runtime.generation_summary import retry_summary
-from habitus.runtime.model_queue_advice import AdviceWork
 from habitus.runtime.model_queue_state import (
-    ADVICE,
     DONE,
     RETRY,
     SYNC,
@@ -105,7 +103,6 @@ class SceneWork:
         state: ModelQueueState,
         scene: SceneNightlyRun,
         reader: SeriesReader,
-        vocabulary: Callable[[], int],
         marks: GenerationMarks | None = None,
     ) -> None:
         self.state = state
@@ -114,8 +111,6 @@ class SceneWork:
         self.marks = marks
         #: 队列自己的序列读者（按天缓存行为树文档；读者名与换代的不同，各记各的脏日水位）。
         self.reader = reader
-        #: 先验的补问（"没有要补问的"时的输入摘要只在进程里）。
-        self.asking = AdviceWork(state=state, scene=scene, vocabulary=vocabulary)
 
     async def series(self, current: Round, night: date) -> EventSeries:
         """这一轮的序列（截止到 ``night``），读一次。"""
@@ -125,25 +120,18 @@ class SceneWork:
         return current.series
 
     def generated(self, current: Round) -> bool:
-        """今天这一代做完了没有（没接完成标记就不等）。"昨天及以前"的先验补问、记同步到的版本，
-        都在今天这一代完成之后才算欠着。"""
+        """今天这一代做完了没有（没接完成标记就不等）。记同步到的版本在今天这一代完成之后才算欠着。"""
 
         if current.generated is None:
             current.generated = self._generated(current.today)
         return current.generated
 
-    def settled(self, *categories: str) -> bool:
-        """排在前面的这几类这一轮都没有欠着的：后一类要用前一类的结果（先验 → 记同步到的版本），前面的没做完
-        后面的先不做——补做的与准时做的才是同一份材料。"""
-
-        return not any(self.state.owed.get(category) for category in categories)
-
     async def sync(self, current: Round, night: date, series: EventSeries) -> list[Item]:
         """记下同步到的词表版本（这一代之后在用状态的修订号还没记、却没有要写的概念时）。概念不在这里写：在用的词的行为概念
-        由换代的同步词表生成，所以要等换代把这一版的概念写完（计划里没有要写的概念）才轮到它；排在补问之后。"""
+        由换代的同步词表生成，所以要等换代把这一版的概念写完（计划里没有要写的概念）才轮到它。"""
 
         syncing = self.scene.syncing
-        plan = await syncing.plan(series, current.now)
+        plan = await syncing.plan(current.now)
         owed = not plan.write and syncing.owed(plan)
         self.state.record(SYNC, int(owed), current.now)
         if not owed:
@@ -152,7 +140,7 @@ class SceneWork:
         async def run(detail: dict[str, object], signals: list[str]) -> str:
             synced = await syncing.run(series, current.now, signals)
             detail.update({"version": synced.version, "concepts": len(synced.concepts)})
-            return UNFINISHED if syncing.owed(await syncing.plan(series, current.now)) else DONE
+            return UNFINISHED if syncing.owed(await syncing.plan(current.now)) else DONE
 
         return [Item(SYNC, f"sync:{night.isoformat()}", run, night)]
 
@@ -164,11 +152,6 @@ class SceneWork:
         except GenerationMarkError:
             return False
 
-    async def advice(self, current: Round, night: date, series: EventSeries) -> list[Item]:
-        """先验的补问。"""
-
-        return await self.asking.items(current, night, series)
-
 
 async def owed(daily: DayWork, sealed: SceneWork, category: str, current: Round) -> list[Item]:
     """这一类此刻欠着的、这一轮能做的项；顺带把"还欠几项"记到状态上。已封口的日子的活在还不能做时不看（队列的一轮里跳过）。"""
@@ -179,17 +162,11 @@ async def owed(daily: DayWork, sealed: SceneWork, category: str, current: Round)
     assert night is not None
     if category == UNSEALED:
         return await daily.unsealed(current, night)
-    # 其余几类都是今天这一代完成之后的活（先后固定：先验 → 记同步到的版本）；
-    # 这一代还没做完就不看，原来的数留着
+    assert category == SYNC
+    # 记同步到的版本是今天这一代完成之后的活：这一代还没做完就不看，原来的数留着
     if not sealed.generated(current):
         return []
-    blocking: dict[str, tuple[str, ...]] = {ADVICE: (), SYNC: (ADVICE,)}
-    if not sealed.settled(*blocking[category]):
-        return []  # 排在前面的类还欠着：先不做，原来的数留着
-    series = await sealed.series(current, night)
-    if category == SYNC:
-        return await sealed.sync(current, night, series)
-    return await sealed.advice(current, night, series)
+    return await sealed.sync(current, night, await sealed.series(current, night))
 
 
 __all__ = ["DayWork", "SceneWork", "owed"]

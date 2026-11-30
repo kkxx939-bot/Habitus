@@ -41,8 +41,6 @@ class LocaleConfig:
     timezone: str = "Asia/Singapore"
     region: str = "SG"
     calendar_path: str | None = None
-    # 没有放假数据时、建预期要一个名义日型的兜底：哪几天算周末（0=周一 … 6=周日）。统计里不用它（未知就是未知）。
-    nominal_weekend: tuple[int, ...] = (5, 6)
 
     def __post_init__(self) -> None:
         if not self.timezone.strip():
@@ -55,10 +53,6 @@ class LocaleConfig:
             )
         if _REGION.fullmatch(self.region) is None:
             raise ValueError("locale.region must be an ISO 3166 code such as CN, SG or US-CA")
-        weekend = self.nominal_weekend
-        if not weekend or any(not 0 <= day <= 6 for day in weekend) or len(set(weekend)) != len(weekend):
-            raise ValueError("locale.nominal_weekend must list distinct weekdays 0–6")
-        object.__setattr__(self, "nominal_weekend", tuple(sorted(weekend)))
         if self.calendar_path is not None and not self.calendar_path.strip():
             raise ValueError("locale.calendar_path must be a non-empty directory path or null")
 

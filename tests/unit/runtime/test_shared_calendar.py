@@ -26,11 +26,10 @@ def _year(year: int) -> dict[str, object]:
 
 
 def test_a_year_added_later_is_picked_up_by_the_nightly_refresh(tmp_path: Path) -> None:
-    calendar = SharedCalendar("CN", str(tmp_path), nominal_weekend=(5, 6))
+    calendar = SharedCalendar("CN", str(tmp_path))
     assert isinstance(calendar, DayTypeCalendar)
     new_year = date(2099, 1, 1)
     assert calendar.day_type(new_year) is None and calendar.problems == ()
-    assert dict(calendar.for_expectations(new_year))[DAY_TYPE_KEY] == DayType.WORKDAY.value  # 没数据：按名义周末
     (tmp_path / "2099.json").write_text(json.dumps(_year(2099)), encoding="utf-8")
     assert calendar.refresh() is True  # 版本变了
     assert calendar.day_type(new_year) is DayType.HOLIDAY and calendar.describe(new_year) == "元旦，法定放假"
@@ -45,16 +44,13 @@ def test_each_day_is_labelled_by_where_he_was_that_day(tmp_path: Path) -> None:
 
     (tmp_path / "2099.json").write_text(json.dumps(_year(2099)), encoding="utf-8")
     moved = date(2099, 6, 1)
-    calendar = SharedCalendar(
-        "CN", str(tmp_path), nominal_weekend=(5, 6), region_on=lambda day: "CN" if day < moved else "US"
-    )
+    calendar = SharedCalendar("CN", str(tmp_path), region_on=lambda day: "CN" if day < moved else "US")
     assert calendar.day_type(date(2099, 1, 1)) is DayType.HOLIDAY  # 那天在中国：按中国的放假安排
     later = date(2099, 10, 1)
     assert calendar.day_type(later) is None and DAY_TYPE_KEY not in dict(
         calendar.of_day(later)
     )  # 在美国、没有美国的数据：不知道
     assert dict(calendar.of_day(later))["日历.周几"] == "周四"  # 周几照答
-    assert dict(calendar.for_expectations(later))[DAY_TYPE_KEY] == DayType.WORKDAY.value  # 建预期按名义周末兜底
 
 
 def test_the_bundled_mainland_data_follows_the_state_council_notices() -> None:

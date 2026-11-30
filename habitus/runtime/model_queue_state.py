@@ -11,9 +11,9 @@ from habitus.foundation.observability import ObservationStatus
 from habitus.model_client.breaker import CircuitBreaker
 from habitus.series import EventSeries
 
-RETRY, UNSEALED, SYNC, ADVICE = "retry", "unsealed", "sync", "advice"
+RETRY, UNSEALED, SYNC = "retry", "unsealed", "sync"
 #: 各类活，按一轮里的先后。
-CATEGORIES = (RETRY, UNSEALED, ADVICE, SYNC)
+CATEGORIES = (RETRY, UNSEALED, SYNC)
 
 #: 一项的结局：做成了；做完了但判据还说欠着（模型没答成）；抛了；还没准备好（锁被另一进程拿着）；模型此刻用不了。
 DONE, UNFINISHED, FAILED, WAITING, UNREACHABLE = "done", "unfinished", "failed", "waiting", "unreachable"
@@ -88,8 +88,6 @@ class ModelQueueState:
         #: 认欠账时读盘出错的类 → 原因码（异常类型名）；那一类下一次认成了就清掉。
         self.errors: dict[str, str] = {}
         self.scanned_at: datetime | None = None
-        #: 先验要问的题各有几份（健康面与换代报告读）：``priors_by_consequent`` / ``priors_by_antecedent`` 两种问法各要问几题。
-        self.pending: dict[str, int] = {}
         #: 同一进程的换代正在做（``set_generating``）：队列在两项之间看到就先不取下一项，换代做完再继续。
         self.generating = False
 
@@ -99,7 +97,7 @@ class ModelQueueState:
         self.generating = generating
 
     def down(self) -> bool:
-        """对话熔断开着（模型此刻用不了，还没有试探成功）：换代据它这一代不判关系、沿用上一代（裁定 108）。"""
+        """对话熔断开着（模型此刻用不了，还没有试探成功；裁定 108）。"""
 
         return self.breaker is not None and self.breaker.is_open()
 
@@ -156,7 +154,6 @@ class Round:
 
 
 __all__ = [
-    "ADVICE",
     "CATEGORIES",
     "DONE",
     "FAILED",

@@ -7,7 +7,7 @@
 - 长期记忆与行为侧的事件、空白在同一棵树里。树根是存储根下固定的 `habitus/`，不可配置。
 - 树根下只有九样：`profile.md`、`preferences/`、`entities/`、`tools/`、`occurrences/<lane>/`、`gaps/<lane>/`、`habits/<lane>/`、`reminders/<lane>/`、`relations/<lane>/`；`<lane>` 是 `session` 或 `physical`。
 - 行为侧关着时不建事件与空白两样；先开后关的原样留着、不读、不报错。
-- 习惯、提醒、关系三类系统记录的规矩见 `behavior-scene-foresight.md`（裁定 113、115）。
+- 系统写的习惯卡片的规矩见 `behavior-scene-foresight.md`（裁定 113）；`reminders/<lane>/`、`relations/<lane>/` 现在没有代码写，只留目录名。
 - 共用存储代码在 `habitus/infrastructure/tree/`：它不认识任何领域类型，只引用 `foundation` 与 `infrastructure`（架构测试守）。分类定义、字段规则、写入纪律留在 `memory` 与 `behavior` 各自那边，不并成一套。
 
 ## 长期记忆只有四类（裁定 109）

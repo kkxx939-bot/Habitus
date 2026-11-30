@@ -43,7 +43,7 @@ def test_the_prediction_section_is_gone_and_temporal_is_the_only_clock(tmp_path)
 def test_example_yaml_carries_the_temporal_section(tmp_path) -> None:
     config = HabitusConfig.from_mapping(valid_mapping(tmp_path))
     assert config.temporal == TemporalConfig()
-    assert config.foresight.half_life_opportunities == 8.0
+    assert not hasattr(config.foresight, "half_life_opportunities")  # 关系行退休借的半衰期删了（预测重做片 2b）
 
 
 def test_the_peak_floor_is_gone_and_naming_it_is_rejected(tmp_path) -> None:

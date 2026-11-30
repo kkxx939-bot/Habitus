@@ -13,7 +13,6 @@ from habitus.runtime.generation_report import GenerationReports
 from habitus.runtime.generation_result import FALLBACKS, STEPS
 from habitus.runtime.generation_runner import GenerationRunner, GenerationSettings
 from habitus.runtime.generation_trace import GENERATION_SPAN, TraceFiles
-from habitus.scene.relations.store import RelationStore
 from tests.lock_store import ProcessLocalLockStore
 from tests.unit.runtime.test_generation import TODAY, StubRetry, wired
 
@@ -31,7 +30,7 @@ def worker_for(run, tmp_path, *, observer=None, stuck_ticks=3):  # type: ignore[
     return GenerationRunner(
         run,
         settings=GenerationSettings(stuck_ticks=stuck_ticks),
-        reports=GenerationReports(root / "reports", artifact_root=tmp_path, relations=RelationStore(tmp_path / "scene")),
+        reports=GenerationReports(root / "reports", artifact_root=tmp_path),
         traces=TraceFiles(root / "traces", artifact_root=tmp_path),
         observer=observer,
     )

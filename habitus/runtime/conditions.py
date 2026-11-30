@@ -28,15 +28,13 @@ class SharedCalendar:
         region: str,
         directory: str | Path | None,
         *,
-        nominal_weekend: tuple[int, ...],
         region_on: Callable[[date], str] | None = None,
     ) -> None:
         self.region = region
         self.directory = directory
-        self._weekend = tuple(nominal_weekend)
-        self._current = LocalCalendar(nominal_weekend=self._weekend)
+        self._current = LocalCalendar()
         #: 没有放假数据的地区用的日历：周几、几号、月末照答，日型答不出。
-        self._elsewhere = LocalCalendar(nominal_weekend=self._weekend)
+        self._elsewhere = LocalCalendar()
         self.region_on = region_on
         self.problems: tuple[str, ...] = ()
         self.refresh()
@@ -46,17 +44,13 @@ class SharedCalendar:
 
         table, problems = read_holiday_table(self.region, self.directory)
         before = self._current.version
-        self._current = LocalCalendar(table, nominal_weekend=self._weekend)
+        self._current = LocalCalendar(table)
         self.problems = problems
         return self._current.version != before
 
     @property
     def version(self) -> str:
         return self._current.version
-
-    @property
-    def nominal_weekend(self) -> tuple[int, ...]:
-        return self._current.nominal_weekend
 
     def day_type(self, day: date) -> DayType | None:
         return self._on(day).day_type(day)
@@ -66,9 +60,6 @@ class SharedCalendar:
 
     def of_day(self, day: date) -> Conditions:
         return self._on(day).of_day(day)
-
-    def for_expectations(self, day: date) -> Conditions:
-        return self._on(day).for_expectations(day)
 
     def _on(self, day: date) -> LocalCalendar:
         """那一天他所在地区的日历：在配置的地区就是读到的放假数据，在别处就是没有放假数据的那一份。"""
@@ -87,7 +78,6 @@ def local_calendar(config: HabitusConfig) -> SharedCalendar:
     return SharedCalendar(
         region,
         directory if directory is not None else bundled_holiday_directory(region),
-        nominal_weekend=config.locale.nominal_weekend,
     )
 
 

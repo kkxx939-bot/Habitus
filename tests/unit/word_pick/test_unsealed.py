@@ -54,5 +54,5 @@ def test_c19b_an_unsealed_physical_judgement_is_picked_once_then_kept_in_the_cac
 def test_d4_the_model_queue_has_no_vocabulary_category() -> None:
     from habitus.runtime import model_queue_state
 
-    assert set(model_queue_state.CATEGORIES) == {"retry", "unsealed", "advice", "sync"}
+    assert set(model_queue_state.CATEGORIES) == {"retry", "unsealed", "sync"}  # 先验补问预测重做片 2b 删了
     assert not hasattr(model_queue_state, "VOCABULARY")
