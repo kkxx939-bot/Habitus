@@ -12,6 +12,10 @@
 - 观测空白两种都进（``GapKind``），按本地日切开、只留截止日之前那几天的段；空白的类型在这里翻译一次，上游改名时以未知取值硬失败；
 - ``reminded`` 原样带着：被提醒过的发生要不要算进自然率，是消费方的事（``temporal`` 算它做了、但不是自然发生，见 ``temporal.episodes``）。
 
+白天读（裁定 119）：``SeriesReader.read_days`` 按天直接读几天的事件（不走按天缓存、不碰脏日日志和读者水位、不读空白——今天的
+树一直在变，缓存只靠脏日日志失效），另交回这几天全部事件文档的 ``chain_digest``；``unsealed_records`` 把还没落树的判断（桥交的
+普通值）转成序列记录。三条路的跳过、换算、认词是同一份代码（``_counted``）。
+
 两条 lane 各是一整套（裁定 35）：行为树、语义树各有会话、物理两支，各读各的，这里读到的一棵行为树里只有一条
 lane 的记录与空白。序列上的 ``lane`` 字段（取自编号前缀）与下游按 lane 分组的逻辑因此总是只有一组——留着不影响结果，
 要删是动行为树与语义树的事。
@@ -21,8 +25,9 @@ lane 的记录与空白。序列上的 ``lane`` 字段（取自编号前缀）�
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from datetime import date, datetime
+from collections.abc import Callable, Collection, Mapping, Sequence
+from datetime import date, datetime, timedelta
+from typing import Any
 
 from habitus.behavior.document import BehaviorDocument
 from habitus.behavior.kinds.counted import uncounted
@@ -87,6 +92,18 @@ class SeriesReader:
             self.tree.uri_for,
         )
 
+    def read_days(self, days: Collection[date]) -> tuple[EventSeries, frozenset[str]]:
+        """这几天的事件读成序列记录（截止日是最晚那天的后一天），和这几天全部事件文档（被跳过的也算）的 ``chain_digest``。
+        每次直接读树：不用、不改按天缓存，不碰脏日日志和水位，不读空白。"""
+
+        wanted = sorted(set(days))
+        if not wanted:
+            raise SeriesError("read_days needs at least one day")
+        documents = [document for day in wanted for document in self.tree.read_day(BehaviorKind.OCCURRENCE, day)]
+        chains = frozenset(_text(document.fields.get("chain_digest"), "chain_digest") for document in documents)
+        resolve = None if self.kinds is None else self.kinds()
+        return _assemble(documents, (), wanted[-1] + timedelta(days=1), resolve, self.tree.uri_for), chains
+
     def _forget_dirty_days(self) -> None:
         if self._read_through is None:
             # 缓存是空的、这一次全读：水位记到日志此刻的最后一号（落盘，别的读者截日志时不越过它）
@@ -128,14 +145,11 @@ def _assemble(
     for document in occurrences:
         uri = str(uri_of(document.address))
         day = document.address.occurred_on
-        reason = skip_reason(document)
-        if reason is not None:
-            skipped.append(SkippedRecord(uri, day, reason))
+        counted = _counted(document.fields, day, uri, resolve)
+        if isinstance(counted, SkipReason):
+            skipped.append(SkippedRecord(uri, day, counted))
             continue
-        token = _text(document.fields.get("kind_token"), "kind_token")
-        if resolve is not None:
-            token = resolve(token)
-        records.append(_record(document, uri, token, _lane(token)))
+        records.append(counted)
     # 空白在这里消解一次（``standing_parts``：按天切开、每天那段由那一天的记录判）：之后 temporal、关系检验读到的是同一份
     starts: dict[date, list[datetime]] = {}
     for record in records:
@@ -156,6 +170,45 @@ def _assemble(
     )
 
 
+def unsealed_records(
+    rows: Sequence[Mapping[str, object]], *, resolve: Callable[[str], str] | None
+) -> tuple[SeriesRecord, ...]:
+    """还没落树的判断（桥交的普通值：``chain_digest``、``name``、``summary``、``started_at``、``last_observed_at``、
+    ``kind_token``）读成序列记录：跳过、换算、认词和读树同一份代码；那一刻还不知道被没被提醒，一律当没有；日子是开始时刻
+    （带本地偏移）的日子。地址写成 ``unsealed:<chain_digest>``，不会和树上的撞。"""
+
+    found: list[SeriesRecord] = []
+    for row in rows:
+        started_at = _local(row.get("started_at"), "started_at")
+        fields = {
+            "name": row.get("name"),
+            "summary": row.get("summary"),
+            "started_at": started_at,
+            "last_observed_at": row.get("last_observed_at"),
+            "kind_token": row.get("kind_token"),
+            "reminded": False,
+        }
+        uri = f"unsealed:{_text(row.get('chain_digest'), 'chain_digest')}"
+        counted = _counted(fields, started_at.date(), uri, resolve)
+        if isinstance(counted, SeriesRecord):
+            found.append(counted)
+    return tuple(found)
+
+
+def _counted(
+    fields: Mapping[str, Any], day: date, uri: str, resolve: Callable[[str], str] | None
+) -> SeriesRecord | SkipReason:
+    """一条 occurrence 的字段：不算数的原因，或者换算、认词以后的序列记录（换代、白天读树、白天读还没落树的判断都走这里）。"""
+
+    reason = _skip(fields)
+    if reason is not None:
+        return reason
+    token = _text(fields.get("kind_token"), "kind_token")
+    if resolve is not None:
+        token = resolve(token)
+    return _record(fields, day, uri, token, _lane(token))
+
+
 def skip_reason(document: BehaviorDocument) -> SkipReason | None:
     """一条 occurrence 为什么不进序列（不进是 None）：撞车消歧的已知重复、「非事件」、「续话」。
 
@@ -163,14 +216,16 @@ def skip_reason(document: BehaviorDocument) -> SkipReason | None:
     ``scene.views.DayIndexCache``，不各写一遍。
     """
 
-    if document.fields.get("original_name") is None:
-        _text(document.fields.get("kind_token"), "kind_token")
+    return _skip(document.fields)
+
+
+def _skip(fields: Mapping[str, Any]) -> SkipReason | None:
+    if fields.get("original_name") is None:
+        _text(fields.get("kind_token"), "kind_token")
     try:
-        reason = uncounted(document.fields)
+        reason = uncounted(fields)
     except KindIdError as exc:
-        raise SeriesError(
-            f"kind_token is neither a class id nor a marker: {document.fields.get('kind_token')!r}"
-        ) from exc
+        raise SeriesError(f"kind_token is neither a class id nor a marker: {fields.get('kind_token')!r}") from exc
     return None if reason is None else SkipReason(reason)
 
 
@@ -180,15 +235,14 @@ def admitted(document: BehaviorDocument) -> bool:
     return skip_reason(document) is None
 
 
-def _record(document: BehaviorDocument, uri: str, token: str, lane: Lane) -> SeriesRecord:
-    fields = document.fields
+def _record(fields: Mapping[str, Any], day: date, uri: str, token: str, lane: Lane) -> SeriesRecord:
     goal, place = fields.get("goal"), fields.get("place")
     subjects = fields.get("subjects") or ()
     started_at = _local(fields.get("started_at"), "started_at")
     return SeriesRecord(
         uri=uri,
         name=_text(fields.get("name"), "name"),
-        day=document.address.occurred_on,
+        day=day,
         started_at=started_at,
         # 统一到开始时刻的偏移：同一条记录的两个时刻用同一种写法，读出来的摘要才不随写入方的偏移变
         last_observed_at=_local(fields.get("last_observed_at"), "last_observed_at").astimezone(started_at.tzinfo),
@@ -261,4 +315,4 @@ def _local(raw: object, field: str) -> datetime:
     return parsed
 
 
-__all__ = ["admitted", "skip_reason"]
+__all__ = ["admitted", "skip_reason", "unsealed_records"]

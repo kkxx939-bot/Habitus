@@ -4,7 +4,7 @@
 ``<scene_root>/<lane>``（裁定 42：``scene/<lane>/``，两支各一整套，不共用任何东西）；算复现的时间尺子只认
 ``config.temporal``。未启用时返回 None。
 
-换代的串法（重读放假数据 → 重试收尾 → 读序列 → 数在用的词 → 语义树 → 算权重表 → 昨天的过线 → 关系卡片 → 习惯卡片 → 完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
+换代的串法（重读放假数据 → 重试收尾 → 读序列 → 数在用的词 → 语义树 → 算权重表 → 昨天的过线（顺带和白天记的对账）→ 关系卡片 → 习惯卡片 → 完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
 （``runtime.generation_runner.GenerationRunner``：连续定稿到昨天、预测拍水位过了余量后做今天这一代），交给预测 worker
 每槽先调（``runtime.foresight_worker``，同一次预测根租约之内先换代、再做那一拍）。完成标记、每代报告与
 trace 都在这一支的 ``<scene_root>/<lane>/generation`` 下。换代里没有模型调用：调模型的活（出错重试、物理 lane 未封口判断的选词）
@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from habitus.behavior.kinds.ids import Lane
 from habitus.behavior.kinds.store import BehaviorKindStore
 from habitus.behavior.retry import RetryStage
 from habitus.behavior.tree import BehaviorTree
@@ -32,6 +33,7 @@ from habitus.infrastructure.store.contracts import LockStore
 from habitus.model_client import StructuredChatClient
 from habitus.runtime.behavior import BehaviorRuntimeComponents, behavior_domain_configs, retry_stage_of
 from habitus.runtime.conditions import SharedCalendar, local_calendar
+from habitus.runtime.daytime_log import daytime_log_of
 from habitus.runtime.foresight import ForesightRuntimeComponents
 from habitus.runtime.foresight_tick import ForesightTick
 from habitus.runtime.foresight_worker import ForesightWorker, SlotBranch
@@ -182,7 +184,8 @@ def lane_weights(config: HabitusConfig, lane: str) -> LaneWeights:
 
 def lane_crossings(config: HabitusConfig, lane: str) -> LaneCrossings:
     """一支昨天的过线（裁定 118）：记录存在这一支的语义树根下（``<scene_root>/<lane>/crossings/<lane>/``），和权重表读同一个
-    根；线与"够不够多"的门槛从 ``scene.weights`` 抄，留几天用换代报告的 ``scene.generation_kept_days``。"""
+    根；线与"够不够多"的门槛从 ``scene.weights`` 抄，留几天用换代报告的 ``scene.generation_kept_days``。开了预测层的会话一支另
+    接白天实时记的过线（裁定 119，``<foresight_root>/<lane>/crossings/``），这一步顺带对账、按同样的天数清。"""
 
     root = scene_branch_root(config, lane)
     weights = config.scene.weights
@@ -192,6 +195,7 @@ def lane_crossings(config: HabitusConfig, lane: str) -> LaneCrossings:
         weights_config(config),
         CrossingRule(line=float(weights.line), min_occurrences=weights.min_occurrences),
         kept_days=config.scene.generation_kept_days,
+        daytime=daytime_log_of(config, lane) if config.foresight.enabled and lane == Lane.SESSION.value else None,
     )
 
 

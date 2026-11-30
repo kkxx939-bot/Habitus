@@ -9,6 +9,10 @@
 选词要调模型：``prepare``（异步，那一拍与模型队列调）选新出现的没带结果的判断。模型此刻用不了就留着下一拍再选（模型调不通不停
 一天）。这一份被内容安全拦下、输入超长（``KindModelOutputError``）同一份再问也一样：按错误处理，记进缓存为"选不出"、不再问、
 不算欠（裁定 102）。缓存只在进程里，重启后会再问一次。模型队列按 ``unclassified`` 认欠账。
+
+白天实时记过线（裁定 119）另有一个只读的读法 ``WordedFromJudgements.worded``：还没归约、判断上带着选词结果的可读判断，只交
+普通值，不剔除、不换算、不认词（那几条规矩在 ``series.reader``，这里不抄第二份）。它只要判断存储和消费账本、不要选词器，行为侧装
+会话一支时就造，不借那一拍与模型队列用的这座桥。
 """
 
 from __future__ import annotations
@@ -82,6 +86,31 @@ class UnsealedFromJudgements:
         return 0 if self.stamping.picker is None else len(self._unpicked())
 
 
+class WordedFromJudgements:
+    """白天实时记过线读没落树的判断：判断存储 + 消费账本，不问模型。"""
+
+    def __init__(self, judgements: BehaviorJudgementStore, ledger: BehaviorReductionLedger) -> None:
+        self.judgements = judgements
+        self.ledger = ledger
+
+    def worded(self) -> tuple[dict[str, object], ...]:
+        """还没归约、判断上带着选词结果的可读判断（会话一支），每条交普通值：节点身份 ``chain_digest``、``name``、``summary``、
+        ``started_at``、``last_observed_at``（带本地偏移）、``kind_token``（换算前的原样）。不问模型。"""
+
+        return tuple(
+            {
+                "chain_digest": record.chain_digest,
+                "name": record.behavior,
+                "summary": record.summary,
+                "started_at": record.started_at,
+                "last_observed_at": record.last_observed_at,
+                "kind_token": record.kind_token,
+            }
+            for record in pending_judgements(self.judgements, self.ledger).occurrences
+            if record.kind_token is not None
+        )
+
+
 def unreduced_gaps(
     judgements: BehaviorJudgementStore, ledger: BehaviorReductionLedger, *, cutoff: date, zone: tzinfo
 ) -> int:
@@ -92,4 +121,4 @@ def unreduced_gaps(
     )
 
 
-__all__ = ["UnsealedFromJudgements", "unreduced_gaps"]
+__all__ = ["UnsealedFromJudgements", "WordedFromJudgements", "unreduced_gaps"]

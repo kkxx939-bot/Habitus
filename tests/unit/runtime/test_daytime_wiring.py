@@ -1,0 +1,96 @@
+"""白天实时记过线的口怎么装上、记录文件什么时候建（片 4b 补三处）。
+
+- 口在行为侧装会话一支时随构造器交给会话 lane：预测层和语义树都开着才是真的口，只开语义树是什么都不做的默认实现；物理一支没有口。
+- 口用的当地日历和两支语义树、换代用的是同一个对象（换代开头重读放假数据换的就是它）。
+- 口读没落树的判断用自己的读法（判断存储 + 消费账本），不借下游那拍和模型队列用的那座桥。
+- 那一天口第一次真的去看（有表、表的截止日早于那一天、这一轮选上了真的词）就把记录文件建出来，一条都没记也有一个空文件；
+  没有表、表太新、这一轮是「表外」时不建。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from habitus.behavior.fusion.lanes.session.lane import NoTurnRecorded
+from habitus.runtime import pipeline_assembly
+from habitus.runtime.daytime_crossings import DaytimeCrossings
+from tests.unit.runtime.daytime_site import DAY, MISSING, A, DaytimeSite, W, at, entry
+from tests.unit.word_pick.site import Site
+
+
+@pytest.fixture
+def site(tmp_path: Path) -> Any:
+    built = DaytimeSite(tmp_path)
+    yield built
+    built.close()
+
+
+def test_with_foresight_and_scene_on_only_the_session_lane_carries_the_real_hook(site: DaytimeSite) -> None:
+    branches = site.site.branches
+
+    assert isinstance(branches.session_lane.turn_recorded, DaytimeCrossings)
+    assert not hasattr(branches.physical_lane, "turn_recorded")
+
+
+def test_the_hook_and_the_generations_share_one_calendar(site: DaytimeSite) -> None:
+    components = site.runtime.components
+    session, physical = components.pipeline("session"), components.pipeline("physical")
+    assert session is not None and physical is not None
+
+    assert site.hook.calendar is session.scene.calendar
+    assert site.hook.calendar is physical.scene.calendar
+
+
+def test_the_hook_reads_unsealed_judgements_without_the_downstream_bridge(site: DaytimeSite) -> None:
+    session = site.runtime.components.pipeline("session")
+    assert session is not None
+
+    assert site.hook.unsealed is not session.unsealed
+    assert site.hook.unsealed.judgements is site.session.judgements
+    assert site.hook.unsealed.ledger is site.session.reduction_runner.ledger
+
+
+def test_with_only_the_scene_on_the_session_lane_runs_the_do_nothing_default(tmp_path: Path) -> None:
+    built = Site(tmp_path)
+    try:
+        assert isinstance(built.branches.session_lane.turn_recorded, NoTurnRecorded)
+    finally:
+        built.close()
+
+
+def test_nothing_is_attached_after_assembly() -> None:
+    assert not hasattr(pipeline_assembly, "_attach_daytime_crossings")
+
+
+def test_a_day_looked_at_without_any_crossing_still_gets_an_empty_file(site: DaytimeSite) -> None:
+    site.table(entry(W))  # 常数项 0、没有权重：把握 0.5，永远不过线
+
+    site.record(at("8:00"), at("8:05"), A)
+
+    assert site.lines() == []
+    assert site.path().exists() and site.path().read_text(encoding="utf-8") == ""
+
+
+def test_no_file_without_a_table(site: DaytimeSite) -> None:
+    site.record(at("8:00"), at("8:05"), A)
+
+    assert not site.path().exists()
+
+
+def test_no_file_with_a_table_too_new(site: DaytimeSite) -> None:
+    site.table(entry(W), through=DAY)
+
+    site.record(at("8:00"), at("8:05"), A)
+
+    assert not site.path().exists()
+
+
+def test_no_file_for_a_turn_without_a_real_word(site: DaytimeSite) -> None:
+    site.table(entry(W))
+
+    site.record(at("8:00"), at("8:05"), MISSING)
+
+    assert not site.path().exists()

@@ -15,6 +15,10 @@
 - 预测层接上时（``reminders``）：每轮把他开口那一刻还开着的提醒带给模型，判出的回应在这一轮记录落定之后
   写回去。一轮只判一次、重放不重判：已经记录过的轮不再问模型，也就不再写回应；记录落定之后、回应写回之前断了，这一轮的回应
   就丢了（结算按"没回应"处理），不为它重问模型。
+- 这一轮记下来了的口（``turn_recorded``，裁定 119）：正常描述、选词、记成的那一轮，在 ``_consume`` 的 try/except 外面调一次，
+  只交普通值（这一轮的 key、会话、选上的词、开口与最后一条消息的时刻、判断编号），等它做完再处理下一轮；由构造器交进来，不给
+  是什么都不做的默认实现。重试成功、接着写完、写完了的、通知轮、放弃、落「错误」、补救都不调；口漏出的异常照常往上走，不会把刚记下的判断改写成
+  「错误」（实现自己接住一切错误）。
 - 写成「错误」的轮（系统出了问题没读成，裁定 94：确定性写不成，含内容安全拦下、输入超长，见 ``service``；
   模型此刻用不了或没配好（裁定 80：不抛给会话源等它重做，不然那一天照样到点定稿、结算把没看到的读成"没做"）、
   模型答了但格式不合，或重试账放弃了）只连累它自己，后面的轮照常判；它把这一轮本身放进重试堆（``backlog``，裁定 67），
@@ -30,8 +34,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from enum import Enum
+from typing import Protocol
 
 from habitus.behavior.fusion.errors import BehaviorFusionError
 from habitus.behavior.fusion.lanes.session.contents import SessionContentsNoter
@@ -82,6 +87,54 @@ class TurnOutcome:
     disposition: TurnDisposition
     judgement_id: str | None = None
     validation_attempts: int = 0
+    #: 这一轮选上的词（选词的原样，没换算；只有这次描述、选词、记成的那一轮带）。
+    kind_token: str | None = None
+
+
+class TurnRecorded(Protocol):
+    """这一轮记下来了的口（组合根装会话 lane 时从构造器交进来）：只收普通值，行为层不认识实现。"""
+
+    async def recorded(
+        self,
+        *,
+        key: str,
+        conversation: str,
+        kind_token: str,
+        instructed_at: datetime,
+        completed_at: datetime,
+        judgement_id: str,
+    ) -> None: ...
+
+
+class NoTurnRecorded:
+    """没接时的默认实现：什么都不做。"""
+
+    async def recorded(
+        self,
+        *,
+        key: str,
+        conversation: str,
+        kind_token: str,
+        instructed_at: datetime,
+        completed_at: datetime,
+        judgement_id: str,
+    ) -> None:
+        return None
+
+
+async def _announce(recorded: TurnRecorded, outcome: TurnOutcome) -> None:
+    """把刚记下的这一轮交给口（只有 ``_describe`` 正常返回的那一轮会到这里，词与判断编号一定都在）。"""
+
+    turn = outcome.turn
+    assert outcome.kind_token is not None and outcome.judgement_id is not None
+    await recorded.recorded(
+        key=turn.key,
+        conversation=turn.identity,
+        kind_token=outcome.kind_token,
+        instructed_at=turn.instructed_at,
+        completed_at=turn.completed_at,
+        judgement_id=outcome.judgement_id,
+    )
 
 
 class SessionLane:
@@ -98,6 +151,7 @@ class SessionLane:
         backlog: RetryBacklog | None = None,
         tree: BehaviorTree | None = None,
         contents: SessionContentsNoter | None = None,
+        turn_recorded: TurnRecorded | None = None,
     ) -> None:
         self.describer = describer
         self.recorder = recorder
@@ -111,6 +165,8 @@ class SessionLane:
         self.tree = tree
         #: 记内容的第三次调用（组合根接上；没接就不调、判断上不带内容）。
         self.contents = contents
+        #: 这一轮记下来了的口（组合根给；不给就什么都不做）。
+        self.turn_recorded: TurnRecorded = turn_recorded if turn_recorded is not None else NoTurnRecorded()
 
     def attach_reminders(self, reminders: ReminderFeedback) -> None:
         """预测层装好之后把开着的提醒接进来（行为侧先装、预测层后装）。"""
@@ -176,7 +232,7 @@ class SessionLane:
                 return await self._notice(turn, sources)
             if given_up is not None:
                 return await self._error(turn, RetryCause.GIVEN_UP, sources)
-            return await self._describe(turn, sources)
+            outcome = await self._describe(turn, sources)
         except DeterministicFailure as exc:
             refused = isinstance(exc.__cause__, CONTENT_REFUSED)
             return await self._error(turn, RetryCause.REFUSED if refused else RetryCause.DETERMINISTIC, sources)
@@ -184,6 +240,9 @@ class SessionLane:
             return await self._error(turn, RetryCause.UNAVAILABLE, sources)
         except DESCRIBE_INVALID:
             return await self._error(turn, RetryCause.INVALID, sources)
+        # 在 try 外面：口漏出的错不会被当成描述失败、把刚记下的判断撤成「错误」
+        await _announce(self.turn_recorded, outcome)
+        return outcome
 
     async def retry(self, turn: SessionTurn) -> TurnOutcome:
         """重试堆里的一轮（模型队列就近重试，裁定 97；时窗末用得着时当场重读，裁定 68）：不看写没写过（它已经落了「错误」，覆盖记录
@@ -212,7 +271,7 @@ class SessionLane:
             return False
         return any(
             address.started_at == turn.instructed_at
-            for address in self.tree.list_day_addresses(BehaviorKind.OCCURRENCE, self._day(turn))
+            for address in self.tree.list_day_addresses(BehaviorKind.OCCURRENCE, _local_day(turn, self.recorder))
         )
 
     def withdraw(self, turn: SessionTurn) -> None:
@@ -251,7 +310,7 @@ class SessionLane:
         for number, polarity in described.description.responses:
             response = ReminderResponse(pending[number - 1].reminder_id, polarity)
             await asyncio.to_thread(self.reminders.respond, turn.key, response, at=turn.last_said_at)
-        return TurnOutcome(turn, TurnDisposition.RECORDED, judgement_id, described.validation_attempts)
+        return TurnOutcome(turn, TurnDisposition.RECORDED, judgement_id, described.validation_attempts, kind_token)
 
     async def _notice(self, turn: SessionTurn, sources: tuple[str, ...]) -> TurnOutcome:
         """后台通知轮：不调模型，写一条代码给的「非事件」判断（后台任务回来不算一件事）。"""
@@ -309,25 +368,32 @@ class SessionLane:
         return any(
             address.started_at == turn.instructed_at
             for kind in (BehaviorKind.OCCURRENCE, BehaviorKind.GAP)
-            for address in self.tree.list_day_addresses(kind, self._day(turn))
+            for address in self.tree.list_day_addresses(kind, _local_day(turn, self.recorder))
         )
 
     def _keep(self, turn: SessionTurn, cause: RetryCause) -> Admission:
         """这一轮放进重试堆；拒收的（满了、那天已过）它已经落了「错误」，堆自己记数（裁定 68）。"""
 
-        return self.backlog.put(
-            RetryItem(
-                retry_id(RetryKind.TURN, turn.key),
-                RetryKind.TURN,
-                cause,
-                self._day(turn),
-                self.recorder.clock(),
-                encode_turn(turn),
-            )
-        )
+        return self.backlog.put(_retry_item(turn, cause, self.recorder))
 
-    def _day(self, turn: SessionTurn) -> date:
-        return turn.instructed_at.astimezone(self.recorder.zone).date()
+
+def _local_day(turn: SessionTurn, recorder: SessionTurnRecorder) -> date:
+    """这一轮开口那一刻在本地时区的日子。"""
+
+    return turn.instructed_at.astimezone(recorder.zone).date()
+
+
+def _retry_item(turn: SessionTurn, cause: RetryCause, recorder: SessionTurnRecorder) -> RetryItem:
+    """这一轮放进重试堆的那一项（按开口那天进堆，裁定 68）。"""
+
+    return RetryItem(
+        retry_id(RetryKind.TURN, turn.key),
+        RetryKind.TURN,
+        cause,
+        _local_day(turn, recorder),
+        recorder.clock(),
+        encode_turn(turn),
+    )
 
 
 class TurnHandler:
@@ -368,4 +434,4 @@ class TurnHandler:
         self.lane.withdraw(turn)
 
 
-__all__ = ["SessionLane", "TurnDisposition", "TurnHandler", "TurnOutcome"]
+__all__ = ["NoTurnRecorded", "SessionLane", "TurnDisposition", "TurnHandler", "TurnOutcome", "TurnRecorded"]

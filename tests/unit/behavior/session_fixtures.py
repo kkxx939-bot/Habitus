@@ -133,8 +133,11 @@ class FixedPicker:
 
 
 def lane(
-    stores: Stores, bodies: list[dict[str, Any]], *, config: SessionLaneConfig | None = None
+    stores: Stores, bodies: list[dict[str, Any]], *, config: SessionLaneConfig | None = None, turn_recorded: Any = None
 ) -> tuple[SessionLane, ScriptedProvider]:
     chat, provider = client(bodies)
     describer = SessionTurnDescriber(chat, zone=ZONE, config=config)
-    return SessionLane(describer, stores.recorder(), picker=FixedPicker(), backlog=stores.backlog), provider
+    built = SessionLane(
+        describer, stores.recorder(), picker=FixedPicker(), backlog=stores.backlog, turn_recorded=turn_recorded
+    )
+    return built, provider

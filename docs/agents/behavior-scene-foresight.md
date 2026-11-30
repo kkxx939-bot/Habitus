@@ -47,12 +47,13 @@
 
 ## 权重表、昨天的过线与关系卡片（裁定 116、118）
 
-- 权重表：每个词一个逻辑回归，换代时用截至昨天的全部历史从头训练、整张重写（`scene/weights/`，纯算法），存 `<scene_root>/<lane>/weights/<lane>/<截止日>.json`（文件名是训练用到的最后一天，不是换代那天）；只认 `habitus.scene.weights/v1`，只许往后写或重写最晚一代，留最晚一代加 `lifecycle.fallback_generations` 代。白天还没有读者。
+- 权重表：每个词一个逻辑回归，换代时用截至昨天的全部历史从头训练、整张重写（`scene/weights/`，纯算法），存 `<scene_root>/<lane>/weights/<lane>/<截止日>.json`（文件名是训练用到的最后一天，不是换代那天）；只认 `habitus.scene.weights/v1`，只许往后写或重写最晚一代，留最晚一代加 `lifecycle.fallback_generations` 代。白天的读者只有下面的"白天实时记过线"。
 - 切段：一个词第一次自然发生那天，到第一次自己做完为止的段不要（段号、`done_before` 不重排）；别的词当"今天做过 X"按没并的每一条算，这个词自己、它的下级照旧用并好的一次。训练、切某一天、白天读三条路都经 `cut_word_day`。
 - 上下级用语义树一步交出的概念集（`NightMaterials.concepts`、`ConceptSet.above`），算权重表那一步不再读盘。
 - 关系卡片 `relations/<lane>/<词的编号>.md`：表里自己做过至少一次的词各一张，只做记录，预测、语义树、归约的任何计算都不读它（架构测试守着）；每代照这一代的表整份对一遍，不在集合里的删。目录里留着旧写法（一对词一张、带子目录）的，不读、不删、不迁移，那一步降级并点名目录，要人手工删。
 - 数值在 `scene.weights`（步子、遍数、分档、卡片两边各列几样、出现过几段才列、说出口的线）；并成一次的窗口用 `temporal.merge_window_seconds`。
 - 昨天的过线（裁定 118，事后算）：换代时从盘上最晚一份过线记录的后一天起到昨天，每一天用截止日早于它的最晚一张表（不是这一代刚写的那张）、`cut_day` 整天切段，记下表里有的词每一段第一次把握不低于 `scene.weights.line` 的那一刻、三类（一天刚开始 / 这个词刚做完 / 别的事做完推的）、答案、loss、自然做过够不够 `min_occurrences` 次；存 `<scene_root>/<lane>/crossings/<lane>/<日子>.json`（`habitus.scene.crossings/v1`，同一天重算整份盖掉，留 `scene.generation_kept_days` 天）。没有能用的表的日子不算不写。报告里只有数。白天不碰，记录现在没有读者，不要给它加读的接口。
+- 白天实时记过线（裁定 119，只记不说）：会话 lane 每正常记下一轮（描述、选词、记成；重试成功、接着写完、通知轮、落「错误」、补救都不算），在 `_consume` 的 try 外面调一次"这一轮记下来了"的口（行为层的 `TurnRecorded`，只收普通值，由 `SessionLane` 的构造器收进来；行为侧装会话一支时、预测层和语义树都开着才造 `runtime/daytime_crossings.py` 的实现，物理一支没有；用的当地日历和两支语义树、换代是同一个对象）。口里：选上的不是真的词什么都不做；用盘上最晚一张表（截止日不早于开口那一刻的本地日子就不记；有表可用时那一天的记录文件不存在就先建一个空的）；先读还没落树的判断（`WordedFromJudgements.worded`，判断存储 + 消费账本）、再读树（`SeriesReader.read_days`，不走缓存），按 `chain_digest` 去重，跳过、换算、认词和换代同一份代码；`open_segments` 取每个词还开着的那一段，`first_crossing` 找第一次过线；这一段（那一天、词、段号）今天没记过就往 `<foresight_root>/<lane>/crossings/<那一天>.jsonl` 加一行。口出任何错只写日志，不连累这一轮。第二天"昨天的过线"一步按"落在事后算的哪一段"对账（纯函数在 `scene/weights/daytime.py`；没有文件都是 0，有文件哪怕空的照算），数只进这一步报告的 `daytime`；白天的文件不改写，按 `scene.generation_kept_days` 清。
 
 ## 按支装配（裁定 102）
 

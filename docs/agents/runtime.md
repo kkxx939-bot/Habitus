@@ -6,7 +6,7 @@
 
 - `habitus/runtime/` 是唯一组合根：消费已校验的配置，构造并共享 `ModelClient`、Conversation、Agent SearchService、Memory Editor、语义刷新、MemoryJob Runner；组装行为侧两支（会话、物理）、语义树换代与预测层；管理 MemoryWorker、LifecycleWorker、行为归约、模型队列 Worker 与预测 Worker（换代在它里面）的初始化、启动、停止和关闭。
 - runtime 里另外只住三类东西：
-  - 跨包的桥：会话源 ↔ 会话 lane、未封口判断、提醒出口、那一拍写会话一支「未观测」的口、闲置封存与它对会话源的释放。
+  - 跨包的桥：会话源 ↔ 会话 lane、未封口判断（含白天实时记过线读没落树判断的 `WordedFromJudgements`）、提醒出口、那一拍写会话一支「未观测」的口、会话 lane "这一轮记下来了"的口的实现（`runtime/daytime_crossings.py`，行为侧装会话一支时造、随 lane 的构造器交进去；记录文件在 `runtime/daytime_log.py`，对账的纯函数在 `scene/weights/daytime.py`，裁定 119）、闲置封存与它对会话源的释放。
   - 预测层的落盘与编排：`foresight` 包不碰 infrastructure、不读 `series.reader`；那一拍、水位与出口传输状态的读写在 `runtime/foresight_*`。
   - 语义树各步的编排（`runtime/scene_*`），换代的触发、先后、完成标记、那一拍的水位、三把锁和观测（`runtime/generation*`、`runtime/scene_lock.py`），模型队列（`runtime/model_queue*`）。
 - 判法、规则、算法一律放在各自领域包的纯函数里，runtime 只取材料、调用、落盘。`model_client/`、`pre/`、`memory/`、`infrastructure/`、`foundation/` 不得反向导入 `runtime`（架构测试 `test_domain_packages_never_import_top_level_runtime` 守着）。

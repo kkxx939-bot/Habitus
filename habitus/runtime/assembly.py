@@ -19,6 +19,7 @@ from habitus.runtime.behavior import (
     build_behavior_components,
 )
 from habitus.runtime.components import RuntimeComponents, RuntimeInfrastructure, RuntimeModels
+from habitus.runtime.conditions import local_calendar
 from habitus.runtime.conversation_assembly import (
     build_conversation,
     build_source_delivery,
@@ -60,6 +61,9 @@ def build_runtime(
     conversation = build_conversation(config, shared.path_lock, shared.structured_chat)
     workflow = build_memory_workflow(config, memory, conversation, shared)
     stores = build_sources(config, conversation.journal, workflow.enqueuer)
+    # 当地日历只建一份（行为侧开着才建）：会话一支"这一轮记下来了"的口、两支的语义树与换代读同一个对象，换代开头重读放假
+    # 数据时一起换
+    calendar = local_calendar(config) if config.behavior.enabled else None
     # 行为组件要先于会话源的交付组装：会话 lane 是会话源的一个消费者，写的是行为侧的判断存储。
     behavior = build_behavior_components(
         config,
@@ -68,9 +72,10 @@ def build_runtime(
         observer=shared.observer,
         span_controller=shared.managed_observability,
         source_settled=source_settled(stores),
+        calendar=calendar,
     )
     search = build_memory_search(config, memory, conversation, behavior, shared.structured_chat, shared.observer)
-    downstream = assemble_downstream(config, behavior, shared)
+    downstream = assemble_downstream(config, behavior, shared, calendar=calendar)
     delivery = build_source_delivery(config, stores, conversation.journal, behavior, shared)
     components = RuntimeComponents(
         infrastructure=infrastructure,

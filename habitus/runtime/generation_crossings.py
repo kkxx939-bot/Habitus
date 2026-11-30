@@ -5,30 +5,37 @@
   只算昨天（同一天重算整份盖掉）。
 - 某一天用哪张表：盘上截止日早于那一天的最晚一张；没有就那一天不算、不写，数进"没有表的日子"；截止日不是前一天的照算，数进
   "用了更早的表的日子"。
+- 对账（裁定 119）：算出的每一天顺带读那一天白天实时记的过线（``daytime``，组合根注入；没接、或那一天没有白天的文件，数都是
+  0），按落在事后算的哪一段对，几天的数加在一起进这一步的报告（``daytime``）；白天的文件不改写，事后的记录形状不变。白天的
+  文件和事后的记录一起按留的天数清。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
+from typing import Any
 
 from habitus.conditions import DayTypeCalendar
+from habitus.runtime.daytime_log import DaytimeLog
 from habitus.runtime.generation_weights import parents_of
 from habitus.scene.concepts.model import ConceptSet
 from habitus.scene.weights import WeightsConfig, day_calendar, lane_history
 from habitus.scene.weights.crossing_store import CrossingStore
-from habitus.scene.weights.crossings import CrossedDay, CrossingRule, crossings_of_day, tally
+from habitus.scene.weights.crossings import CrossedDay, CrossingRule, DayCrossings, crossings_of_day, tally
+from habitus.scene.weights.daytime import add_reconciliation, empty_reconciliation, reconcile
 from habitus.scene.weights.store import WeightStore
 from habitus.series import EventSeries
 
 
 @dataclass(frozen=True)
 class CrossingRun:
-    """这一代算出来的：算了的每一天、没有表的日子、用了更早的表的日子。"""
+    """这一代算出来的：算了的每一天、没有表的日子、用了更早的表的日子，和这几天白天记的过线对账的数。"""
 
     days: tuple[CrossedDay, ...]
     no_table_days: tuple[date, ...]
     earlier_table_days: tuple[date, ...]
+    daytime: dict[str, Any] = field(default_factory=empty_reconciliation)
 
     def report(self) -> dict[str, object]:
         """这一步的报告：只有数与日子，不带词和信息的文字（进本地报告，也压平进 span）。"""
@@ -43,18 +50,27 @@ class CrossingRun:
             "no_table_days": len(self.no_table_days),
             "earlier_table_days": len(self.earlier_table_days),
             **tally([item.record for item in self.days], unlisted=sum(item.unlisted for item in self.days)),
+            "daytime": self.daytime,
         }
 
 
 class LaneCrossings:
-    """一支的过线记录：``weights`` 是这一支的权重表存储（只读），``store`` 是过线记录的存储，数值由组合根抄好。"""
+    """一支的过线记录：``weights`` 是这一支的权重表存储（只读），``store`` 是过线记录的存储，数值由组合根抄好；``daytime`` 是这一支
+    白天实时记的过线（只读、按天数清；没接是 None）。"""
 
     def __init__(
-        self, weights: WeightStore, store: CrossingStore, config: WeightsConfig, rule: CrossingRule, kept_days: int
+        self,
+        weights: WeightStore,
+        store: CrossingStore,
+        config: WeightsConfig,
+        rule: CrossingRule,
+        kept_days: int,
+        daytime: DaytimeLog | None = None,
     ) -> None:
         if weights.lane != store.lane:
             raise ValueError("the weight tables and the crossing records must belong to the same lane")
         self.weights, self.store, self.config, self.rule, self.kept_days = weights, store, config, rule, kept_days
+        self.daytime = daytime
 
     def refresh(
         self, series: EventSeries, concepts: ConceptSet, calendar: DayTypeCalendar, *, yesterday: date
@@ -65,6 +81,7 @@ class LaneCrossings:
         crossed: list[CrossedDay] = []
         missing: list[date] = []
         earlier: list[date] = []
+        reconciled = empty_reconciliation()
         while day <= yesterday:
             table = self.weights.latest(before=day)
             if table is None:
@@ -78,9 +95,18 @@ class LaneCrossings:
                 )
                 self.store.write(found.record)
                 crossed.append(found)
+                reconciled = add_reconciliation(reconciled, self._reconcile(found.record))
             day += timedelta(days=1)
         self.store.prune(yesterday, self.kept_days)
-        return CrossingRun(tuple(crossed), tuple(missing), tuple(earlier))
+        if self.daytime is not None:
+            self.daytime.prune(yesterday, self.kept_days)
+        return CrossingRun(tuple(crossed), tuple(missing), tuple(earlier), reconciled)
+
+    def _reconcile(self, record: DayCrossings) -> dict[str, Any]:
+        if self.daytime is None:
+            return empty_reconciliation()
+        read = self.daytime.read(record.day)
+        return reconcile(read.lines, read.unreadable, record) if read.found else empty_reconciliation()
 
 
 __all__ = ["CrossingRun", "LaneCrossings"]

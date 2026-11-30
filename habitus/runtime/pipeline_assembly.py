@@ -16,7 +16,6 @@ from habitus.infrastructure.store.contracts import LockStore
 from habitus.model_client import StructuredChatClient
 from habitus.runtime.assembly_shared import AssemblyShared
 from habitus.runtime.behavior import BehaviorBranches, BehaviorRuntimeComponents, LaneObserver
-from habitus.runtime.conditions import local_calendar
 from habitus.runtime.foresight import (
     ForesightRuntimeComponents,
     build_foresight_components,
@@ -117,14 +116,19 @@ class Downstream:
     model_queue: ModelQueueWorker | None
 
 
-def assemble_downstream(config: HabitusConfig, behavior: BehaviorBranches | None, shared: AssemblyShared) -> Downstream:
+def assemble_downstream(
+    config: HabitusConfig,
+    behavior: BehaviorBranches | None,
+    shared: AssemblyShared,
+    *,
+    calendar: DayTypeCalendar | None,
+) -> Downstream:
     """behavior 关着而 scene / foresight 开着的组合已经在配置层被硬拒（见 HabitusConfig 的跨域校验），所以行为侧为 None 时
     换代与预测层必然都没开。两支各一条下游管线（裁定 102）：代码一套，按支各装一份、各用各的根；两支只共用两个常驻 worker
-    （每一槽 / 每一轮依次做两支，会话在前）、当地日历与提醒出口。"""
+    （每一槽 / 每一轮依次做两支，会话在前）、当地日历与提醒出口。``calendar`` 是组合根最上面建的那一份（行为侧也用它），两支的
+    语义树读同一个对象，换代开头重读放假数据时一起换。"""
 
     branches = () if behavior is None else tuple(behavior)
-    # 当地日历只建一份：两支的语义树读同一份，换代开头重读放假数据时一起换
-    calendar = None if behavior is None else local_calendar(config)
     outlet = (
         build_outlet(
             config,

@@ -1,4 +1,5 @@
-"""白天读：给权重表、今天到此刻为止的事、今天的日历，出一个词这一刻的把握，和去掉这一刻新出现的信息以后的把握。
+"""白天读：给权重表、今天到此刻为止的事、今天的日历，出一个词这一刻的把握，和去掉这一刻新出现的信息以后的把握；或者表里每个
+词到此刻为止还开着的那一段（``open_segments``，白天找第一次过线用）。
 
 和换代用同一套切段（``moments.cut_word_day``），只是最后一段不结束。"这一刻"是今天到此刻为止的最后一个时刻；
 刚开了一段（一天开始，或这个词 / 它的下级刚做完）时，这一段开头那几样都是新的，去掉以后只剩常数项。
@@ -9,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from habitus.scene.weights.config import WeightsConfig
-from habitus.scene.weights.model import DayCalendar, Event, Reading, WeightsError, WeightTable
+from habitus.scene.weights.model import DayCalendar, Event, Reading, Segment, WeightsError, WeightTable
 from habitus.scene.weights.moments import WordPrior, cut_word_day, day_occurrences
 
 
@@ -44,4 +45,23 @@ def read_moment(
     )
 
 
-__all__ = ["read_moment"]
+def open_segments(
+    table: WeightTable, events: Sequence[Event], calendar: DayCalendar, config: WeightsConfig
+) -> dict[str, Segment]:
+    """表里每个词到此刻为止还开着的那一段（带着它的每个时刻和开这一段时今天已经切了几次）；切不出段的词不在里面。
+
+    和对每个词各调一次 ``read_moment`` 切出来的是同一段，只是今天的事只并一次、各词共用。
+    """
+
+    if calendar.day <= table.through:
+        raise WeightsError("a table is used only for days after its cutoff")
+    ordered = day_occurrences(table.lane, events, calendar.day, config)
+    found: dict[str, Segment] = {}
+    for word, entry in table.words.items():
+        segments = cut_word_day(word, ordered, WordPrior.of(entry), calendar, (), config, closed=False)
+        if segments:
+            found[word] = segments[-1]
+    return found
+
+
+__all__ = ["open_segments", "read_moment"]

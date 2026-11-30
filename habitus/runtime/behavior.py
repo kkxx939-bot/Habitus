@@ -65,6 +65,7 @@ from habitus.behavior.retry import Reduction, RetryBacklogStore, RetryBranch, Re
 from habitus.behavior.tree import BehaviorTree
 from habitus.behavior.tree.config import BehaviorTreeConfig, BehaviorWriteConfig
 from habitus.behavior.tree.dirty_days import DirtyDayLog
+from habitus.conditions import DayTypeCalendar
 from habitus.config import BehaviorConfig, HabitusConfig
 from habitus.config.loader import construct_overrides
 from habitus.foundation.observability import (
@@ -78,7 +79,9 @@ from habitus.foundation.observability import (
 from habitus.infrastructure.store.contracts.lock import LockStore
 from habitus.model_client import MODEL_UNAVAILABLE, ModelUnreachable, StructuredChatClient
 from habitus.runtime.behavior_kinds import vocabulary_parts
+from habitus.runtime.daytime_crossings import build_daytime_crossings
 from habitus.runtime.resident import ResidentWorker
+from habitus.runtime.unsealed import WordedFromJudgements
 
 
 @dataclass(frozen=True)
@@ -316,9 +319,11 @@ def build_behavior_components(
     span_controller: SpanController | None = None,
     clock: Callable[[], datetime] | None = None,
     source_settled: Callable[[str], bool] | None = None,
+    calendar: DayTypeCalendar | None,
 ) -> BehaviorBranches | None:
     """组装行为管线的两支；``primary_subject`` 未配置时返回 None（行为侧未启用）。``source_settled`` 答"这份会话源的
-    Behavior 到终态了没有"（会话 lane 的覆盖记录据它释放）；behavior 不 import conversation，由这里注入。
+    Behavior 到终态了没有"（会话 lane 的覆盖记录据它释放）；behavior 不 import conversation，由这里注入。``calendar`` 是组合根
+    两支共用的当地日历（会话一支"这一轮记下来了"的口用它，裁定 119）。
 
     无存储写入、无模型请求——与 ``build_runtime`` 同一纪律。
     """
@@ -336,6 +341,7 @@ def build_behavior_components(
             span_controller=span_controller,
             clock=clock,
             source_settled=source_settled,
+            calendar=calendar,
         )
 
     return BehaviorBranches(session=branch(Lane.SESSION), physical=branch(Lane.PHYSICAL))
@@ -351,6 +357,7 @@ def _build_branch(
     span_controller: SpanController | None,
     clock: Callable[[], datetime] | None,
     source_settled: Callable[[str], bool] | None = None,
+    calendar: DayTypeCalendar | None,
 ) -> BehaviorRuntimeComponents:
     """一条 lane 的那一支。全部存储传这一支的根（各存储按自己的契约派生子路径，传子目录会造成
     目录二次嵌套与锁键漂移）；事件与空白在 habitus 树里这一支的视图下；归约的 sweep 锁按支派生，两支互不相抢。"""
@@ -409,8 +416,6 @@ def _build_branch(
         ),
         observer=observer,
     )
-    zone = config.locale.zone()
-    lane_clock = clock if clock is not None else (lambda: datetime.now(UTC))
     fusion: SessionLane | PhysicalLane
     if lane is Lane.SESSION:
         recorder = SessionTurnRecorder(
@@ -419,12 +424,13 @@ def _build_branch(
             receipts=receipts,
             coverage=coverage,
             primary_subject=behavior_config.primary_subject,
-            zone=zone,
-            clock=lane_clock,
+            zone=config.locale.zone(),
+            clock=clock or _utc_now,
         )
         fusion = _session_lane(
-            structured_chat, recorder, domain.session, picker=picker, kinds=kind_store, tree=tree, backlog=backlog
-        )
+            structured_chat, recorder, domain.session, picker=picker, kinds=kind_store, tree=tree, backlog=backlog,
+            settings=config, calendar=calendar, ledger=reduction_ledger,
+        )  # fmt: skip
     else:
         fusion = PhysicalLane(
             PhysicalSegmentRecorder(
@@ -434,7 +440,7 @@ def _build_branch(
                 coverage=coverage,
                 ledger=PhysicalSegmentLedger(root),
                 primary_subject=behavior_config.primary_subject,
-                clock=lane_clock,
+                clock=clock or _utc_now,
                 config=domain.physical,
             ),
             max_backfill_days=config.lifecycle.physical_max_backfill_days,
@@ -542,10 +548,16 @@ def _session_lane(
     kinds: BehaviorKindStore,
     tree: BehaviorTree,
     backlog: RetryBacklogStore | None,
+    settings: HabitusConfig,
+    calendar: DayTypeCalendar | None,
+    ledger: BehaviorReductionLedger,
 ) -> SessionLane:
     """会话一支的融合：描述、选词、记内容三次调用（记内容是第三次，裁定 117，只记不用；词表读这一支此刻的状态，
-    之前的几轮读选词器记着的那一份）。"""
+    之前的几轮读选词器记着的那一份）；"这一轮记下来了"的口（裁定 119）随构造器交进去，读没落树的判断用这一支的判断存储与
+    消费账本，时钟是这一支记判断那一个。"""
 
+    worded = WordedFromJudgements(recorder.judgements, ledger)
+    daytime = build_daytime_crossings(settings, calendar, tree=tree, kinds=kinds, unsealed=worded, clock=recorder.clock)
     return SessionLane(
         SessionTurnDescriber(structured_chat, zone=recorder.zone, config=config),
         recorder,
@@ -553,6 +565,7 @@ def _session_lane(
         backlog=backlog,
         tree=tree,
         contents=SessionContentsNoter(structured_chat, kinds, zone=recorder.zone, config=config, earlier=picker),
+        turn_recorded=daytime,
     )
 
 
