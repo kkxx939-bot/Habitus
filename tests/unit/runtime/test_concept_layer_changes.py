@@ -18,7 +18,6 @@ from pathlib import Path
 import pytest
 
 from habitus.config import ConfigError, HabitusConfig
-from habitus.runtime.foresight_opportunities import OpportunityStore
 from habitus.runtime.generation_summary import scene_summary
 from habitus.runtime.model_queue_health import queue_pending
 from habitus.runtime.model_queue_state import CATEGORIES, ModelQueueState
@@ -256,12 +255,3 @@ def test_d10_an_old_version_prior_cache_by_antecedent_is_refused_naming_the_file
     shutil.copyfile(LEGACY / "advice" / "priors-by-antecedent" / name, folder / name)
     with pytest.raises(ValueError, match=PRIOR_BY_ANTECEDENT):
         store.prior_by_antecedent(PRIOR_BY_ANTECEDENT)
-
-
-def test_d10_an_old_version_opportunity_table_is_refused_naming_the_file(tmp_path: Path) -> None:
-    store = OpportunityStore(tmp_path / "foresight")
-    folder = tmp_path / "foresight" / "opportunities" / "session"
-    folder.mkdir(parents=True)
-    shutil.copyfile(LEGACY / "opportunities" / "session" / "2026-04-26.json", folder / "2026-04-26.json")
-    with pytest.raises(ValueError, match="2026-04-26"):
-        store.read("session", date(2026, 4, 26))

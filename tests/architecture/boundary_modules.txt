@@ -50,8 +50,6 @@ behavior/fusion/lanes/session/service.py
 behavior/kinds/calls.py
 # 选词的答复校验（词编号、固定选项、续的记录在不在列表里，词表方案 2026-11-14）
 behavior/kinds/pick/picker.py
-foresight/judge/prompt.py
-foresight/judge/service.py
 memory/compaction/l2_fields.py
 memory/editor/candidate.py
 memory/editor/candidate_codec.py
@@ -150,14 +148,7 @@ scene/relations/store.py
 scene/storage.py
 
 # G5 读回落盘：预测
-foresight/history.py
-foresight/ledger/codec.py
-foresight/ledger/compaction.py
-foresight/ledger/model.py
-foresight/opportunities/codec.py
 runtime/foresight_files.py
-runtime/foresight_ledger.py
-runtime/foresight_nightly_files.py
 runtime/foresight_outlet.py
 runtime/foresight_outlet_store.py
 runtime/generation_marks.py

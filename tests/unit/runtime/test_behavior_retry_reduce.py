@@ -35,14 +35,8 @@ from habitus.behavior.retry import (
 from habitus.model_client import ModelQuotaError, ModelTransportError, ModelUnreachable
 from habitus.runtime.behavior import _reduce, retry_stage_of
 from habitus.runtime.generation_result import (
-    DEGRADED,
     DONE,
-    FALLBACK_SETTLEMENT,
     RETRY,
-    RETRY_REDUCING,
-    RETRY_UNFINISHED,
-    SETTLE,
-    SKIPPED,
 )
 from tests.unit.runtime.test_generation import TODAY, generate, wired
 
@@ -152,9 +146,9 @@ def test_an_unreachable_retry_reduction_keeps_the_item_and_a_bug_is_raised(
     assert stage.branches[0].backlog.count() == 1
 
 
-def test_the_generations_retry_closing_runs_no_reduction_and_settles(tmp_path: Path) -> None:
-    """A1：换代里的重试收尾只丢弃、撤回、计数——不跑归约（归约里有模型调用），所以不会 ``held``、不会因模型调不通跳过结算：
-    昨天还在堆里的那一项丢弃，结算照做，这一代写成。"""
+def test_the_generations_retry_closing_runs_no_reduction(tmp_path: Path) -> None:
+    """A1：换代里的重试收尾只丢弃、撤回、计数——不跑归约（归约里有模型调用），所以不会 ``held``：昨天还在堆里的那一项丢弃，
+    这一代写成。"""
 
     order: list[str] = []
     run = wired(tmp_path, order)
@@ -162,15 +156,14 @@ def test_the_generations_retry_closing_runs_no_reduction_and_settles(tmp_path: P
     run.retry = stage  # type: ignore[assignment]
     result = generate(run)
     assert result.complete and result.held is None and run.marks.finished(TODAY) is True
-    retry, settle = result.step(RETRY), result.step(SETTLE)
+    retry = result.step(RETRY)
     assert retry is not None and retry.outcome == DONE and retry.report["retry"]["unavailable"] == 1  # type: ignore[index]
-    assert settle is not None and settle.outcome == DONE and "结算" in order
-    assert result.fallbacks[FALLBACK_SETTLEMENT] == 0 and stage.branches[0].backlog.count() == 0
+    assert stage.branches[0].backlog.count() == 0
 
 
-def test_the_generation_defers_the_settlement_while_a_written_retry_is_still_to_be_reduced(tmp_path: Path) -> None:
-    """修复轮 G6（裁定 68 第 3 条）：就近重试写回了昨天的判断、归约的锁被占着——换代的重试收尾不动那一项，这一代的结算
-    留到下次（``settlement_deferred``），其余各步照做、照写完成标记：归约里要调模型，换代不等它。"""
+def test_a_written_retry_still_to_be_reduced_is_left_alone_without_degrading_the_generation(tmp_path: Path) -> None:
+    """就近重试写回了昨天的判断、归约的锁被占着——换代的重试收尾不动那一项，各步照做、照写完成标记：归约里要调模型，换代不等它。
+    这一步不记降级（原来记降级是为了把结算留到下次，结算没了）。"""
 
     order: list[str] = []
     run = wired(tmp_path, order)
@@ -183,8 +176,6 @@ def test_the_generation_defers_the_settlement_while_a_written_retry_is_still_to_
     assert not asyncio.run(stage.run_once(through=TODAY)).ready  # 队列就近试：写回了，归约没做成
     result = generate(run)
     assert result.complete and result.held is None and run.marks.finished(TODAY) is True
-    retry, settle = result.step(RETRY), result.step(SETTLE)
-    assert retry is not None and retry.outcome == DEGRADED and retry.reason == RETRY_REDUCING
-    assert settle is not None and settle.outcome == SKIPPED and settle.reason == RETRY_UNFINISHED
-    assert "结算" not in order and result.fallbacks[FALLBACK_SETTLEMENT] == 1
+    retry = result.step(RETRY)
+    assert retry is not None and retry.outcome == DONE and retry.reason is None
     assert stage.branches[0].backlog.count() == 1 and stage.branches[0].backlog.through() is None  # 重试收尾没动

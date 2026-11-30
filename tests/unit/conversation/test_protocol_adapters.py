@@ -313,7 +313,7 @@ def test_agent_harness_records_preserve_completed_text_turns(protocol: str, reco
 
 def test_opencode_messages_keep_typed_text_finished_tools_and_question_answers() -> None:
     """OpenCode：合成段（我们注入的上下文、它自己读文件的回执）不是他说的话；没结束的工具不收；提问工具的作答按
-    ``"<题目>"="<作答>"`` 写成结果，与 Claude Code 同形（方案 36 第四节）。"""
+    ``"<题目>"="<作答>"`` 写成结果，与 Claude Code 同形。"""
 
     question = {"questions": [{"question": "周四了，周报还没写。", "header": "提醒", "options": [{"label": "现在就做", "description": ""}]}]}
     records = [
@@ -390,7 +390,7 @@ def test_opencode_timestamps_out_of_range_are_protocol_errors() -> None:
 
 
 def test_each_harness_protocol_declares_its_host_and_question_tools() -> None:
-    """提问工具与宿主名由各协议的适配器声明（方案 36 第八节第 1 条）：通用 SDK 协议两样都没有，接新宿主只加一个适配器。"""
+    """提问工具与宿主名由各协议的适配器声明：通用 SDK 协议两样都没有，接新宿主只加一个适配器。"""
 
     from habitus.pre.conversation import QuestionTool
 

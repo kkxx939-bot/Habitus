@@ -107,7 +107,7 @@ export class HabitusServiceClient {
     });
   }
 
-  // 提醒出口的取口（方案 32 第 4.1 条）：session 就是送转写时的 conversation_id；单独的短超时。
+  // 提醒出口的取口（裁定 64）：session 就是送转写时的 conversation_id；单独的短超时。
   claimReminders({ host, session, at, limit }, timeoutMs = this.config.reminderTimeoutMs || 2_000) {
     return this.request(
       "/api/v1/reminders/claim",

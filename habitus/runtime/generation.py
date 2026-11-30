@@ -1,4 +1,4 @@
-"""换代：一天定稿之后，把"截至昨天的历史"算好、发布给预测层。
+"""换代：一天定稿之后，把"截至昨天的历史"算好（语义树、习惯卡片、关系卡片）。
 
 触发（``ready``）：今天的完成标记还没有，且
 
@@ -7,7 +7,7 @@
 - 定稿日从最早一天起连续到昨天（只看"最后定稿日 + 1"会越过还没定稿的日子）；不连续正常只持续一轮归约，
   一直不连续就是有判断封不了口——``ready`` 把卡住的那一天交给 worker 去报健康面；
 - 预测拍水位过了 max(今天零点, 最后一段跨过零点的「未观测」的结尾) 再 ``margin`` 那么久（裁定 99）：没在看的
-  空白先写成判断、再给归约留几槽把它落树，结算与读序列才看得到它（必须边"没在看的空白写进树 → 读那天的记录、结算"）。这一代只读
+  空白先写成判断、再给归约留几槽把它落树，读序列才看得到它（必须边"没在看的空白写进树 → 读那天的记录"）。这一代只读
   到昨天，所以只等伸进昨天的那一段；今天合盖写的空白不让等待重来。
 
 换代里没有模型调用：出错重试、先验的补问都归模型队列
@@ -20,19 +20,15 @@
  #      步                                                  必须成      没做成时
 =====  ==================================================  ==========  ==================================================
  1      重读放假数据                                        否          照用上一次读到的日历
- 2      重试收尾（through = 昨天；只丢弃、撤回，不试）      否          这一代跳过结算（守住"重试 → 结算"），下一代补结
- 3      结算                                                否          下一代补结（幂等）
- 4      读序列                                              是          这一代不成，下一眼从头
- 5      数在用的词（纯计数、落盘，裁定 101）     否          语义树按盘上已有的在用状态
- 6      语义树（整步持语义树写锁）：同步词表（概念落盘）→    否          关系判定没做成、或换代那一刻模型队列在整体退避 →
-        按缓存判关系 → 关系表 → 补日历取值                              这一代不写关系表，机会表退到上一代
- 7      机会表（含各类的日历）                              是          今天没有这一代
- 8      单元历史 → 压实（同上，跟在机会表后面）              否          表照用、压实跳过
- 9      当天的日子预期（从零点起看）                        是          今天没有这一代
- 10     习惯卡片（只做记录，裁定 113；锁外）                否          卡片停在上一次，下一代再对
- 11     关系卡片（只做记录，裁定 115；锁外；读盘上最晚      否          卡片停在上一次，下一代再对
+ 2      重试收尾（through = 昨天；只丢弃、撤回，不试）      否          下一代再收
+ 3      读序列                                              是          这一代不成，下一眼从头
+ 4      数在用的词（纯计数、落盘，裁定 101）                否          语义树按盘上已有的在用状态
+ 5      语义树（整步持语义树写锁）：同步词表（概念落盘）→    否          关系判定没做成、或换代那一刻模型队列在整体退避 →
+        按缓存判关系 → 关系表 → 补日历取值                              这一代不写关系表
+ 6      习惯卡片（只做记录，裁定 113；锁外）                否          卡片停在上一次，下一代再对
+ 7      关系卡片（只做记录，裁定 115；锁外；读盘上最晚      否          卡片停在上一次，下一代再对
         那张关系表）
- 12     完成标记 ``generation/<今天>.json``                  是          —
+ 8      完成标记 ``generation/<今天>.json``                  是          —
 =====  ==================================================  ==========  ==================================================
 
 只有必须成的那几步失败才算"今天没有这一代"（不写完成标记，下一眼从头再做：各步本来可重做）；其余失败大声报出（step 的结局、
@@ -41,8 +37,8 @@
 ``sealed_day`` 是"已封口的日子的活现在可以做了"的那一天：触发条件里除了"今天的完成标记还没有"之外的那几条都满足时是今天。
 模型队列据它认已封口的日子的欠账（早于这一刻读序列，「未观测」的空白可能还没落树）；完成标记有没有不影响欠账。
 
-锁：整代在预测 worker 那一槽的预测根租约之内做（``runtime.foresight_worker``：先看一眼换代、再做预测拍），
-账本只有一个写者，各步不各自拿它。语义树一步整步持语义树写锁（``runtime.scene_lock``）：模型队列的落盘等它做完，读到的语义树是
+锁：整代在预测 worker 那一槽的预测根租约之内做（``runtime.foresight_worker``：先看一眼换代、再做那一拍），
+各步不各自拿它。语义树一步整步持语义树写锁（``runtime.scene_lock``）：模型队列的落盘等它做完，读到的语义树是
 一份停住的样子；等一个租期还拿不到（另一个进程的队列正写着）是还没准备好，这一代到此为止、下一槽再看，不算失败、不退避。
 换代在做时立一个标志（``generating``），同一进程的模型队列在两项之间看到就先不取下一项。
 
@@ -63,15 +59,11 @@ from habitus.behavior.retry import RetryStage
 from habitus.behavior.tree import BehaviorTree
 from habitus.foundation.tracing import current_span, set_attributes, span
 from habitus.runtime import generation_steps as steps
-from habitus.runtime.foresight_days import DayExpectationStage
-from habitus.runtime.foresight_nightly import ForesightNightlyRun
-from habitus.runtime.foresight_settlement import SettlementStage
 from habitus.runtime.generation_marks import GenerationMarkError, GenerationMarks
 from habitus.runtime.generation_result import (
     ACTIVE,
     ALREADY_DONE,
     CALENDAR,
-    DAYS,
     DEGRADED,
     DONE,
     FAILED,
@@ -81,13 +73,11 @@ from habitus.runtime.generation_result import (
     MARK,
     MODEL_UNREACHABLE,
     MUST,
-    OPPORTUNITIES,
     RELATION_CARDS,
     RETRY,
     REWOUND,
     SCENE,
     SERIES,
-    SETTLE,
     SKIPPED,
     UNREACHABLE_ERRORS,
     Degrade,
@@ -122,12 +112,9 @@ class Generation:
         vocabulary: VocabularyCounter,
         marks: GenerationMarks,
         clock: Callable[[], datetime] | None = None,
-        foresight: ForesightNightlyRun | None = None,
-        settlement: SettlementStage | None = None,
         refresh_calendar: Callable[[], object] | None = None,
         series: SeriesReader | None = None,
         retry: RetryStage | None = None,
-        days: DayExpectationStage | None = None,
         models_down: Callable[[], bool] | None = None,
         queue_owed: Callable[[], Mapping[str, int]] | None = None,
         watermark: Callable[[], TickWatermark] | None = None,
@@ -140,7 +127,7 @@ class Generation:
         relation_cards: RelationCards | None = None,
         lane: str = "",
     ) -> None:
-        _require_wired(behavior_tree, scene, series, has_days=days is not None, has_foresight=foresight is not None)
+        _require_wired(behavior_tree, scene, series)
         if margin < timedelta(0):
             raise ValueError("margin must not be negative")
         self.behavior_tree = behavior_tree
@@ -154,11 +141,8 @@ class Generation:
         self.vocabulary = vocabulary  # 数在用的词、读在用状态（这一支）
         self.marks = marks
         self.retry = retry
-        self.foresight = foresight
-        self.settlement = settlement
-        self.days = days
         self.refresh_calendar = refresh_calendar
-        #: 同一进程的模型队列：此刻是不是在整体退避（是就这一代不判关系、沿用上一代，裁定 96）、各类此刻还欠着几项。没接是 None。
+        #: 同一进程的模型队列：对话熔断是不是开着（是就这一代不判关系、沿用上一代，裁定 108）、各类此刻还欠着几项。没接是 None。
         self.models_down, self.queue_owed = models_down, queue_owed
         #: 预测拍的水位（没接预测层就没有：触发不看它）与要过的余量。
         self.watermark, self.margin = watermark, margin
@@ -221,7 +205,7 @@ class Generation:
         return Readiness(today, "")
 
     def clean_leftovers(self) -> int:
-        """进程起来后第一眼调：上一次中途被杀剩下的重试项撤回、删掉（裁定 68）。"""
+        """进程起来后第一眼调：上一次中途被杀剩下的重试项撤回、删掉（裁定 96 第 4 条）。"""
 
         return 0 if self.retry is None else self.retry.clean_leftovers()
 
@@ -248,10 +232,8 @@ class Generation:
 
     async def _run(self, result: GenerationResult) -> None:
         day = result.day
-        deferred: list[str] = []
         await self._step(result, CALENDAR, lambda report: steps.calendar_step(self, report, result))
-        await self._step(result, RETRY, lambda report: steps.retry_step(self, report, day, deferred))
-        await self._step(result, SETTLE, lambda report: steps.settle_step(self, report, deferred, result))
+        await self._step(result, RETRY, lambda report: steps.retry_step(self, report, day))
         holder: list[EventSeries] = []
         await self._step(result, SERIES, lambda report: steps.series_step(self, report, day, result, holder))
         series = holder[0]
@@ -261,10 +243,6 @@ class Generation:
         scene: list[NightReport] = []
         if result.nothing is None:
             await self._step(result, SCENE, lambda report: steps.scene_step(self, report, series, words, result, scene))
-            await self._step(
-                result, OPPORTUNITIES, lambda report: steps.opportunities_step(self, report, series, scene, result)
-            )
-            await self._step(result, DAYS, lambda report: steps.days_step(self, report))
         await self._step(result, HABITS, lambda report: steps.habits_step(self, report, series, scene, result))
         await self._step(result, RELATION_CARDS, lambda report: steps.relation_cards_step(self, report, result))
         await self._step(result, MARK, lambda report: steps.mark_step(self, report, result))
@@ -313,22 +291,13 @@ class Generation:
         return self.scene_lock.held() if self.scene_lock is not None else nullcontext()
 
 
-def _require_wired(
-    behavior_tree: BehaviorTree,
-    scene: SceneNightlyRun,
-    series: SeriesReader | None,
-    *,
-    has_days: bool,
-    has_foresight: bool,
-) -> None:
-    """换代的部件读的是同一棵行为树；日子预期要有这一代写的机会表。"""
+def _require_wired(behavior_tree: BehaviorTree, scene: SceneNightlyRun, series: SeriesReader | None) -> None:
+    """换代的部件读的是同一棵行为树。"""
 
     if scene.behavior_tree is not behavior_tree:
         raise ValueError("the scene run must read the same behaviour tree")
     if series is not None and series.tree is not behavior_tree:
         raise ValueError("the series reader must read the same behaviour tree")
-    if has_days and not has_foresight:
-        raise ValueError("the day expectations are built from the opportunity table this generation writes")
 
 
 __all__ = ["Generation"]

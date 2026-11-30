@@ -1,5 +1,5 @@
 """换代（实时化方案第 3 节，阶段 1）：取代夜线的五段 Job。迁自 ``test_nightly.py`` / ``test_nightly_line.py`` 里仍须成立的不变式
-（先后、只读一次序列、结算在语义树之前、重试 → 结算、本地日、同一棵树），加上换代自己的：触发要连续定稿到
+（先后、只读一次序列、本地日、同一棵树），加上换代自己的：触发要连续定稿到
 昨天与预测拍水位过了余量、必须成 / 尽力而为、各个退路的计数、完成标记的三值。
 
 实时化阶段 2（A1）起换代里没有模型调用：探模型、词表的每晚新增与定期拆改、语义树里调模型的那几段归模型队列
@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -17,32 +18,22 @@ import pytest
 
 from habitus.behavior.retry import RetryReport
 from habitus.model_client import ModelUnreachable
-from habitus.runtime.foresight_days import DayReport
-from habitus.runtime.foresight_forming import Formed
-from habitus.runtime.foresight_nightly import LaneOpportunitySummary, OpportunityReport
 from habitus.runtime.generation import Generation
 from habitus.runtime.generation_marks import GenerationMark, GenerationMarkError, GenerationMarks
 from habitus.runtime.generation_result import (
     ACTIVE,
     CALENDAR,
-    DAYS,
     DEGRADED,
     DONE,
-    FAILED,
     FALLBACK_CALENDAR,
-    FALLBACK_RELATIONS,
-    FALLBACK_SETTLEMENT,
     FALLBACK_UNSTAMPED,
     HABITS,
     MARK,
     NO_RECORDS,
-    OPPORTUNITIES,
     RELATION_CARDS,
     RETRY,
     SCENE,
     SERIES,
-    SETTLE,
-    SKIPPED,
     GenerationResult,
 )
 from habitus.runtime.generation_vocabulary import Counted
@@ -91,7 +82,7 @@ def assembled(tmp_path, *, clock=lambda: NOW, closed_days=None, vocabulary=None,
 
 
 def assembled_with(tmp_path, site, scene, **options) -> Generation:  # type: ignore[no-untyped-def]
-    """拿已经建好的那棵树与语义树装一个换代（预测层的测试用：机会表、结算由调用方给）。"""
+    """拿已经建好的那棵树与语义树装一个换代。"""
 
     values = dict(
         closed_days=sealed_through(TODAY - timedelta(days=1)),
@@ -131,40 +122,11 @@ class StubRetry:
         return report
 
 
-class StubSettlement:
-    ledger = None
-    opportunities = None
-    lane = "session"
-
-    def __init__(self, order=None, fails=None) -> None:  # type: ignore[no-untyped-def]
-        self.order = order if order is not None else []
-        self.fails = fails
-
-    def run_once(self):  # type: ignore[no-untyped-def]
-        from habitus.runtime.foresight_settlement import SettlementReport
-
-        self.order.append("结算")
-        if self.fails is not None and self.fails():
-            raise OSError("ledger")
-        return SettlementReport(0, {}, 0, 0, ())
-
-
 def wired(tmp_path, order: list[str], *, retried=None, **options):  # type: ignore[no-untyped-def]
     """真实语义树，其余各步换成只记先后的替身（挂在构造之后，绕开类型检查）。"""
 
     site, run = assembled(tmp_path, **options)
     publish_tonight(site)
-
-    class Foresight:
-        def run(self, *, night, **_materials):  # type: ignore[no-untyped-def]
-            order.append("机会表")
-            return OpportunityReport(night)
-
-    class Days:
-        async def run_once(self):  # type: ignore[no-untyped-def]
-            order.append("日子")
-            return DayReport(datetime.now().astimezone(), Formed())
-
     scene_run = run.scene.generate
 
     async def scene_then(**kwargs):  # type: ignore[no-untyped-def]
@@ -173,14 +135,11 @@ def wired(tmp_path, order: list[str], *, retried=None, **options):  # type: igno
 
     run.scene.generate = scene_then  # type: ignore[method-assign]
     run.retry = StubRetry(*(() if retried is None else (retried,)), order=order)  # type: ignore[assignment]
-    run.settlement = StubSettlement(order)  # type: ignore[assignment]
-    run.foresight = Foresight()  # type: ignore[assignment]
-    run.days = Days()  # type: ignore[assignment]
     return run
 
 
-#: A1：探模型、词表两步不在换代里了；词表方案 2026-11-14：续做迁移那一步没有了。
-ALL = ["重试", "结算", "语义树", "机会表", "日子"]
+#: 探模型、词表两步不在换代里了；续做迁移那一步也没有了（裁定 101）。
+ALL = ["重试", "语义树"]
 
 
 def outcomes(result: GenerationResult) -> dict[str, str]:
@@ -195,13 +154,10 @@ def test_a_generation_runs_its_steps_in_the_ruled_order_and_writes_its_mark(tmp_
     assert [item.step for item in result.steps] == [
         CALENDAR,
         RETRY,
-        SETTLE,
-        SERIES,
+            SERIES,
         ACTIVE,
         SCENE,
-        OPPORTUNITIES,
-        DAYS,
-        HABITS,
+                HABITS,
         RELATION_CARDS,
         MARK,
     ]
@@ -235,7 +191,7 @@ def test_nothing_to_build_on_an_empty_tree_still_writes_the_mark(tmp_path) -> No
     _site, run = assembled(tmp_path)
     result = generate(run)
     assert result.nothing == NO_RECORDS and result.complete
-    assert [item.step for item in result.steps if item.step in (SCENE, OPPORTUNITIES, DAYS)] == []
+    assert [item.step for item in result.steps if item.step == SCENE] == []
 
 
 def test_today_is_the_subjects_local_day(tmp_path) -> None:
@@ -319,41 +275,8 @@ def test_the_calendar_is_refreshed_first_and_a_failing_refresh_is_a_fallback(tmp
     assert result.complete and order == ALL
 
 
-def test_the_retry_runs_before_the_settlement_and_an_unfinished_retry_skips_the_settlement(tmp_path) -> None:
-    """裁定 68 第 3 条：重试收尾处理昨天及更早的，结算在它之后；重试收尾没完成（抛了）这一代跳过结算、记"结算留到下次"，
-    其余照做（用户 11-10）。A1：重试收尾不试、不调模型，报告里的 ``unavailable`` 是"到封口还没补回、丢弃了"的项数——不再是
-    "模型调不通"，不跳过结算。"""
-
-    order: list[str] = []
-    run = wired(tmp_path, order)
-    run.retry = StubRetry(RetryReport(taken=1, recovered=1), order=order, label="重试到 {through}")  # type: ignore[assignment]
-    generate(run)
-    assert order[:2] == [f"重试到 {TODAY - timedelta(days=1)}", "结算"]
-    order.clear()
-    run = wired(tmp_path / "dropped", order)
-    run.retry = StubRetry(RetryReport(taken=2, unavailable=1), order=order)  # type: ignore[assignment]
-    result = generate(run)
-    assert "结算" in order and outcomes(result)[RETRY] == DONE and result.fallbacks[FALLBACK_SETTLEMENT] == 0
-    order.clear()
-    run = wired(tmp_path / "broken", order)
-    run.retry = StubRetry(OSError("disk"), order=order)  # type: ignore[assignment]
-    result = generate(run)
-    assert "结算" not in order and result.complete
-    assert outcomes(result)[RETRY] == DEGRADED and outcomes(result)[SETTLE] == SKIPPED
-    assert result.fallbacks[FALLBACK_SETTLEMENT] == 1
-
-
-def test_a_failing_settlement_is_left_to_the_next_generation(tmp_path) -> None:
-    order: list[str] = []
-    run = wired(tmp_path, order)
-    run.settlement = StubSettlement(order, fails=lambda: True)  # type: ignore[assignment]
-    result = generate(run)
-    assert outcomes(result)[SETTLE] == DEGRADED and result.fallbacks[FALLBACK_SETTLEMENT] == 1
-    assert result.complete and order == ALL
-
-
 def test_a_generation_makes_no_model_call_and_completes_while_the_model_throws(tmp_path) -> None:
-    """A1（实时化方案第 4 节"换代里没有模型调用"）：模型客户端一调就抛，这一代照样写成——机会表、日子预期、完成标记都写出，
+    """A1（实时化方案第 4 节"换代里没有模型调用"）：模型客户端一调就抛，这一代照样写成——关系表、完成标记都写出，
     而且一次都没调到模型（把换代里任一处模型调用放回去，``attempts`` 就不是 0）。取代原来的"探模型、每晚新增词表失败不停
     这一代"：那两步不在换代里了。"""
 
@@ -369,57 +292,16 @@ def test_a_generation_makes_no_model_call_and_completes_while_the_model_throws(t
     provider.complete_async = exploding  # type: ignore[method-assign]
     publish_tonight(site)
     run = assembled_with(tmp_path, site, scene, models_down=lambda: False, queue_owed=lambda: {"mapping": 1})
-
-    class Foresight:
-        def run(self, *, night, **_materials):  # type: ignore[no-untyped-def]
-            order.append("机会表")
-            return OpportunityReport(night)
-
-    class Days:
-        async def run_once(self):  # type: ignore[no-untyped-def]
-            order.append("日子")
-            return DayReport(datetime.now().astimezone(), Formed())
-
     run.retry = StubRetry(order=order)  # type: ignore[assignment]
-    run.settlement = StubSettlement(order)  # type: ignore[assignment]
-    run.foresight = Foresight()  # type: ignore[assignment]
-    run.days = Days()  # type: ignore[assignment]
     result = generate(run)
     assert result.complete and run.marks.finished(TODAY) is True and attempts == []
-    assert order == ["重试", "结算", "机会表", "日子"]
+    assert order == ["重试"]
     assert outcomes(result)[SCENE] == DONE and run.scene.relations.nights("session") == (TODAY,)
     assert result.queue_owed == {"mapping": 1}  # 换代时模型队列各类还欠着几项记进结果
 
 
-def test_an_unwritten_opportunity_table_or_day_expectation_means_no_generation_today(tmp_path) -> None:
-    """E5：机会表、日子预期必须成——没成就不写完成标记（今天没有这一代）。"""
-
-    order: list[str] = []
-    run = wired(tmp_path, order)
-
-    class Failing:
-        def run(self, *, night, **_materials):  # type: ignore[no-untyped-def]
-            return OpportunityReport(night, failed=("session: 机会表: ForesightError",))
-
-    run.foresight = Failing()  # type: ignore[assignment]
-    result = generate(run)
-    assert result.failed == OPPORTUNITIES and run.marks.finished(TODAY) is None
-    assert DAYS not in outcomes(result) and MARK not in outcomes(result)
-
-    order.clear()
-    run = wired(tmp_path / "b", order)
-
-    class Stale:
-        async def run_once(self):  # type: ignore[no-untyped-def]
-            return DayReport(datetime.now().astimezone(), Formed(), "今天这一代的机会表还没有")
-
-    run.days = Stale()  # type: ignore[assignment]
-    result = generate(run)
-    assert result.failed == DAYS and outcomes(result)[DAYS] == FAILED and run.marks.finished(TODAY) is None
-
-
-def test_a_scene_step_failing_falls_back_and_the_table_is_still_written(tmp_path) -> None:
-    """E3 / E4：语义树那一步里抛了（关系判定）——走退路，机会表照样拿到时间线写出来。"""
+def test_a_scene_step_failing_falls_back_and_the_generation_goes_on(tmp_path) -> None:
+    """E3 / E4：语义树那一步里抛了（关系判定）——走退路，后面的步照做、这一代照样写成。"""
 
     order: list[str] = []
     run = wired(tmp_path, order)
@@ -431,7 +313,7 @@ def test_a_scene_step_failing_falls_back_and_the_table_is_still_written(tmp_path
     stage.run = broken  # type: ignore[method-assign]
     result = generate(run)
     assert outcomes(result)[SCENE] == DEGRADED and "b4" in str(result.step(SCENE).reason)  # type: ignore[union-attr]
-    assert result.complete and "机会表" in order
+    assert result.complete and outcomes(result)[MARK] == DONE
 
 
 def test_completion_marks_answer_finished_in_three_values_and_refuse_a_corrupt_mark(tmp_path) -> None:
@@ -488,34 +370,38 @@ def test_a_corrupt_mark_is_reported_not_taken_for_done(tmp_path) -> None:
 
 def test_a_backing_off_model_queue_holds_the_relations_to_the_previous_generation(tmp_path) -> None:
     """G1（实时化方案第 2 节"模型调不通 → 关系沿用上一次判定的"，裁定 96）：A1 起换代自己看不到模型通不通——换代那一刻同一
-    进程的模型队列正在整体退避，这一代不判关系：不写这一代的关系表（同一代不重写，判出来就一直留着），时间线照算、机会表退到
-    上一代关系表，计入 ``relations_previous`` 并报出原因，日子预期照建。队列没在退避（模型只是慢）照判。"""
-
-    def with_table_night(run, order):  # type: ignore[no-untyped-def]
-        relations = run.scene.relations
-
-        class Foresight:
-            def run(self, *, night, **_materials):  # type: ignore[no-untyped-def]
-                order.append("机会表")
-                used = relations.latest_night("session", before=night + timedelta(days=1))
-                return OpportunityReport(night, lanes={"session": LaneOpportunitySummary(0, 0, 0, 0, used)})
-
-        run.foresight = Foresight()  # type: ignore[assignment]
+    进程的模型队列正在整体退避，这一代不判关系：不写这一代的关系表（同一代不重写，判出来就一直留着），报出原因，这一代照样写成。
+    队列没在退避（模型只是慢）照判。"""
 
     for name, down in (("ok", False), ("down", True)):
         order: list[str] = []
         run = wired(tmp_path / name, order, models_down=lambda down=down: down)
-        with_table_night(run, order)
         result = generate(run)
-        assert result.complete and order[-2:] == ["机会表", "日子"], name
+        assert result.complete, name
         scene = result.step(SCENE)
         assert scene is not None
         if not down:
             assert run.scene.relations.nights("session") == (TODAY,), name
-            assert result.fallbacks[FALLBACK_RELATIONS] == 0 and scene.report["relations_held"] == "", name
+            assert scene.report["relations_held"] == "", name
             continue
         assert run.scene.relations.nights("session") == (), name  # 这一代不写关系表
-        assert result.fallbacks[FALLBACK_RELATIONS] == 1 and result.relation_nights == {"session": None}, name
         assert scene.outcome == DEGRADED and "b4: 关系沿用上一代" in str(scene.reason), name
         assert "模型调不通" in str(scene.report["relations_held"]), name
         assert any("关系沿用上一代" in item for item in result.problems), name
+
+
+def test_the_mark_is_version_two_without_relation_nights_and_an_old_one_is_refused_naming_its_file(tmp_path) -> None:
+    """完成标记去掉了 ``relation_nights``、升到 ``generation_mark_v2``（预测重做片 2a）。盘上旧版本的标记不迁移：读的时候明确报错、
+    点名是哪个文件，``exists`` / ``finished`` 也不把它当成做过或没做过。"""
+
+    import json
+
+    marks = GenerationMarks(tmp_path / "generation", artifact_root=tmp_path)
+    marks.write(GenerationMark(day=TODAY - timedelta(days=1), finished_at=NOW))
+    written = json.loads(marks.path(TODAY - timedelta(days=1)).read_text(encoding="utf-8"))
+    assert written["schema"] == "generation_mark_v2" and "relation_nights" not in written
+    old = {**written, "schema": "generation_mark_v1", "day": TODAY.isoformat(), "relation_nights": {"session": None}}
+    marks.path(TODAY).write_text(json.dumps(old), encoding="utf-8")
+    for read in (marks.read, marks.exists, marks.finished):
+        with pytest.raises(GenerationMarkError, match=re.escape(str(marks.path(TODAY)))):
+            read(TODAY)

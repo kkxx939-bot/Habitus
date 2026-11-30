@@ -42,7 +42,7 @@ PLANTED = key(DISCUSS, CODE)
 
 
 def retirement_config() -> RelationConfig:
-    """H = 8（遗忘半衰期）、最少 2 个间隔（``foresight.strength.MIN_HISTORY``）。"""
+    """H = 8（``foresight.half_life_opportunities``）、最少 2 个间隔（``runtime.scene_config.MIN_HISTORY``）。"""
 
     return RelationConfig(
         slot_minutes=fx.SLOT_MINUTES, transition_window_slots=3, absence_typical_multiple=8.0, absence_min_gaps=2

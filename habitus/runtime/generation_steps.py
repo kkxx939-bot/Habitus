@@ -8,28 +8,20 @@ import asyncio
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
-from habitus.runtime.foresight_nightly import OpportunityReport
 from habitus.runtime.generation_lease import LeaseBusyError
 from habitus.runtime.generation_marks import GenerationMark
 from habitus.runtime.generation_result import (
     FALLBACK_ACTIVE,
     FALLBACK_CALENDAR,
-    FALLBACK_COMPACTION,
     FALLBACK_HABITS,
-    FALLBACK_HISTORY,
     FALLBACK_RELATION_CARDS,
-    FALLBACK_RELATIONS,
     FALLBACK_SCENE,
-    FALLBACK_SETTLEMENT,
     FALLBACK_UNSTAMPED,
     LOCK_BUSY,
     MODEL_UNREACHABLE,
-    NO_MATERIALS,
     NO_RECORDS,
     NO_RELATION_TABLE,
     QUEUE_BACKING_OFF,
-    RETRY_REDUCING,
-    RETRY_UNFINISHED,
     UNREACHABLE_ERRORS,
     Degrade,
     GenerationResult,
@@ -37,15 +29,7 @@ from habitus.runtime.generation_result import (
     Skip,
     retry_report,
 )
-from habitus.runtime.generation_summary import (
-    day_summary,
-    kept_errors,
-    opportunity_summary,
-    pending_by_branch,
-    retry_summary,
-    scene_summary,
-    settlement_summary,
-)
+from habitus.runtime.generation_summary import kept_errors, pending_by_branch, retry_summary, scene_summary
 from habitus.runtime.generation_vocabulary import Counted
 from habitus.runtime.habit_cards import HabitSync
 from habitus.runtime.relation_cards import RelationSync
@@ -72,59 +56,20 @@ async def calendar_step(gen: Generation, report: dict[str, object], result: Gene
     report["refreshed"] = True
 
 
-async def retry_step(gen: Generation, report: dict[str, object], day: date, deferred: list[str]) -> None:
-    """重试收尾（through = 昨天，裁定 67、68）：不试——能重试的由模型队列就近试过了；这里只把"重试到哪一天"推到昨天，那一天
-    及以前还在堆里的丢弃、写到一半的撤回、按类计数（``RetryStage.close``，不调模型、不跑归约）。抛了、或就近重试写回的判断
-    还在等归约（重试收尾没动）——这一代跳过结算（守住"那天的重试收尾 → 那天的结算"，裁定 68），下一代补结。"""
+async def retry_step(gen: Generation, report: dict[str, object], day: date) -> None:
+    """重试收尾（through = 昨天，裁定 96 第 4 条、97 第 5 条）：不试——能重试的由模型队列就近试过了；这里只把"重试到哪一天"推到昨天，那一天
+    及以前还在堆里的丢弃、写到一半的撤回、按类计数（``RetryStage.close``，不调模型、不跑归约）。"""
 
     if gen.retry is None:
         raise Skip("没接重试")
     through = day - timedelta(days=1)
     report["through"] = through.isoformat()
-    try:
-        report["pending"] = await asyncio.to_thread(pending_by_branch, gen.retry, through)
-        closed = await asyncio.to_thread(gen.retry.close, through=through)
-    except BaseException:
-        deferred.append(RETRY_UNFINISHED)
-        raise
+    report["pending"] = await asyncio.to_thread(pending_by_branch, gen.retry, through)
+    closed = await asyncio.to_thread(gen.retry.close, through=through)
     report["retry"] = retry_summary(closed)
-    if not closed.ready:
-        # 就近重试写回的判断还在等归约（归约正做到一半、或它的锁被占）：重试收尾没动那几天的项。现在结算，那条判断可能
-        # 落进已经结算的日子（裁定 68）——这一代的结算留到下次，其余各步照做、照写完成标记：
-        # 归约里要调模型，换代不等它
-        deferred.append(RETRY_UNFINISHED)
-        raise Degrade(RETRY_REDUCING)
 
 
-# ── 3：结算 ─────────────────────────────────────────────────────────────
-
-
-async def settle_step(
-    gen: Generation, report: dict[str, object], deferred: list[str], result: GenerationResult
-) -> None:
-    """结算（排在读序列与机会表之前：结算读的是上一代的表，找原因要在同一代读到它结出的落空）。"""
-
-    settlement = gen.settlement
-    if settlement is None:
-        raise Skip("没接预测层")
-    if deferred:
-        result.fallbacks[FALLBACK_SETTLEMENT] += 1
-        raise Skip(deferred[0])
-    try:
-        table = settlement.opportunities.latest(settlement.lane) if settlement.opportunities else None
-        # 结算读到的机会表是哪一代（必须边"结算 → 写新机会表"：它早于这一代要写的那一代）
-        report["opportunity_night"] = None if table is None else table.night.isoformat()
-        outcome = await asyncio.to_thread(settlement.run_once)
-        still = await asyncio.to_thread(
-            lambda: sum(len(settlement.ledger.unsettled_expectations(day)) for day in outcome.pending_days)
-        )
-    except BaseException:
-        result.fallbacks[FALLBACK_SETTLEMENT] += 1
-        raise
-    report.update(settlement_summary(outcome, due=outcome.settled + still))
-
-
-# ── 4：读序列 ───────────────────────────────────────────────────────────
+# ── 3：读序列 ───────────────────────────────────────────────────────────
 
 
 async def series_step(
@@ -159,7 +104,7 @@ async def series_step(
         report["skipped"] = NO_RECORDS
 
 
-# ── 5：数词表 ─────────────────────────────────────────────────────
+# ── 4：数词表 ─────────────────────────────────────────────────────
 
 
 async def active_step(
@@ -192,7 +137,7 @@ async def active_step(
     )
 
 
-# ── 6：语义树 ───────────────────────────────────────────────────────────
+# ── 5：语义树 ───────────────────────────────────────────────────────────
 
 
 async def scene_step(
@@ -203,8 +148,8 @@ async def scene_step(
     result: GenerationResult,
     holder: list[NightReport],
 ) -> None:
-    """语义树那一步（``SceneNightlyRun.generate``，没有模型调用）尽力而为：同步词表或关系判定没做成的走退路，时间线与材料
-    照样交给机会表。换代那一刻模型队列正在整体退避（模型整个调不通），关系判定这一代不做、沿用上一代（裁定 96）：
+    """语义树那一步（``SceneNightlyRun.generate``，没有模型调用）尽力而为：同步词表或关系判定没做成的走退路，材料照样交给
+    习惯卡片。换代那一刻对话熔断开着（模型此刻用不了），关系判定这一代不做、沿用上一代（裁定 108）：
     不拿这一代没长成的词表与先验判出一张新表——同一代不重写，判出来就一直留着。模型只是慢（没在退避）时
     照判，缺的先验权重按 1。"""
 
@@ -252,55 +197,7 @@ async def scene_step(
         )
 
 
-# ── 7–8：机会表 → 单元历史 → 压实 ───────────────────────────────────────
-
-
-async def opportunities_step(
-    gen: Generation,
-    report: dict[str, object],
-    series: EventSeries,
-    scene: list[NightReport],
-    result: GenerationResult,
-) -> None:
-    """机会表（必须成）：写不出就是今天没有这一代。单元历史、压实没做成是退路（表照用、压实跳过），只计数。"""
-
-    foresight = gen.foresight
-    if foresight is None:
-        raise Skip("没接预测层")
-    materials = scene[0].materials if scene else None
-    if materials is None:
-        raise Degrade(NO_MATERIALS)
-    opportunities: OpportunityReport = await asyncio.to_thread(
-        foresight.run,
-        night=series.cutoff,
-        concepts=materials.concepts,
-        timelines=materials.timelines,
-        recurrences=materials.recurrences,
-        coverage=materials.coverage,
-    )
-    report.update(opportunity_summary(opportunities))
-    result.relation_nights = {lane: item.relation_night for lane, item in opportunities.lanes.items()}
-    result.fallbacks[FALLBACK_RELATIONS] += sum(
-        1 for item in opportunities.lanes.values() if item.relation_night != series.cutoff
-    )
-    result.fallbacks[FALLBACK_HISTORY] += opportunities.history_skipped
-    result.fallbacks[FALLBACK_COMPACTION] += opportunities.compaction_failed
-    if opportunities.failed:
-        raise Degrade(f"机会表出错: {'; '.join(opportunities.failed)}")
-
-
-# ── 9–12：日子预期、习惯卡片、关系卡片、完成标记 ───────────────────────────────────────────
-
-
-async def days_step(gen: Generation, report: dict[str, object]) -> None:
-    """当天的日子预期（必须成）：这一代的表不是今天的（没写成）算没成。"""
-
-    if gen.days is None:
-        raise Skip("没接预测层")
-    built = await gen.days.run_once()
-    report.update(day_summary(built))
-    if built.skipped is not None:
-        raise Degrade(built.skipped)
+# ── 6–8：习惯卡片、关系卡片、完成标记 ───────────────────────────────────────────
 
 
 async def habits_step(
@@ -355,7 +252,7 @@ async def relation_cards_step(gen: Generation, report: dict[str, object], result
 
 
 async def mark_step(gen: Generation, report: dict[str, object], result: GenerationResult) -> None:
-    """写"这一天换代完成"的标记（必须成）：它在，这一天就不再做；结算认"那天有没有这一代"也读它。"""
+    """写"这一天换代完成"的标记（必须成）：它在，这一天就不再做。"""
 
     problems = [f"错误·看不到：{kept}"] if (kept := kept_errors(retry_report(result))) is not None else []
     problems.extend(f"{item.step}: {item.reason}" for item in result.degraded if item.reason)
@@ -366,7 +263,6 @@ async def mark_step(gen: Generation, report: dict[str, object], result: Generati
         finished_at=finished,
         series_cutoff=result.series_cutoff,
         vocabulary_version=result.vocabulary_version,
-        relation_nights=dict(result.relation_nights),
         stamped_days=result.stamped_days,
         steps={item.step: {"outcome": item.outcome, "reason": item.reason} for item in result.steps},
         fallbacks={kind: count for kind, count in result.fallbacks.items() if count},

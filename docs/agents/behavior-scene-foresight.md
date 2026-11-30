@@ -1,6 +1,6 @@
 # 行为侧、语义树、预测层
 
-适用：改 `habitus/behavior/**`、`habitus/scene/**`、`habitus/foresight/**`、`habitus/series/**`、`habitus/temporal/**`、`habitus/conditions/**`、`habitus/runtime/generation*`、`habitus/runtime/scene*`、`habitus/runtime/foresight*`、`habitus/runtime/model_queue*`、`habitus/runtime/habit_cards.py`、`habitus/runtime/relation_cards.py`、`habitus/runtime/reminder_records.py`、`habitus/runtime/record_files.py`、`habitus/runtime/behavior_records.py` 时读。
+适用：改 `habitus/behavior/**`、`habitus/scene/**`、`habitus/foresight/**`、`habitus/series/**`、`habitus/temporal/**`、`habitus/conditions/**`、`habitus/runtime/generation*`、`habitus/runtime/scene*`、`habitus/runtime/foresight*`、`habitus/runtime/model_queue*`、`habitus/runtime/habit_cards.py`、`habitus/runtime/relation_cards.py`、`habitus/runtime/record_files.py`、`habitus/runtime/behavior_records.py` 时读。
 
 设计以 `docs/rulings/README.md` 的编号裁定为准；下面只列不变量，细节（默认值、字段、步骤实现）以代码与 `habitus/config/example.yaml` 为准。
 
@@ -25,18 +25,17 @@
 - 归约的 sweep 锁按支派生，脏日由归约直接记。
 - 行为每天的模型概览已删；事件与空白的目录不生成 L0/L1，不参与冷热、不淘汰、不压缩。
 - 浏览与提取时的三个只读动作、助手检索的清单都只认卡片目录（显式限定），卡片不连到事件。
-- 预测拍、结算、诊断按出处取行时，带 `://` 的出处必须解析成一支里的事件地址（空白的地址也不行），否则报错，不当"找不到"。
 - 行为侧关着时不建事件与空白两个目录；先开后关的原样留着、不读、不报错。
 
-## 三类只做记录的卡片（裁定 113、115）
+## 两类只做记录的卡片（裁定 113、115）
 
-习惯卡片 `habits/<lane>/<词的编号>.md`、提醒记录 `reminders/<lane>/YYYY/MM/DD/<预期的编号>.md`、关系卡片 `relations/<lane>/<前因>/<后果>--<段>[--<条件摘要>].md`：
+习惯卡片 `habits/<lane>/<词的编号>.md`、关系卡片 `relations/<lane>/<前因>/<后果>--<段>[--<条件摘要>].md`：
 
 - 系统写、只做记录。不是长期记忆（不进四类枚举、不经提取、不参与冷热和淘汰、不调模型，助手的检索、浏览、提取时的只读动作都查不到）；也不是事件或空白（不进那两类枚举、不经只增写入器）。
 - 预测、语义树、归约的任何计算都不读它们（架构测试守着）。
-- 目录第一次写时才建：语义树没开就没有 `habits`、`relations`；预测没开就没有 `reminders`。
+- 目录第一次写时才建：语义树没开就没有 `habits`、`relations`。
+- 树根布局里的 `reminders/<lane>/` 只剩目录名（盘上旧目录照样认得），没有代码写它。
 - 习惯卡片只由换代的"习惯卡片"一步写。
-- 提醒记录只由包在账本四个写方法与出口写取走记录外面的那一层写：从账重算，取走那一段由出口传进来，按记录一把最里面的锁，写失败不让写账失败，没有整份重建的入口。
 - 关系卡片只由换代的"关系卡片"一步照盘上最晚那张关系表写：
   - 只写跨代带着的行（候选、成立、失效、前向未复现）与退休的行，不写每代重算的"检验过没过"。
   - 一张表都读不到时一张都不删。
@@ -50,21 +49,21 @@
 
 - 语义树与预测层按 lane 各装一份：`<scene_root>/<lane>/`、`<foresight_root>/<lane>/`；锁、租约、完成标记、模型队列状态各支一份。
 - 预测 Worker 与模型队列 Worker 各一个，每一槽依次做两支（会话在前）；一支的失败只算这一支的。
-- 提醒的出口共用一个，账按支记。
+- 提醒的出口共用一个，传输状态按支存在 `<foresight_root>/<lane>/outlet/`（`open.json`、`claims/`）。
 
 ## 换代（裁定 96、97、98、99、101、113、115）
 
-- 换代取代原来的夜线 Job Worker 与它的 Job 账；没有自己的 Worker，也没有换代租约，在预测 Worker 每个槽边界、预测拍之前做。
+- 换代取代原来的夜线 Job Worker 与它的 Job 账；没有自己的 Worker，也没有换代租约，在预测 Worker 每个槽边界、那一拍之前做。
 - "同一根同一天只换一次"由预测根租约加完成标记保证。进程起来第一次看换代时，先撤回上一次中途被杀剩下的重试项。
-- 做今天这一代的条件（全部满足）：今天的完成标记还没有；当地今天不早于最晚一份完成标记的日子；定稿日从最早一天连续到昨天；预测拍水位过了 max(今天零点, 最后一段跨过零点的「未观测」的结尾) 再 `foresight.generation_margin_slots` 槽（今天白天合盖写的空白不让等待重来，裁定 99）。
-- 步骤顺序固定：重读放假数据 → 重试收尾（不试，只推日子、丢弃、撤回）→ 结算 → 读序列 → 数在用的词 → 语义树（同步词表 → 封口：生成刚封口那天的命中记录与日历情境、盖日完成章 → 按缓存折叠关系，含关系行退休，裁定 98）→ 机会表（含单元历史与压实）→ 当天的日子预期 → 习惯卡片 → 关系卡片 → 完成标记 `<scene_root>/<lane>/generation/<日期>.json`。
+- 做今天这一代的条件（全部满足）：今天的完成标记还没有；当地今天不早于最晚一份完成标记的日子；定稿日从最早一天连续到昨天；那一拍的水位过了 max(今天零点, 最后一段跨过零点的「未观测」的结尾) 再 `foresight.generation_margin_slots` 槽（今天白天合盖写的空白不让等待重来，裁定 99）。
+- 步骤顺序固定：重读放假数据 → 重试收尾（不试，只推日子、丢弃、撤回；没收完不记降级）→ 读序列 → 数在用的词 → 语义树（同步词表 → 封口：生成刚封口那天的命中记录与日历情境、盖日完成章 → 按缓存折叠关系，含关系行退休，裁定 98；关系检验、关系表、时间线照旧）→ 习惯卡片 → 关系卡片 → 完成标记 `<scene_root>/<lane>/generation/<日期>.json`。
 - 换代里没有模型调用。
-- 必须成的步：读序列、机会表、日子预期、完成标记。没成就是今天没有这一代、不写标记，同一天按 `scene.generation_retry_*` 退避一直重试；退避只在进程里，重启后从头。
+- 必须成的步：读序列、完成标记。没成就是今天没有这一代、不写标记，同一天按 `scene.generation_retry_*` 退避一直重试；退避只在进程里，重启后从头。
 - 其余各步尽力而为：失败要报出、走退路、计数，这一代照常写完，同一天不重做。习惯卡片、关系卡片两步只做记录、尽力而为、不在语义树写锁里。
 - 换代那一刻对话熔断开着，关系表就沿用上一代。
 - 锁被另一进程拿着是还没准备好：这一槽到此为止，不算失败、不退避。
 - 完成标记存在，这一天就不再做；标记坏了明确报错，不当做过、也不当没做。
-- 结算认"那天有没有这一代"只读完成标记的三值；旧的夜线 Job 账与 `last_run.json` 不读、不迁移。
+- 完成标记的形状是 `generation_mark_v2`；旧版本的标记读到时报错并点名文件，不迁移。旧的夜线 Job 账与 `last_run.json` 不读、不迁移。
 - 换代复用领域无关的锁、原子文件与退避原语，不复用 MemoryJob 本体。
 
 ## 模型队列（裁定 97、108）
@@ -73,20 +72,23 @@
 - "还欠什么"每一轮从盘上现算，不记账；先验在今天这一代完成之后才算欠着。
 - 换代在做时队列在两项之间停下。
 
-## 预测拍（裁定 99）
+## 那一拍（裁定 96、99）
 
-- 预测拍对齐槽边界，把跑到哪一刻、上一次建预期看到哪一刻落盘为水位。
-- 两拍之间隔了超过 `foresight.unwatched_tolerance_slots` 槽，就把中间那段交会话一支写成「未观测」空判断，由归约落树。
-- 预测拍不等今天这一代：建预期用盘上最晚一张做完了的机会表，多旧都用；今天这一代做成后下一拍换用今天的表。
-- 旧表下的日子预期只为表那一晚之后一次都没再出现过的类建。
+- 一拍一槽、对齐槽边界，整拍持预测根租约（`runtime/foresight_tick.py`），只做四件事：
+  - 带动换代：预测 Worker 每槽先看一眼这一支的换代，再做这一拍。
+  - 两拍之间隔了超过 `foresight.unwatched_tolerance_slots` 槽，把中间那段交会话一支写成「未观测」空判断，由归约落树；写不成这一拍报出、水位不推。
+  - 推水位 `ticked_at`。
+  - 给物理一支还没落树、还没选上词的判断选词（`UnsealedReader.prepare`）。
+- 水位文件是 `tick_watermark_v2`：`formed_through`、`formed_generation` 两键照旧在，写成 null，不读。
 
-## 预测层的分工（裁定 114）
+## 预测层与提醒出口
 
-- `foresight` 包只放纯规则：不碰 infrastructure、不读 `series.reader`（架构测试守着）。账本、单元历史、机会表、出口状态的读写与"取材料 → 调纯规则 → 落账"的流程在 `runtime/foresight_*`。
-- loss 尺子只量、不当门：递送那一拍算出的单元读数与这条预期那本账的读数随递送落盘（可空的 `loss_readings`，没有就是"没量到"）；除了编解码与算分（`foresight/loss.py`）没有代码读回（架构测试守着）；每次结算之后从账上现算，不存累计值。
+- `foresight` 包只有那一拍选词的读口（`UnsealedReader`）与错误类：不碰 infrastructure、不读 `series.reader`、不触达 behavior（架构测试守着）。水位与出口传输状态的读写在 `runtime/foresight_*`。
+- 提醒出口只管传输：可取清单（`OpenRequest`，`publish` 整份重写这一支的清单）、清扫、带租约交给宿主（`POST /api/v1/reminders/claim`、特性名 `reminders_v1`、`Runtime.claim_reminders`）；租约与一次取几条是 `foresight.outlet_lease_minutes`、`outlet_claim_limit`。现在没有代码往出口里写，宿主来取得到空清单。
+- 归约封口的 `reminded` 恒为假（`behavior/reduction/runner.py` 的 `_never_reminded`）；会话 lane 的提醒反馈用自带的 `NoReminders`。这两个口留在 behavior/ 里。
 
 ## 观测
 
-- 每代一个 span、每步一个子 span，模型队列每项一个 span；写指标与 INFO 日志；每代写报告文件（含关系表双向变化、换代时各类还欠几项、结算那一节的 loss；没写成的也写）与本地 trace 文件。
-- 按行为的 loss 明细只留本地，不进 span；span 属性只放计数、固定枚举与受控原因码。
+- 每代一个 span、每步一个子 span，模型队列每项一个 span；写指标与 INFO 日志；每代写报告文件（含关系表双向变化、换代时各类还欠几项；没写成的也写）与本地 trace 文件。
+- 用户派生的文字只进本地报告，不进 span；span 属性只放计数、固定枚举与受控原因码。
 - 健康面读：换代的最近结果、卡住的日子、日期回退、下一次重试时刻与最新完成标记；模型队列的循环存活、积压与跨过换代的欠账；三种模型能力的熔断（开着时写出给人看的原因）与长期记忆跳过的段；系统时区与配置时区的偏移。

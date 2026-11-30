@@ -16,24 +16,15 @@ from habitus.config.foresight import ForesightConfig
 from habitus.runtime.generation_watermark import TickWatermark
 from tests.integration.test_runtime_assembly import REPOSITORY_ROOT, _fully_enabled_runtime
 
-#: 改动前 ``ForesightConfig`` 的全部字段（D2：没有新增的键）。
+#: ``ForesightConfig`` 的全部字段（D2：没有新增的键；旧预测层那些键已删，预测重做片 2a）。
 FIELDS = {
-    "daily_reminder_cap",
     "enabled",
-    "false_alarm_rate",
     "generation_margin_slots",
     "half_life_opportunities",
-    "open_reminders_judged",
     "outlet_claim_limit",
     "outlet_lease_minutes",
-    "outlet_liveness_hours",
-    "outlet_match_similarity",
-    "outlet_max_attempts",
-    "shadow_uses_unestablished",
     "store",
     "tick_interval_seconds",
-    "unit_prior_share",
-    "unseen_day_types",
     "unwatched_tolerance_slots",
     "worker_shutdown_timeout_seconds",
 }

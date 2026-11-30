@@ -19,6 +19,8 @@ EXCLUDED_PATH_PARTS = frozenset({"__pycache__", "node_modules"})
 REFERENCE_RE = re.compile(r"裁定\s*(\d+)")
 # 条文文件里的小节标题，例如「## 裁定 54（2026-10-17）· …」。
 SECTION_RE = re.compile(r"^##\s*裁定\s*(\d+)\b", re.MULTILINE)
+# 整条作废的裁定在小节里以「> **已作废**」或「> **作废**」开头的引用块标出；部分作废的写「> **部分作废**」。
+VOIDED_RE = re.compile(r"^>\s*\*\*(?:已作废|作废)\*\*", re.MULTILINE)
 
 
 def _source_files() -> tuple[Path, ...]:
@@ -53,6 +55,20 @@ def _documented_rulings() -> frozenset[int]:
     return frozenset(int(number) for number in SECTION_RE.findall(text))
 
 
+@cache
+def _voided_rulings() -> frozenset[int]:
+    """整条作废的裁定编号：小节里有「> **已作废**」或「> **作废**」引用块的。"""
+
+    text = RULINGS_DOC.read_text(encoding="utf-8")
+    sections = re.split(r"\n(?=##\s*裁定\s*\d+\b)", text)
+    voided = set()
+    for section in sections:
+        heading = SECTION_RE.match(section)
+        if heading is not None and VOIDED_RE.search(section):
+            voided.add(int(heading.group(1)))
+    return frozenset(voided)
+
+
 def test_rulings_doc_exists() -> None:
     """裁定条文必须在仓库里（缺文件时直接给出清晰的错误）。"""
 
@@ -70,3 +86,15 @@ def test_every_referenced_ruling_is_documented() -> None:
         if number not in documented
     )
     assert missing == [], "\n".join(missing)
+
+
+def test_no_reference_to_a_wholly_voided_ruling() -> None:
+    """整条作废的裁定不再是任何逻辑的依据：``habitus/`` 里不许引用它，改指取代它的那条。"""
+
+    voided = _voided_rulings()
+    stale = sorted(
+        f"裁定 {number} 已整条作废，引用处：{'、'.join(sources)}"
+        for number, sources in _referenced_rulings().items()
+        if number in voided
+    )
+    assert stale == [], "\n".join(stale)

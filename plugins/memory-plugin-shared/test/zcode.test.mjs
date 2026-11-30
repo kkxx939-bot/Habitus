@@ -111,7 +111,7 @@ test("ZCode registers through its own marketplace commands and borrows Claude Co
   assert.equal(HARNESS_REGISTRY.resolve("zc").manifestOf, "claude-code");
 });
 
-// T5：ZCode 没有 SessionEnd，镜像是插件自己的文件：会话从 ZCode 的库里没了、outbox 送空、过了宽限期，会话状态与镜像一起退场；
+// ZCode 没有 SessionEnd，镜像是插件自己的文件：会话从 ZCode 的库里没了、outbox 送空、过了宽限期，会话状态与镜像一起退场；
 // 库里还有它、或 outbox 还有没送的，都不退
 test("a ZCode session gone from its database is retired with its mirror, but not while it exists or has unsent batches", { skip: NO_SQLITE }, async (t) => {
   const root = await temporaryRoot(t);

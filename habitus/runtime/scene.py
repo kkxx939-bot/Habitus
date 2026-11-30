@@ -4,10 +4,9 @@
 这一支的语义树根 ``<scene_root>/<lane>``（裁定 42：``scene/<lane>/``，两支各一整套，不共用任何东西）；模型触点（先验）走同一个 ``StructuredChatClient``；关系检验的时间尺子只认
 ``config.temporal``（``relation_config``）。未启用时返回 None。
 
-换代的串法（重读放假数据 → 重试收尾 → 结算 → 读序列 → 数在用的词 → 语义树 → 机会表 → 单元历史 → 压实 → 当天的日子预期 →
-完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
+换代的串法（重读放假数据 → 重试收尾 → 读序列 → 数在用的词 → 语义树 → 习惯卡片 → 关系卡片 → 完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
 （``runtime.generation_runner.GenerationRunner``：连续定稿到昨天、预测拍水位过了余量后做今天这一代），交给预测 worker
-每槽先调（``runtime.foresight_worker``，同一次预测根租约之内先换代、再做预测拍）。完成标记、每代报告与
+每槽先调（``runtime.foresight_worker``，同一次预测根租约之内先换代、再做那一拍）。完成标记、每代报告与
 trace 都在这一支的 ``<scene_root>/<lane>/generation`` 下。换代里没有模型调用：调模型的活（出错重试、物理 lane 未封口判断的选词、
 先验的补问）由模型队列做（``runtime.model_queue``，``build_model_queue``
 装好、交给 ``ModelQueueWorker``）；两边共用一份 ``ModelQueueState``——换代读"队列是不是在整体退避""各类还欠着几项"，
@@ -33,9 +32,7 @@ from habitus.infrastructure.store.contracts import LockStore
 from habitus.model_client import StructuredChatClient
 from habitus.runtime.behavior import BehaviorRuntimeComponents, behavior_domain_configs, retry_stage_of
 from habitus.runtime.conditions import SharedCalendar, local_calendar
-from habitus.runtime.evidence import evidence_of
-from habitus.runtime.foresight import ForesightRuntimeComponents, build_foresight_nightly
-from habitus.runtime.foresight_nightly import ForesightNightlyRun
+from habitus.runtime.foresight import ForesightRuntimeComponents
 from habitus.runtime.foresight_tick import ForesightTick
 from habitus.runtime.foresight_worker import ForesightWorker, SlotBranch
 from habitus.runtime.generation import Generation
@@ -109,7 +106,7 @@ def build_scene_nightly(
 
 
 def rhythm_rulers(config: HabitusConfig) -> Rulers:
-    """算时间规律（复现）的尺子只认 ``config.temporal``（裁定 59）；时段读数看最近几个发生日，取证据的窗口 M（裁定 57）。"""
+    """算时间规律（复现）的尺子只认 ``config.temporal``（裁定 59）；时段读数与密度只看最近 ``temporal.recent_days`` 个发生日（裁定 57）。"""
 
     temporal = config.temporal
     return Rulers(
@@ -118,7 +115,7 @@ def rhythm_rulers(config: HabitusConfig) -> Rulers:
         pool_half_width=temporal.pool_half_width,
         shrink_slot_to_pool=temporal.shrink_slot_to_pool,
         shrink_pool_to_all_day=temporal.shrink_pool_to_all_day,
-        recent=evidence_of(config).window,
+        recent=temporal.recent_days,
     )
 
 
@@ -140,7 +137,7 @@ def build_generation(
     queue: ModelQueueState | None = None,
 ) -> Generation:
     """一支的换代的串法（``runtime.generation``；没有模型调用）：读这一支的树、脏日、词表在用状态，与这一支的队列共用一面
-    （``queue``）；预测层接着时触发还要看这一支的预测拍水位过了余量（``foresight.generation_margin_slots`` 槽）。"""
+    （``queue``）；预测层接着时触发还要看这一支那一拍的水位过了余量（``foresight.generation_margin_slots`` 槽）。"""
 
     return Generation(
         behavior_tree=behavior_tree,
@@ -158,13 +155,10 @@ def build_generation(
         vocabulary=VocabularyCounter(kind_store, kind_store.config),
         marks=marks,
         clock=clock,
-        foresight=None if foresight is None else _foresight_nightly(config, foresight, scene),
-        settlement=None if foresight is None else foresight.settlement,
         retry=retry,
-        days=None if foresight is None else foresight.days,
         models_down=None if queue is None else queue.down,
         queue_owed=None if queue is None else queue.owed_now,
-        watermark=None if foresight is None or foresight.watermark is None else foresight.watermark.read,
+        watermark=None if foresight is None else foresight.watermark.read,
         margin=timedelta(minutes=config.foresight.generation_margin_slots * config.temporal.slot_minutes),
         scene_lock=scene_lock,
         generating=None if queue is None else queue.set_generating,
@@ -173,19 +167,6 @@ def build_generation(
         habits=habit_cards(config, kind_store.lane.value),
         relation_cards=relation_cards(config, kind_store.lane.value),
         lane=kind_store.lane.value,  # 是哪一支：记在 span 与报告上
-    )
-
-
-def _foresight_nightly(
-    config: HabitusConfig, foresight: ForesightRuntimeComponents, scene: SceneNightlyRun
-) -> ForesightNightlyRun:
-    """换代里预测层那几步（机会表、单元历史、压实）：读这一支语义树写的关系表。"""
-
-    return build_foresight_nightly(
-        foresight,
-        relations=RelationStore(scene.relations.root),
-        relation_config=relation_config(config),
-        unseen_day_types=config.foresight.unseen_day_types,
     )
 
 
@@ -229,7 +210,7 @@ def assemble_branch(
     unsealed: UnsealedFromJudgements | None = None,
     tick: ForesightTick | None = None,
 ) -> ScenePipeline | None:
-    """组合根的那一段，一支一份（裁定 42：两条独立管线）：这一支的语义树 + 换代 + 模型队列，与预测 worker 替这一支做的那一槽（换代的
+    """组合根的那一段，一支一份（裁定 102：两条独立管线）：这一支的语义树 + 换代 + 模型队列，与预测 worker 替这一支做的那一槽（换代的
     那一眼、预测拍 ``tick``、预测根租约）。根、锁、租约、完成标记、重试账、队列状态都是这一支的，重试的堆只编排这一支的。"""
 
     lane = branch.lane.value
@@ -382,7 +363,7 @@ def _closed_at(stamp: str | None) -> datetime | None:
 
 
 def generation_marks(root: Path) -> GenerationMarks:
-    """一支换代的完成标记（``<这一支的根>/generation/<日子>.json``）。组合根一支建一份：换代写它，这一支的结算读它认没有这一代的那天。"""
+    """一支换代的完成标记（``<这一支的根>/generation/<日子>.json``）。组合根一支建一份：换代写它，换代与模型队列读它。"""
 
     return GenerationMarks(root / "generation", artifact_root=root)
 

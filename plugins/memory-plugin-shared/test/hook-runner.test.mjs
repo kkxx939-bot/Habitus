@@ -119,7 +119,7 @@ async function drainedByWorker(stateRoot, host) {
   }, "the worker to drain the outbox and release the session lock");
 }
 
-// 杀变异 HR11（Stop 不入队）：Stop 是主采集路径，这一轮要进 outbox，再由后台 worker 送到服务
+// Stop 是主采集路径，这一轮要进 outbox，再由后台 worker 送到服务
 test("Stop queues the finished turn and its worker delivers it", async (t) => {
   const service = await fakeService(t, ["claude_code"]);
   if (!service) return;
@@ -138,7 +138,7 @@ test("Stop queues the finished turn and its worker delivers it", async (t) => {
   assert.equal((await readState(stateRoot, "claude-code", "stop-1")).nextSequence, 1);
 });
 
-// 杀变异 HR07（PreCompact 不入队）：压缩前先把这一轮落进 outbox，服务连不上也不丢
+// 压缩前先把这一轮落进 outbox，服务连不上也不丢
 test("PreCompact queues the turn before the transcript is compacted, even when the service is down", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const transcript = await claudeTranscript(stateRoot);
@@ -171,7 +171,7 @@ test("a transcript over the read limit is still captured in full, in increments,
   assert.ok(!log.includes("transcript"), log);
 });
 
-// 杀变异 HR10（不调 prepareInput）：dsh 的转写不在 hook 给的路径里（桥给的是空串），要适配器先镜像出本地转写
+// dsh 的转写不在 hook 给的路径里（桥给的是空串），要适配器先镜像出本地转写
 test("a dsh Stop mirrors the session log before reading it, so the turn reaches the service", async (t) => {
   const service = await fakeService(t, ["dsh"]);
   if (!service) return;
@@ -197,7 +197,7 @@ test("a dsh Stop mirrors the session log before reading it, so the turn reaches 
   assert.deepEqual(remembered.payload.records.map((record) => record.seq), [1, 2, 3]);
 });
 
-// Q3：子代理的会话不进记忆。各命令 hook 宿主的子代理里每个 hook（前台与后台 worker）都什么都不送、不召回、不留会话状态：
+// 子代理的会话不进记忆。各命令 hook 宿主的子代理里每个 hook（前台与后台 worker）都什么都不送、不召回、不留会话状态：
 // Codex 从转写开头的 session_meta 认（子线程 rollout 的 session_id 是父线程的）或 hook 输入的 agent_id；Claude Code 认 agent_id；
 // dsh 认会话头的 parentSession
 test("hooks fired for a subagent session send nothing and leave no state", async (t) => {
@@ -289,7 +289,7 @@ test("hooks fired for a non-interactive session send nothing and leave no state"
   assert.deepEqual(left, []);
 });
 
-// 杀变异 HR06（SessionEnd 的 worker 不退场旧会话）：转写已不在、outbox 空、过了宽限期的会话状态在 SessionEnd 时删掉
+// 转写已不在、outbox 空、过了宽限期的会话状态在 SessionEnd 时删掉
 test("the SessionEnd worker retires idle sessions whose transcript is gone", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const idle = {
@@ -307,7 +307,7 @@ test("the SessionEnd worker retires idle sessions whose transcript is gone", asy
   assert.equal(await readState(stateRoot, "claude-code", "idle-1"), null);
 });
 
-// 杀变异 HR05（HABITUS_MEMORY_ENABLED=0 不生效）：关掉之后 hook 什么都不碰，只回宿主一个空的成功
+// 关掉之后 hook 什么都不碰，只回宿主一个空的成功
 test("HABITUS_MEMORY_ENABLED=0 makes every hook a no-op", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const transcript = await claudeTranscript(stateRoot);
@@ -321,7 +321,7 @@ test("HABITUS_MEMORY_ENABLED=0 makes every hook a no-op", async (t) => {
   assert.deepEqual((await readdir(stateRoot)).sort(), ["transcript.jsonl"]);
 });
 
-// 杀变异 HR08（去掉 1 MiB 输入上限）：超大的 hook 输入整个不读，fail open 并记一笔
+// 超大的 hook 输入整个不读，fail open 并记一笔
 test("hook input over 1 MiB is refused: nothing is captured and the failure is logged", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const transcript = await claudeTranscript(stateRoot);
@@ -350,7 +350,7 @@ test("a hook whose plugin config cannot be read still succeeds and says why on s
   assert.deepEqual(await readdir(stateRoot), ["connection.json"]);
 });
 
-// T6：命令 hook 打不打堆栈与 config.debug 是同一个判断（HABITUS_PLUGIN_DEBUG 只解析一处）：开着的写法（1、2、true…）都打，
+// 命令 hook 打不打堆栈与 config.debug 是同一个判断（HABITUS_PLUGIN_DEBUG 只解析一处）：开着的写法（1、2、true…）都打，
 // 0 / off 不打；只有操作日志那一条照常记
 test("a command hook prints the error stack exactly when config.debug is on", async (t) => {
   for (const value of ["1", "2", "true", "0", "off"]) {
@@ -366,7 +366,7 @@ test("a command hook prints the error stack exactly when config.debug is on", as
   }
 });
 
-// T5：DeepSeek Harness 没有 SessionEnd：每次 SessionStart 的后台顺带让会话退场。dsh 的会话日志没了、outbox 空、过了宽限期的
+// DeepSeek Harness 没有 SessionEnd：每次 SessionStart 的后台顺带让会话退场。dsh 的会话日志没了、outbox 空、过了宽限期的
 // 会话状态与插件镜像一起删；日志还在的、outbox 还有没送的都留着
 test("a dsh SessionStart worker retires sessions whose session log is gone, together with their mirror", async (t) => {
   const stateRoot = await temporaryRoot(t);

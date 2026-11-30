@@ -99,7 +99,7 @@ class ModelQueueState:
         self.generating = generating
 
     def down(self) -> bool:
-        """对话熔断开着（模型此刻用不了，还没有试探成功）：换代据它这一代不判关系、沿用上一代（裁定 96、108）。"""
+        """对话熔断开着（模型此刻用不了，还没有试探成功）：换代据它这一代不判关系、沿用上一代（裁定 108）。"""
 
         return self.breaker is not None and self.breaker.is_open()
 

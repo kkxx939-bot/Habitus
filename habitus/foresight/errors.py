@@ -4,7 +4,7 @@ from __future__ import annotations
 
 
 class ForesightError(Exception):
-    """预测层里的任何失败：账本记录不合法、读不出来、依赖的派生树读不到。"""
+    """预测层里的任何失败：出口的传输状态不合法、读不出来。"""
 
 
 __all__ = ["ForesightError"]

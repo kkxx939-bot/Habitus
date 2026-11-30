@@ -6,14 +6,11 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from habitus.conditions import DAY_OF_MONTH_KEY, DAY_TYPE_KEY, WEEKDAY_KEY, LocalCalendar
-from habitus.foresight import Moment
-from habitus.foresight.opportunities import build_table
-from habitus.foresight.triggers import day_drafts
 from habitus.scene.concepts.calendar_situations import (
     calendar_concepts,
     calendar_key,
@@ -26,7 +23,6 @@ from habitus.scene.concepts.model import ConceptSet
 from habitus.scene.concepts.store import ConceptStore
 from habitus.scene.concepts.sync import plan_sync
 from habitus.scene.occurrences.situations import SituationInputs, situation_hits
-from habitus.scene.recurrence import recurrences_of
 from habitus.scene.relations import LaneTests, RelationConfig, build_timelines
 from habitus.scene.relations.spans import Segment
 from habitus.temporal import Rulers
@@ -36,7 +32,7 @@ from tests.unit.scene.fixtures import Site, publish
 ZONE = ZoneInfo("Asia/Shanghai")
 NOW = datetime(2026, 4, 28, 1, 0, tzinfo=ZONE)
 RUN, DIARY, MINUTES, WEEKLY = "s-k0023", "s-k0031", "s-k0040", "s-k0041"
-#: 在用的词（词表方案 2026-11-14 起语义树只拿在用的词，没有停用的类）。
+#: 在用的词（裁定 101 起语义树只拿在用的词，没有停用的类）。
 CLASSES = (
     CatalogWord(RUN, "跑步", "户外或跑步机上跑步", "session"),
     CatalogWord(DIARY, "写日记", "写当天的日记", "session"),
@@ -213,58 +209,6 @@ SNAPSHOT_C4: tuple[object, ...] = ("significant", 20, 20, 0.9, 0.0, (0.75, 1.0))
 
 
 # ── S7：只由一个类自己的复现建出来的"日子"预期 ────────────────────────────────
-
-
-def test_s7_a_daily_habit_gives_interval_day_expectations_from_its_own_recurrence(tmp_path: Path) -> None:
-    site = Site(tmp_path, now=NOW)
-    start = date(2026, 3, 1)
-    for offset in range(15):
-        day = start + timedelta(days=offset)
-        publish(site.behavior_tree, day, "跑步", 8, 30, kind=RUN, lasts_minutes=30)
-        publish(site.behavior_tree, day, "写日记", 21, 0, kind=DIARY, lasts_minutes=10)
-    last = start + timedelta(days=14)
-    concepts = synced()
-    found = []
-    for elapsed in (1, 2, 3):
-        today = last + timedelta(days=elapsed)
-        series = read_series(site.behavior_tree, cutoff=today)
-        lines = build_timelines(series, concepts, {}, RELATIONS)
-        table = build_table(
-            lines["session"],
-            (),
-            concepts,
-            night=today,
-            relation_night=today,
-            slot_minutes=15,
-            window_slots=3,
-            recurrences=recurrences_of(series, RULERS, concepts),
-        )
-        moment = Moment(at=datetime.combine(today, time(8, 0), tzinfo=ZONE), slot=32)
-        drafts = [
-            draft
-            for draft in day_drafts(table, moment, done_today=frozenset(), recent=35, line=2 / 3)
-            if draft.trigger == "interval"
-        ]
-        found.append(
-            sorted(
-                (
-                    draft.kind_token,
-                    draft.window[0].astimezone(ZONE).strftime("%m-%d %H:%M"),
-                    draft.window[1].astimezone(ZONE).strftime("%m-%d %H:%M"),
-                    draft.deadline.astimezone(ZONE).strftime("%m-%d %H:%M"),
-                )
-                for draft in drafts
-            )
-        )
-    assert found == SNAPSHOT_S7
-
-
-#: 基线 ``9f23a13`` 上的结果：离上次 1、2、3 天各在 08:00 读一次，两个天天做的类各一条，时窗只在当天、最晚时限是次日零点。
-SNAPSHOT_S7: list[object] = [
-    [(RUN, "03-16 08:30", "03-16 08:45", "03-17 00:00"), (DIARY, "03-16 21:00", "03-16 21:15", "03-17 00:00")],
-    [(RUN, "03-17 08:30", "03-17 08:45", "03-18 00:00"), (DIARY, "03-17 21:00", "03-17 21:15", "03-18 00:00")],
-    [(RUN, "03-18 08:30", "03-18 08:45", "03-19 00:00"), (DIARY, "03-18 21:00", "03-18 21:15", "03-19 00:00")],
-]
 
 
 def test_c1_one_class_and_three_calendar_values_sync_to_exactly_four_concepts() -> None:

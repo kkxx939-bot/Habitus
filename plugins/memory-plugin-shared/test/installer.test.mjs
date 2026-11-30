@@ -76,7 +76,7 @@ async function setup(t) {
   return { directory, source, parent, env, lifecycle };
 }
 
-// ── --root 的安全闸（B1，测试报告 C5）─────────────────────────────────────────────────────────────
+// ── --root 的安全闸 ─────────────────────────────────────────────────────────────
 
 test("install and update refuse a non-empty --root without a Habitus marker and leave it untouched", async (t) => {
   const { parent, lifecycle } = await setup(t);
@@ -87,7 +87,7 @@ test("install and update refuse a non-empty --root without a Habitus marker and 
     await assert.rejects(lifecycle({ action, harnesses: [], root }), /not empty and has no Habitus install marker/);
     await assert.rejects(lifecycle({ action, harnesses: [], root, prepareOnly: true }), /not empty and has no Habitus install marker/);
   }
-  // T12：用户只用默认根，拒绝时不叫他去换 --root（那不是用户选项）
+  // 用户只用默认根，拒绝时不叫他去换 --root（那不是用户选项）
   await assert.rejects(lifecycle({ action: "install", harnesses: [], root }), (error) => /Move it aside/.test(error.message) && !/--root/.test(error.message));
   assert.deepEqual(await readdir(root), ["thesis.txt"]);
   assert.equal(await readFile(join(root, "thesis.txt"), "utf8"), "important\n");
@@ -244,7 +244,7 @@ test("habitus harnesses, plugin status and the installer agree on which harnesse
   assert.deepEqual(present, { codex: false, "claude-code": false, zcode: false, opencode: true, pi: true, dsh: true });
 });
 
-// R5：update 不带 --harness 只重新注册已经注册过的宿主；install 不带 --harness 仍是本机有的全部
+// update 不带 --harness 只重新注册已经注册过的宿主；install 不带 --harness 仍是本机有的全部
 test("update without --harness re-registers only the harnesses already registered", async (t) => {
   const { parent, env, lifecycle } = await setup(t);
   const root = join(parent, "marketplace");
@@ -267,7 +267,7 @@ test("update without --harness re-registers only the harnesses already registere
   assert.ok((await readFile(fileEntryPath(REGISTRY.resolve("opencode"), env), "utf8")).length > 0);
 });
 
-// 杀变异 IN17（不点名时本机没有的宿主也装）：OpenCode 的配置目录不在、命令也不在时不替它写入口；没有的 Codex 也不报"跳过"
+// OpenCode 的配置目录不在、命令也不在时不替它写入口；没有的 Codex 也不报"跳过"
 test("install without --harness leaves harnesses that are not on this machine alone", async (t) => {
   const { parent, env, lifecycle } = await setup(t);
   await rm(join(env.XDG_CONFIG_HOME, "opencode"), { recursive: true });
@@ -282,7 +282,7 @@ test("install without --harness leaves harnesses that are not on this machine al
   await assert.rejects(readFile(fileEntryPath(REGISTRY.resolve("opencode"), env), "utf8"), { code: "ENOENT" });
 });
 
-// 杀变异 IN16（源摘要不算共享库）：只改了 memory-plugin-shared（还没同步进各插件）时源摘要也要变，doctor 才认得出装着的副本旧了
+// 只改了 memory-plugin-shared（还没同步进各插件）时源摘要也要变，doctor 才认得出装着的副本旧了
 test("the source digest changes when only the shared library changes", async (t) => {
   const { source } = await setup(t);
   const before = await sourceDigest(source, REGISTRY);
@@ -310,7 +310,7 @@ class RecordingCodexRunner extends CodexRunner {
   }
 }
 
-// 杀变异 RG02（装着却停用的插件不重装）：Codex 里插件装着但被停用时，install 先卸掉再重新注册，装完是启用的
+// Codex 里插件装着但被停用时，install 先卸掉再重新注册，装完是启用的
 test("install re-registers a Codex plugin that is installed but disabled", async (t) => {
   const { parent, lifecycle } = await setup(t);
   const root = join(parent, "marketplace");
@@ -328,7 +328,7 @@ test("install re-registers a Codex plugin that is installed but disabled", async
   assert.equal(runner.enabled, true);
 });
 
-// 杀变异 RG12（回滚时不管原来装没装都把插件加回去）：原来只登记了 marketplace、没装插件的 Codex，安装失败回滚后仍然没装插件
+// 原来只登记了 marketplace、没装插件的 Codex，安装失败回滚后仍然没装插件
 test("rolling back a failed install does not add a Codex plugin that was not installed before", async (t) => {
   const { parent, lifecycle } = await setup(t);
   const root = join(parent, "marketplace");
@@ -340,7 +340,7 @@ test("rolling back a failed install does not add a Codex plugin that was not ins
   assert.equal(runner.calls.filter((call) => call.startsWith("plugin add ")).length, 1);
 });
 
-// 杀变异 RG14（插件清单里 installed: false 的条目也算装着）：宿主列出来但标着没装的，不算已注册
+// 宿主列出来但标着没装的，不算已注册
 test("a Codex plugin listed with installed: false is not registered", async (t) => {
   const { parent, lifecycle } = await setup(t);
   const runner = new CodexRunner();
@@ -363,7 +363,7 @@ async function dshHome(t) {
   return { directory, env, definition, path: patchFilePath(definition, env), runner };
 }
 
-// 杀变异 RG07（卸完只剩注释也写回去）：去掉受管那段后 patch 里只剩注释，就整份删掉（只剩注释的 patch 会让 dsh 起不来）
+// 去掉受管那段后 patch 里只剩注释，就整份删掉（只剩注释的 patch 会让 dsh 起不来）
 test("removing the dsh entry deletes a patch file that would be left with only comments", async (t) => {
   const { directory, env, definition, path, runner } = await dshHome(t);
   const root = join(directory, "marketplace");
@@ -372,7 +372,7 @@ test("removing the dsh entry deletes a patch file that would be left with only c
   await assert.rejects(readFile(path, "utf8"), { code: "ENOENT" });
 });
 
-// 杀变异 RG13（patch 里有受管段就算装着）：受管段指向的插件目录没了（根目录删了、换过 --root）算悬空，不算已注册
+// 受管段指向的插件目录没了（根目录删了、换过 --root）算悬空，不算已注册
 test("a dsh patch entry whose plugin directory is gone is dangling, not registered", async (t) => {
   const { directory, env, definition, path, runner } = await dshHome(t);
   await writeFile(path, `${patchBlock(definition, join(directory, "gone"))}\n`);
@@ -381,7 +381,7 @@ test("a dsh patch entry whose plugin directory is gone is dangling, not register
   assert.equal(status.harnesses[0].dangling, true);
 });
 
-// 杀变异 RG15（有开始标记没结束标记不报错）：受管段被人改坏、只剩开始标记时不猜着改，报错让人手动修，文件不动
+// 受管段被人改坏、只剩开始标记时不猜着改，报错让人手动修，文件不动
 test("a dsh patch with a begin marker but no end marker is refused and left as it is", async (t) => {
   const { directory, env, definition, path, runner } = await dshHome(t);
   const broken = `${patchBlock(definition, join(directory, "old")).split("\n").slice(0, -1).join("\n")}\n- name: mine\n`;
@@ -393,7 +393,7 @@ test("a dsh patch with a begin marker but no end marker is refused and left as i
   assert.equal(await readFile(path, "utf8"), broken);
 });
 
-// 杀变异 J33（update 不点名时不认"入口还在、指向的副本没了"）：入口指向的是以前 --root 装的、已经删掉的副本，
+// 入口指向的是以前 --root 装的、已经删掉的副本，
 // 不点名的 update 照样把它重新注册到这次的根
 test("update without --harness re-registers an entry left dangling by a removed earlier --root", async (t) => {
   const { parent, env, lifecycle } = await setup(t);
@@ -409,7 +409,7 @@ test("update without --harness re-registers an entry left dangling by a removed 
   assert.match(await readFile(fileEntryPath(REGISTRY.resolve("opencode"), env), "utf8"), new RegExp(basename(root)));
 });
 
-// 杀变异 J34（update 点名了宿主也只碰已注册的）：点名的宿主没注册过，update --harness 照样把它装上
+// 点名的宿主没注册过，update --harness 照样把它装上
 test("update --harness registers the named harness even when it was not registered before", async (t) => {
   const { parent, env, lifecycle } = await setup(t);
   const root = join(parent, "marketplace");
@@ -420,7 +420,7 @@ test("update --harness registers the named harness even when it was not register
   assert.equal((await lifecycle({ action: "status", harnesses: ["opencode"], root }, codex)).harnesses[0].installed, true);
 });
 
-// 杀变异 J38（没装插件也强制刷新 marketplace）：marketplace 已经登记在这个根、插件没装：install 只补装插件，不先删再加 marketplace
+// marketplace 已经登记在这个根、插件没装：install 只补装插件，不先删再加 marketplace
 test("install adds only the plugin when the Codex marketplace is already registered at this root", async (t) => {
   const { parent, lifecycle } = await setup(t);
   const root = join(parent, "marketplace");
@@ -431,7 +431,7 @@ test("install adds only the plugin when the Codex marketplace is already registe
   assert.equal(runner.installed, true);
 });
 
-// 杀变异 J39（插件条目缺 installed 字段判成没装）：Codex 的插件清单里条目没写 installed 时按装着算（只有写明 false 才算没装）
+// Codex 的插件清单里条目没写 installed 时按装着算（只有写明 false 才算没装）
 test("a Codex plugin entry without an installed field counts as installed", async (t) => {
   const { parent, lifecycle } = await setup(t);
   const runner = new CodexRunner();

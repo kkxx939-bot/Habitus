@@ -382,7 +382,7 @@ def test_a_mid_turn_mark_survives_the_round_trip_and_only_prompts_carry_it() -> 
 
 
 def test_a_batch_cut_in_the_middle_of_a_codex_turn_still_knows_his_words_are_mid_turn() -> None:
-    """插件会在一轮中途的答复处、压缩前送一批：下一批里没有 task_started，他的插话照样是插在中间的（四路评审确认的 bug）。"""
+    """插件会在一轮中途的答复处、压缩前送一批：下一批里没有 task_started，他的插话照样是插在中间的。"""
 
     second_batch = [
         *_call("call_js1", "js"),

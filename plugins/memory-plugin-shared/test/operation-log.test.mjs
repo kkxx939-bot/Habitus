@@ -56,7 +56,7 @@ test("the rotation settings come from the environment with bounded defaults", ()
 });
 
 test("an old copy that cannot be deleted is skipped and pruning carries on", async () => {
-  // L10.12：原先删不掉的那一份让清理整段停下，份数无限增长，而且这一条记录也丢了
+  // 原先删不掉的那一份让清理整段停下，份数无限增长，而且这一条记录也丢了
   const stateRoot = await mkdtemp(join(tmpdir(), "habitus-oplog-stuck-"));
   const settings = config(stateRoot, { operationLogMaxBytes: 4096, operationLogKeep: 2 });
   const logs = join(stateRoot, "logs");
@@ -73,7 +73,7 @@ test("an old copy that cannot be deleted is skipped and pruning carries on", asy
 });
 
 test("blank or non-positive settings fall back to their defaults instead of the minimum", () => {
-  // L10.12：Number("") 是 0，原先被收成下限——宽限期从 24 小时静默降到 1 小时
+  // Number("") 是 0，原先被收成下限——宽限期从 24 小时静默降到 1 小时
   const root = { HABITUS_PLUGIN_STATE_DIR: "/tmp/habitus-config" };
   for (const value of ["", "   ", "0", "-3"]) {
     const settings = loadPluginConfig({ ...root, HABITUS_PLUGIN_SESSION_GRACE_HOURS: value, HABITUS_PLUGIN_LOG_KEEP: value });
@@ -92,7 +92,7 @@ async function lines(stateRoot) {
 const RECALL_DOWN = { hook: "user-prompt", failures: [{ stage: "recall", reason: "service_unavailable", detail: "fetch failed" }], settled: [] };
 const sessionAdapter = { host: "test-host", nativeSessionId: (input) => input.session_id };
 
-// 杀变异 J21（记号只留一个会话）：几个会话交替出同一个原因，各自只记第一次
+// 几个会话交替出同一个原因，各自只记第一次
 test("sessions taking turns with the same failure each log it once", async () => {
   const stateRoot = await mkdtemp(join(tmpdir(), "habitus-oplog-"));
   const settings = config(stateRoot);
@@ -103,7 +103,7 @@ test("sessions taking turns with the same failure each log it once", async () =>
   assert.equal(await lines(stateRoot), 2);
 });
 
-// 杀变异 J22（记号满了丢最近的）：超过 64 个会话时丢的是最早记的那个，最近的还认得出、不重记
+// 超过 64 个会话时丢的是最早记的那个，最近的还认得出、不重记
 test("when more than 64 sessions are remembered the earliest is dropped, not the latest", async () => {
   const stateRoot = await mkdtemp(join(tmpdir(), "habitus-oplog-"));
   const settings = config(stateRoot);

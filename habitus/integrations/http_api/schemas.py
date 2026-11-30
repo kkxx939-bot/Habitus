@@ -215,41 +215,6 @@ class MemoryReadResult(StrictSchema):
     backlinks: list[MemoryLinkResult] = []
 
 
-class ReminderHandoffResult(StrictSchema):
-    host: str
-    session: str
-    claimed_at: datetime
-    ended: str | None
-
-
-class ReminderProgressResult(StrictSchema):
-    request_id: str
-    kind: str
-    text: str
-    deadline: datetime
-    stage: Literal["待取", "取走了", "说了", "宿主没取", "已发生"]
-    awaiting_at: datetime
-    spoken_at: datetime | None
-    spoken_via: str | None
-    response: Literal["正", "中", "负", "已做"] | None
-    responded_at: datetime | None
-    outcome: str | None
-    attempts: int | None
-    handoffs: list[ReminderHandoffResult]
-
-
-class ReminderDayResult(StrictSchema):
-    """``habitus reminders``：某天进了提醒出口的每条提醒走到了哪一步，加上各阶段的计数。"""
-
-    day: date
-    reminders: list[ReminderProgressResult]
-    awaiting: int
-    taken: int
-    spoken: int
-    never_claimed: int
-    responded: int
-
-
 class CapabilitiesResult(StrictSchema):
     api_version: Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]+$")]
     service_version: Annotated[str, Field(min_length=1)]

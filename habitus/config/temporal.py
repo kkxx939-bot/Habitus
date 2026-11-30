@@ -1,4 +1,4 @@
-"""读行为记录时间用的尺子（裁定 59）：槽宽、合并窗口、日内分布的邻域与收缩。
+"""读行为记录时间用的尺子（裁定 59）：槽宽、合并窗口、日内分布的邻域与收缩、复现看最近几个发生日。
 
 语义树与预测层都经 ``habitus.temporal`` 用这些尺子；全系统只此一处，不在别处另配一份。本模块只有纯标量与校验。
 """
@@ -14,7 +14,7 @@ from habitus.temporal.slots import MINUTES_PER_DAY
 
 @dataclass(frozen=True)
 class TemporalConfig:
-    """槽宽（分钟）、合并窗口（分钟，按开始时刻的秒数判断）、日内分布的邻域宽度（槽）与两档收缩强度。"""
+    """槽宽（分钟）、合并窗口（分钟，按开始时刻的秒数判断）、日内分布的邻域宽度（槽）、两档收缩强度与复现看最近几个发生日。"""
 
     # 槽宽：提醒精度目标与链内相邻间隔低分位里取小的那个。须整除一天。
     slot_minutes: int = 15
@@ -26,9 +26,11 @@ class TemporalConfig:
     # 两档收缩的先验分量：本槽向邻域、邻域向全天。
     shrink_slot_to_pool: float = 5.0
     shrink_pool_to_all_day: float = 5.0
+    # 复现的时段读数与密度只看最近这么多个自然发生日（裁定 57；35 是原来 ⌈8 × log₂(1/0.05)⌉ 的取值）。
+    recent_days: int = 35
 
     def __post_init__(self) -> None:
-        for name in ("slot_minutes", "merge_window_minutes", "pool_half_width"):
+        for name in ("slot_minutes", "merge_window_minutes", "pool_half_width", "recent_days"):
             value = getattr(self, name)
             if value <= 0:
                 raise ValueError(f"temporal.{name} must be a positive integer")

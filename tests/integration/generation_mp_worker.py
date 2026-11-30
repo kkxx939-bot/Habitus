@@ -84,32 +84,27 @@ def main(root: Path, mode: str, worker_id: str, looks: int, scene_seconds: float
             await asyncio.sleep(0.3)
 
     async def tick() -> None:
+        from datetime import timedelta
         from zoneinfo import ZoneInfo
 
-        from habitus.conditions import LocalCalendar
         from habitus.foresight import NoUnsealed
         from habitus.infrastructure.store.sqlite import SQLiteLockStore
-        from habitus.runtime.foresight import ForesightReadSide
-        from habitus.runtime.foresight_ledger import ForesightLedgerStore
-        from habitus.runtime.foresight_opportunities import OpportunityStore
         from habitus.runtime.foresight_tick import ForesightTick
         from habitus.runtime.generation_lease import Lease
-        from tests.unit.runtime.test_foresight_tick import TODAY, TOLERANCE
-        from tests.unit.scene.fixtures import SUBJECT, Site, at
+        from habitus.runtime.generation_watermark import TickTrack, TickWatermarkStore
+        from tests.unit.runtime.test_foresight_tick import TODAY
+        from tests.unit.scene.fixtures import at
 
-        site = Site(root, now=at(TODAY, 3, 0))
-        ledger_root = root / "foresight" / "session"
-        ledger, opportunities = ForesightLedgerStore(ledger_root), OpportunityStore(ledger_root)
-        original = ledger.record_expectation
+        watermark = TickWatermarkStore(root / "foresight" / "session")
+        original = watermark.write
 
-        def record(item):  # type: ignore[no-untyped-def]
-            log(ev="record_start", id=item.expectation_id)
+        def write(mark):  # type: ignore[no-untyped-def]
+            log(ev="write_start")
             time.sleep(0.5)
-            wrote = original(item)
-            log(ev="record_end", id=item.expectation_id, wrote=wrote)
-            return wrote
+            original(mark)
+            log(ev="write_end")
 
-        ledger.record_expectation = record  # type: ignore[method-assign]
+        watermark.write = write  # type: ignore[method-assign]
         lease = Lease(
             SQLiteLockStore(root / "locks.sqlite3"),
             "foresight:root:mp",
@@ -118,20 +113,16 @@ def main(root: Path, mode: str, worker_id: str, looks: int, scene_seconds: float
             poll_seconds=0.05,
         )
         run = ForesightTick(
-            ledger,
-            opportunities,
-            ForesightReadSide(site.behavior_tree, SUBJECT, LocalCalendar(), ZoneInfo("Asia/Shanghai")),
             NoUnsealed(),
+            zone=ZoneInfo("Asia/Shanghai"),
             clock=lambda: at(TODAY, 10, 15),
-            recent=35,
-            tolerance=TOLERANCE,
-            tick_seconds=900.0,
+            track=TickTrack(watermark, slot=timedelta(minutes=15), tolerance_slots=2),
             lease=lease,
         )
         wait_go()
         log(ev="go")
         report = await run.run_once()
-        log(ev="tick", recorded=report.recorded, formed=report.formed, skipped=report.skipped)
+        log(ev="tick", skipped=report.skipped)
 
     asyncio.run({"gen": gen, "tick": tick}[mode]())
     log(ev="exit")

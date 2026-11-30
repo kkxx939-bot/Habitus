@@ -18,11 +18,15 @@ from tests.unit.word_pick.site import EXAMPLE_CONFIG, config
 
 BASELINE = HERE / "baseline_example.yaml.txt"
 NAME_CHARS, SLOTS, EXIT_DAYS, LEVELS = "6", "5", "20", "3"
+#: 那份拷贝之后别的改动加的键（不属于这一步）：复现窗口的配置（预测重做片 2a）。
+LATER = frozenset({("temporal", "recent_days")})
 
 
 def added() -> dict[tuple[str, str], str]:
     before = listed_keys(BASELINE)
-    return {item: value for item, value in listed_keys(EXAMPLE_CONFIG).items() if item not in before}
+    return {
+        item: value for item, value in listed_keys(EXAMPLE_CONFIG).items() if item not in before and item not in LATER
+    }
 
 
 def _key(value: str) -> tuple[str, str]:

@@ -29,7 +29,7 @@ retry 之外都是已封口的日子的活：只在"换代的触发条件里除�
 重新认出来再试。"连着失败整个队列退避"由对话熔断承担（``model_client.breaker``）：熔断开着时这一轮到此为止、``drain``
 直接返回，到试探的时候再做；试探成功就接着做。排在后面的各类也从盘上认一遍"还欠几项"（只认、不做）。
 
-同一进程的换代在那一刻问"模型是不是此刻用不了"（``ModelQueueState.down``，读熔断），是就不判关系、沿用上一代（裁定 96）。
+同一进程的换代在那一刻问"模型是不是此刻用不了"（``ModelQueueState.down``，读熔断），是就不判关系、沿用上一代（裁定 108）。
 
 与换代不抢盘：写语义树的那几类活（sync、advice）每一项在语义树写锁之内做，调模型
 的那几段先放开锁（``runtime.scene_lock``）；同一进程的换代在做时（``ModelQueueState.generating``），两项之间先不取下一项，等它
@@ -124,7 +124,7 @@ class ModelQueue:
         if series.tree is not scene.behavior_tree:
             raise ValueError("the model queue must read the scene's behaviour tree")
         self.scene = scene
-        #: 这是哪一支的队列（裁定 42：一支一个队列、一份状态与整体退避；worker 每一轮按支依次做）。
+        #: 这是哪一支的队列（裁定 102：一支一个队列、一份状态；熔断两支共用，裁定 108；worker 每一轮按支依次做）。
         self.lane = lane
         self.today = today
         self.sealed_day = sealed_day

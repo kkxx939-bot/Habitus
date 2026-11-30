@@ -56,7 +56,6 @@ from habitus.integrations.http_api.schemas import (
     RememberResult,
     ReminderClaimRequest,
     ReminderClaimResult,
-    ReminderDayResult,
     RetryJobRequest,
     RetryJobResult,
     ServiceCapabilitiesResult,
@@ -246,14 +245,6 @@ def _register_memory_read_routes(router: APIRouter, handlers: RuntimeHTTPHandler
 
 
 def _register_reminder_routes(router: APIRouter, handlers: RuntimeHTTPHandlers) -> None:
-    @router.get("/reminders", response_model=SuccessResponse[ReminderDayResult])
-    async def reminders(
-        request: Request,
-        day: Annotated[date | None, Query()] = None,
-    ) -> SuccessResponse[object]:
-        result = await handlers.reminders(day)
-        return _success(request, result)
-
     @router.post("/reminders/claim", response_model=SuccessResponse[ReminderClaimResult])
     async def claim_reminders(
         request: Request,

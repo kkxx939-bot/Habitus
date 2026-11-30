@@ -64,7 +64,7 @@ class DayIndex:
         self._uri_of = behavior_tree.uri_for
         documents = behavior_tree.read_day(BehaviorKind.OCCURRENCE, day)
         #: 这一天一条记录都没有（算不算数的都没有）：这一支的视图那天没来过东西（会话 lane 没开会话、物理 lane 上游一点数据都
-        #: 没送来，裁定 89）。
+        #: 没送来，裁定 89、102）。
         self.silent = not documents
         for document in documents:
             if not admits(document):
@@ -183,7 +183,7 @@ class DayIndexCache:
 
     def silent_within(self, start: datetime, end: datetime) -> bool:
         """``start`` → ``end`` 这一段碰到的日子里有没有一整天一条记录都没有的（``DayIndex.silent``）：那天算没在看
-        （裁定 89，两条 lane 同一个规矩），由结算判。"""
+        （裁定 89；两条 lane 同一个规矩，裁定 102），由结算判。"""
 
         if end <= start:
             return False

@@ -8,7 +8,7 @@ import { selectCompletedMessages } from "./shared/parts-transcript.mjs";
 export const hostAdapter = Object.freeze({
   host: "opencode",
   protocol: "opencode",
-  // agent 向人提问、等人作答的工具（方案 32 第 4.2 条；OpenCode 的 question 工具）
+  // agent 向人提问、等人作答的工具（裁定 64；OpenCode 的 question 工具）
   questionTool: "question",
   nativeSessionId(input) { return safeIdentifier(input?.session_id); },
   // task 工具起的子会话（有父会话）不进记忆：它的提示是主 agent 写的任务，结果已回到主会话

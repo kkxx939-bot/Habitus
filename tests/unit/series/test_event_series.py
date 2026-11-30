@@ -115,7 +115,7 @@ def test_appending_data_from_the_cutoff_on_changes_nothing_on_night_n(tmp_path) 
 
 def test_the_semantic_layer_and_the_recurrences_read_the_same_records(tmp_path) -> None:
     """同一条记录各个读者读法一致：语义树封口生成的有类记录，就是复现里数到的那几类；待定的两边都不当成一类的发生
-    （同一份序列给的）。第二轮评审 D5 就是两处各写一遍写反了（「待定」在一处是占位、在另一处被当成"没来"）。
+    （同一份序列给的）。以前就是两处各写一遍写反了（「待定」在一处是占位、在另一处被当成"没来"）。
     """
 
     site = Site(tmp_path, now=NOW)
@@ -169,7 +169,7 @@ def test_a_series_refuses_what_it_cannot_hold() -> None:
 
 def test_a_disproved_unreadable_gap_is_dropped_once_for_every_reader(tmp_path) -> None:
     """「没读懂」10:15–10:30 里读出了 10:20 那条行为的开始：这段空白被证伪、整段作废。序列这一处消解，temporal 与关系检验读到
-    同一份——关系时间线上 10:15 那一槽算人在场（第四轮评审 E2：以前关系时间线不作废，"同一条链"丢掉的恰好是后果出现的那一次）。
+    同一份——关系时间线上 10:15 那一槽算人在场（以前关系时间线不作废，"同一条链"丢掉的恰好是后果出现的那一次）。
     「未观测」不被证伪（那段照样算没在看，目前没有哪一处单独报这种矛盾）。"""
 
     from habitus.scene.relations import RelationConfig, build_timelines

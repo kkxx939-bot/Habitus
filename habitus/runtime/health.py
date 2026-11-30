@@ -3,15 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
-from habitus.foresight import ForesightError
 from habitus.runtime.components import RuntimeComponents
-from habitus.runtime.foresight_opportunities import OpportunityStore
-from habitus.runtime.generation import Generation
 from habitus.runtime.generation_marks import GenerationMarkError
 from habitus.runtime.generation_result import REWOUND
 from habitus.runtime.generation_runner import GenerationRunner
@@ -20,7 +16,6 @@ from habitus.runtime.lifecycle import LifecycleWorkerState
 from habitus.runtime.model_health import model_checks
 from habitus.runtime.model_queue import ModelQueue
 from habitus.runtime.model_queue_health import queue_pending, queue_problems
-from habitus.runtime.reminder_basis import REPORT_AFTER_DAYS, basis_age, told
 from habitus.runtime.resident import ResidentWorker
 from habitus.runtime.worker import MemoryWorkerState
 
@@ -122,11 +117,10 @@ class RuntimeHealthService:
         return checks
 
     def _generation_checks(self, runtime_state: str) -> list[RuntimeHealthCheck]:
-        """换代的健康面；同样 non-critical。换代不做不会让任何请求出错——它只是让语义树和机会表停在昨天，而这恰恰是最难自己发现的故障：白天照常递送，只是依据
-        越来越旧、新的预期一条都不建。两支各一条管线（裁定 42）：下面每一项按支各报一份、名字带支（``generation_physical``……）。
+        """换代的健康面；同样 non-critical。换代不做不会让任何请求出错——它只是让语义树停在昨天，而这恰恰是最难自己发现的故障。
+        两支各一条管线（裁定 42）：下面每一项按支各报一份、名字带支（``generation_physical``……）。
         换代没有自己的循环（预测 worker 每槽按支先看一眼，循环存活在 ``foresight_worker``、没开预测层时在 ``generation_slots``）；
-        这里报：那一眼出了错、今天没有这一代、走了退路的步、卡住的那一天、日期回退、完成标记读不了、这一支模型队列要人看的；
-        接了预测层时再看这一支机会表最晚一代有多旧。"""
+        这里报：那一眼出了错、今天没有这一代、走了退路的步、卡住的那一天、日期回退、完成标记读不了、这一支模型队列要人看的。"""
 
         pipelines = self.components.pipelines
         if not pipelines:
@@ -134,60 +128,22 @@ class RuntimeHealthService:
         checks = self._worker_checks(runtime_state, _slot_loops(self.components))
         for item in pipelines:
             found = [*_generation_state_checks(item.generation), *_model_queue_checks(item.queue)]
-            if item.foresight is not None:
-                found.extend(_table_checks(item.foresight.opportunities, item.lane, item.generation.generation))
             checks.extend(_branch_named(found, item.lane))
         calendar = getattr(pipelines[0].scene, "calendar", None)
         problems = tuple(getattr(calendar, "problems", ()))
         if problems:
-            # 放假数据有年份读不了：那几年日型未知（建预期按名义周末），进程照常——但要让人看见、去改文件（两支读同一份日历）
+            # 放假数据有年份读不了：那几年日型未知，进程照常——但要让人看见、去改文件（两支读同一份日历）
             checks.append(
                 RuntimeHealthCheck("calendar", RuntimeHealthStatus.DEGRADED, "; ".join(problems)[:500], critical=False)
             )
         return checks
 
     def _foresight_checks(self, runtime_state: str) -> list[RuntimeHealthCheck]:
-        """预测层每槽一拍的循环（两支共用一个）；同样 non-critical。它死掉不会让任何请求出错——只是不再有判断。"""
+        """预测层每槽一拍的循环（两支共用一个）；同样 non-critical。它死掉不会让任何请求出错——只是不再推水位、写没在看的时段。"""
 
         if not self.components.foresights or self.components.slot_worker is None:
             return [RuntimeHealthCheck("foresight", RuntimeHealthStatus.HEALTHY, "disabled", critical=False)]
         return self._worker_checks(runtime_state, (("foresight_worker", self.components.slot_worker),))
-
-    @staticmethod
-    def _opportunity_freshness_check(
-        store: OpportunityStore, lane: str, closed_days: Callable[[], Iterable[date]] | None
-    ) -> RuntimeHealthCheck:
-        """机会表有多旧。循环活着不等于换代在产出——这正是上面那段 docstring 说最难自己发现的故障。
-
-        不写死周期（裁定 68）：换代在前一天定稿之后做，所以该有的最晚一代是"最后定稿日 + 1"；盘上最晚那张表比它早就是
-        陈旧（换代没做、没做成）。还没写过任何一代、还没有定稿日都不算故障：行为侧刚接入、第一代还没到。
-        """
-
-        try:
-            night = store.latest_night(lane)
-        except ForesightError as exc:
-            return RuntimeHealthCheck(
-                f"opportunities_{lane}",
-                RuntimeHealthStatus.UNHEALTHY,
-                f"unreadable:{type(exc).__name__}",
-                critical=False,
-            )
-        if night is None:
-            return RuntimeHealthCheck(
-                f"opportunities_{lane}", RuntimeHealthStatus.HEALTHY, "never_written", critical=False
-            )
-        closed = sorted(closed_days()) if closed_days is not None else []
-        if closed and night < closed[-1] + timedelta(days=1):
-            expected = closed[-1] + timedelta(days=1)
-            return RuntimeHealthCheck(
-                f"opportunities_{lane}",
-                RuntimeHealthStatus.DEGRADED,
-                f"stale:night {night} behind {expected}",
-                critical=False,
-            )
-        return RuntimeHealthCheck(
-            f"opportunities_{lane}", RuntimeHealthStatus.HEALTHY, f"night:{night}", critical=False
-        )
 
     @staticmethod
     def _worker_checks(runtime_state: str, workers: tuple[tuple[str, ResidentWorker], ...]) -> list[RuntimeHealthCheck]:
@@ -386,23 +342,11 @@ def _system_zone_name(moment: datetime) -> str:
     return name or moment.tzname() or "local"
 
 
-def _table_checks(store: OpportunityStore, lane: str, generation: Generation) -> list[RuntimeHealthCheck]:
-    """一支的表有多旧（``opportunities``）与建预期用的表旧了几天（``reminder_basis``，见 ``runtime.reminder_basis``）。"""
-
-    found = [RuntimeHealthService._opportunity_freshness_check(store, lane, generation.closed_days)]
-    days = basis_age(store, lane, generation.today(), generation.marks.finished)
-    if days is not None:
-        status = RuntimeHealthStatus.DEGRADED if days >= REPORT_AFTER_DAYS else RuntimeHealthStatus.HEALTHY
-        detail = told(lane, days) if status is RuntimeHealthStatus.DEGRADED else f"age:{days}"
-        found.append(RuntimeHealthCheck("reminder_basis", status, detail, False))
-    return found
-
-
 def _generation_state_checks(worker: GenerationRunner) -> list[RuntimeHealthCheck]:
-    """换代要人看的（都是 non-critical：白天照常递送）：
+    """换代要人看的（都是 non-critical）：
 
     - ``generation``：最近一次做的那一代没写成（必须成的那一步没成），今天没有这一代，带下一次重试的时刻；
-    - ``generation_fallbacks``：最近一次写成的那一代走了退路（关系判定退到上一代、结算留到下次、单元历史跳过……），逐步列出；
+    - ``generation_fallbacks``：最近一次写成的那一代走了退路（放假数据没重读成、语义树里没做成的段……），逐步列出；
     - ``generation_errors``：重试收尾之后仍保持「错误·看不到」的（我们自己处理不了的、内容安全拦下的、格式不合再试仍不合的）；
     - ``generation_stuck``：定稿日不连续、连着几眼都卡在同一天（有判断一直封不了口）；最新的完成标记读不了也报（那一眼抛了见 ``_look_checks``，日期回退见 ``_rewound_checks``）。"""
 

@@ -68,8 +68,8 @@ async function seed(stateRoot, { change = (item) => item, state = {} } = {}) {
   }
 }
 
-// 杀变异 DR01（封住的条目不算失败）、DR07（租约过期的 inflight 不算失败）、DR16（会话状态读不了不算失败）、
-// DR02（积压超过一天不提示）：outbox 里送不出去的东西要让 doctor 报出来
+// outbox 里送不出去的东西要让 doctor 报出来：封住的条目、租约过期的 inflight、读不了的会话状态算失败，
+// 积压超过一天要提示
 test("the doctor fails a blocked item, an expired claim or an unreadable session state, and warns about old backlog", async (t) => {
   const cases = [
     ["blocked", { change: (item) => ({ ...item, status: "blocked", blockedReason: "INVALID_ARGUMENT: nope" }) }, "fail", /blocked_items=1/],
@@ -91,7 +91,7 @@ test("the doctor fails a blocked item, an expired claim or an unreadable session
   }
 });
 
-// 杀变异 DR04（服务没有 reminders_v1 也报通过）：提醒出口不是必需特性，没有就提示一句"只做 memory"
+// 提醒出口不是必需特性，没有就提示一句"只做 memory"
 test("the doctor warns when the service has no reminders and passes when it has", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const without = await doctor(stateRoot, { service: service(FEATURES) });
@@ -132,7 +132,7 @@ test("the doctor warns while memory writes wait for the model and fails a failed
   assert.doesNotMatch(check(outage, "ready").detail, /recall still works/);
 });
 
-// 杀变异 DR06（不再比对插件里的共享库副本）：插件里 scripts/shared 的副本与 memory-plugin-shared/lib 不一致，宿主跑的是旧代码
+// 插件里 scripts/shared 的副本与 memory-plugin-shared/lib 不一致，宿主跑的是旧代码
 test("the doctor fails when a plugin's copy of the shared library is stale", async (t) => {
   const root = await temporaryRoot(t);
   const copy = join(root, "habitus-memory");
@@ -150,7 +150,7 @@ test("the doctor fails when a plugin's copy of the shared library is stale", asy
   assert.ok((await readFile(join(copy, "scripts", "shared", shared), "utf8")).endsWith("// edited by hand\n"));
 });
 
-// 杀变异 DR15（不查 node 版本）：插件要 Node 18 起（node:test、fetch、AbortController）
+// 插件要 Node 18 起（node:test、fetch、AbortController）
 test("the doctor fails on a Node runtime older than 18", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const original = Object.getOwnPropertyDescriptor(process.versions, "node");
@@ -167,7 +167,7 @@ test("the doctor fails on a Node runtime older than 18", async (t) => {
   assert.equal(check(await doctor(stateRoot), "node_runtime").status, "pass");
 });
 
-// R2：转写读不出来（剥完媒体只剩文字仍超读取额度）的会话没进 outbox，每次 Stop 都照样失败：doctor 要报出是哪个会话、为什么；
+// 转写读不出来（剥完媒体只剩文字仍超读取额度）的会话没进 outbox，每次 Stop 都照样失败：doctor 要报出是哪个会话、为什么；
 // 调大额度读成功一次之后不再报
 test("the doctor fails a session whose transcript could not be read until a later read succeeds", async (t) => {
   const stateRoot = await temporaryRoot(t);
@@ -191,7 +191,7 @@ test("the doctor fails a session whose transcript could not be read until a late
   assert.equal(check(await doctor(stateRoot), "capture").status, "pass");
 });
 
-// T3（裁定 75 第 1 条）：一行原样超过读取额度的跳过：采集照常（这一轮其余的记录进 outbox、游标越过它），操作日志记一条，
+// 裁定 75 第 1 条：一行原样超过读取额度的跳过：采集照常（这一轮其余的记录进 outbox、游标越过它），操作日志记一条，
 // doctor 的 capture 报 warn、写出是哪个会话的第几行；之后再采集同一行不重复记
 test("a transcript line over the read limit is skipped, logged once and named by the doctor while capture goes on", async (t) => {
   const stateRoot = await temporaryRoot(t);
@@ -226,7 +226,7 @@ test("a transcript line over the read limit is skipped, logged once and named by
   assert.equal((await logged()).length, 1);
 });
 
-// T9：同一会话接连读不出来，doctor 写的 "since" 是这一串失败的第一次（从那以后一直没读成），最近一次另写
+// 同一会话接连读不出来，doctor 写的 "since" 是这一串失败的第一次（从那以后一直没读成），最近一次另写
 test("the doctor dates a stuck session from its first failed read, not its latest", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const transcript = join(stateRoot, "transcript.jsonl");
@@ -250,7 +250,7 @@ test("the doctor dates a stuck session from its first failed read, not its lates
   assert.ok(last >= second, `last tried ${last} is the latest failure (after ${second})`);
 });
 
-// 杀变异 J10（只有这次真的入队了才清 captureFailure）：调大额度后读成功了、只是还没有一轮做完（没东西入队），会话也不再算卡住
+// 调大额度后读成功了、只是还没有一轮做完（没东西入队），会话也不再算卡住
 test("a successful read clears a stuck session even when no turn is complete yet", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const transcript = join(stateRoot, "transcript.jsonl");
@@ -267,7 +267,7 @@ test("a successful read clears a stuck session even when no turn is complete yet
   assert.equal(check(await doctor(stateRoot), "capture").status, "pass");
 });
 
-// 杀变异 J11（读失败的原因不截断）：记进会话状态的原因最多 512 字，状态文件不随错误消息变大
+// 记进会话状态的原因最多 512 字，状态文件不随错误消息变大
 test("the reason kept for a failed transcript read is bounded to 512 characters", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const adapter = { ...claude, readTranscriptDelta: async () => { throw new Error(`boom ${"x".repeat(4000)}`); } };
@@ -276,7 +276,7 @@ test("the reason kept for a failed transcript read is bounded to 512 characters"
   assert.equal(state.captureFailure.reason.length, 512);
 });
 
-// 杀变异 J12（有一份会话状态读不了，整个 capture 检查就失败）：读不了的那份跳过，别的卡住的会话照样列出来
+// 读不了的那份跳过，别的卡住的会话照样列出来
 test("an unreadable session state does not hide the other stuck sessions from the doctor", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const adapter = { ...claude, readTranscriptDelta: async () => { throw new Error("cannot read"); } };

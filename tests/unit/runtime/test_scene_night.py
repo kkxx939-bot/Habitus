@@ -266,8 +266,7 @@ def test_a_corrupt_latest_relation_file_does_not_stall_the_nights(tmp_path) -> N
 
 
 def test_weekday_sets_grow_only_from_raising_relations(tmp_path) -> None:
-    """周几集合只从抬高的周几关系合成：工作日天天做的事，周六、周日是压低的，不能和周一、周五并成一个集合再检验
-    （2026-10-18 四方评审）。"""
+    """周几集合只从抬高的周几关系合成：工作日天天做的事，周六、周日是压低的，不能和周一、周五并成一个集合再检验。"""
 
     from habitus.scene.relations import RelationKey, Segment
     from habitus.scene.relations.state import LaneState, Relation, Status

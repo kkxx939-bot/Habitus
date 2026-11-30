@@ -1,4 +1,4 @@
-// habitus memory ls / tree / read（方案 36 第 2 步）：按 habitus:// 地址浏览 Habitus 记下的东西。只读，经本地服务的
+// habitus memory ls / tree / read：按 habitus:// 地址浏览 Habitus 记下的东西。只读，经本地服务的
 // GET /api/v1/memory/tree 与 /api/v1/memory/document；服务不给文件路径，这里也只认地址。
 
 import { call, connect, requireFeature } from "./service.mjs";

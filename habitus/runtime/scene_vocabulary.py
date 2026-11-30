@@ -1,6 +1,5 @@
 """词表口的实现：用基础词表的在用状态装出语义树要的 ``ClassCatalog``（裁定 20；裁定 101），读行为树上
-``kind_token`` 的换算口（``series.model.KindResolution``：删掉的节点换成最近的活着的上级，裁定 101），以及预测层的上下级口
-（``foresight.hierarchy.KindHierarchyPort``：每个活着的词的全部下级、在用的词，裁定 105）。
+``kind_token`` 的换算口（``series.model.KindResolution``：删掉的节点换成最近的活着的上级，裁定 101），以及给人看的词名。
 
 scene、序列、预测层都不 import 词表状态，所以"在用状态怎么读成在用的词""编号怎么换算"住在组合根（occurrence 上的编号
 怎么分流归事件序列 ``series.reader``）。
@@ -13,7 +12,6 @@ from collections.abc import Callable
 from habitus.behavior.kinds.ids import ClassId, KindIdError
 from habitus.behavior.kinds.model import Vocabulary
 from habitus.behavior.kinds.store import BehaviorKindStore
-from habitus.foresight.hierarchy import KindHierarchy, KindHierarchyPort
 from habitus.scene.concepts.catalog import CatalogWord, CatalogWords
 
 
@@ -66,23 +64,6 @@ def kind_resolution(store: BehaviorKindStore) -> Callable[[], Callable[[str], st
     return resolution
 
 
-def kind_hierarchy(store: BehaviorKindStore) -> KindHierarchyPort:
-    """这一支的上下级口（裁定 105）：每次调用读一次此刻的词表状态，给出每个活着的词的全部下级与在用的词。预测层每拍开头
-    取一份、整拍用同一份。"""
-
-    def hierarchy() -> KindHierarchy:
-        vocabulary = store.read()
-        return KindHierarchy(
-            below={
-                str(word.id): frozenset(str(item) for item in all_below(vocabulary, word.id))
-                for word in vocabulary.words
-            },
-            in_use=frozenset(str(word_id) for word_id in vocabulary.active),
-        )
-
-    return hierarchy
-
-
 def kind_label(store: BehaviorKindStore) -> Callable[[str], str | None]:
     """词编号 → 词表里给人看的词名（不是编号、不是活着的词的给 None）。"""
 
@@ -97,4 +78,4 @@ def kind_label(store: BehaviorKindStore) -> Callable[[str], str | None]:
     return label
 
 
-__all__ = ["VocabularyCatalog", "all_below", "catalog_words", "kind_hierarchy", "kind_label", "kind_resolution"]
+__all__ = ["VocabularyCatalog", "all_below", "catalog_words", "kind_label", "kind_resolution"]

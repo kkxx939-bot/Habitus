@@ -8,7 +8,7 @@ function booleanValue(value, fallback) {
 }
 
 function integerValue(value, fallback, minimum, maximum) {
-  // 没设、空串、不是正整数都走默认值：Number("") 是 0，原先会被收成下限，比如宽限期从 24 小时静默降到 1 小时（L10.12）。
+  // 没设、空串、不是正整数都走默认值：Number("") 是 0，原先会被收成下限，比如宽限期从 24 小时静默降到 1 小时。
   // 正数照旧收进 [下限, 上限]
   if (value == null || String(value).trim() === "") return fallback;
   const parsed = Number(value);
@@ -93,7 +93,7 @@ export function loadPluginConfig(env = process.env) {
     operationLogKeep: integerValue(env.HABITUS_PLUGIN_LOG_KEEP, 3, 1, 50),
     // 会话状态的退场（26 号清单 7.4）：transcript 不在了、outbox 空了，状态又这么久没动过，才删
     sessionRetireGraceMs: integerValue(env.HABITUS_PLUGIN_SESSION_GRACE_HOURS, 24, 1, 720) * 3_600_000,
-    // 提醒出口（方案 32 第五节）：一次最多取几条（服务端另有上限）、取的单独超时（在下面 UserPromptSubmit 的预算之内，失败就当这一轮没有提醒）
+    // 提醒出口（裁定 64）：一次最多取几条（服务端另有上限）、取的单独超时（在下面 UserPromptSubmit 的预算之内，失败就当这一轮没有提醒）
     reminderClaimLimit: integerValue(env.HABITUS_PLUGIN_REMINDER_LIMIT, 3, 1, 20),
     reminderTimeoutMs: integerValue(env.HABITUS_PLUGIN_REMINDER_TIMEOUT_MS, 2_000, 250, 30_000),
     // UserPromptSubmit 这一路（问 capabilities、ready、召回、取提醒）的总预算，宿主给这个 hook 30 s（hooks.json）：

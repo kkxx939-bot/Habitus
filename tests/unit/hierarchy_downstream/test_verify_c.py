@@ -7,14 +7,12 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from habitus.behavior.kinds.ids import ClassId
-from habitus.behavior.kinds.model import Vocabulary
 from habitus.scene.relations import LaneTests
 from tests.series_helpers import read_series
 from tests.unit.hierarchy_downstream.site import (
@@ -29,15 +27,12 @@ from tests.unit.hierarchy_downstream.site import (
     WRITE_DOC,
     World,
     assert_contains,
-    at,
     dump,
-    expectation,
     load,
     plant_baseline,
     run_baseline,
 )
 from tests.unit.hierarchy_downstream.test_bookkeeping import STORY_DAYS, STORY_NIGHTS, _parent_child_story
-from tests.unit.hierarchy_downstream.test_foresight import DAY, _ready, _ticks
 from tests.unit.hierarchy_downstream.test_no_conditions import OLD_BOOK
 from tests.unit.word_grow.site import GrowSite
 
@@ -54,22 +49,17 @@ def _drop(value: Any, field: str) -> Any:
     return value
 
 
-def test_s1_every_product_is_as_before_except_the_code_fingerprint_on_expectations(tmp_path: Path) -> None:
-    """S1 按设计的口径：预期上记的 ``implementation`` 是预测层源码的指纹（``runtime.foresight_implementation``，代码一改就变），
-    不算产物；其余逐项相同。
-
-    2026-11-17（裁定 103）：基线的递送多了两条——依据记了影子之后才并进来的两条事件预期，到自己的时窗末各自再决定一次
-    （一条「已发生」、一条「影子」）。2026-11-18（裁定 103 第 4 条）：那条「影子」换了成员——``b37112a7`` 越过时窗终点的第一拍
-    正好等于最晚时限（03:00），现在由它接手；``32dd458e`` 就不再接手（03:15 那条没有了）。别的产物与原基线逐项相同。"""
+def test_s1_every_scene_product_is_as_before(tmp_path: Path) -> None:
+    """S1 语义树那一半：两代换代的语义树一步交出的材料（概念集、复现、时间线上的记号）与两代关系表，与基线逐项相同。基线里预测层
+    那一半（机会表、预期、递送）随旧预测层删了，不比。"""
 
     world = World(tmp_path)
     plant_baseline(world)
     current = _normal(run_baseline(world))
     expected = json.loads(gzip.decompress((HERE / "baseline_s1.json.gz").read_bytes()))
-    assert {item["implementation"] for item in expected["expectations"]} != {
-        item["implementation"] for item in current["expectations"]
-    }
-    assert_contains(_drop(expected, "implementation"), _drop(current, "implementation"))
+    kept = ("nights", "concepts", "recurrences", "marks", "relations")
+    assert set(current) == set(kept)
+    assert_contains({key: expected[key] for key in kept}, current)
 
 
 def _lane_tests(world: World, night: date) -> LaneTests:
@@ -148,33 +138,6 @@ def test_6c_a_parent_and_its_child_are_not_each_others_timeline_condition_on_the
     assert {(WRITE_DOC, f"timeline:{MAIL}"), (WRITE_DOC, f"timeline:{QUERY}")} <= listed
     assert (WRITE_DOC, f"timeline:{WEEKLY}") not in listed
     assert (WEEKLY, f"timeline:{WRITE_DOC}") not in listed
-
-
-def test_c26_after_the_node_is_deleted_nothing_more_is_said_and_the_waiting_request_is_withdrawn(
-    tmp_path: Path,
-) -> None:
-    """C26 的"被删"那一半：自己长的节点在用、有一条「待取」，之后被删（``Vocabulary.without``）。"""
-
-    world = World(tmp_path)
-    grown = world.grow(WRITE_DOC, "写需求书", written=at(DAY - timedelta(days=30), 9))
-    _ready(world, grown)
-    world.ledger.record_expectation(expectation("early", grown, at(DAY, 9), deadline_minutes=90))
-    world.ledger.record_expectation(expectation("later", grown, at(DAY, 10, 45), deadline_minutes=120))
-    ticker = world.ticker()
-    _ticks(world, at(DAY, 9, 15), at(DAY, 9, 45), ticker)
-    assert world.deliveries(DAY)["early"][-1] == "待取"
-
-    def delete(current: Vocabulary) -> Vocabulary:
-        return current.without(ClassId.parse(grown), on=DAY)
-
-    world.set_clock(at(DAY, 9, 50))
-    world.store.update(delete)
-    world.tick(at(DAY, 10), ticker)
-    outlet = world.foresight.outlet
-    claimed = outlet.claim(outlet.tools[0].host, "after", at(DAY, 10, 5), 3)
-    _ticks(world, at(DAY, 10, 15), at(DAY, 11, 30), ticker)
-    made = world.deliveries(DAY)
-    assert (made["early"][-1], made["later"][-1], [item.request_id for item in claimed]) == ("已停用", "已停用", [])
 
 
 def test_c29_starting_the_runtime_alone_refuses_an_old_proposal_book(tmp_path: Path) -> None:

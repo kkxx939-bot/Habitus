@@ -32,7 +32,7 @@ async function rotateIfLarge(directory, target, config) {
     try {
       await unlink(join(directory, name));
     } catch {
-      // 删不掉的那一份（已被别人删、权限不对）跳过，接着清后面的：停下来会让份数无限增长（L10.12）
+      // 删不掉的那一份（已被别人删、权限不对）跳过，接着清后面的：停下来会让份数无限增长
     }
   }
 }

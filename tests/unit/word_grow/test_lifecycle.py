@@ -10,14 +10,12 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from habitus.runtime.foresight import unsealed_bridge
 from habitus.runtime.generation_report import GenerationReports
 from habitus.runtime.generation_result import generation_attributes
 from tests.unit.word_grow.site import (
@@ -248,21 +246,6 @@ def test_c32_with_the_cap_full_a_word_leaving_use_makes_room_in_the_same_generat
         assert site.in_use() == {QUERY, SUMMARY}
     finally:
         site.close()
-
-
-def test_c33_an_unsealed_judgement_on_a_deleted_node_reads_as_its_nearest_live_ancestor(site: GrowSite) -> None:
-    _grow_x(site, at(d(4, 13), 9))
-    site.router.picks.append(Named(X))
-    site.consume(site.turn("conv-x", at(d(4, 13), 10), "再写一份需求书"))  # 写了判断，还没归约
-    bridge = unsealed_bridge(site.session)
-    before = [row.kind_token for row in bridge.rows(since=at(d(4, 13), 0), until=at(d(4, 13), 23))]
-    assert before == [grown(1)]
-    site.generate(d(5, 3))
-    asyncio.run(bridge.prepare(until=at(d(5, 3), 12)))
-    after = [
-        row.kind_token for row in unsealed_bridge(site.session).rows(since=at(d(4, 13), 0), until=at(d(4, 13), 23))
-    ]
-    assert after == [WRITE_DOC]
 
 
 def test_c34_a_candidate_never_picked_is_deleted_twenty_days_after_it_was_written(

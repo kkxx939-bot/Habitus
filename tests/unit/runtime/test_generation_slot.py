@@ -1,11 +1,10 @@
 """换代并进预测 worker、三把锁（实时化阶段 2 第二小步；``立项-A2.md`` 第 4 节里单测守得住的那几行）。
 
-- A2-4：换代那一槽的预测拍在换代做完之后、同一槽里做，从当天零点起补建，``lateness_seconds`` 是换代用时；换代占用的那一段
-  不写成「未观测」；
+- A2-4：换代那一槽的预测拍在换代做完之后、同一槽里做，``lateness_seconds`` 是换代用时；换代占用的那一段不写成「未观测」；
 - A2-6：换代的语义树一步持着语义树写锁时，模型队列的落盘等它做完；锁内没有模型调用；
 - A2-7：换代在做时队列不取下一项，做完后继续；
 - A2-8：队列一项的模型调用卡住时，语义树写锁是放开的（换代不等这次调用）；
-- A2-9：换代必须成的那一步失败、或那一眼抛了：这一拍照做、不建预期，按退避在之后的槽再试，健康面报出；
+- A2-9：换代必须成的那一步失败、或那一眼抛了：这一拍照做，按退避在之后的槽再试，健康面报出；
 - 只开语义树、不开预测层：同一个 worker 每槽持预测根租约只看换代。
 
 A2-5、A2-10（两个进程、中途被杀）在 ``tests/integration/test_generation_multiprocess.py``；A2-11 在配置测试；A2-12 在
@@ -18,11 +17,9 @@ import asyncio
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from habitus.conditions import LocalCalendar
 from habitus.foresight import NoUnsealed
 from habitus.model_client import ChatClient
 from habitus.model_client.structured import StructuredChatClient
-from habitus.runtime.foresight import ForesightReadSide
 from habitus.runtime.foresight_tick import LEDGER_BUSY, ForesightTick
 from habitus.runtime.foresight_worker import NO_TICK, ForesightWorker, SlotBranch
 from habitus.runtime.generation_lease import Lease
@@ -34,12 +31,11 @@ from habitus.runtime.scene_lock import SceneWriteLock, unlocked
 from tests.lock_store import ProcessLocalLockStore
 from tests.unit.foresight.scripted_model import model_config
 from tests.unit.runtime.test_foresight_tick import TODAY as TICK_DAY
-from tests.unit.runtime.test_foresight_tick import TOLERANCE, site_with_three_mornings, stores
 from tests.unit.runtime.test_generation import wired
 from tests.unit.runtime.test_generation_runner import worker_for
 from tests.unit.runtime.test_model_queue import queue_for, scene_files, site_and_scene
 from tests.unit.runtime.test_scene_night import NOW
-from tests.unit.scene.fixtures import SUBJECT, at, publish
+from tests.unit.scene.fixtures import at
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -58,22 +54,17 @@ def generation(tmp_path, order: list[str], **options):  # type: ignore[no-untype
 
 
 def tick_for(tmp_path, clock: list[datetime], **options):  # type: ignore[no-untyped-def]
-    """一拍：前三天每天 10:00 讨论方案之后修改代码，今天 10:00 刚讨论完——10:15 那一拍建一条「事件」预期。"""
+    """一拍：水位落在 ``tmp_path/foresight/session``，持一把预测根租约。"""
 
-    site, _codes = site_with_three_mornings(tmp_path)
-    ledger, opportunities = stores(tmp_path, site)
-    publish(site.behavior_tree, TICK_DAY, "讨论方案", 10, 0)
-    read_side = ForesightReadSide(site.behavior_tree, SUBJECT, LocalCalendar(), SHANGHAI)
+    watermark = TickWatermarkStore(tmp_path / "foresight" / "session")
     values = dict(
+        zone=SHANGHAI,
         clock=lambda: clock[0],
-        recent=35,
-        tolerance=TOLERANCE,
-        tick_seconds=900.0,
-        track=TickTrack(TickWatermarkStore(ledger.root), slot=timedelta(minutes=15), tolerance_slots=2),
+        track=TickTrack(watermark, slot=timedelta(minutes=15), tolerance_slots=2),
         lease=lease(),
     )
     values.update(options)
-    return ForesightTick(ledger, opportunities, read_side, NoUnsealed(), **values), ledger  # type: ignore[arg-type]
+    return ForesightTick(NoUnsealed(), **values), watermark  # type: ignore[arg-type]
 
 
 def slot_worker(tick, runner, clock: list[datetime], lease=None) -> ForesightWorker:  # type: ignore[no-untyped-def]
@@ -107,8 +98,8 @@ def taking(runner, clock: list[datetime], spent: timedelta) -> None:  # type: ig
 # ── A2-4：换代那一槽的预测拍 ────────────────────────────────────────────
 
 
-def test_a2_4_the_generations_slot_ticks_after_it_from_midnight_and_is_late_by_the_generation(tmp_path) -> None:
-    """10:10 的槽边界到了要换代：先做这一代（用了 5 分钟），同一槽里接着做预测拍——从当天零点起补建，span 上的
+def test_a2_4_the_generations_slot_ticks_after_it_and_is_late_by_the_generation(tmp_path) -> None:
+    """10:10 的槽边界到了要换代：先做这一代（用了 5 分钟），同一槽里接着做预测拍——span 上的
     ``lateness_seconds`` 就是换代用时；trace 上有这一代的 ``generation.run``。换代放回独立的循环、或换代那一槽跳过预测拍，
     这里都会变红。"""
 
@@ -130,8 +121,8 @@ def test_a2_4_the_generations_slot_ticks_after_it_from_midnight_and_is_late_by_t
     report = asyncio.run(one_slot(slot_worker(tick, runner, clock), at(TICK_DAY, 10, 10)))
 
     assert runner.last_result is not None and runner.last_result.complete
-    assert order[-2:] == ["日子", "预测拍"]  # 换代的最后一步之后才是这一拍
-    assert report.skipped is None and report.recorded == 1 and report.catch_up  # 同一槽做了一拍，从零点起补建
+    assert order[-2:] == ["语义树", "预测拍"]  # 换代之后才是这一拍
+    assert report.skipped is None  # 同一槽做了一拍
     ticks = [item for item in traces.read(TICK_DAY) if item["name"] == "foresight.tick"]
     assert len(ticks) == 1 and ticks[0]["attributes"]["lateness_seconds"] == 300.0  # type: ignore[index]
     assert [item for item in traces.read(run.today()) if item["name"] == GENERATION_SPAN]
@@ -149,7 +140,7 @@ def test_the_time_a_generation_takes_is_not_written_as_unwatched(tmp_path) -> No
         runner = worker_for(run, root)
         clock = [at(TICK_DAY, 10, 10)]
         written: list[tuple[datetime, datetime]] = []
-        tick, ledger = tick_for(root, clock)
+        tick, watermark = tick_for(root, clock)
         assert tick.track is not None
         tick.track.unwatched = lambda start, end, _written=written: _written.append((start, end))
         tick.track.store.write(TickWatermark(ticked_at=previous))
@@ -157,7 +148,7 @@ def test_the_time_a_generation_takes_is_not_written_as_unwatched(tmp_path) -> No
         report = asyncio.run(one_slot(slot_worker(tick, runner, clock), at(TICK_DAY, 10, 10)))
 
         assert runner.last_result is not None and runner.last_result.complete
-        mark = TickWatermarkStore(ledger.root).read()
+        mark = watermark.read()
         assert mark.ticked_at == at(TICK_DAY, 10, 50)  # 这一拍在换代做完之后
         if expected is None:
             assert report.unwatched is None and written == [] and mark.unwatched_until is None
@@ -170,30 +161,30 @@ def test_the_time_a_generation_takes_is_not_written_as_unwatched(tmp_path) -> No
 
 
 def test_a2_9_a_failed_must_step_does_not_stop_the_tick_and_is_retried_in_a_later_slot(tmp_path) -> None:
-    """机会表那一步（必须成）失败：今天没有这一代，这一拍照做、不建预期（盘上没有做完了的那一代的表，预测拍只用做完了的）；退避期内的槽不重做，
-    退避到点的那一槽再试、做成，那一槽的预测拍就建了；期间健康面报出没写成与下一次重试的时刻。"""
+    """完成标记那一步（必须成）失败：今天没有这一代，这一拍照做；退避期内的槽不重做，退避到点的那一槽再试、做成；期间健康面
+    报出没写成与下一次重试的时刻。"""
 
     order: list[str] = []
     run = generation(tmp_path, order)
-    table = run.foresight.run  # type: ignore[union-attr]
+    write = run.marks.write
     broken = [True]
 
-    def flaky(**kwargs):  # type: ignore[no-untyped-def]
+    def flaky(mark):  # type: ignore[no-untyped-def]
         if broken[0]:
             raise OSError("disk")
-        return table(**kwargs)
+        return write(mark)
 
-    run.foresight.run = flaky  # type: ignore[union-attr,method-assign]
+    run.marks.write = flaky  # type: ignore[method-assign]
     runner = worker_for(run, tmp_path)
     wall = [NOW]
     runner._clock = lambda: wall[0]
     clock = [at(TICK_DAY, 10, 15)]
-    tick, _ledger = tick_for(tmp_path, clock, finished=lambda _day: run.marks.finished(run.today()))
+    tick, _watermark = tick_for(tmp_path, clock)
     worker = slot_worker(tick, runner, clock)
 
     first = asyncio.run(one_slot(worker))
-    assert runner.last_result is not None and runner.last_result.failed == "opportunities"
-    assert first.skipped is not None and first.recorded == 0 and first.unwatched is None  # 这一拍做了，只是不建
+    assert runner.last_result is not None and runner.last_result.failed == "mark"
+    assert first.skipped is None and first.unwatched is None  # 这一拍照做
     checks = {item.name: item for item in _generation_state_checks(runner)}
     assert checks["generation"].status.value == "degraded" and "next retry at" in checks["generation"].detail
 
@@ -203,7 +194,7 @@ def test_a2_9_a_failed_must_step_does_not_stop_the_tick_and_is_retried_in_a_late
     wall[0] = NOW + timedelta(hours=2)
     again = asyncio.run(one_slot(worker))  # 退避到点的那一槽
     assert order.count("语义树") == 2 and run.marks.finished(run.today()) is True
-    assert again.skipped is None and again.recorded == 1
+    assert again.skipped is None
     assert "generation" not in {item.name for item in _generation_state_checks(runner)}
 
 
@@ -222,11 +213,11 @@ def test_a_look_that_raises_does_not_stop_the_tick_and_is_reported_until_a_look_
     run.ready = flaky  # type: ignore[method-assign]
     runner = worker_for(run, tmp_path)
     clock = [at(TICK_DAY, 10, 15)]
-    tick, _ledger = tick_for(tmp_path, clock)
+    tick, _watermark = tick_for(tmp_path, clock)
     worker = slot_worker(tick, runner, clock)
 
     report = asyncio.run(one_slot(worker))
-    assert report.skipped is None and report.recorded == 1
+    assert report.skipped is None
     assert isinstance(runner.look_error, OSError)
     checks = {item.name: item for item in _generation_state_checks(runner)}
     assert checks["generation_look"].detail == "last_error:OSError" and not checks["generation_look"].critical
@@ -247,18 +238,18 @@ def test_the_generation_raises_the_flag_while_it_runs_and_lowers_it_even_when_it
     state = ModelQueueState()
     run.generating = state.set_generating
     seen: list[bool] = []
-    table = run.foresight.run  # type: ignore[union-attr]
+    write = run.marks.write
     fail = [False]
 
-    def probe(**kwargs):  # type: ignore[no-untyped-def]
+    def probe(mark):  # type: ignore[no-untyped-def]
         seen.append(state.generating)
         if fail[0]:
             raise OSError("disk")
-        return table(**kwargs)
+        return write(mark)
 
-    run.foresight.run = probe  # type: ignore[union-attr,method-assign]
+    run.marks.write = probe  # type: ignore[method-assign]
     fail[0] = True
-    assert asyncio.run(run.run(run.today())).failed == "opportunities" and state.generating is False
+    assert asyncio.run(run.run(run.today())).failed == "mark" and state.generating is False
     fail[0] = False
     assert asyncio.run(run.run(run.today())).complete and state.generating is False
     assert seen == [True, True]

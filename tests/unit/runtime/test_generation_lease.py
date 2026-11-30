@@ -19,19 +19,16 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from habitus.conditions import LocalCalendar
 from habitus.foresight import NoUnsealed
 from habitus.infrastructure.store.contracts.lock import LockLostError, LockToken
 from habitus.infrastructure.store.sqlite import SQLiteLockStore
-from habitus.runtime.foresight import ForesightReadSide
 from habitus.runtime.foresight_tick import LEDGER_BUSY, ForesightTick
 from habitus.runtime.generation_lease import Lease, LeaseBusyError, LeaseLostError
 from habitus.runtime.generation_watermark import TickTrack, TickWatermarkStore
 from habitus.runtime.scene_lock import SceneWriteLock
 from tests.unit.runtime.test_foresight_tick import TODAY as TICK_DAY
-from tests.unit.runtime.test_foresight_tick import TOLERANCE, site_with_three_mornings, stores
 from tests.unit.runtime.test_generation import wired
-from tests.unit.scene.fixtures import SUBJECT, at, publish
+from tests.unit.scene.fixtures import at
 
 KEY = "foresight:root:test"
 SCENE_KEY = "scene:generation:test"
@@ -166,8 +163,8 @@ def test_one_missed_renewal_before_expiry_does_not_cancel(tmp_path) -> None:
 def test_the_whole_generation_runs_inside_the_slots_ledger_lease_and_only_the_scene_step_holds_the_scene_lock(
     tmp_path,
 ) -> None:
-    """阶段 2 第二小步（三把锁）：换代并进预测 worker 的那一槽——拿到预测根租约之后先做换代、再做预测拍，整代每一步都在这一次
-    持有之内（原来只有写账本的那几步各自拿它）；语义树写锁只有语义树那一步持有，别的步都不持。换代里的步自己再去拿预测根
+    """阶段 2 第二小步（三把锁）：换代并进预测 worker 的那一槽——拿到预测根租约之后先做换代、再做那一拍，整代每一步都在这一次
+    持有之内；语义树写锁只有语义树那一步持有，别的步都不持。换代里的步自己再去拿预测根
     租约（进程内那把锁不可重入）、或语义树一步不拿写锁，这里都会变红。"""
 
     order: list[str] = []
@@ -182,27 +179,6 @@ def test_the_whole_generation_runs_inside_the_slots_ledger_lease_and_only_the_sc
     def both() -> tuple[bool, bool]:
         return held_elsewhere(probe), held_elsewhere(probe, SCENE_KEY)
 
-    settle = run.settlement.run_once  # type: ignore[union-attr]
-
-    def settle_probe():  # type: ignore[no-untyped-def]
-        seen["结算"] = both()
-        return settle()
-
-    run.settlement.run_once = settle_probe  # type: ignore[union-attr,method-assign]
-    table = run.foresight.run  # type: ignore[union-attr]
-
-    def table_probe(**kwargs):  # type: ignore[no-untyped-def]
-        seen["机会表"] = both()
-        return table(**kwargs)
-
-    run.foresight.run = table_probe  # type: ignore[union-attr,method-assign]
-    day_run = run.days.run_once  # type: ignore[union-attr]
-
-    async def days_probe():  # type: ignore[no-untyped-def]
-        seen["日子"] = await asyncio.to_thread(both)
-        return await day_run()
-
-    run.days.run_once = days_probe  # type: ignore[union-attr,method-assign]
     write = run.marks.write
 
     def mark_probe(mark):  # type: ignore[no-untyped-def]
@@ -226,67 +202,51 @@ def test_the_whole_generation_runs_inside_the_slots_ledger_lease_and_only_the_sc
 
     report = asyncio.run(tick.run_once(before=generation))
     assert results[0].complete and report.skipped is None  # 换代做完、同一次持有之内这一拍也做了
-    assert seen == {
-        "结算": (True, False),
-        "语义树": (True, True),
-        "机会表": (True, False),
-        "日子": (True, False),
-        "完成标记": (True, False),
-    }
+    assert seen == {"语义树": (True, True), "完成标记": (True, False)}
     assert both() == (False, False)  # 做完都放开
 
 
-def _tick(tmp_path: Path, held: Lease) -> tuple[ForesightTick, object]:
-    site, _codes = site_with_three_mornings(tmp_path)
-    ledger, opportunities = stores(tmp_path, site)
-    publish(site.behavior_tree, TICK_DAY, "讨论方案", 10, 0)  # 刚讨论完：这一拍建一条「事件」预期
-    read_side = ForesightReadSide(site.behavior_tree, SUBJECT, LocalCalendar(), ZoneInfo("Asia/Shanghai"))
+def _tick(tmp_path: Path, held: Lease) -> tuple[ForesightTick, TickWatermarkStore]:
+    watermark = TickWatermarkStore(tmp_path / "foresight" / "session")
     tick = ForesightTick(
-        ledger,
-        opportunities,
-        read_side,
         NoUnsealed(),
+        zone=ZoneInfo("Asia/Shanghai"),
         clock=lambda: at(TICK_DAY, 10, 15),
-        recent=35,
-        tolerance=TOLERANCE,
-        tick_seconds=900.0,
-        track=TickTrack(TickWatermarkStore(ledger.root), slot=timedelta(minutes=15), tolerance_slots=2),
+        track=TickTrack(watermark, slot=timedelta(minutes=15), tolerance_slots=2),
         lease=held,
     )
-    return tick, ledger
+    return tick, watermark
 
 
-def test_a_tick_writes_the_ledger_only_while_holding_the_root_lease(tmp_path) -> None:
+def test_a_tick_writes_its_watermark_only_while_holding_the_root_lease(tmp_path) -> None:
     probe = locks(tmp_path)
-    tick, ledger = _tick(tmp_path, lease(locks(tmp_path)))
+    tick, watermark = _tick(tmp_path, lease(locks(tmp_path)))
     seen: list[bool] = []
-    record = ledger.record_expectation  # type: ignore[attr-defined]
+    write = watermark.write
 
-    def record_probe(item):  # type: ignore[no-untyped-def]
+    def write_probe(mark):  # type: ignore[no-untyped-def]
         seen.append(held_elsewhere(probe))
-        return record(item)
+        return write(mark)
 
-    ledger.record_expectation = record_probe  # type: ignore[attr-defined]
+    watermark.write = write_probe  # type: ignore[method-assign]
     report = asyncio.run(tick.run_once())
-    assert report.recorded == 1 and seen and all(seen)
+    assert report.skipped is None and seen and all(seen)
     assert held_elsewhere(probe) is False
 
 
-def test_a_tick_while_another_holder_writes_the_ledger_writes_nothing_and_comes_back_next_slot(tmp_path) -> None:
-    """另一个进程（换代写账本的那几步、另一个预测拍）拿着预测根租约：这一拍等满一个租期也拿不到，就不建、不写水位，报
-    ``LEDGER_BUSY``；对方放开后下一拍照常建。不持租约直接写账本时这里会变红。"""
+def test_a_tick_while_another_holder_has_the_root_writes_nothing_and_comes_back_next_slot(tmp_path) -> None:
+    """另一个进程（换代、另一个那一拍）拿着预测根租约：这一拍等满一个租期也拿不到，就不做、不写水位，报 ``LEDGER_BUSY``；
+    对方放开后下一拍照常做。不持租约直接写水位时这里会变红。"""
 
-    tick, ledger = _tick(tmp_path, lease(locks(tmp_path), ttl=2.0, heartbeat=0.5))
+    tick, watermark = _tick(tmp_path, lease(locks(tmp_path), ttl=2.0, heartbeat=0.5))
     other = lease(locks(tmp_path), ttl=5.0, heartbeat=1.0)
-    watermark = TickWatermarkStore(ledger.root)  # type: ignore[attr-defined]
 
     async def while_held():  # type: ignore[no-untyped-def]
         async with other.held(wait_seconds=0.0):
             return await tick.run_once()
 
     report = asyncio.run(while_held())
-    assert report.skipped == LEDGER_BUSY and report.recorded == 0
-    assert ledger.expectations_on(TICK_DAY) == ()  # type: ignore[attr-defined]
+    assert report.skipped == LEDGER_BUSY
     assert watermark.read().ticked_at is None
     again = asyncio.run(tick.run_once())
-    assert again.skipped is None and again.recorded == 1
+    assert again.skipped is None and watermark.read().ticked_at == at(TICK_DAY, 10, 15)

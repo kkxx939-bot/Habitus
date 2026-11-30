@@ -170,7 +170,7 @@ test("the doctor warns, without failing, when a registered Codex has no request_
   // 开着、或 Codex 没注册：不提
   assert.equal((await harnessFeatureChecks(HARNESS_REGISTRY, registered, run(listing("true"))))[0].status, "pass");
   assert.equal((await harnessFeatureChecks(HARNESS_REGISTRY, [], run(listing("false"))))[0].status, "pass");
-  // 杀变异 DR06：查过、但没注册上（warn / fail）的 Codex 也不提
+  // 查过、但没注册上（warn / fail）的 Codex 也不提
   for (const status of ["warn", "fail"]) {
     assert.equal((await harnessFeatureChecks(HARNESS_REGISTRY, [{ name: "harness_codex", status }], run(listing("false"))))[0].status, "pass");
   }
@@ -348,7 +348,7 @@ test("argument edges: plugin --help, --root without a value, and server commands
   const out = sink(); const err = sink();
   assert.equal(await main(["plugin", "--help"], { stdout: out, stderr: err }), 0);
   assert.match(out.text(), /habitus plugin install/);
-  // T12（裁定 75 第 5 条）：--root 不是用户选项，帮助里不出现（只留给测试）
+  // 裁定 75 第 5 条：--root 不是用户选项，帮助里不出现（只留给测试）
   assert.doesNotMatch(out.text(), /--root/);
   assert.throws(() => parseArgs(["install", "--root"]), /--root requires a directory/);
   assert.throws(() => parseArgs(["install", "--root", "--json"]), /--root requires a directory/);
@@ -359,7 +359,7 @@ test("argument edges: plugin --help, --root without a value, and server commands
   assert.equal(parseArgs(["status"], { HOME: "/tmp/someone" }).root, join("/tmp/someone", ".habitus", "plugin-marketplace"));
 });
 
-// T13（裁定 72 的"本地服务"口径）：命令行说给人看的话里不再有"服务端"：habitus init / serve 的提示，以及 bin/ 下所有不是注释的行
+// 裁定 72 的"本地服务"口径：命令行说给人看的话里不再有"服务端"：habitus init / serve 的提示，以及 bin/ 下所有不是注释的行
 test("the command line calls the Habitus service the local service, never 服务端", async () => {
   for (const command of ["init", "serve"]) {
     const err = sink();
@@ -375,7 +375,7 @@ test("the command line calls the Habitus service the local service, never 服务
   }
 });
 
-// ── habitus memory（方案 36 第 2 步）──────────────────────────────────────────────────────────────
+// ── habitus memory ──────────────────────────────────────────────────────────────
 
 function tree(uri) { return `/api/v1/memory/tree${uri ? `?uri=${encodeURIComponent(uri)}` : ""}`; }
 function documentAt(uri) { return `/api/v1/memory/document?uri=${encodeURIComponent(uri)}`; }
@@ -454,67 +454,6 @@ test("memory commands say when the service is too old or not running", async (t)
   const env = { HABITUS_URL: "http://127.0.0.1:1", HABITUS_PLUGIN_STATE_DIR: await stateRoot(t), HABITUS_PLUGIN_TIMEOUT_MS: "250" };
   assert.equal(await main(["memory", "ls"], { stdout: sink(), stderr: down, env }), 1);
   assert.match(down.text(), /先启动：habitus-server/);
-});
-
-// ── habitus reminders（方案 36 第 2 步）─────────────────────────────────────────────────────────────
-
-const REMINDER_DAY = {
-  day: "2026-10-22",
-  reminders: [
-    {
-      request_id: "e1", kind: "写周报", text: "周四下午你一般会写周报，这周的还没写。", deadline: "2026-10-22T18:00:00+08:00",
-      stage: "说了", awaiting_at: "2026-10-22T15:40:00+08:00", spoken_at: "2026-10-22T15:52:10+08:00", spoken_via: "codex",
-      response: "正", responded_at: "2026-10-22T15:53:00+08:00", outcome: "提醒后发生", attempts: 1,
-      handoffs: [{ host: "codex", session: "codex-thread-1", claimed_at: "2026-10-22T15:41:00+08:00", ended: "released" }],
-    },
-    {
-      request_id: "e2", kind: "跑备份", text: "今晚的备份还没跑。", deadline: "2026-10-22T23:00:00+08:00",
-      stage: "取走了", awaiting_at: "2026-10-22T20:10:00+08:00", spoken_at: null, spoken_via: null,
-      response: null, responded_at: null, outcome: null, attempts: 0,
-      handoffs: [{ host: "claude-code", session: "claude-s2", claimed_at: "2026-10-22T20:12:00+08:00", ended: null }],
-    },
-  ],
-  awaiting: 0, taken: 1, spoken: 1, never_claimed: 0, responded: 1,
-};
-
-// 段 6 Q15：「待取」之后他先做了的那条显示「已发生」，不再永远显示「待取」
-test("reminders shows a reminder he did before being asked as happened", async (t) => {
-  const happened = {
-    ...REMINDER_DAY.reminders[1], request_id: "e3", stage: "已发生", handoffs: [], attempts: 0,
-  };
-  const service = await serve(t, {
-    "/health": { status: "healthy" },
-    "/api/v1/capabilities": { api_version: "1.0", service_version: "0.1.0", protocols: [], features: ["reminders_report_v1"] },
-    "/api/v1/reminders?day=2026-10-22": { ...REMINDER_DAY, reminders: [happened], spoken: 0, taken: 0, responded: 0 },
-  });
-  if (!service) return;
-  const env = { HABITUS_URL: service.url, HABITUS_PLUGIN_STATE_DIR: await stateRoot(t), HABITUS_PLUGIN_TIMEOUT_MS: "1000" };
-  const out = sink();
-  assert.equal(await main(["reminders", "--day", "2026-10-22"], { stdout: out, stderr: sink(), env }), 0);
-  assert.match(out.text(), /20:10 {2}跑备份 {2}待取（时限 23:00） → 他先做了（已发生）\n/);
-});
-
-test("reminders shows each reminder's stage and the counts R8 needs", async (t) => {
-  const service = await serve(t, {
-    "/health": { status: "healthy" },
-    "/api/v1/capabilities": { api_version: "1.0", service_version: "0.1.0", protocols: [], features: ["reminders_report_v1"] },
-    "/api/v1/reminders?day=2026-10-22": REMINDER_DAY,
-    "/api/v1/reminders": { ...REMINDER_DAY, reminders: [], spoken: 0, taken: 0, responded: 0, day: "2026-10-21" },
-  });
-  if (!service) return;
-  const env = { HABITUS_URL: service.url, HABITUS_PLUGIN_STATE_DIR: await stateRoot(t), HABITUS_PLUGIN_TIMEOUT_MS: "1000" };
-  const out = sink();
-  assert.equal(await main(["reminders", "--day", "2026-10-22"], { stdout: out, stderr: sink(), env }), 0);
-  const text = out.text();
-  assert.match(text, /^2026-10-22 {2}2 条：说了 1 · 取走了 1 · 待取 0 · 宿主没取 0 · 回话 1 {2}问出口 1\/2 {2}放回 1 次\n/);
-  assert.match(text, /15:40 {2}写周报 {2}待取（时限 18:00） → 说了（codex 15:52） → 回话 正 15:53 → 结果 提醒后发生 → 放回 1 次/);
-  assert.match(text, /20:10 {2}跑备份 {2}待取（时限 23:00） → claude-code 取走 20:12\n/);
-  const today = sink();
-  assert.equal(await main(["reminders"], { stdout: today, stderr: sink(), env }), 0);
-  assert.equal(today.text(), "2026-10-21  没有进出口的提醒。\n");
-  const bad = sink();
-  assert.equal(await main(["reminders", "--day", "yesterday"], { stdout: sink(), stderr: bad, env }), 1);
-  assert.match(bad.text(), /--day must look like/);
 });
 
 test("the registry refuses two harnesses that would write the same manifest and names the supported ones", () => {
@@ -705,7 +644,7 @@ test("a not-ready service answers /ready with 503 and its checks; status and the
 
 // ── 子命令的 --help（B19）──────────────────────────────────────────────────────────────────────────
 
-test("every subcommand's --help prints its usage and sends nothing; a non-existent --day is refused locally", async (t) => {
+test("every subcommand's --help prints its usage and sends nothing", async (t) => {
   const service = await serve(t, {});
   if (!service) return;
   const env = { HABITUS_URL: service.url, HABITUS_PLUGIN_STATE_DIR: await stateRoot(t), HABITUS_PLUGIN_TIMEOUT_MS: "1000" };
@@ -718,22 +657,16 @@ test("every subcommand's --help prints its usage and sends nothing; a non-existe
     [["memory", "ls", "--help"], /usage: habitus memory ls/],
     [["memory", "tree", "-L", "2", "--help"], /usage: habitus memory ls/],
     [["memory", "read", "--help"], /usage: habitus memory ls/],
-    [["reminders", "--help"], /usage: habitus reminders/],
   ];
   for (const [argv, usage] of cases) {
     const out = sink(); const err = sink();
     assert.equal(await main(argv, { stdout: out, stderr: err, env }), 0, `${argv.join(" ")}: ${err.text()}`);
     assert.match(out.text(), usage, argv.join(" "));
   }
-  for (const day of ["2026-02-30", "2026-02-29", "2026-13-01", "2026-04-31"]) {
-    const err = sink();
-    assert.equal(await main(["reminders", "--day", day], { stdout: sink(), stderr: err, env }), 1);
-    assert.match(err.text(), new RegExp(`--day ${day} 日期不存在`));
-  }
   assert.deepEqual(service.calls, []);
 });
 
-// 杀变异 BN16（memory ls 多给的参数不报错）：多出来的参数报出来，不当成没看见、也不去问服务
+// 多出来的参数报出来，不当成没看见、也不去问服务
 test("memory ls with two addresses names the extra argument and sends nothing", async (t) => {
   const service = await memoryService(t);
   if (!service) return;
@@ -743,44 +676,7 @@ test("memory ls with two addresses names the extra argument and sends nothing", 
   assert.deepEqual(service.calls, []);
 });
 
-// 杀变异 BN13（reminders 不查 reminders_report_v1）：老服务没有这张报表，先说"服务太老"，不去撞接口
-test("reminders says the service is too old when it has no reminders report", async (t) => {
-  const service = await serve(t, {
-    "/health": { status: "healthy" },
-    "/api/v1/capabilities": { api_version: "1.0", service_version: "0.0.9", protocols: [], features: ["reminders_v1"] },
-    "/api/v1/reminders": REMINDER_DAY,
-  });
-  if (!service) return;
-  const env = { HABITUS_URL: service.url, HABITUS_PLUGIN_STATE_DIR: await stateRoot(t), HABITUS_PLUGIN_TIMEOUT_MS: "1000" };
-  const err = sink();
-  assert.equal(await main(["reminders"], { stdout: sink(), stderr: err, env }), 1);
-  assert.match(err.text(), /服务太老.*reminders_report_v1/);
-  assert.equal(service.calls.some((call) => call.url.startsWith("/api/v1/reminders")), false);
-});
-
-// 杀变异 BN15（"谁取走了"取第一次交接）：放回过又被别的宿主取走的提醒，显示现在拿着它的那一个
-test("reminders shows the host that holds a reminder now, not the one that put it back", async (t) => {
-  const passedOn = {
-    ...REMINDER_DAY.reminders[1],
-    attempts: 1,
-    handoffs: [
-      { host: "codex", session: "codex-thread-1", claimed_at: "2026-10-22T20:11:00+08:00", ended: "released" },
-      { host: "claude-code", session: "claude-s2", claimed_at: "2026-10-22T20:12:00+08:00", ended: null },
-    ],
-  };
-  const service = await serve(t, {
-    "/health": { status: "healthy" },
-    "/api/v1/capabilities": { api_version: "1.0", service_version: "0.1.0", protocols: [], features: ["reminders_report_v1"] },
-    "/api/v1/reminders?day=2026-10-22": { ...REMINDER_DAY, reminders: [passedOn], spoken: 0, responded: 0 },
-  });
-  if (!service) return;
-  const env = { HABITUS_URL: service.url, HABITUS_PLUGIN_STATE_DIR: await stateRoot(t), HABITUS_PLUGIN_TIMEOUT_MS: "1000" };
-  const out = sink();
-  assert.equal(await main(["reminders", "--day", "2026-10-22"], { stdout: out, stderr: sink(), env }), 0);
-  assert.match(out.text(), /跑备份 {2}待取（时限 23:00） → claude-code 取走 20:12 → 放回 1 次\n/);
-});
-
-// 杀变异 BN02（没装上的宿主也去问 hook 批没批）：只问已注册、已启用的宿主；没装上的问了也是白问（还要起宿主进程）
+// 只问已注册、已启用的宿主；没装上的问了也是白问（还要起宿主进程）
 test("plugin status asks about hook approval only for harnesses that are registered", async () => {
   const lifecycle = async (options) => ({
     action: options.action, root: "/tmp/m",
@@ -794,7 +690,7 @@ test("plugin status asks about hook approval only for harnesses that are registe
   assert.match(out.text(), /codex +未注册\n/);
 });
 
-// 杀变异 RG10（managed 的 hook 也算没批）：Codex 判成 managed（受管理员策略管）的 hook 与 trusted 一样算批了
+// Codex 判成 managed（受管理员策略管）的 hook 与 trusted 一样算批了
 test("Codex hooks that are managed count as approved", async () => {
   const codex = HARNESS_REGISTRY.resolve("codex");
   const hooks = [
@@ -806,7 +702,7 @@ test("Codex hooks that are managed count as approved", async () => {
   assert.equal(review.hooks.length, 2);
 });
 
-// 杀变异 RG17（app-server 不答时不超时）：`codex app-server` 起来了却一直不答，到点给"没答"并把它杀掉，doctor / plugin status 不挂住
+// `codex app-server` 起来了却一直不答，到点给"没答"并把它杀掉，doctor / plugin status 不挂住
 test("a Codex app-server that never answers times out and is killed", { timeout: 3000 }, async () => {
   let killed = false;
   const silent = () => {
@@ -844,7 +740,7 @@ function alive(pid) {
   catch (error) { return error?.code !== "ESRCH"; }
 }
 
-// 杀变异 T23（问完只发一次 SIGTERM、不等它退）：app-server 是真 OS 进程、忽略 SIGTERM（或退了但孙进程占着 stdout）时，
+// app-server 是真 OS 进程、忽略 SIGTERM（或退了但孙进程占着 stdout）时，
 // habitus doctor / plugin status 照样在"hook review 超时 + 固定宽限"内退出，退出时 app-server 已不在。超时取 HABITUS_PLUGIN_TIMEOUT_MS
 for (const mode of ["silent-ignore-term", "answer-ignore-term", "grandchild"]) {
   for (const args of [["doctor", "--json"], ["plugin", "status", "--json"]]) {
@@ -875,7 +771,7 @@ for (const mode of ["silent-ignore-term", "answer-ignore-term", "grandchild"]) {
   }
 }
 
-// 杀变异 T23（spawnSync 的超时只发 SIGTERM）：`codex features list` 忽略 SIGTERM、一直不答，doctor 照样在它的 5 s 超时 + 余量内返回，记 warn
+// `codex features list` 忽略 SIGTERM、一直不答，doctor 照样在它的 5 s 超时 + 余量内返回，记 warn
 test("habitus doctor returns when the harness feature list ignores SIGTERM and never answers", { timeout: 30_000 }, async (t) => {
   const isolated = await isolatedEnv(t, { fakeCodex: true });
   const env = { ...isolated.env, FAKE_CODEX_FEATURES: "hang", HABITUS_URL: "http://127.0.0.1:1", HABITUS_PLUGIN_TIMEOUT_MS: "500" };
@@ -888,7 +784,7 @@ test("habitus doctor returns when the harness feature list ignores SIGTERM and n
   assert.equal(alive(listing.pid), false);
 });
 
-// 杀变异 T23（hook review 的超时写死 15 s）：doctor 与 plugin status 把 HABITUS_PLUGIN_TIMEOUT_MS 交给 hook review
+// doctor 与 plugin status 把 HABITUS_PLUGIN_TIMEOUT_MS 交给 hook review
 test("the hook review uses HABITUS_PLUGIN_TIMEOUT_MS in doctor and plugin status", async (t) => {
   const isolated = await isolatedEnv(t);
   const env = { ...isolated.env, HABITUS_PLUGIN_TIMEOUT_MS: "250" };

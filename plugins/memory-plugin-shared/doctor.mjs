@@ -87,7 +87,7 @@ async function serviceChecks(service, requiredProtocols) {
     ? `service ${capabilities.result?.service_version}`
     : `api=${capabilities.result?.api_version || "unavailable"}; missing_protocols=${gaps.missingProtocols.join(",")}; missing_features=${gaps.missingFeatures.join(",")} (service is too old; upgrade habitus-server)`;
   checks.push({ name: "capabilities", status: compatible ? "pass" : "fail", detail: compatibilityDetail });
-  // 提醒出口（方案 32）不是必需特性：没有就只做 memory，这里报 warn 让人知道提醒接不接得上
+  // 提醒出口（裁定 64）不是必需特性：没有就只做 memory，这里报 warn 让人知道提醒接不接得上
   const reminders = hasFeature(capabilities.result, REMINDERS_FEATURE);
   checks.push({
     name: "reminders",

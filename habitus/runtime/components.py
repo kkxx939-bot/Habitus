@@ -6,7 +6,6 @@ from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from typing import cast
 
-from habitus.behavior.kinds.ids import Lane
 from habitus.conversation import (
     BehaviorSessionOutputStore,
     ConversationConsumerDelivery,
@@ -19,7 +18,6 @@ from habitus.conversation import (
     ConversationSourceRecovery,
     ConversationSourceReleaser,
     ConversationSourceStore,
-    source_unfinished,
 )
 from habitus.foundation.observability import Observer
 from habitus.infrastructure.observability import ManagedObservability, MetricRegistry
@@ -54,9 +52,7 @@ from habitus.model_client import (
 )
 from habitus.runtime.behavior import BehaviorBranches
 from habitus.runtime.foresight import ForesightRuntimeComponents
-from habitus.runtime.foresight_claim_check import ClaimBranch, ClaimCheck
 from habitus.runtime.foresight_outlet import ReminderOutlet
-from habitus.runtime.foresight_outlet_consumer import OutletObservingConsumer
 from habitus.runtime.foresight_worker import ForesightWorker
 from habitus.runtime.lifecycle import LifecycleWorker
 from habitus.runtime.lifecycle_memory import ConversationChainParticipant
@@ -119,7 +115,7 @@ class RuntimeConversation:
     memory_outputs: MemoryConversationOutputStore
     behavior_session_outputs: BehaviorSessionOutputStore
     #: 会话 lane 消费者；预测层开着时外面包着提醒出口那一层（同一份会话先过出口再进 lane）。
-    behavior_session_consumer: BehaviorSessionConsumer | OutletObservingConsumer
+    behavior_session_consumer: BehaviorSessionConsumer
     source_inspector: ConversationConsumerStateInspector
     source_fence: ConversationConsumerExecutionFence
     source_delivery: ConversationConsumerDelivery
@@ -248,13 +244,13 @@ class RuntimeComponents:
     workflow: RuntimeWorkflow
     # 行为管线的两支（会话、物理各一整套：融合→归约→行为树）；primary_subject 未配置时为 None（行为侧未启用）。
     behavior: BehaviorBranches | None = None
-    # 两支各一条下游管线（裁定 42）：这一支的语义树、换代的那一眼、模型队列、预测层；按做的先后（会话在前）。语义树没启用时为空。
+    # 两支各一条下游管线（裁定 42、102）：这一支的语义树、换代的那一眼、模型队列、预测层；按做的先后（会话在前）。语义树没启用时为空。
     pipelines: tuple[ScenePipeline, ...] = ()
     # 每个槽边界按支依次先看一眼这一支的换代、再做这一支的预测拍的那个常驻 worker（两支共用一个）；随管线一起有、一起没有。
     slot_worker: ForesightWorker | None = None
     # 模型队列（出错重试、未封口判断的归类、先验的补问、记同步到的版本）的常驻 worker（两支共用一个，每一轮按支依次做）。
     model_queue: ModelQueueWorker | None = None
-    # 提醒出口（两支共用一个：出口只有宿主里的会话，账按支记）；没开预测层是 None。
+    # 提醒出口（两支共用一个：出口只有宿主里的会话，传输状态按支存）；没开预测层是 None。
     outlet: ReminderOutlet | None = None
 
     def __post_init__(self) -> None:
@@ -290,27 +286,6 @@ class RuntimeComponents:
 
         return tuple(item.foresight for item in self.pipelines if item.foresight is not None)
 
-    @property
-    def claim_check(self) -> ClaimCheck:
-        """宿主来取提醒那一刻再判一次要的材料（裁定 104）：两支各看自己的"还没判完"——会话一支看会话源的会话 lane 这个
-        Consumer 到没到终态，物理一支看判断选上词没有（用预测拍那座带选词缓存的桥）。"""
-
-        recovery = self.conversation.source_recovery
-
-        def session_unfinished() -> bool:
-            return source_unfinished(recovery, ConversationSourceConsumer.BEHAVIOR_SESSION)
-
-        return ClaimCheck(
-            {
-                item.lane: ClaimBranch(
-                    item.tick.forming,
-                    session_unfinished if item.lane == Lane.SESSION.value else item.unsealed.undecided,
-                )
-                for item in self.pipelines
-                if item.tick is not None and item.unsealed is not None
-            }
-        )
-
     def _check_pipelines(self) -> None:
         """各支的管线读这个 Runtime 的那一支（实例同一性，``ScenePipeline`` 自己再核内部接线）；两个常驻 worker 驱动的正是这
         几条管线——换代没有自己的循环，漏接的话进程照常、健康全绿，一代都不会做。"""
@@ -344,10 +319,6 @@ class RuntimeComponents:
             return
         if len(foresights) != len(self.pipelines) or any(item.outlet is not self.outlet for item in foresights):
             raise ValueError("every branch's foresight layer must use the one shared reminder outlet")
-        # 出口漏包：提醒记了「待取」、宿主也问了，转写回来却没人认，账上永远没有「说了」——结算全按没说过处理，一处都不报错
-        consumer = self.conversation.behavior_session_consumer
-        if not isinstance(consumer, OutletObservingConsumer) or consumer.outlet is not self.outlet:
-            raise ValueError("the session lane consumer must be wrapped by the foresight reminder outlet")
 
 
 __all__ = [

@@ -60,7 +60,7 @@ def test_an_unreadable_file_is_listed_for_discarding(tmp_path) -> None:
     store.put(_item("a"))
     broken = "f" * 32
     (store.directory / f"{broken}.json").write_text("{not json")
-    (store.directory / "notes.json").write_text("{}")  # 不是本堆格式的名字：不认识、不碰（评审：原来每晚删除都抛错）
+    (store.directory / "notes.json").write_text("{}")  # 不是本堆格式的名字：不认识、不碰（原来每晚删除都抛错）
     batch = store.snapshot()
     assert batch.unreadable == (broken,) and len(batch.items) == 1
     store.discard(batch.ids)
@@ -118,7 +118,7 @@ def test_items_are_kept_by_day_and_a_day_whose_night_ran_takes_no_more(tmp_path)
 
 
 def test_listing_retries_when_another_writer_changes_the_directory(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    """别处正在写（临时文件来了又走）时列目录撞上"目录在枚举中变了"：重列，不让这一晚整步失败（评审实测 20000 次 224 次）。"""
+    """别处正在写（临时文件来了又走）时列目录撞上"目录在枚举中变了"：重列，不让这一晚整步失败（实测 2 万次里约 224 次撞上）。"""
 
     import habitus.behavior.retry.store as module
     from habitus.infrastructure.store.filesystem import DurablePathIntegrityError

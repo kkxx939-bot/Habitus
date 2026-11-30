@@ -85,7 +85,7 @@ def scene_config(tmp_path: Path) -> HabitusConfig:
 
 
 def vocabulary(tmp_path: Path) -> BehaviorKindStore:
-    """一份真实词表（会话 lane 的初始词表）：``CLASSES`` 那三个编号在用（词表方案 2026-11-14；名字、定义取初始词表的）。"""
+    """一份真实词表（会话 lane 的初始词表）：``CLASSES`` 那三个编号在用（裁定 101；名字、定义取初始词表的）。"""
 
     store = BehaviorKindStore(
         tmp_path / "kinds",

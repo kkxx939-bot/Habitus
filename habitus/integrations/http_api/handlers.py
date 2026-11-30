@@ -36,9 +36,6 @@ from habitus.integrations.http_api.schemas import (
     RememberJobResult,
     RememberResult,
     ReminderClaimResult,
-    ReminderDayResult,
-    ReminderHandoffResult,
-    ReminderProgressResult,
     ReminderResult,
     RetryJobResult,
 )
@@ -60,7 +57,6 @@ _SERVICE_FEATURES = (
     "remember",
     "remember_idempotency_v1",
     "remember_parts_v1",
-    "reminders_report_v1",
 )
 #: 提醒出口的取口：只在预测层开着时公布（没开时取口恒为空，插件与 ``habitus doctor`` 按它判提醒开没开）。
 _REMINDERS_FEATURE = "reminders_v1"
@@ -326,48 +322,6 @@ class RuntimeHTTPHandlers:
             text=value.markdown_body,
             links=[MemoryLinkResult.model_validate(link.to_dict()) for link in value.links],
             backlinks=[MemoryLinkResult.model_validate(link.to_dict()) for link in value.backlinks],
-        )
-
-    async def reminders(self, day: date | None = None) -> ReminderDayResult:
-        """某天（省略是服务所在时区的今天）每条提醒走到了哪一步：待取 / 取走了 / 说了 / 宿主没取，回话与结算结果。"""
-
-        report = await self.runtime.reminders(day)
-        return ReminderDayResult(
-            day=report.day,
-            reminders=[
-                # 阶段与回话由 Runtime 按字符串给，取值是否在约定的几个之内交给 Schema 判
-                ReminderProgressResult.model_validate(
-                    {
-                        "request_id": item.expectation_id,
-                        "kind": item.kind,
-                        "text": item.text,
-                        "deadline": item.deadline,
-                        "stage": item.stage,
-                        "awaiting_at": item.awaiting_at,
-                        "spoken_at": item.spoken_at,
-                        "spoken_via": item.spoken_via,
-                        "response": item.response,
-                        "responded_at": item.responded_at,
-                        "outcome": item.outcome,
-                        "attempts": item.attempts,
-                        "handoffs": [
-                            ReminderHandoffResult(
-                                host=handoff.host,
-                                session=handoff.session,
-                                claimed_at=handoff.claimed_at,
-                                ended=handoff.ended,
-                            )
-                            for handoff in item.handoffs
-                        ],
-                    }
-                )
-                for item in report.reminders
-            ],
-            awaiting=report.count("待取"),
-            taken=report.count("取走了"),
-            spoken=report.count("说了"),
-            never_claimed=report.count("宿主没取"),
-            responded=report.responded,
         )
 
     async def claim_reminders(self, *, host: str, session: str, at: datetime, limit: int) -> ReminderClaimResult:

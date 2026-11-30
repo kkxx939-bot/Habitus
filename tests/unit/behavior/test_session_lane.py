@@ -786,7 +786,7 @@ def test_coverage_is_read_once_for_a_batch_of_turns(tmp_path: Path, monkeypatch:
     assert len(checks) == 4  # 每一轮之前都问一次调用方还该不该接着做
 
 
-# ── 还开着的提醒（方案 30 第五节；裁定 61 第 5 条、62 第 2 条） ─────────────────────────────────
+# ── 还开着的提醒（裁定 61 第 5 条、62 第 2 条） ─────────────────────────────────
 
 
 class _Reminders:
@@ -835,12 +835,10 @@ def test_open_reminders_go_into_the_material_and_the_answer_names_which_one_he_a
         {**description(), "responses": [{"reminder": 2, "polarity": "负"}]}, reminder_numbers=(1, 2)
     )
     assert described.responses == ((2, "负"),)
-    # 「已做」（他说这一次已经做过了，裁定 91 第 3 条②）是第四个方向：形状与校验都收；与预测层账本的方向是同一组值
+    # 「已做」（他说这一次已经做过了，裁定 91 第 3 条②）是第四个方向：形状与校验都收
     from habitus.behavior.fusion.lanes.session import SESSION_SYSTEM_PROMPT
-    from habitus.foresight.ledger import POLARITIES as LEDGER_POLARITIES
 
     assert schema["properties"]["responses"]["items"]["properties"]["polarity"]["enum"] == ["正", "中", "负", "已做"]
-    assert tuple(schema["properties"]["responses"]["items"]["properties"]["polarity"]["enum"]) == LEDGER_POLARITIES
     done = assemble_description(
         {**description(), "responses": [{"reminder": 1, "polarity": "已做"}]}, reminder_numbers=(1, 2)
     )

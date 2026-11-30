@@ -35,7 +35,7 @@
 | Job | 跨会话乱序、租约 ABA、失败不挡后面、卡片已写完后崩溃 | `unit/workflow/`, `integration/test_memory_job_full_chain.py` | 顺序、lease、退避、自动重试期间挡后面、判失败后放行、STAGED 恢复、"卡片已写完"阶段续做、人工重试与放弃、原文按段到期释放与过期 Job 清理 |
 | Worker/Runtime | 重复启动、无心跳执行、失败 Job 无运维入口、错误组装 | `unit/runtime/`, `integration/test_runtime_assembly.py` | Job Worker、LifecycleWorker、全局 lease、耐久游标、局部失败、共享依赖、Runtime 启停/重启/关闭 |
 | 架构边界 | 旧 Evidence/Context 复活、领域反向依赖、双轨 Schema | `architecture/` | 源码静态约束 |
-| 提醒出口（方案 32） | 「待取」后名额双计、租约过期丢「说了」、两个会话各写一条「说了」、Desktop 晚来的作答写不出回话、出口挪到 lane 之后 | `unit/runtime/test_foresight_outlet.py`, `unit/runtime/test_foresight_delivery.py`, `unit/integrations/test_http_reminders.py`, `integration/test_reminder_outlet_consumer.py`, `integration/test_reminder_outlet_chain.py` | 取 / 租约 / 放回计数 / 时限、认提问四种会话与作答三种写法、HTTP 契约、出口先于 lane、四条样例到结算反馈 |
+| 提醒出口（方案 32） | 租约过期后别的会话取不到、两个会话同时取到同一条、续租换了取走时刻 | `unit/runtime/test_foresight_outlet.py`, `unit/integrations/test_http_reminders.py`, `integration/test_generation_and_tick_shell.py` | 重写清单 / 按时限取 / 租约 / 续租 / 时限后清扫、HTTP 契约、没人写时取回空 |
 | Conversation 主链 | History 已发布但 Job 丢失，或 Job 重复 | `integration/test_conversation_to_job.py` | afterTurn、outbox、重放、flush |
 | 完整 MemoryJob 主链 | 组件分别正确但写入顺序或续做边界错误 | `integration/test_memory_job_full_chain.py` | Summary/Editor 并行、摘要生成即落盘、写卡片、记"卡片已写完"、刷概览失败后不重新提取、Job 终态 |
 

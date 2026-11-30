@@ -1,4 +1,4 @@
-"""提醒出口的取口（方案 32 第 4.1 条）：``POST /api/v1/reminders/claim`` 只调 ``Runtime.claim_reminders``；特性名 ``reminders_v1``；
+"""提醒出口的取口（裁定 64）：``POST /api/v1/reminders/claim`` 只调 ``Runtime.claim_reminders``；特性名 ``reminders_v1``；
 形状不对、非 loopback、limit 超上限都拒；预测层没开时是空、也不公布 ``reminders_v1``。"""
 
 from __future__ import annotations
@@ -78,8 +78,8 @@ def test_the_claim_route_returns_the_outlet_shape_and_advertises_the_feature() -
 
 
 def test_the_feature_is_advertised_only_while_the_foresight_layer_carries_an_outlet() -> None:
-    """裁定 80 第 1 条：预测层没开时取口恒为空，服务不公布 ``reminders_v1``（插件与 ``habitus doctor`` 据此判"提醒没开"）；
-    提醒报表 ``reminders_report_v1`` 照常公布。走真的 ``Runtime.reminders_enabled`` 与 HTTP 路由。"""
+    """裁定 80 第 1 条：预测层没开时取口恒为空，服务不公布 ``reminders_v1``（插件与 ``habitus doctor`` 据此判"提醒没开"）。
+    走真的 ``Runtime.reminders_enabled`` 与 HTTP 路由。"""
 
     from types import SimpleNamespace
 
@@ -93,7 +93,6 @@ def test_the_feature_is_advertised_only_while_the_foresight_layer_carries_an_out
         with TestClient(create_http_app(runtime), base_url="http://127.0.0.1:8787") as client:
             features = client.get("/api/v1/capabilities").json()["result"]["features"]
         assert ("reminders_v1" in features) is advertised
-        assert "reminders_report_v1" in features
 
 
 def test_the_runtime_refuses_a_non_positive_limit_and_a_naive_moment() -> None:
@@ -156,33 +155,18 @@ def test_a_limit_above_the_configured_cap_is_claimed_up_to_the_cap() -> None:
     assert asked == [1, cap, cap, cap]
 
 
-def test_the_report_route_lists_each_reminder_stage_and_the_counts() -> None:
-    from habitus.runtime.foresight_outlet import Handoff
-    from habitus.runtime.foresight_reminders import ReminderDay, ReminderProgress
+def test_the_reminder_report_route_and_its_feature_are_gone() -> None:
+    """提醒记录的可见面跟着旧预测层删了（预测重做片 2a）：``GET /api/v1/reminders`` 没有这条路由，``reminders_report_v1`` 不公布；
+    取口 ``reminders_v1`` 照旧按出口在不在公布。"""
 
-    deadline = AT.replace(hour=18, minute=0, second=0)
-    day = ReminderDay(
-        AT.date(),
-        (
-            ReminderProgress("e1", "写周报", "周报还没写。", deadline, "说了", AT, AT + timedelta(minutes=2), "codex", "正",
-                             AT + timedelta(minutes=3), None, 0, (Handoff("codex", "codex-thread-1", AT, "spoken"),), "session"),
-            ReminderProgress("e2", "跑备份", "备份还没跑。", deadline, "宿主没取", AT, None, None, None, None, None, None, (), "session"),
-            # 段 6 Q15：等取的时候他先做了——「已发生」照样能报出来
-            ReminderProgress("e3", "交报销", "报销还没交。", deadline, "已发生", AT, None, None, None, None, "准时", 0, (), "session"),
-        ),
-    )
-    runtime = _runtime(())
-    runtime.reminders = AsyncMock(return_value=day)  # type: ignore[method-assign]
-    assert "reminders_report_v1" in RuntimeHTTPHandlers(runtime).capabilities().features
-    with TestClient(create_http_app(runtime), base_url="http://127.0.0.1:8787") as client:
-        response = client.get("/api/v1/reminders", params={"day": "2026-10-22"})
-        assert response.status_code == 200, response.text
-        result = response.json()["result"]
-    assert (result["day"], result["spoken"], result["never_claimed"], result["responded"], result["awaiting"]) == (
-        "2026-10-22", 1, 1, 1, 0,
-    )
-    first = result["reminders"][0]
-    assert (first["stage"], first["spoken_via"], first["response"]) == ("说了", "codex", "正")
-    assert result["reminders"][2]["stage"] == "已发生"
-    assert first["handoffs"] == [{"host": "codex", "session": "codex-thread-1", "claimed_at": AT.isoformat(), "ended": "spoken"}]
-    runtime.reminders.assert_awaited_once_with(AT.date())  # type: ignore[attr-defined]
+    from types import SimpleNamespace
+
+    runtime = object.__new__(Runtime)
+    runtime.conversation_protocols = lambda: ("codex_rollout",)  # type: ignore[method-assign]
+    runtime.start = AsyncMock()  # type: ignore[method-assign]
+    runtime.close = AsyncMock()  # type: ignore[method-assign]
+    runtime.components = SimpleNamespace(outlet=object())  # type: ignore[assignment]
+    with TestClient(create_http_app(runtime), base_url="http://127.0.0.1:8787", raise_server_exceptions=False) as client:
+        features = client.get("/api/v1/capabilities").json()["result"]["features"]
+        assert "reminders_v1" in features and "reminders_report_v1" not in features
+        assert client.get("/api/v1/reminders").status_code == 404

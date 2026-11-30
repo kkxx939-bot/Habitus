@@ -347,7 +347,7 @@ def test_store_reports_corrupt_and_non_canonical_records_and_refuses_a_symlinked
         ConceptStore(tmp_path / "link")
 
 
-# ── 词表口与同步词表（词表方案 2026-11-14：只交在用的词）─────────────────────────────────────────────────────────
+# ── 词表口与同步词表（裁定 101：只交在用的词）─────────────────────────────────────────────────────────
 
 
 def catalog_word(title: str, *, definition: str | None = None, lane: str = "session") -> CatalogWord:

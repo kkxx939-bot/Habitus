@@ -54,7 +54,7 @@ def test_d1_an_old_layout_directory_under_the_scene_root_is_refused_at_start_up_
     assert folder in str(caught.value)
 
 
-def test_d2_the_physical_branch_has_its_own_generation_concepts_relations_table_ledger_and_outlet(
+def test_d2_the_physical_branch_has_its_own_generation_concepts_relations_table_and_watermark(
     tmp_path: Path,
 ) -> None:
     world = World(tmp_path, start=at(D13, 0))
@@ -65,10 +65,7 @@ def test_d2_the_physical_branch_has_its_own_generation_concepts_relations_table_
         assert (scene / "concepts").is_dir()
         assert (scene / "relations" / "physical").is_dir()
         found = files_under(foresight)
-        assert any(name.startswith("opportunities/physical/") for name in found), found
-        assert any(name.startswith("unit_history/physical/") for name in found), found
-        assert "tick_watermark.json" in found
-        assert any(name.startswith("outlet/") for name in found), found
+        assert found == ["tick_watermark.json"], found  # 不建预期、不写账、不写机会表与单元历史
         # 模型队列流水：今天这一代之后物理一支还没封口的一条判断，队列选一次词、记进物理一支的流水
         today = D13 + timedelta(days=4)
         world.deliver(

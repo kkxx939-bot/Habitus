@@ -83,17 +83,15 @@ def test_c2_a_must_step_failure_in_the_physical_generation_does_not_stop_the_ses
     world = World(tmp_path, start=at(D13, 0))
     try:
         _session(world)
-        # 物理一支的机会表写不进去：机会表是必须成的一步。只让"写"失败（阶段 C 改的造法）：原来把
-        # ``<foresight_root>/physical/opportunities`` 占成文件，预测拍每拍读机会表也跟着抛，预测拍水位一直不推，
-        # 换代的水位条件（AGENTS.md 换代那一条）永远不满足，物理一支根本没开始换代，测不到"必须成的一步失败"。
+        # 物理一支的完成标记写不进去：完成标记是必须成的一步。只让"写"失败：水位照推，物理一支照样开始换代。
         pipeline = world.runtime.components.pipeline("physical")
-        assert pipeline is not None and pipeline.generation.generation.foresight is not None
-        store = pipeline.generation.generation.foresight.store
+        assert pipeline is not None
+        marks = pipeline.generation.generation.marks
 
         def refuse(*_: object, **__: object) -> None:
-            raise OSError("opportunities: disk refused the physical table")
+            raise OSError("mark: disk refused the physical mark")
 
-        store.write = refuse
+        marks.write = refuse  # type: ignore[method-assign]
         for offset in range(2):
             day = D13 + timedelta(days=offset)
             _day(world, day)
@@ -101,7 +99,7 @@ def test_c2_a_must_step_failure_in_the_physical_generation_does_not_stop_the_ses
         assert world.marks("session") == ["2026-04-14", "2026-04-15"]
         assert world.marks("physical") == []
         reports = texts_under(world.scene("physical") / "generation" / "reports")
-        assert "opportunities" in reports, "the physical branch reported no failed generation"
+        assert '"failed_step": "mark"' in reports, "the physical branch reported no failed generation"
         health = asyncio.run(world.runtime.health())
         physical = [
             check

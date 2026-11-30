@@ -73,7 +73,7 @@ def build_runtime(
     )
     search = build_memory_search(config, memory, conversation, behavior, shared.structured_chat, shared.observer)
     downstream = assemble_downstream(config, behavior, shared)
-    delivery = build_source_delivery(config, stores, conversation.journal, behavior, downstream, shared)
+    delivery = build_source_delivery(config, stores, conversation.journal, behavior, shared)
     components = RuntimeComponents(
         infrastructure=infrastructure,
         models=models,

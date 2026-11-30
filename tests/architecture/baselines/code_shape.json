@@ -5,7 +5,7 @@
     "habitus/conversation/source/delivery.py::ConversationConsumerDelivery": 385,
     "habitus/conversation/source/recovery.py::ConversationSourceRecovery": 259,
     "habitus/infrastructure/store/sqlite/lock_store.py::SQLiteLockStore": 328,
-    "habitus/integrations/http_api/handlers.py::RuntimeHTTPHandlers": 448,
+    "habitus/integrations/http_api/handlers.py::RuntimeHTTPHandlers": 406,
     "habitus/memory/compaction/lifecycle.py::MemoryLifecycleManager": 287,
     "habitus/memory/conversation/access.py::SQLiteConversationSummaryUseStore": 421,
     "habitus/memory/conversation/messages.py::ConversationMessageJournal": 950,
@@ -19,12 +19,9 @@
     "habitus/model_client/adapters/openai_compatible_chat.py::OpenAICompatibleChatProvider": 270,
     "habitus/model_client/client.py::ChatClient": 358,
     "habitus/pre/conversation/messages/model.py::ConversationMessage": 268,
-    "habitus/runtime/foresight_ledger.py::ForesightLedgerStore": 533,
-    "habitus/runtime/foresight_outlet.py::ReminderOutlet": 439,
-    "habitus/runtime/foresight_settlement.py::SettlementStage": 406,
-    "habitus/runtime/health.py::RuntimeHealthService": 320,
+    "habitus/runtime/health.py::RuntimeHealthService": 281,
     "habitus/runtime/lifecycle.py::LifecycleWorker": 271,
-    "habitus/runtime/runtime.py::Runtime": 544,
+    "habitus/runtime/runtime.py::Runtime": 530,
     "habitus/runtime/worker.py::MemoryWorker": 300,
     "habitus/scene/relations/spans.py::Controls": 252
   },
@@ -43,9 +40,7 @@
     "habitus/pre/conversation/adapters.py": 1216,
     "habitus/pre/conversation/messages/model.py": 612,
     "habitus/pre/conversation/summaries/model.py": 659,
-    "habitus/runtime/foresight_ledger.py": 702,
-    "habitus/runtime/foresight_outlet.py": 875,
-    "habitus/runtime/runtime.py": 768
+    "habitus/runtime/runtime.py": 753
   },
   "functions": {
     "habitus/behavior/fusion/lanes/session/material.py::split_turns": 75,
@@ -70,9 +65,6 @@
     "habitus/benchmark/runtime_boundary.py::RuntimeBoundaryBenchmark._run_point": 71,
     "habitus/benchmark/runtime_boundary.py::_run_phase": 121,
     "habitus/conversation/source/delivery.py::ConversationConsumerDelivery._ensure_outcome": 74,
-    "habitus/foresight/opportunities/build.py::build_table": 97,
-    "habitus/foresight/triggers/assemble.py::form_expectations": 76,
-    "habitus/foresight/triggers/events.py::_draft": 71,
     "habitus/infrastructure/observability/metrics.py::project_metric_updates": 67,
     "habitus/infrastructure/store/contracts/path_lock.py::PathLock.acquire": 70,
     "habitus/integrations/http_api/app.py::create_http_app": 161,
@@ -95,7 +87,6 @@
     "habitus/pre/conversation/adapters.py::_add_anthropic_content": 76,
     "habitus/pre/conversation/messages/model.py::ConversationMessage.__post_init__": 67,
     "habitus/runtime/behavior.py::_build_branch": 121,
-    "habitus/runtime/foresight.py::build_foresight_components": 66,
     "habitus/scene/relations/state.py::fold": 66,
     "habitus/scene/relations/timeline.py::build_timelines": 74
   }

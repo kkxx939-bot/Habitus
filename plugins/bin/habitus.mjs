@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Habitus 命令行（方案 36）：npm 装、经 HTTP 连本地 Habitus 服务；插件安装走宿主原生的 marketplace 命令。
+// Habitus 命令行：npm 装、经 HTTP 连本地 Habitus 服务；插件安装走宿主原生的 marketplace 命令。
 // 只认这一个入口：插件生命周期、体检、服务状态、搜记忆都从这里分发，不再经 Python 绕一圈。
 
 import { readFile, realpath } from "node:fs/promises";
@@ -12,7 +12,6 @@ import { inspectHookReview } from "../registrations.mjs";
 import { harnessFeatureGaps, runPluginDoctor } from "../memory-plugin-shared/doctor.mjs";
 import { loadPluginConfig, pluginTimeoutMs } from "../memory-plugin-shared/lib/config.mjs";
 import { memory } from "./memory.mjs";
-import { reminders } from "./reminders.mjs";
 import { call, connect } from "./service.mjs";
 
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -36,7 +35,6 @@ const HELP = `usage: habitus <command> [options]
   habitus memory ls [地址]                           列记忆树的一个目录（省略是根）
   habitus memory tree [地址] [-L 层数]                记忆树一览（默认 3 层）
   habitus memory read <地址>                         读一条记忆，或目录的 .abstract.md / .overview.md
-  habitus reminders [--day YYYY-MM-DD] [--json]     某天（默认今天）每条提醒走到哪一步：待取 / 取走了 / 说了 / 宿主没取 / 已发生
 
   habitus --version | --help
   出错时加 --verbose（放在哪都行）看调用栈与底层原因。
@@ -86,7 +84,6 @@ export async function main(
     if (command === "status") return await status(args, { stdout, env });
     if (command === "recall") return await recall(args, { stdout, env });
     if (command === "memory") return await memory(args, { stdout, env });
-    if (command === "reminders") return await reminders(args, { stdout, env });
     if (SERVER_COMMANDS.has(command)) {
       stderr.write(`habitus ${command} 是本地服务的命令，现在叫 habitus-server ${command}（pip 装的 Habitus 服务带的）。\n`);
       return 2;

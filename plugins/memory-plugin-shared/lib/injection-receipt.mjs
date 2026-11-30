@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-// 注进上下文的两种块：记忆上下文、提醒指令（方案 32 第 5.1 条）。回收转写时按回执一并剥掉，免得下一轮被当成会话吃回去。
+// 注进上下文的两种块：记忆上下文、提醒指令（裁定 64 第 1 条）。回收转写时按回执一并剥掉，免得下一轮被当成会话吃回去。
 export const INJECTION_TAGS = ["habitus-memory-context", "habitus-reminder"];
 const NONCE = /^[0-9a-f]{32}$/;
 const DIGEST = /^[0-9a-f]{64}$/;

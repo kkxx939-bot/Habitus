@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -12,7 +12,7 @@ from habitus.behavior.kinds.ids import ClassId, Lane
 from habitus.behavior.model import BehaviorAddress, BehaviorKind
 from habitus.behavior.tree import BehaviorTree
 from habitus.behavior.tree.writer import BehaviorDocumentWriter, BehaviorPublishConflictError
-from habitus.behavior.uri import BehaviorURI, BehaviorURIError
+from habitus.behavior.uri import BehaviorURI
 from habitus.config.loader import ConfigError
 from habitus.infrastructure.store.contracts import PathLock
 from habitus.infrastructure.tree.overview import Overview, OverviewChild
@@ -21,8 +21,6 @@ from habitus.memory.editor.retrieval.search import memory_content_search
 from habitus.memory.model import MemoryAddress, MemoryDirectory, MemoryKind, MemoryLevel
 from habitus.memory.uri import MemoryURI
 from habitus.runtime import build_runtime
-from habitus.runtime.foresight import foresight_ledger
-from habitus.runtime.foresight_tree_rows import tree_day
 from habitus.runtime.runtime_lifecycle import TwoTreeLayoutError
 from habitus.runtime.scene import habit_cards, relation_cards
 from habitus.scene.habits import HabitNumbers
@@ -42,7 +40,6 @@ from tests.unit.runtime.test_behavior_pipeline import (
     physical_delivery,
     scripted_dependencies,
 )
-from tests.unit.runtime.test_foresight_outlet import awaiting, expectation
 
 CST = timezone(timedelta(hours=8))
 
@@ -109,22 +106,6 @@ def test_leaf_names_and_percent_encoding_are_byte_identical_to_before(name: str,
     assert str(MemoryURI.from_address(MemoryAddress.entity("项目", "100% 完成"))) == "habitus://entities/项目/100%25%20完成.md"
 
 
-def test_tree_lookups_parse_scheme_bearing_sources_strictly_and_skip_the_rest() -> None:
-    """原来静默当"找不到"的取行：带 ``://`` 的出处必须是一支里的事件地址，旧写法与别的地址报错；不是树上的出处才跳过。"""
-
-    good = "habitus://occurrences/session/2026/08/16/洗了手--20260816T193018000000%2B0800.md"
-    assert tree_day(good) == date(2026, 8, 16)
-    assert tree_day("unsealed:2026-08-16T19:30:18+08:00") is None
-    assert tree_day("2026-08-16") is None
-    old = "behavior:" + "//occurrences/2026/08/16/洗了手--20260816T193018000000%2B0800.md"
-    gap = "habitus://gaps/session/2026/08/16/没读懂--20260816T193018000000%2B0800.md"  # 空白不是出处
-    habit, reminder = "habitus://habits/session/s-k0001.md", "habitus://reminders/session/2026/08/16/e1.md"  # 只做记录，裁定 113
-    relation = "habitus://relations/session/s-k0001/s-k0002--chain.md"  # 只做记录，裁定 115
-    for bad in (old, "habitus://occurrences/2026/08/16/洗了手--20260816T193018000000%2B0800.md", "habitus://x.md", gap, habit, reminder, relation):
-        with pytest.raises(BehaviorURIError):
-            tree_day(bad)
-
-
 def test_cards_ignore_the_occurrence_and_gap_directories_at_the_root(tmp_path) -> None:  # type: ignore[no-untyped-def]
     """根下有事件与空白的目录：记忆树初始化、写卡片、刷概览、冷热枚举、检索清单、提取时列目录与搜内容照常，都不把它们算进去。"""
 
@@ -137,14 +118,13 @@ def test_cards_ignore_the_occurrence_and_gap_directories_at_the_root(tmp_path) -
     asyncio.run(runtime.deliver_physical(physical_delivery()))
     report = asyncio.run(branches.physical.reduction_runner.run_once())
     assert (report.published_occurrences, report.published_gaps) == (1, 1)
-    # 根下再放一张习惯卡片、一条提醒记录（裁定 113）：记忆这半边同样看不到它们
+    # 根下再放一张习惯卡片（裁定 113）：记忆这半边同样看不到它们
     config = behavior_enabled_config(tmp_path)
     habit_cards(config, "physical").sync(
         named_words(("喝水",), lane=Lane.PHYSICAL).with_active({ClassId(Lane.PHYSICAL, 1): DAY}),
         {"p-k0001": HabitNumbers(DAY, DAY, 1, 0, 0, 0, 0, None)},
         now=datetime.now(UTC),
     )
-    awaiting(foresight_ledger(config, "session"), expectation())
     # 再放一张关系卡片（裁定 115）：同样看不到
     key = RelationKey("physical", "p-k0001", "p-k0002", Segment.CHAIN)
     relation_cards(config, "physical").sync(
@@ -158,13 +138,12 @@ def test_cards_ignore_the_occurrence_and_gap_directories_at_the_root(tmp_path) -
         "occurrences",
         "gaps",
         "habits",
-        "reminders",
         "relations",
         "preferences",
         "entities",
         "tools",
     }
-    assert list((tree.root / "habits").rglob("*.md")) and list((tree.root / "reminders").rglob("*.md"))
+    assert list((tree.root / "habits").rglob("*.md"))
     assert list((tree.root / "relations").rglob("*.md"))
 
     card = document(MemoryKind.PREFERENCE)
@@ -214,9 +193,9 @@ def test_without_the_behavior_side_the_tree_has_no_occurrence_or_gap_directories
     assert names == {"preferences", "entities", "tools"}
 
 
-def test_without_the_semantic_layer_or_foresight_there_are_no_habit_or_reminder_directories(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """习惯卡片与关系卡片只在语义树开着时写、提醒记录只在预测开着时写，目录都是第一次写时才建（裁定 113、115）：行为侧开着、两者关着时
-    树里没有 ``habits``、``relations``、``reminders``。"""
+def test_without_the_semantic_layer_there_are_no_habit_or_relation_directories(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """习惯卡片与关系卡片只在语义树开着时写，目录都是第一次写时才建（裁定 113、115）：行为侧开着、语义树关着时
+    树里没有 ``habits``、``relations``。"""
 
     config = behavior_enabled_config(tmp_path)
     runtime = build_runtime(config, providers=scripted_dependencies([PICK_BODY]), path_lock=PathLock(ProcessLocalLockStore()))

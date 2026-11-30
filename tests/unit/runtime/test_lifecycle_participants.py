@@ -1,17 +1,9 @@
-"""语义树、预测层的生命周期参与者（26 号清单 6.14）：账本哪些天能整天放、哪些只放索引。"""
+"""语义树的生命周期参与者与重试账、重试的堆的统一回收。"""
 
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, date, datetime, timedelta, timezone
-
-from habitus.foresight.ledger import AccountFact, Expectation, UnitFeedback, UnitLevel
-from habitus.foresight.ledger.compaction import AccountCompaction
-from habitus.runtime.foresight_history_store import HistoryStore
-from habitus.runtime.foresight_ledger import ForesightLedgerStore
-from habitus.runtime.lifecycle_foresight import ForesightParticipant
-
-CST = timezone(timedelta(hours=8))
+from datetime import UTC, datetime, timedelta
 
 
 class _Context:
@@ -25,57 +17,6 @@ class _Context:
         raise AssertionError("not used")
 
 
-def _expectation(day: date, identity: str) -> Expectation:
-    formed = datetime(day.year, day.month, day.day, 9, 0, tzinfo=CST)
-    return Expectation(
-        expectation_id=identity,
-        kind_token="s-k0002",
-        day=day,
-        formed_at=formed,
-        source="日子",
-        trigger="rel",
-        trigger_instance=f"occ:{identity}.md",
-        window=(formed, formed + timedelta(minutes=30)),
-        deadline=formed + timedelta(hours=3),
-        basis=(),
-        opportunities=3,
-        hits=3,
-        observed_from=formed,
-    )
-
-
-def test_a_day_is_released_only_when_final_out_of_reach_recorded_and_compacted(tmp_path) -> None:
-    ledger = ForesightLedgerStore(tmp_path / "ledger")
-    history = HistoryStore(tmp_path / "ledger")
-    old, recent = date(2026, 6, 1), date(2026, 9, 25)
-    now = datetime(2026, 10, 10, 12, 0, tzinfo=CST)
-    for day, identity in ((old, "old"), (recent, "recent")):
-        item = _expectation(day, identity)
-        ledger.record_expectation(item)
-        ledger.append_fact(AccountFact(item.account, item.formed_at, True, 1.0, "准时", identity))
-        ledger.mark_final(day, at=item.deadline)
-    participant = ForesightParticipant(ledger, history, lane="session", feedback_kept=100, window=35, clock=lambda: now)
-    asyncio.run(participant.maintain(_Context(now)))  # type: ignore[arg-type]
-    assert ledger.expectations_on(old) and ledger.day_of("old") is None  # 没记进单元历史、没压实：只放索引
-    assert ledger.day_of("recent") is None  # 最晚时限 + 8 天也过了：放索引
-    history.set_recorded_days("session", {old, recent})
-    account = _expectation(old, "old").account
-    ledger.write_compaction(
-        AccountCompaction(
-            account=account,
-            through=(_expectation(old, "old").formed_at, "old"),
-            offsets=((0, 1),),
-            gap_lengths=(),
-            last_day=old,
-            day_types=(None,),
-        )
-    )
-    report = asyncio.run(participant.maintain(_Context(now)))  # type: ignore[arg-type]
-    assert report.released >= 1
-    assert ledger.expectations_on(old) == () and old not in ledger.days_with_expectations()
-    assert ledger.expectations_on(recent)  # 还在诊断够得着的那一段里：整天留着
-
-
 def test_the_scene_participant_releases_nothing_on_an_empty_root(tmp_path) -> None:
     from habitus.runtime.lifecycle_scene import SceneParticipant
     from habitus.scene.relations.store import RelationStore
@@ -83,86 +24,6 @@ def test_the_scene_participant_releases_nothing_on_an_empty_root(tmp_path) -> No
     relations = RelationStore(tmp_path / "scene")
     report = asyncio.run(SceneParticipant(relations, lane="session").maintain(_Context(datetime.now(UTC))))  # type: ignore[arg-type]
     assert report.released == 0
-
-
-def test_a_day_killed_halfway_through_its_release_is_released_on_a_later_round(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """整天释放删到结算目录（含结完标记）之后被杀，接着夜批跑了一次单元历史：这一天在结完低水位以下，照样算结完，单元
-    历史不把它从"记过的日子"里拿掉，之后的生命周期轮次把它放完（L10.4；原先成了既不 final 又在水位以下的僵尸日）。"""
-
-    import pytest
-
-    from habitus.foresight import Evidence
-    from habitus.runtime.foresight_history import HistoryStage
-
-    ledger = ForesightLedgerStore(tmp_path / "ledger")
-    history = HistoryStore(tmp_path / "ledger")
-    old, newer = date(2026, 6, 1), date(2026, 6, 2)
-    now = datetime(2026, 10, 10, 12, 0, tzinfo=CST)
-    for day, identity in ((old, "old"), (newer, "newer")):
-        item = _expectation(day, identity)
-        ledger.record_expectation(item)
-        ledger.append_fact(AccountFact(item.account, item.formed_at, True, 1.0, "准时", identity))
-        ledger.mark_final(day, at=item.deadline)
-    history.set_recorded_days("session", {old, newer})
-    item = _expectation(newer, "newer")
-    ledger.write_compaction(
-        AccountCompaction(
-            account=item.account,
-            through=(item.formed_at, "newer"),
-            offsets=((0, 2),),
-            gap_lengths=(),
-            last_day=newer,
-            day_types=(None,),
-        )
-    )
-    real = ledger._discard_day_dir
-
-    def killed_after_settlements(root, day):  # type: ignore[no-untyped-def]
-        real(root, day)
-        if root == ledger._settlements:
-            raise KeyboardInterrupt("killed")
-
-    ledger._discard_day_dir = killed_after_settlements  # type: ignore[method-assign]
-    with pytest.raises(KeyboardInterrupt):
-        ForesightParticipant(
-            ledger, history, lane="session", feedback_kept=100, window=35, clock=lambda: now
-        )._maintain_blocking(_Context(now))
-
-    restarted = ForesightLedgerStore(tmp_path / "ledger")
-    stage = HistoryStage(restarted, history, evidence=Evidence(alpha=0.05, half_life=10.0), statuses=("成立",))
-    stage._record("session", date(2026, 10, 10))
-    participant = ForesightParticipant(
-        restarted, history, lane="session", feedback_kept=100, window=35, clock=lambda: now
-    )
-    participant._maintain_blocking(_Context(now))
-
-    assert restarted.is_final(old)
-    assert restarted.expectations_on(old) == ()
-
-
-def test_reopen_killed_halfway_never_hides_the_day(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """撤销结完删到一半被杀：这一天要么还算结完、要么回到 ``open_days``，不许两边都不在（L10.4）。"""
-
-    import pytest
-
-    ledger = ForesightLedgerStore(tmp_path / "ledger")
-    first = date(2026, 6, 1)
-    days = [first + timedelta(days=offset) for offset in range(3)]
-    for index, day in enumerate(days):
-        item = _expectation(day, f"e{index}")
-        ledger.record_expectation(item)
-        ledger.mark_final(day, at=item.deadline)
-    assert ledger.final_through() == days[-1]
-
-    def killed(*_args, **_kwargs):  # type: ignore[no-untyped-def]
-        raise KeyboardInterrupt("killed")
-
-    ledger._write_watermark = killed  # type: ignore[method-assign]
-    with pytest.raises(KeyboardInterrupt):
-        ledger.reopen(days[1])
-
-    restarted = ForesightLedgerStore(tmp_path / "ledger")
-    assert restarted.is_final(days[1]) or days[1] in restarted.open_days()
 
 
 def test_housekeeping_expires_what_was_given_up_long_ago_and_reports_the_backlogs(tmp_path) -> None:  # type: ignore[no-untyped-def]
@@ -206,81 +67,3 @@ def test_housekeeping_expires_what_was_given_up_long_ago_and_reports_the_backlog
         ("retry_backlog_session_refused_full", 0, None),
         ("retry_backlog_session_refused_late", 0, None),
     }
-
-
-def test_an_index_entry_waits_for_the_latest_deadline_plus_the_grace_before_it_goes(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """6.11：结完的日子，过了那天最晚时限 + 8 天才删预期的索引项——早删了，还可能被触发的同一身份会被重新建出来
-    （L10.14 补测：原先这道闸没有测试守着）。"""
-
-    from habitus.runtime.lifecycle_foresight import INDEX_GRACE_DAYS
-
-    ledger = ForesightLedgerStore(tmp_path / "ledger")
-    history = HistoryStore(tmp_path / "ledger")
-    day = date(2026, 9, 1)
-    item = _expectation(day, "indexed")
-    ledger.record_expectation(item)
-    ledger.mark_final(day, at=item.deadline)
-    index = ledger._index / "indexed.json"
-
-    early = item.deadline + timedelta(days=INDEX_GRACE_DAYS - 1)
-    ForesightParticipant(
-        ledger, history, lane="session", feedback_kept=100, window=35, clock=lambda: early
-    )._maintain_blocking(_Context(early))
-    assert index.exists()
-
-    late = item.deadline + timedelta(days=INDEX_GRACE_DAYS, hours=1)
-    ForesightParticipant(
-        ledger, history, lane="session", feedback_kept=100, window=35, clock=lambda: late
-    )._maintain_blocking(_Context(late))
-    assert not index.exists()
-    assert ledger.expectations_on(day)  # 整天还没放（单元历史没记过）：只放了索引
-
-
-def test_releasing_a_day_drops_it_from_the_in_memory_finals(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """6.13：整天放掉的日子也从"结完了"的进程内缓存里拿掉，缓存不随历史一直长（L10.14 补测）。"""
-
-    ledger = ForesightLedgerStore(tmp_path / "ledger")
-    day = date(2026, 6, 1)
-    item = _expectation(day, "gone")
-    ledger.record_expectation(item)
-    ledger.mark_final(day, at=item.deadline)
-    assert day in ledger._finals
-
-    ledger.discard_day(day)
-
-    assert day not in ledger._finals
-
-
-def test_feedback_keeps_the_latest_n_and_drops_older_ones_only_once_their_day_is_released(tmp_path) -> None:
-    """裁定 66：每个行为的提醒反馈留最近 ``feedback_kept`` 条；更早的、那天已整天释放的删，那天还在的留（结算守卫要看）。"""
-
-    ledger = ForesightLedgerStore(tmp_path / "ledger")
-    history = HistoryStore(tmp_path / "ledger")
-    now = datetime(2026, 10, 10, 12, 0, tzinfo=CST)
-    ledger.record_unit_level(UnitLevel("s-k0002", now - timedelta(days=1), 1))
-    days = [date(2026, 6, 1) + timedelta(days=offset) for offset in range(5)]
-    for index, day in enumerate(days):
-        item = _expectation(day, f"e{index}")
-        ledger.record_expectation(item)
-        ledger.record_feedback(UnitFeedback("s-k0002", item.formed_at, index % 2 == 0, item.expectation_id))
-    ledger.discard_day(days[0])
-    ledger.discard_index(days[2])  # 索引先放了、那天还在：按形成时刻前后一天找到预期文件，不删
-    participant = ForesightParticipant(ledger, history, lane="session", feedback_kept=2, window=2, clock=lambda: now)
-    participant._maintain_blocking(_Context(now))
-    assert [item.expectation_id for item in ledger.feedback_of("s-k0002")] == ["e1", "e2", "e3", "e4"]
-    for day in days[1:3]:
-        ledger.discard_day(day)
-    participant._maintain_blocking(_Context(now))
-    assert [item.expectation_id for item in ledger.feedback_of("s-k0002")] == ["e3", "e4"]
-    for day in days[3:]:
-        ledger.discard_day(day)
-    participant._maintain_blocking(_Context(now))
-    assert [item.expectation_id for item in ledger.feedback_of("s-k0002")] == ["e3", "e4"]  # 那天放了，最近 2 条照留
-
-
-def test_feedback_kept_below_the_reading_window_is_refused(tmp_path) -> None:
-    import pytest
-
-    ledger = ForesightLedgerStore(tmp_path / "ledger")
-    with pytest.raises(ValueError, match="reading window"):
-        ForesightParticipant(ledger, HistoryStore(tmp_path / "ledger"), lane="session", feedback_kept=34, window=35)

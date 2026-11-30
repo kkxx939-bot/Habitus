@@ -133,7 +133,7 @@ def _cn_calendar(holidays=(), makeup=()):  # type: ignore[no-untyped-def]
 
 def test_every_workday_is_anchored_on_the_workday_not_on_monday_and_friday() -> None:
     """工作日天天叫车（20 周）：按维度取对照、比周几时日型固定住，"工作日"成立，单个周几比不出差别（S8）。原来拿前后紧挨着的
-    日子当对照，只有周一、周五显著（四方评审复现过）。没有放假数据时日型答不出，只能在周几这一维上看：周一到周五都抬高。"""
+    日子当对照，只有周一、周五显著。没有放假数据时日型答不出，只能在周几这一维上看：周一到周五都抬高。"""
 
     calendar = _cn_calendar()
     records = []
@@ -158,7 +158,7 @@ def test_every_workday_is_anchored_on_the_workday_not_on_monday_and_friday() -> 
 
 def test_a_holiday_wednesday_does_not_dilute_the_wednesday_and_a_late_habit_is_read_from_its_start() -> None:
     """国庆的周三没开例会：比周几时日型固定住，它只和同一周的节假日比（那一层两边都没做，不给检验添证据），"周三"照样显著。
-    例会从第 11 周才开始：从第一次做起才算，读数是 9/10（那个国庆的周三没做），不是被前 10 周稀释成 0.45（S8；四方评审算法 M5）。"""
+    例会从第 11 周才开始：从第一次做起才算，读数是 9/10（那个国庆的周三没做），不是被前 10 周稀释成 0.45（S8）。"""
 
     holiday = START + timedelta(days=7 * 14 + 2)  # 第 15 周的周三
     calendar = _cn_calendar(holidays=(holiday, holiday + timedelta(days=1), holiday - timedelta(days=1)))

@@ -69,7 +69,7 @@ def test_cluster_needs_two_at_risk_and_handles_a_skipped_week() -> None:
     assert skipped is not None and skipped.cluster == (14,) and skipped.opportunities == 2  # 跳一周照样有读数
     assert cluster_at(found, 28, line=LINE) is None  # 不短于 28 天的只有一段：在险不到 2 个
     assert cluster_at(found, 10, line=LINE) is None  # 历史上没隔过 10 天
-    # 在险按扣掉截尾之后数：两段 7 天，一段是被提醒才做的，剩一段不够读数（2026-10-18 四方评审）
+    # 在险按扣掉截尾之后数：两段 7 天，一段是被提醒才做的，剩一段不够读数
     records, last = _weekly([7, 7], reminded_at={2})
     _days, half = _intervals(records, cutoff=last + timedelta(days=1))
     assert [item.censored for item in half] == [False, True] and cluster_at(half, 7, line=LINE) is None

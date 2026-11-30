@@ -2,9 +2,9 @@
 
 标记存在、读得出来就是"这一天的换代做完了"：同一代不再做（中途被杀的那一代没有标记，下一眼从头做）。标记坏了明确报错，
 不当"做过"（换代把它当没做、重做时整份重写；健康面报出）。内容只放给健康面与报告看的东西：
-日子、完成时刻、这一代用的序列截止日 / 词表版本 / 各 lane 关系表那一代 / 已盖章天数、各步的结局、各个退路的计数。
+日子、完成时刻、这一代用的序列截止日 / 词表版本 / 已盖章天数、各步的结局、各个退路的计数。
 
-"这天处理了没有"（``finished``，结算的后补截止读它，三值）：有标记 True；晚于留存里第一个标记、没有标记 False；更早
+"这天处理了没有"（``finished``，三值）：有标记 True；晚于留存里第一个标记、没有标记 False；更早
 （或一个标记都没有）None——认不出，调用方各按各的保守口径。问到的那一天的标记要读出、校验，坏了抛错。
 """
 
@@ -27,7 +27,7 @@ from habitus.infrastructure.store.filesystem import (
     real_directory_exists,
 )
 
-_SCHEMA = "generation_mark_v1"
+_SCHEMA = "generation_mark_v2"
 _MAX_BYTES = 1_048_576
 _MAX_FILES = 8_192
 _KEYS = frozenset(
@@ -37,7 +37,6 @@ _KEYS = frozenset(
         "finished_at",
         "series_cutoff",
         "vocabulary_version",
-        "relation_nights",
         "stamped_days",
         "steps",
         "fallbacks",
@@ -59,7 +58,6 @@ class GenerationMark:
     finished_at: datetime
     series_cutoff: date | None = None
     vocabulary_version: int | None = None
-    relation_nights: Mapping[str, date | None] = field(default_factory=dict)
     stamped_days: int | None = None
     steps: Mapping[str, Mapping[str, str | None]] = field(default_factory=dict)
     fallbacks: Mapping[str, int] = field(default_factory=dict)
@@ -114,7 +112,7 @@ class GenerationMarks:
 
     def finished(self, day: date) -> bool | None:
         """这一天的换代做完了没有（见模块文档串的三值口径）。目录读不了、这一天的标记坏了抛 ``GenerationMarkError``——不吞成
-        "做过"或"没做"：那会让结算把它认作没有这一代的那天、截断后补，或让预测拍拿没完成的那一代建预期。"""
+        "做过"或"没做"。"""
 
         days = self.days()
         if day in days:
@@ -132,7 +130,11 @@ class GenerationMarks:
             return None
         except (OSError, DurablePathIntegrityError) as exc:
             raise GenerationMarkError(f"generation mark of {day} is unreadable: {type(exc).__name__}") from exc
-        return decode_mark(raw, day=day)
+        try:
+            return decode_mark(raw, day=day)
+        except GenerationMarkError as exc:
+            # 点出是哪个文件：升级后留着上一个版本的标记时，人要知道删哪一个
+            raise GenerationMarkError(f"{self.path(day)}: {exc}") from exc
 
     def latest(self) -> GenerationMark | None:
         days = self.days()
@@ -166,9 +168,6 @@ def encode_mark(mark: GenerationMark) -> bytes:
         "finished_at": mark.finished_at.isoformat(),
         "series_cutoff": None if mark.series_cutoff is None else mark.series_cutoff.isoformat(),
         "vocabulary_version": mark.vocabulary_version,
-        "relation_nights": {
-            lane: None if night is None else night.isoformat() for lane, night in sorted(mark.relation_nights.items())
-        },
         "stamped_days": mark.stamped_days,
         "steps": {step: dict(value) for step, value in mark.steps.items()},
         "fallbacks": dict(sorted(mark.fallbacks.items())),
@@ -187,8 +186,8 @@ def decode_mark(raw: bytes, *, day: date) -> GenerationMark:
             raise GenerationMarkError("generation mark has unexpected fields")
         if data["schema"] != _SCHEMA or date.fromisoformat(data["day"]) != day:
             raise GenerationMarkError("generation mark belongs to another schema or day")
-        nights, steps, fallbacks, problems = data["relation_nights"], data["steps"], data["fallbacks"], data["problems"]
-        if not isinstance(nights, dict) or not isinstance(steps, dict) or not isinstance(fallbacks, dict):
+        steps, fallbacks, problems = data["steps"], data["fallbacks"], data["problems"]
+        if not isinstance(steps, dict) or not isinstance(fallbacks, dict):
             raise GenerationMarkError("generation mark sections must be objects")
         if not isinstance(problems, list) or not all(isinstance(item, str) for item in problems):
             raise GenerationMarkError("generation mark problems must be a list of text")
@@ -214,9 +213,6 @@ def decode_mark(raw: bytes, *, day: date) -> GenerationMark:
             finished_at=datetime.fromisoformat(data["finished_at"]),
             series_cutoff=None if cutoff is None else date.fromisoformat(cutoff),
             vocabulary_version=version,
-            relation_nights={
-                str(lane): None if night is None else date.fromisoformat(str(night)) for lane, night in nights.items()
-            },
             stamped_days=stamped,
             steps=decoded_steps,
             fallbacks=decoded_fallbacks,

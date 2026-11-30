@@ -1,9 +1,9 @@
 """每代报告文件 ``<scene_root>/generation/reports/<日子>.json``（数据逻辑看这里，不开 OTLP 也能看）：
 
 - 每一步：结局、原因、耗时、起止、调模型次数（按触点）、这一步原有的报告；
-- 各个退路的计数（关系判定退到上一代、结算留到下次、单元历史跳过、换代时还没封好的记录数……）；
+- 各个退路的计数（放假数据没重读成、语义树里没做成的段、换代时还没封好的记录数……）；
 - 换代时模型队列各类还欠着几项（``queue_owed``：出错重试、词表、未封口判断的归类、先验、同步词表；没接队列是 null）；
-- 这一代读到的输入是哪一代（序列截止日、词表版本、各 lane 关系表那一代、已盖章天数），截止日之前还没归约的空判断条数；
+- 这一代读到的输入是哪一代（序列截止日、词表版本、已盖章天数），截止日之前还没归约的空判断条数；
 - 昨天没在看的时段（「未观测」空白，从这一代读到的序列里取）；
 - 关系表双向变化：每条 lane 这一代的关系表比上一代多出 /
   少了 / 状态变了的每一条，带键、前后状态、这一代的读数（p、最小可达 p、方向、靠先验）、族、进族路径、迁移日志里的原因。两代的表都从
@@ -78,10 +78,6 @@ class GenerationReports:
                 "deleted_words": result.deleted_words,
                 "exited_words": result.exited_words,
                 "candidate_words": result.candidate_words,
-                "relation_nights": {
-                    lane: None if night is None else night.isoformat()
-                    for lane, night in sorted(result.relation_nights.items())
-                },
                 "stamped_days": result.stamped_days,
                 "unreduced_gaps": result.unreduced_gaps,
             },

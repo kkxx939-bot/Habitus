@@ -1,4 +1,4 @@
-"""预测拍的水位：一个文件 ``<预测根>/<支>/tick_watermark.json``，原子替换。
+"""那一拍的水位：一个文件 ``<预测根>/<支>/tick_watermark.json``，原子替换。
 
 - ``ticked_at``：上一拍跑到哪一刻（每拍跑完推进）。下一拍离它超过容差，中间那段就是
   没在看的时段（写成会话一支的「未观测」）；
@@ -6,8 +6,7 @@
   又没跑完时，空白之后到下一拍之间系统是在看的）；
 - ``overnight_until``：最后一段跨过当地零点（从零点之前开始）的空白的结尾。换代要等水位过了 max(今天零点, 它) 再留几槽余量
   （裁定 99）：换代只读到昨天，只有伸进昨天的那段空白要等归约落树；今天合盖写的空白与昨天无关，不让等待重来；
-- ``formed_through`` 与 ``formed_generation``：上一次建预期看到了哪一刻、用的是哪一天那一代的表。这一拍从哪一刻起看：用的表换了
-  一代时从今天零点起（补建，裁定 94），否则从 ``formed_through`` 起。
+- ``formed_through`` 与 ``formed_generation``：没有读者的两个键，盘上的格式不变，照旧写成 null、读的时候不看。
 
 进程不留这几样的内存副本：重启后照盘上的接着看。
 """
@@ -18,7 +17,7 @@ import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from datetime import time as clock_time
 from pathlib import Path
 
@@ -43,12 +42,10 @@ class TickWatermarkError(ValueError):
 class TickWatermark:
     ticked_at: datetime | None = None
     unwatched_until: datetime | None = None
-    formed_through: datetime | None = None
-    formed_generation: date | None = None
     overnight_until: datetime | None = None
 
     def __post_init__(self) -> None:
-        for value in (self.ticked_at, self.unwatched_until, self.overnight_until, self.formed_through):
+        for value in (self.ticked_at, self.unwatched_until, self.overnight_until):
             if value is not None and value.utcoffset() is None:
                 raise TickWatermarkError("tick watermark times must be timezone-aware")
 
@@ -68,9 +65,6 @@ class TickWatermark:
         midnight = datetime.combine(until.date(), clock_time(0), tzinfo=until.tzinfo)
         overnight = until if since < midnight else self.overnight_until
         return replace(self, unwatched_until=until, overnight_until=overnight)
-
-    def formed(self, through: datetime, generation: date) -> TickWatermark:
-        return replace(self, formed_through=through, formed_generation=generation)
 
 
 class TickWatermarkStore:
@@ -103,7 +97,7 @@ class TickWatermarkStore:
 
 
 class TickTrack:
-    """预测拍怎么用水位（``runtime.foresight_tick`` 每拍调）：读、写没在看的时段、推进、这一拍从哪一刻起看。
+    """那一拍怎么用水位（``runtime.foresight_tick`` 每拍调）：读、写没在看的时段、推进。
 
     ``slot`` 是一拍（一个槽）多长，``tolerance_slots`` 是容差；``unwatched`` 是会话一支写「未观测」空判断的口（没接就只记水位）。"""
 
@@ -145,19 +139,9 @@ class TickTrack:
     async def write(self, mark: TickWatermark) -> None:
         await asyncio.to_thread(self.store.write, mark)
 
-    @staticmethod
-    def looked_since(now: datetime, mark: TickWatermark, generation: date) -> datetime:
-        """这一拍从哪一刻起看：用的表（``generation`` 那一天那一代）与上一次建预期时不是同一张时从零点起（补建，裁定 94；
-        旧表下建过的同一身份不再建），之后从上一次建预期看到的那一刻起（落盘的 ``formed_through``，中间关机、合盖几个小时也接得上）。"""
-
-        midnight = datetime.combine(now.date(), clock_time(0), tzinfo=now.tzinfo)
-        if mark.formed_generation != generation or mark.formed_through is None:
-            return midnight
-        return max(midnight, mark.formed_through)
-
 
 def encode_watermark(watermark: TickWatermark) -> bytes:
-    def stamp(value: datetime | date | None) -> str | None:
+    def stamp(value: datetime | None) -> str | None:
         return None if value is None else value.isoformat()
 
     raw = {
@@ -165,8 +149,8 @@ def encode_watermark(watermark: TickWatermark) -> bytes:
         "ticked_at": stamp(watermark.ticked_at),
         "unwatched_until": stamp(watermark.unwatched_until),
         "overnight_until": stamp(watermark.overnight_until),
-        "formed_through": stamp(watermark.formed_through),
-        "formed_generation": stamp(watermark.formed_generation),
+        "formed_through": None,
+        "formed_generation": None,
     }
     return json.dumps(raw, sort_keys=True, indent=2).encode("utf-8")
 
@@ -185,15 +169,10 @@ def decode_watermark(raw: bytes) -> TickWatermark:
                 raise TickWatermarkError(f"tick watermark {key} must be a timestamp")
             return datetime.fromisoformat(value)
 
-        generation = data["formed_generation"]
-        if generation is not None and not isinstance(generation, str):
-            raise TickWatermarkError("tick watermark formed_generation must be a date")
         return TickWatermark(
             ticked_at=moment("ticked_at"),
             unwatched_until=moment("unwatched_until"),
             overnight_until=moment("overnight_until"),
-            formed_through=moment("formed_through"),
-            formed_generation=None if generation is None else date.fromisoformat(generation),
         )
     except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
         if isinstance(exc, TickWatermarkError):

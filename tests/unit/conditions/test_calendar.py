@@ -209,7 +209,7 @@ def test_the_day_note_says_unknown_only_when_the_day_type_cannot_be_told() -> No
 
 
 def test_the_runtime_reader_skips_a_bad_year_and_reports_it(tmp_path: Path) -> None:
-    """组合根用宽松读法：一份文件写错只跳过那一年（那一年日型未知），问题交出去，不拖垮进程（2026-10-18 四方评审）。"""
+    """组合根用宽松读法：一份文件写错只跳过那一年（那一年日型未知），问题交出去，不拖垮进程。"""
 
     from habitus.conditions.calendar_data import read_holiday_table
 

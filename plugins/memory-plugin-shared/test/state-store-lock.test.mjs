@@ -81,7 +81,7 @@ test("a stale lock is recoverable when its pid was reused by another process", a
 // 一个肯定不在跑的 pid（kill(pid, 0) 报 ESRCH）
 const DEAD_PID = 2 ** 22 + 12345;
 
-// 杀变异 SS02（LOCK_STALE_MS = 0）：主人进程已经不在的锁，也要等它旧到一定程度才回收——
+// 主人进程已经不在的锁，也要等它旧到一定程度才回收——
 // 刚建的锁可能正在写 owner.json，或主人刚崩溃，这时立刻抢会让两个进程同时进锁
 test("a fresh lock is not reclaimed even when its owner process is gone", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "habitus-plugin-lock-fresh-test-"));
@@ -100,7 +100,7 @@ test("a fresh lock is not reclaimed even when its owner process is gone", async 
   assert.equal(entered, true);
 });
 
-// 杀变异 SS04（放锁不核 ownerToken）：锁在回调期间被别人回收、重新拿走之后，原来那一路放锁时不能把别人的锁删了
+// 锁在回调期间被别人回收、重新拿走之后，原来那一路放锁时不能把别人的锁删了
 test("releasing a lock leaves it alone when someone else owns it by then", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "habitus-plugin-lock-owner-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -122,7 +122,7 @@ function jumpClockAfterFirstRead(t) {
   return () => { Date.now = realNow; };
 }
 
-// 杀变异 SS05（等锁截止 5 秒改成 10 分钟）：主人活着、锁一直被占时，等锁的一方到点报错退出，不陪着挂住宿主的 hook
+// 主人活着、锁一直被占时，等锁的一方到点（5 秒）报错退出，不陪着挂住宿主的 hook
 test("waiting for a session lock that a live owner holds gives up at the deadline", { timeout: 4000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "habitus-plugin-lock-deadline-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -139,7 +139,7 @@ test("waiting for a session lock that a live owner holds gives up at the deadlin
   restore();
 });
 
-// 杀变异 SS07（主人身份核不了时的宽限 300 秒改成 0）：老格式（schemaVersion 1，不记进程身份）的锁，主人进程还活着、
+// 老格式（schemaVersion 1，不记进程身份）的锁，主人进程还活着、
 // 锁旧了两分钟（过了 60 秒的一般陈旧线、没过 300 秒）时不回收
 test("a lock whose live owner cannot be verified is kept for five minutes, not one", { timeout: 4000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "habitus-plugin-lock-unverified-test-"));
@@ -160,7 +160,7 @@ test("a lock whose live owner cannot be verified is kept for five minutes, not o
   assert.equal((await stat(owner)).isFile(), true);
 });
 
-// 杀变异 SS06（心跳失败不报）：持锁期间刷不了 owner.json 的时刻（锁可能已被当成陈旧收走），回调的结果不算数，报错
+// 持锁期间刷不了 owner.json 的时刻（锁可能已被当成陈旧收走），回调的结果不算数，报错
 test("a callback whose lock heartbeat failed is reported as failed", { timeout: 4000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "habitus-plugin-lock-heartbeat-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -178,7 +178,7 @@ test("a callback whose lock heartbeat failed is reported as failed", { timeout: 
   );
 });
 
-// 杀变异 SS09 / SS10（会话状态不核取过的提醒、不核会话 id）：格式不对的状态文件读出来就报错，不拿它接着跑
+// 格式不对的状态文件读出来就报错，不拿它接着跑
 test("a session state with a malformed claimed-reminder list or an empty session id is refused", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "habitus-plugin-state-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));

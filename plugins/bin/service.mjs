@@ -9,7 +9,7 @@ export function connect(env) {
   return { config, service: new HabitusServiceClient(config) };
 }
 
-// 子命令要的服务特性（方案 36 风险 2）：没有就报"服务太老"，不去撞一个不存在的接口
+// 子命令要的服务特性：没有就报"服务太老"，不去撞一个不存在的接口
 export async function requireFeature({ config, service }, feature) {
   const capabilities = await service.capabilities();
   if (!capabilities.ok) throw new Error(await failureMessage({ config, service }, capabilities, "capabilities"));

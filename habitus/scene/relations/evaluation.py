@@ -194,7 +194,7 @@ class RelationEvaluator:
         measure: Measure
         rule = calendar_key(self.tests.concepts, key.antecedent) if key.segment is Segment.SITUATION else None
         if rule is not None:
-            # 日历情境按维度取对照（``relations.calendar``，裁定 59）；模型写的情境仍和前后紧挨着的平常日子比
+            # 日历情境按维度取对照（``relations.calendar``，裁定 59）
             measure = calendar_measure(line, key.consequent, *rule)
         elif key.segment.long:
             # 前因下级来过的日子对前因是"不知道"：既不当状态日、也不当平常日子（裁定 105）

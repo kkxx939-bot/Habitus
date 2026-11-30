@@ -1,5 +1,5 @@
 """归约里的词表一步（``reduction.kinds_step``）：判断上带着选词结果的直接落；没带的一条一次选词，没问出结论的放一边
-（词表方案 2026-11-14）。"""
+（裁定 101）。"""
 
 from __future__ import annotations
 

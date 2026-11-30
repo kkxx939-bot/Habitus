@@ -243,7 +243,7 @@ test("the default prompt budget leaves room inside every UserPromptSubmit hook t
   }
 });
 
-// 杀变异 PC07（不按配置的条数取）：一次取几条由 HABITUS_PLUGIN_REMINDER_LIMIT 定
+// 一次取几条由 HABITUS_PLUGIN_REMINDER_LIMIT 定
 test("claiming asks for as many reminders as the configuration allows", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const remote = service();
@@ -253,7 +253,7 @@ test("claiming asks for as many reminders as the configuration allows", async (t
   assert.equal(remote.calls[0].limit, 5);
 });
 
-// 杀变异 PC06（去重只记 1 条）：一轮取到几条，几条都记下；租约内服务把它们原样再给一次，一条也不再注入。去重记录有上限（64 条）
+// 一轮取到几条，几条都记下；租约内服务把它们原样再给一次，一条也不再注入。去重记录有上限（64 条）
 test("every reminder injected is remembered for dedupe, up to the kept window", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const two = [REMINDER, { ...REMINDER, request_id: "e2", text: "账还没对。" }];
@@ -272,7 +272,7 @@ test("every reminder injected is remembered for dedupe, up to the kept window", 
   assert.equal(kept.at(-1).request_id, "r70");
 });
 
-// R14：召回 / 取提醒没成而没抛异常的（连不上、未就绪、非 2xx）也各记一条操作日志、带原因；同一会话接连同一原因只记第一次，
+// 召回 / 取提醒没成而没抛异常的（连不上、未就绪、非 2xx）也各记一条操作日志、带原因；同一会话接连同一原因只记第一次，
 // 原因变了、隔了一小时、或这一环节成过一次之后再出错，照常记
 async function operations(stateRoot) {
   try {
@@ -324,7 +324,7 @@ test("recall and reminder failures that do not throw are logged with their reaso
   assert.deepEqual((await logged()).slice(5), ["recall:request_failed", "claim_reminders:request_failed"]);
 });
 
-// T10（裁定 75 第 3 条）：服务回的 retryable 照记进操作日志——请求被拒、不可重试（400 INVALID_ARGUMENT）记成 false，
+// 裁定 75 第 3 条：服务回的 retryable 照记进操作日志——请求被拒、不可重试（400 INVALID_ARGUMENT）记成 false，
 // 服务说可重试的（500）记成 true；不是写死的 true
 test("a failed prompt-time request is logged with the retryable the service answered", async (t) => {
   const stateRoot = await temporaryRoot(t);
@@ -346,7 +346,7 @@ test("a failed prompt-time request is logged with the retryable the service answ
   ]);
 });
 
-// T4 / 杀变异 J14、J15、J18：经真实 HTTP 与真实客户端，每个请求都把"连不上、不回话"（status 0）与"回了非 2xx"分开记：
+// 经真实 HTTP 与真实客户端，每个请求都把"连不上、不回话"（status 0）与"回了非 2xx"分开记：
 // capabilities、ready、recall、取提醒同一个口径；服务没有 reminders_v1 不算取提醒失败
 test("every prompt-time request tells an unreachable or silent service apart from one that answers with an error", async (t) => {
   const stateRoot = await temporaryRoot(t);
@@ -422,7 +422,7 @@ test("the same failure reason is logged again once an hour has passed", async (t
   assert.equal(REPEAT_RELOG_MS, 60 * 60 * 1000);
 });
 
-// 杀变异 PC16 / PC18（预算用完后仍按各自的完整超时发请求）：capabilities 一问就用完了这一轮的预算，后面的 ready、recall、取提醒一个都不发，
+// capabilities 一问就用完了这一轮的预算，后面的 ready、recall、取提醒一个都不发，
 // 两个环节各记一条"预算用完"
 test("once the prompt budget is spent, no further request goes out and both stages say so", async (t) => {
   const stateRoot = await temporaryRoot(t);
@@ -447,7 +447,7 @@ test("once the prompt budget is spent, no further request goes out and both stag
   ]);
 });
 
-// 杀变异 PC21（默认预算改了）：文档两份（docs/plugins-and-cli*.md）写的超时与预算默认值就是插件实际用的
+// 文档两份（docs/plugins-and-cli*.md）写的超时与预算默认值就是插件实际用的
 test("the timeout and budget defaults the docs give are the ones the plugin uses", async () => {
   const defaults = loadPluginConfig({});
   const expected = {
@@ -466,7 +466,7 @@ test("the timeout and budget defaults the docs give are the ones the plugin uses
   assert.equal(defaults.promptBudgetMs, 20_000);
 });
 
-// T16（README：注入的内容不会被当成你说的话送回服务）：读转写一直失败（一轮的文字超过读取额度）期间召回、取提醒照常注入；
+// README：注入的内容不会被当成你说的话送回服务。读转写一直失败（一轮的文字超过读取额度）期间召回、取提醒照常注入；
 // 这些块的回执一条不丢（平时只留最近 32 条），调大额度读成之后一个注入块都不进 outbox，回执再收回到 32 条
 test("blocks injected while the transcript keeps failing to read are all stripped once it reads again", async (t) => {
   const stateRoot = await temporaryRoot(t);

@@ -12,11 +12,9 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from habitus.behavior.retry import RetryReport
-from habitus.runtime.foresight_days import DayReport
-from habitus.runtime.foresight_forming import Formed
 from habitus.runtime.generation_lease import LeaseBusyError
 from habitus.runtime.health import RuntimeHealthCheck, RuntimeHealthStatus, _generation_state_checks
 from tests.unit.runtime.test_generation import NOW, TODAY, StubRetry, wired
@@ -41,17 +39,16 @@ def test_a_failed_must_step_is_reported_with_the_day_the_step_and_the_next_retry
     clock = [NOW]
     run = wired(tmp_path, order, clock=lambda: clock[0])
 
-    class Stale:
-        async def run_once(self):  # type: ignore[no-untyped-def]
-            return DayReport(datetime.now().astimezone(), Formed(), "今天这一代的机会表还没有")
+    def unreadable(*, cutoff):  # type: ignore[no-untyped-def]
+        raise OSError("behaviour tree")
 
-    run.days = Stale()  # type: ignore[assignment]
+    run.series.read = unreadable  # type: ignore[method-assign]  # 读序列（必须成）没成
     worker = worker_for(run, tmp_path)
     worker._clock = lambda: clock[0]  # type: ignore[method-assign]
     asyncio.run(worker.look())
     check = checks_of(worker)["generation"]
     assert check.status is RuntimeHealthStatus.DEGRADED
-    assert f"{TODAY} not written: days" in check.detail
+    assert f"{TODAY} not written: series" in check.detail
     assert f"next retry at {(NOW + timedelta(seconds=300)).isoformat()}" in check.detail
     clock[0] = NOW + timedelta(seconds=301)
     asyncio.run(worker.look())  # 第二次也没成：下一次重试的时刻跟着退避往后挪

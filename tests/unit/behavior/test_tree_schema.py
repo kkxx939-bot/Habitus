@@ -308,7 +308,7 @@ def test_the_kind_token_must_be_a_class_id_or_a_marker() -> None:
         REGISTRY.validate(BehaviorKind.OCCURRENCE, occurrence_payload(kind_token=token))
     with pytest.raises(BehaviorSchemaError, match="class id or a marker"):
         REGISTRY.validate(BehaviorKind.OCCURRENCE, occurrence_payload(kind_token="洗手"))
-    # 只收规范写法：序号 0 不是编号（下游解析会崩）；多补的 0 会和 s-k0007 被当成两个类（第二轮评审 P2-5）。
+    # 只收规范写法：序号 0 不是编号（下游解析会崩）；多补的 0 会和 s-k0007 被当成两个类。
     for token in ("s-k0000", "s-k00007", "s-k007"):
         with pytest.raises(BehaviorSchemaError, match="class id or a marker"):
             REGISTRY.validate(BehaviorKind.OCCURRENCE, occurrence_payload(kind_token=token))
@@ -384,7 +384,7 @@ def test_a_behavior_uri_names_its_lane_and_rejects_unknown_ones() -> None:
 
 def test_pagination_cursor_order_matches_enumeration_order(tmp_path) -> None:
     """游标序与枚举序必须同一口径：叶名内嵌 --YYYYMMDD 时字面序与 casefold 序会反转，
-    口径不一致会让分页边界附近的条目被静默漏掉或重复（评审构造的反例）。"""
+    口径不一致会让分页边界附近的条目被静默漏掉或重复。"""
 
     from datetime import datetime as _dt
     from datetime import timedelta as _td

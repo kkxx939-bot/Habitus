@@ -73,7 +73,7 @@ export function createContextInjection(value, nonce = randomBytes(16).toString("
   });
 }
 
-// 给 agent 的指令块（方案 32 第 5.1 条；措辞要对着真实宿主调，R1 / R8）：先问再做；题目原样、给出服务端带来的固定选项
+// 给 agent 的指令块（裁定 64 第 1、10 条；措辞要对着真实宿主调）：先问再做；题目原样、给出服务端带来的固定选项
 // （现在就做 / 这次不用 / 知道了 / 已经做过了，裁定 91 第 3 条②；个数不写死）、允许他自己填；
 // 他怎么答都不用另外处理——系统从转写里认提问与作答。
 export function renderReminderInstruction(reminders, questionTool) {
@@ -115,7 +115,7 @@ export async function promptInjection(core, adapter, input, { config, hook }) {
   const context = await core.recall(adapter, input, turn);
   const prepared = context ? createContextInjection(context) : null;
   if (prepared) await core.recordInjection(adapter, input, prepared.receipt);
-  // 提醒出口（方案 32 第五节）：recall 之后取，取到的拼成指令块、同一套回执包装；取不到当这一轮没有提醒
+  // 提醒出口（裁定 64）：recall 之后取，取到的拼成指令块、同一套回执包装；取不到当这一轮没有提醒
   let reminderInjection = "";
   try {
     const reminders = await core.claimReminders(adapter, input, turn);

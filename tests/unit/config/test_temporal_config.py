@@ -53,3 +53,18 @@ def test_the_peak_floor_is_gone_and_naming_it_is_rejected(tmp_path) -> None:
     payload["temporal"] = {"min_peak_mass": 0.10}
     with pytest.raises(ConfigError, match="min_peak_mass"):
         HabitusConfig.from_mapping(payload)
+
+
+def test_the_recurrence_window_is_a_temporal_setting_of_35_recent_days(tmp_path) -> None:
+    """复现的时段读数与密度只看最近几个自然发生日（裁定 57）：原来借预测层的半衰期与关系检验的 α 算出 35，现在是
+    ``temporal.recent_days`` 这一项，默认 35；非正整数、布尔、字符串都拒。"""
+
+    assert TemporalConfig().recent_days == 35
+    assert HabitusConfig.from_mapping(valid_mapping(tmp_path)).temporal.recent_days == 35
+    payload = valid_mapping(tmp_path)
+    payload["temporal"] = {"recent_days": 20}
+    assert HabitusConfig.from_mapping(payload).temporal.recent_days == 20
+    for bad in (0, -3, True, "35", 3.5):
+        payload["temporal"] = {"recent_days": bad}
+        with pytest.raises(ConfigError, match="temporal.recent_days"):
+            HabitusConfig.from_mapping(payload)

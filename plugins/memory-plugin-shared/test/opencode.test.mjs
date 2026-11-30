@@ -241,7 +241,7 @@ test("a subagent session's task prompt neither recalls memory nor claims reminde
   assert.equal(claims, 1);
 });
 
-// Q3：task 工具起的子会话不进记忆——空闲、压缩、删除时都不镜像、不送；主会话照常
+// task 工具起的子会话不进记忆——空闲、压缩、删除时都不镜像、不送；主会话照常
 test("a subagent session is neither mirrored nor sent when it goes idle, compacts or is deleted", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
@@ -371,7 +371,7 @@ test("a batch never ends on an OpenCode step that is about to call tools (one tu
   assert.equal(selectCompletedMessages([user, step, final], []).records.length, 3);
 });
 
-// 杀变异 PT04（OpenCode / ZCode 只留最后一个轮边界）：一段里有几轮就给几个轮边界
+// 一段里有几轮就给几个轮边界
 test("an OpenCode delta holding two finished turns reports both turn ends", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const file = join(stateRoot, "mirror.jsonl");
@@ -385,7 +385,7 @@ test("an OpenCode delta holding two finished turns reports both turn ends", asyn
   assert.deepEqual(delta.turns.map((turn) => turn.records.map((record) => record.info.id)), [["m1", "m2"], ["m3", "m4"]]);
 });
 
-// 杀变异 PT02（没有完成时刻的助手消息也算一轮结束）：助手消息要有 time.completed 才算答完；中途断掉、没写完成时刻的不是切点
+// 助手消息要有 time.completed 才算答完；中途断掉、没写完成时刻的不是切点
 test("an assistant message without a completion time is not where a turn ends", () => {
   const records = [
     message("u1", "user", [{ type: "text", text: "改登录页" }]),
@@ -397,7 +397,7 @@ test("an assistant message without a completion time is not where a turn ends", 
   assert.deepEqual(done.boundaries, [{ consumedCount: 4, recordCount: 4 }]);
 });
 
-// 杀变异 PT10（认重放时把 synthetic / ignored 段也算进"他说的话"）：压缩前那条消息里插件注入的 synthetic 段、宿主标了 ignored 的段
+// 压缩前那条消息里插件注入的 synthetic 段、宿主标了 ignored 的段
 // 不是人话；重放那条只有人话时照样认得出是重放，不进转写
 test("an overflow replay is recognised by what was said, leaving out synthetic and ignored parts", async (t) => {
   const stateRoot = await temporaryRoot(t);
@@ -419,7 +419,7 @@ test("an overflow replay is recognised by what was said, leaving out synthetic a
   assert.deepEqual(ids, ["u1", "a1", "c", "a2"]);
 });
 
-// T6：HABITUS_PLUGIN_DEBUG（config.debug）在 OpenCode 进程内也生效：出错照常只记日志、放行，开着时另把堆栈打到 stderr
+// HABITUS_PLUGIN_DEBUG（config.debug）在 OpenCode 进程内也生效：出错照常只记日志、放行，开着时另把堆栈打到 stderr
 test("with debug on, an error inside the OpenCode plugin prints its stack to stderr; with it off nothing is printed", async (t) => {
   for (const debug of [true, false]) {
     const stateRoot = await temporaryRoot(t);

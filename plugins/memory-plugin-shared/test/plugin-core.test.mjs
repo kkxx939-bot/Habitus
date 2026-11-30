@@ -751,7 +751,7 @@ test("hook boundary fails open and records a private structured failure", async 
   if (!WINDOWS) assert.equal((await stat(logPath)).mode & 0o777, 0o600);
 });
 
-// 杀变异 R2-PC07（入队前不剥媒体）：媒体载荷在入队前换成占位，适配器给的记录哪怕没剥过（不经 readJsonlDelta 的适配器），
+// 媒体载荷在入队前换成占位，适配器给的记录哪怕没剥过（不经 readJsonlDelta 的适配器），
 // outbox 里与送出去的都不带 base64
 test("media payloads are replaced before a capture is queued, whichever adapter read the records", async (t) => {
   const stateRoot = await temporaryRoot(t);

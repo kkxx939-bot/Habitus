@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import threading
 import time
@@ -26,8 +25,7 @@ from habitus.behavior.kinds.ids import ClassId, Lane
 from habitus.behavior.kinds.model import Vocabulary
 from habitus.behavior.kinds.store import BehaviorKindStore, BehaviorKindStoreError
 from habitus.infrastructure.store.sqlite import SQLiteLockStore
-from habitus.runtime.foresight_tree_rows import day_cache
-from tests.unit.word_grow.site import WRITE_DOC, Grow, GrowSite, at, grown, node
+from tests.unit.word_grow.site import WRITE_DOC, grown
 from tests.unit.word_pick.site import CST
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -197,46 +195,3 @@ def test_two_growing_turns_and_a_generation_writing_at_once_lose_nothing(tmp_pat
     assert set(final.active) == {QUERY} and final.revision == 1
     raw = json.loads(store.state_path.read_text(encoding="utf-8"))
     assert raw["sequence"] == 3  # 三次写各写了一次
-
-
-def _with_foresight(raw: dict[str, Any]) -> None:
-    raw["foresight"] = {"enabled": True}
-
-
-def test_c35_the_day_index_reads_a_deleted_nodes_record_as_its_parent_like_the_series(tmp_path: Path) -> None:
-    site = GrowSite(tmp_path, edit=_with_foresight)
-    try:
-        site.record("conv-x", at(date(2026, 4, 13), 9), "帮我写一份产品需求文档", Grow("写文档", node("写需求书")))
-        foresight = site.runtime.components.pipelines[0].foresight
-        assert foresight is not None
-        before = day_cache(foresight.read_side).day(date(2026, 4, 13))
-        assert [row.kind_token for row in before.rows] == [grown(1)]
-        site.generate(date(2026, 5, 3))  # 20 天没被选中：删掉
-        rows = day_cache(foresight.read_side).day(date(2026, 4, 13)).rows
-        assert [row.kind_token for row in rows] == [WRITE_DOC]
-        series = site.series_tokens(date(2026, 5, 4))
-        assert [series[row.at] for row in rows] == [WRITE_DOC]
-    finally:
-        site.close()
-
-
-def test_c35_every_day_index_in_the_runtime_is_built_through_the_one_resolving_helper() -> None:
-    """``runtime`` 里建 ``DayIndexCache`` 的只有 ``foresight_tree_rows.day_cache``（它带换算口）：形成预期、结算、重结、
-    诊断四个调用方都经它，没有哪个绕过换算自己建。"""
-
-    builders: list[str] = []
-    for path in sorted((ROOT / "habitus" / "runtime").glob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for call in ast.walk(tree):
-            if (
-                isinstance(call, ast.Call)
-                and getattr(call.func, "id", getattr(call.func, "attr", None)) == "DayIndexCache"
-            ):
-                builders.append(path.name)
-    assert builders == ["foresight_tree_rows.py"]
-    users = {
-        path.name
-        for path in (ROOT / "habitus" / "runtime").glob("foresight_*.py")
-        if "day_cache(self.read_side)" in path.read_text(encoding="utf-8")
-    }
-    assert users == {"foresight_forming.py", "foresight_settlement.py", "foresight_settlement_diagnosis.py"}

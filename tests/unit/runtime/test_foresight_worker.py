@@ -8,14 +8,13 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from habitus.conditions import LocalCalendar
-from habitus.foresight import ForesightError, NoUnsealed
+from habitus.foresight import ForesightError
 from habitus.foundation.observability import ObservationEvent, ObservationStatus
-from habitus.runtime.foresight import ForesightReadSide
 from habitus.runtime.foresight_tick import ForesightTick
 from habitus.runtime.foresight_worker import ForesightWorker, SlotBranch
-from tests.unit.runtime.test_foresight_tick import TODAY, TOLERANCE, site_with_three_mornings, stores
-from tests.unit.scene.fixtures import SUBJECT, at, publish
+from habitus.runtime.generation_watermark import TickTrack, TickWatermarkStore
+from tests.unit.runtime.test_foresight_tick import TODAY, Picking
+from tests.unit.scene.fixtures import at
 
 
 class Recorder:
@@ -27,19 +26,15 @@ class Recorder:
 
 
 def worker(tmp_path, *, broken: bool = False, recorder: Recorder | None = None) -> ForesightWorker:  # type: ignore[no-untyped-def]
-    site, _codes = site_with_three_mornings(tmp_path)
-    ledger, opportunities = stores(tmp_path, site)
-    publish(site.behavior_tree, TODAY, "讨论方案", 10, 0)  # 刚讨论完：这一拍建一条「事件」预期（日子预期在夜里建）
-    read_side = ForesightReadSide(site.behavior_tree, SUBJECT, LocalCalendar(), ZoneInfo("Asia/Shanghai"))
-    tick = ForesightTick(
-        ledger, opportunities, read_side, NoUnsealed(), clock=lambda: at(TODAY, 10, 15), recent=35, tolerance=TOLERANCE
-    )
-    if broken:  # 那一拍读不出来（派生树读不到；坏的机会表文件不再算：往前退一晚、计入观测）
+    picking = Picking()
+    track = TickTrack(TickWatermarkStore(tmp_path / "foresight"), slot=timedelta(minutes=15), tolerance_slots=2)
+    tick = ForesightTick(picking, zone=ZoneInfo("Asia/Shanghai"), clock=lambda: at(TODAY, 10, 15), track=track)
+    if broken:  # 那一拍抛了（选词那一步的存储读不了）
 
-        async def unreadable(_now: object) -> None:
-            raise ForesightError("derived tree cannot be read")
+        async def unreadable(*, until: object) -> None:
+            raise ForesightError("judgement store cannot be read")
 
-        tick._read = unreadable  # type: ignore[method-assign,assignment]
+        picking.prepare = unreadable  # type: ignore[method-assign,assignment]
     # 时钟停在 10:15，正好是一个槽边界：起来这一拍就跑，下一拍等 10:30
     return ForesightWorker(
         (SlotBranch("session", tick=tick),),
@@ -66,8 +61,8 @@ def test_the_loop_runs_a_tick_then_waits_and_stops(tmp_path) -> None:
 
     asyncio.run(scenario())
     loops = [event for event in recorder.events if event.operation == "tick_loop"]
-    assert loops and loops[0].status is ObservationStatus.SUCCESS and loops[0].attributes["recorded"] == 1
-    assert asyncio.run(run.run_once())["session"].recorded == 0  # 手动再跑一拍：同一身份不再写
+    assert loops and loops[0].status is ObservationStatus.SUCCESS and loops[0].attributes["skipped"] == ""
+    assert asyncio.run(run.run_once())["session"].skipped is None  # 手动再跑一拍
 
 
 def test_a_failing_tick_is_recorded_and_the_loop_survives(tmp_path) -> None:

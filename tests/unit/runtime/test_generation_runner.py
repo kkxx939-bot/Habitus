@@ -54,7 +54,7 @@ def test_two_workers_on_one_root_generate_the_day_once_and_clean_leftovers_once(
         return await asyncio.gather(under_lease(first), under_lease(second))
 
     results = asyncio.run(both())
-    assert sum(result is not None for result in results) == 1 and order.count("机会表") == 1
+    assert sum(result is not None for result in results) == 1 and order.count("语义树") == 1
     assert asyncio.run(first.look()) is None  # 完成标记在：不再做
     retry = run.retry
     assert isinstance(retry, StubRetry) and retry.cleaned >= 1
@@ -79,7 +79,11 @@ def test_each_step_is_a_child_span_in_order_and_the_report_and_metrics_carry_the
 
     order: list[str] = []
     run = wired(tmp_path, order)
-    run.retry = StubRetry(OSError("disk"), order=order)  # type: ignore[assignment]  # 结算留到下次
+
+    def stale_calendar() -> None:
+        raise OSError("holidays")
+
+    run.refresh_calendar = stale_calendar  # 放假数据重读失败：照用上一次的（一个退路）
     registry = MetricRegistry()
     recorder = Recorder()
 
@@ -96,24 +100,20 @@ def test_each_step_is_a_child_span_in_order_and_the_report_and_metrics_carry_the
     children = [item for item in spans if item["parent_id"] == parent["span_id"]]
     assert [item["name"] for item in children] == [f"generation.{step}" for step in STEPS]
     assert [item["started_at"] for item in children] == sorted(item["started_at"] for item in children)
-    assert parent["attributes"]["fallback.settlement_deferred"] == 1
+    assert parent["attributes"]["fallback.calendar_stale"] == 1
     report = worker.reports.read(TODAY)  # type: ignore[union-attr]
-    assert report is not None and report["complete"] is True and report["fallbacks"]["settlement_deferred"] == 1
+    assert report is not None and report["complete"] is True and report["fallbacks"]["calendar_stale"] == 1
     snapshot = registry.snapshot()
-    assert snapshot.counters["generation_fallbacks_total[kind=settlement_deferred]"] == 1
+    assert snapshot.counters["generation_fallbacks_total[kind=calendar_stale]"] == 1
     assert snapshot.counters["generation_runs_total[outcome=complete]"] == 1
     assert {event.attributes["kind"] for event in recorder.events if event.operation == "fallback"} == set(FALLBACKS)
-    assert any(key.startswith("generation_step_duration_seconds[step=opportunities]") for key in snapshot.duration_seconds)
+    assert any(key.startswith("generation_step_duration_seconds[step=scene]") for key in snapshot.duration_seconds)
 
 
 def test_a_failed_must_step_is_retried_the_same_day_with_a_bounded_backoff_and_a_busy_lock_is_not(tmp_path) -> None:
     """F3（用户 11-10 失败重试第 2 条）：必须成的那一步没成，同一天按退避一直重试（5 分钟起、逐次加倍、封顶 1 小时、不放弃），
     不再每一眼从头重做整代；健康面报出下一次重试的时刻。锁被占（还没准备好）不算失败、不退避。写成了清零。"""
 
-    from datetime import datetime
-
-    from habitus.runtime.foresight_days import DayReport
-    from habitus.runtime.foresight_forming import Formed
     from habitus.runtime.health import _generation_state_checks
     from tests.unit.runtime.test_generation import NOW
 
@@ -121,17 +121,18 @@ def test_a_failed_must_step_is_retried_the_same_day_with_a_bounded_backoff_and_a
     clock = [NOW]
     run = wired(tmp_path, order, clock=lambda: clock[0])
     stale = [True]
+    read = run.series.read
 
-    class Days:
-        async def run_once(self):  # type: ignore[no-untyped-def]
-            order.append("日子")
-            return DayReport(datetime.now().astimezone(), Formed(), "今天这一代的机会表还没有" if stale[0] else None)
+    def series(*, cutoff):  # type: ignore[no-untyped-def]
+        if stale[0]:
+            raise OSError("behaviour tree")
+        return read(cutoff=cutoff)
 
-    run.days = Days()  # type: ignore[assignment]
+    run.series.read = series  # type: ignore[method-assign]  # 读序列（必须成）没成
     worker = worker_for(run, tmp_path)
     worker._clock = lambda: clock[0]  # type: ignore[method-assign]
     first = asyncio.run(worker.look())
-    assert first is not None and first.failed == "days"
+    assert first is not None and first.failed == "series"
     assert worker.retry_at == NOW + timedelta(seconds=300)
     (check,) = [item for item in _generation_state_checks(worker) if item.name == "generation"]
     assert "next retry at" in check.detail

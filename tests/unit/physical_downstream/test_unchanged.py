@@ -77,24 +77,3 @@ def test_s4_the_physical_entry_fusion_and_reduction_land_records_and_pick_at_the
             world.deliver(day_delivery(D13 - timedelta(days=30), [("吃药", 8, 0, 10)]))
     finally:
         world.close()
-
-
-def test_s5_one_behaviour_at_one_moment_puts_one_request_at_the_outlet(tmp_path: Path) -> None:
-    """现有口径（``runtime.foresight_delivery`` 模块文档：同一刻只接手一条）：同一个行为同一刻的两条预期，出口里只有一条请求。"""
-
-    day = date(2026, 4, 14)
-    world = World(tmp_path, start=at(day, 0))
-    try:
-        world.use("session", WEEKLY)
-        world.earn("session", WEEKLY, at(day, 0))
-        window = (at(day, 9), at(day, 9, 30))
-        world.expect("session", "weekly-day", WEEKLY, window=window, deadline=at(day, 23, 59))
-        world.expect("session", "weekly-ctx", WEEKLY, window=window, deadline=at(day, 23, 59), source="情境")
-        assert world.claim(at(day, 8), session="probe") == ()  # 宿主来过（出口活着）
-        world.slots_between(at(day, 9), at(day, 10), reduce=False)
-        claimed = world.claim(at(day, 10, 5))
-        assert len(claimed) == 1
-        reasons = world.reasons("session", day)
-        assert sum(1 for made in reasons.values() if "待取" in made) == 1
-    finally:
-        world.close()

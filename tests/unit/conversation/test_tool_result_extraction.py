@@ -298,7 +298,7 @@ def test_code_keeps_imports_symbols_and_both_ends_and_is_not_scanned_for_error_w
 
 
 def test_a_tool_named_read_whose_output_is_a_log_still_keeps_its_diagnostics() -> None:
-    """Q5：不按工具名认读文件——自定义叫 read 的工具输出日志，中段报错照样留。"""
+    """不按工具名认读文件——自定义叫 read 的工具输出日志，中段报错照样留。"""
 
     lines = _normal_lines(3_000)
     lines[1_500] = "ERROR worker 7 lost its lease"
@@ -648,7 +648,7 @@ def test_image_only_tool_results_are_stored_as_a_description(payload_chars: int)
 
 
 def test_plugin_media_placeholders_carry_the_original_payload_size_and_digest() -> None:
-    """Q6：插件占位带原载荷的字节数与 sha256，本地服务按它记；经不经插件同一条记录同一种解释。"""
+    """插件占位带原载荷的字节数与 sha256，本地服务按它记；经不经插件同一条记录同一种解释。"""
 
     payload = "iVBORw0KGgo" + "A" * 4_085
     raw = ({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": payload}},)

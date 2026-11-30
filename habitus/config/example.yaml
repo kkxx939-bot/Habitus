@@ -384,7 +384,7 @@ workflow:
 #   generation_lease_ttl_seconds: 120    # 预测根租约、语义树写锁、模型队列租约多久过期（换代由预测 worker 每个槽边界看一眼，在预测根租约之内做；两个进程挂同一个 storage root 时同一天只换代一次）
 #   generation_heartbeat_seconds: 30     # 多久续一次租约（必须小于 generation_lease_ttl_seconds）
 #   generation_stuck_ticks: 3            # 连续几槽看到定稿日不连续（较早一天没定稿、较晚一天已定稿）就在健康面报出卡住的那一天
-#   generation_retry_base_seconds: 300   # 必须成的那一步没成（改树、读序列、机会表、日子预期、完成标记）：同一天按退避一直重试，首次等多久
+#   generation_retry_base_seconds: 300   # 必须成的那一步没成（读序列、完成标记）：同一天按退避一直重试，首次等多久
 #   generation_retry_max_seconds: 3600   #   ……逐次加倍，最多等这么久（锁被占不算失败、不退避，下一槽从头做）
 #   model_queue_poll_seconds: 60             # 模型队列没活时隔多久从盘上看一眼有没有新欠账（原来换代里调模型的活都在它那里做）
 #   model_queue_shutdown_timeout_seconds: 30 # 停机时等模型队列当前这一项多久，超时取消（下次从盘上重新认出来）
@@ -413,6 +413,7 @@ workflow:
 #   pool_half_width: 3               # 日内分布收缩的邻域：本槽 ← 前后各这么多槽 ← 全天（待定档）
 #   shrink_slot_to_pool: 5           # 本槽向邻域收缩的先验分量（待定档）
 #   shrink_pool_to_all_day: 5        # 邻域向全天收缩的先验分量（待定档）
+#   recent_days: 35                  # 复现的时段读数与密度只看最近这么多个自然发生日（裁定 57；沿用原来算出的 35）
 
 # 主体所在地。时区与当地日历**两层共用**：语义树与预测层用它取每一天的日历条件（周几、几号、日型），预测层用它
 # 造"此刻"的时钟与本地日界。分别配两份迟早对不上，所以单独一组，由组合根分发。
@@ -428,44 +429,25 @@ workflow:
 #                                    #   哪年没有数据，那年日型是未知（不当普通工作日），周几、几号照常答。
 #   nominal_weekend: [5, 6]          # 没有放假数据时建预期的兜底周末（0=周一 … 6=周日）；统计里不用它
 
-# 预测层。缺省未启用；置 enabled: true 即启用（语义树必须已启用——机会表、复现与关系全从语义树的换代来，
-# 结算是换代里的一步；预测树删了，裁定 59）。
-#
-# 这一组没有算法参数：时窗来自历史那几次的实际时刻，转移窗就是 temporal 的 merge_window_minutes / slot_minutes。
-# 这里只有开关、递法的升降节奏（产品决定，不是统计量）、保护闸；没定的几项先给默认值（裁定 46）。
+# 预测层。缺省未启用；置 enabled: true 即启用（语义树必须已启用——那一拍随语义树的下游管线一起装）。
+# 现在只有那一拍（推水位、写没在看的时段、给还没封口的判断选词）与提醒出口的传输；不建预期、不提醒，宿主来取是空的。
 # foresight:
 #   enabled: true
-#   false_alarm_rate: 0.33           # 可接受的误提醒率；线 = 1 − 它（0.33 → 0.67），这一版所有账同一条线
-#   shadow_uses_unestablished: true  # 影子预期也用还没成立的候选关系（账早攒；开口仍只用成立的）
-#   unseen_day_types: skip           # 没见过的日型怎么建预期：skip 不外推（只在见过他做的日型上建）/ official 按放假数据的官方含义归组（待定，裁定 59）
-#   daily_reminder_cap: 10           # 每天最多提醒几次（保护闸，常触发说明线该重看）
-#   open_reminders_judged: 5         # 每段会话进融合时最多带几条开着的提醒给模型判回应（按截止由近到远）
-#   unit_prior_share: 0.333          # 行为单元分层读数里先验的分量占有效样本上限的比例（没见过的组合贴着更粗那一层；回放后定）
-#   tick_interval_seconds: 900       # 多久一拍（建预期、到时窗的决定说不说）；一拍一槽、对齐槽边界，必须等于 temporal.slot_minutes × 60
+#   tick_interval_seconds: 900       # 多久一拍；一拍一槽、对齐槽边界，必须等于 temporal.slot_minutes × 60
 #   worker_shutdown_timeout_seconds: 30
 #   unwatched_tolerance_slots: 2     # 两拍之间隔了超过这么多槽，那一段记成会话一支的「未观测」空白（关机、合盖、进程没跑）
-#   generation_margin_slots: 2       # 换代要等预测拍水位过了 max(今天零点, 最后一段跨过零点的「未观测」结尾) 再这么多槽（给归约留时间把空白落树）
-#   half_life_opportunities: 8       # 证据遗忘的半衰期：几次机会（账、行为单元、时段读数共用；裁定 57，回放后定）；账的久别也要空白 ≥ H 个典型间隔（裁定 88）
-#   outlet_liveness_hours: 48        # 提醒出口：最近几小时有宿主来取过才算活着（活着才问模型写话、记「待取」；否则记「不可达」）
-#   outlet_lease_minutes: 30         # 一条请求被一个会话取走后多久内别的会话取不到（不超过最晚时限）
-#   outlet_max_attempts: 3           # 一条请求最多放回几次（取走没问出口、租约过期），到了不再给
+#   generation_margin_slots: 2       # 换代要等那一拍的水位过了 max(今天零点, 最后一段跨过零点的「未观测」结尾) 再这么多槽（给归约留时间把空白落树）
+#   half_life_opportunities: 8       # 关系行退休的"久没来"：空白至少这么多个典型间隔
+#   outlet_lease_minutes: 30         # 提醒出口：一条请求被一个会话取走后多久内别的会话取不到（不超过最晚时限）
 #   outlet_claim_limit: 3            # 宿主一次最多取几条
-#   outlet_match_similarity: 0.6     # 认提问：题目与那句话的相似度下限（含类名或一取一问的直接配上）
-#   store:                           # 落盘的容量闸（运维边界；撞上了是该看压实、退出、释放有没有在推进）
-#     record_max_bytes: 1000000          # 账本与出口的一份记录最多多少字节（写入就查，超限的不落盘）
-#     directory_max_entries: 100000      # 账本一个目录最多列多少条
+#   store:                           # 落盘的容量闸（运维边界）
+#     record_max_bytes: 1000000          # 出口的一份记录最多多少字节（写入就查，超限的不落盘）
 #     unreadable_max_paths: 1000         # 两次取走之间最多记多少条坏文件路径
-#     outlet_max_entries: 10000          # 出口一个目录（取走记录、问过的提问、宿主活性）最多列多少条
-#     unit_moment_max_records: 200000    # 单元历史的每刻记录一条 lane 最多多少份
-#     unit_moment_max_record_bytes: 65536
-#     unit_history_max_bytes: 33554432   # 一晚的单元历史快照最多多少字节
-#     opportunity_table_max_bytes: 16777216  # 一晚的机会表最多多少字节
-#     nightly_max_entries: 10000         # 每晚派生物一条 lane 的目录最多列多少条
-#     read_cache_max_records: 20000      # 账本在内存里最多留多少条解码好的记录（只影响快慢，一条约 2.3 KB）
+#     outlet_max_entries: 10000          # 出口一个目录（取走记录）最多列多少条
 
 # 统一生命周期（裁定 15、60）。缺省即可运行；这几个数是运维边界，不是统计量。
 # lifecycle:
-#   worker:                          # LifecycleWorker：各层参与者（memory 会话链与 L2、行为侧、语义树、预测层、会话源）共用一个
+#   worker:                          # LifecycleWorker：各层参与者（memory 会话链与 L2、行为侧、语义树、会话源）共用一个
 #     maintenance_interval_seconds: 3600   # 每隔多久一轮（首轮也要等满一个周期）
 #     lease_ttl_seconds: 300               # 全局维护 lease 的租期
 #     heartbeat_interval_seconds: 60.0     # 多久续一次 lease（不超过租期的三分之一）
@@ -475,8 +457,7 @@ workflow:
 #     backoff_base_seconds: 60.0
 #     backoff_cap_seconds: 86400.0
 #     given_up_days: 30              # 放弃了超过这么多天的条目回收
-#   fallback_generations: 2          # 派生物（关系表、机会表、单元历史）当前一代之外留几代备用
+#   fallback_generations: 2          # 派生物（关系表）当前一代之外留几代备用
 #   transitions_rotate_files: 4      # 关系迁移日志按大小轮转时留几份
 #   capacity_warning_share: 0.8      # 有上限的量到这个占比报告警（non-critical）
 #   physical_max_backfill_days: 7    # 物理 lane 上游最多补发多少天前的单位
-#   feedback_kept: 100               # 单元提醒反馈每个行为留最近几条；更早且那天已释放的删（不小于读数窗口 M）

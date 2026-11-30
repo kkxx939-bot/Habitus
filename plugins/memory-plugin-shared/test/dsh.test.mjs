@@ -99,7 +99,7 @@ test("the dsh adapter mirrors on capture, recognises subagent sessions and skips
   assert.equal(await promptInjection(core, adapter, child, { config, hook: "user-prompt" }), "");
 });
 
-// Q3：子代理的会话不进记忆——Stop 时既不镜像它的日志，也不送（真跑 hook 进程的那一条在 hook-runner.test）
+// 子代理的会话不进记忆——Stop 时既不镜像它的日志，也不送（真跑 hook 进程的那一条在 hook-runner.test）
 test("a dsh subagent session's log is not mirrored when it stops", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
@@ -149,7 +149,7 @@ async function mirroredStop(t, events) {
   return { adapter, config, input: await adapter.prepareInput({ session_id: "cut", transcript_path: "" }, config, "stop") };
 }
 
-// 杀变异 DS01（任意记录都能切）：dsh 只在 turn/end 之后切（裁定 69），一轮做到一半的事件留到下一批
+// dsh 只在 turn/end 之后切（裁定 69），一轮做到一半的事件留到下一批
 test("dsh batches end only at turn/end", async (t) => {
   const events = [event(1, "turn/start"), event(2, "user/message"), event(3, "turn/end"), event(4, "turn/start"), event(5, "user/message")];
   const { adapter, config, input } = await mirroredStop(t, events);
@@ -159,7 +159,7 @@ test("dsh batches end only at turn/end", async (t) => {
   assert.equal(await unfinished.adapter.readTranscriptDelta(unfinished.input, null, unfinished.config, []), null);
 });
 
-// 杀变异 DS04（dsh 不剥注入回执）：桥把注入的上下文写进会话日志，送回服务前要按回执剥掉
+// 桥把注入的上下文写进会话日志，送回服务前要按回执剥掉
 test("blocks the plugin injected are stripped from the dsh log before it is sent", async (t) => {
   const prepared = createContextInjection("用户偏好简洁回答。", "6".repeat(32));
   const events = [event(1, "user/message", { text: `看报错\n${prepared.injection}` }), event(2, "turn/end")];
@@ -169,7 +169,7 @@ test("blocks the plugin injected are stripped from the dsh log before it is sent
   assert.equal(JSON.stringify(delta.records).includes("habitus-memory-context"), false);
 });
 
-// 杀变异 DS04（只留最后一个轮边界）：一段里有几轮就给几个轮边界，按轮拼批时才能在每一轮的结束处拆开
+// 一段里有几轮就给几个轮边界，按轮拼批时才能在每一轮的结束处拆开
 test("a dsh delta holding two finished turns reports both turn ends", async (t) => {
   const events = [
     event(1, "turn/start"), event(2, "user/message"), event(3, "turn/end"),

@@ -104,7 +104,7 @@ test("agent_settled sends pi's own session file up to the last finished assistan
   await pi.emit("session_shutdown", {}, session(file));
 });
 
-// Q3：pi 的子代理是另起的不落盘进程（-p --no-session）：一轮跑完、压缩前、结束时都什么都不送
+// pi 的子代理是另起的不落盘进程（-p --no-session）：一轮跑完、压缩前、结束时都什么都不送
 test("a pi process without a session file (a subagent) sends nothing when it settles, compacts or shuts down", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
@@ -187,7 +187,7 @@ test("installing for pi writes the managed entry under ~/.pi/agent/extensions", 
   assert.equal(typeof (await import(target)).default, "function");
 });
 
-// 杀变异 PI02（pending 的答复也算说完）：还在流式写的助手消息不是一轮的结束，不能在它后面切（裁定 69）
+// 还在流式写的助手消息不是一轮的结束，不能在它后面切（裁定 69）
 test("a pending assistant message is not the end of a turn", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const file = join(stateRoot, "session.jsonl");
@@ -202,7 +202,7 @@ test("a pending assistant message is not the end of a turn", async (t) => {
   assert.deepEqual(delta.records.map((record) => record.id), ["u1", "a1", "a2"]);
 });
 
-// 杀变异 PI04（pi 不剥注入回执）：注入的块被 pi 落进会话 JSONL（role custom 的那条），送回服务前要按回执剥掉
+// 注入的块被 pi 落进会话 JSONL（role custom 的那条），送回服务前要按回执剥掉
 test("blocks the plugin injected are stripped from pi's session file before it is sent", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const file = join(stateRoot, "session.jsonl");
@@ -217,7 +217,7 @@ test("blocks the plugin injected are stripped from pi's session file before it i
   assert.equal(JSON.stringify(delta.records).includes("habitus-memory-context"), false);
 });
 
-// 杀变异 PI03（只留最后一个轮边界）：一段里有几轮就给几个轮边界
+// 一段里有几轮就给几个轮边界
 test("a pi delta holding two finished turns reports both turn ends", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const file = join(stateRoot, "session.jsonl");
@@ -232,7 +232,7 @@ test("a pi delta holding two finished turns reports both turn ends", async (t) =
   assert.deepEqual(delta.turns.map((turn) => turn.records.map((record) => record.id)), [["u1", "a1"], ["u2", "a2"]]);
 });
 
-// 杀变异 PI02（截断的答复不算重试）：stopReason 为 length 的答复被 context_edit 拿掉后 pi 接着做同一轮，那里不是一轮结束
+// stopReason 为 length 的答复被 context_edit 拿掉后 pi 接着做同一轮，那里不是一轮结束
 test("a truncated answer pi retries is not where a turn ends", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const file = join(stateRoot, "session.jsonl");
@@ -255,7 +255,7 @@ async function capturedStderr(work) {
   return written.join("");
 }
 
-// T6：HABITUS_PLUGIN_DEBUG（config.debug）在 pi 进程内也生效：出错照常只记日志、放行，开着时另把堆栈打到 stderr
+// HABITUS_PLUGIN_DEBUG（config.debug）在 pi 进程内也生效：出错照常只记日志、放行，开着时另把堆栈打到 stderr
 test("with debug on, an error inside the pi extension prints its stack to stderr; with it off nothing is printed", async (t) => {
   for (const debug of [true, false]) {
     const stateRoot = await temporaryRoot(t);

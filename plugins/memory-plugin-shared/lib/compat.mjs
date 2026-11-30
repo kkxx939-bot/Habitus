@@ -2,7 +2,7 @@
 
 export const API_VERSION = "1.0";
 export const REQUIRED_FEATURES = Object.freeze(["conversation_cursor", "flush", "recall", "remember", "remember_idempotency_v1"]);
-// 提醒出口不是必需的特性：服务没有它就只做 memory，老服务照常工作（方案 32 第四节）。
+// 提醒出口不是必需的特性：服务没有它就只做 memory，老服务照常工作。
 export const REMINDERS_FEATURE = "reminders_v1";
 // 分块上传不是必需的特性：本地服务没有它时，单独一轮就超过请求体上限的那一批标 blocked、由 doctor 报出
 export const REMEMBER_PARTS_FEATURE = "remember_parts_v1";

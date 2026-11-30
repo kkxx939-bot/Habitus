@@ -72,7 +72,7 @@ class BehaviorReductionReport:
     # 词表侧的事件与信号（新建/命中/过期/降级），与归约本身的丢边、隔离分开列——面板数"异常"时
     # 不把"新建了一个 kind"这种正常事件数进去。
     kind_signals: tuple[str, ...] = ()
-    #: 这一轮因为模型整个用不了、换成「错误」放一边的链（换代的重试收尾据它记"归约时模型整个用不了"、这一代跳过结算，裁定 94）。
+    #: 这一轮因为模型整个用不了、换成「错误」放一边的链（就近重试据它判这一支归约时模型用不了、没补回的项留到下一轮，裁定 97）。
     unavailable: int = 0
     #: 这一轮拦住的我们自己的 bug（归类抛了模型之外的异常）：常驻节拍把它挂到健康面，当场报出。
     bugs: tuple[str, ...] = ()
@@ -398,7 +398,7 @@ class BehaviorReductionRunner:
                 stamps = await self.kinds.classify(records, checkpoint=guard.checkpoint)
             except Exception as exc:  # noqa: BLE001 - 选词失败不拖住那天：这批链换成「错误」放一边（裁定 94）
                 guard.checkpoint()  # 租约丢了（另一进程接手）照常整轮失败，不当成选词失败
-                # 按错误分类分开（裁定 94）：模型整个用不了的放一边等换代里的重试收尾（它据报告这一代跳过结算），
+                # 按错误分类分开（裁定 94）：模型整个用不了的放一边等模型队列就近重试（裁定 97），
                 # 别的是我们自己的 bug，当场报出（``bugs``，常驻节拍据它挂到健康面）、不白试
                 failure = call_failure(exc)
                 if failure is CallFailure.BUG:

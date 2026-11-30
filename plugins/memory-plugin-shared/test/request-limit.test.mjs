@@ -121,7 +121,7 @@ function longStrings(value, found = []) {
   return found;
 }
 
-// T1：Claude Code 读 PDF 的记录上 toolUseResult 是 {type:"pdf", file:{base64}}（本机真实转写里的形状）：经适配器读、入队之后，
+// Claude Code 读 PDF 的记录上 toolUseResult 是 {type:"pdf", file:{base64}}（本机真实转写里的形状）：经适配器读、入队之后，
 // outbox 里一段载荷都不剩，toolUseResult 换成占位
 test("a Claude Code PDF read leaves no payload in the outbox: its toolUseResult becomes a placeholder", async (t) => {
   const { raw, stripped } = JSON.parse(await readFile(join(HERE, "fixtures", "media-placeholder.json"), "utf8")).turns.claude_code;
@@ -138,7 +138,7 @@ test("a Claude Code PDF read leaves no payload in the outbox: its toolUseResult 
   assert.deepEqual(Object.keys(pdf).sort(), ["omitted_bytes", "omitted_sha256", "type"]);
 });
 
-// R18：只有媒体的工具结果跨插件 / 本地服务两边：插件剥成占位，本地服务认出"只有媒体"（Python 那一半在 test_service_contract.py）
+// 只有媒体的工具结果跨插件 / 本地服务两边：插件剥成占位，本地服务认出"只有媒体"（Python 那一半在 test_service_contract.py）
 test("a tool result holding only media becomes exactly the placeholders in the shared fixture", async () => {
   const { media_only_tool_results: cases } = JSON.parse(await readFile(join(HERE, "fixtures", "media-placeholder.json"), "utf8"));
   assert.deepEqual(
@@ -162,7 +162,7 @@ test("a tool result holding only media becomes exactly the placeholders in the s
   assert.ok(cases.some(({ stripped }) => stripped.length > 1), "the fixture has a tool result with several media parts");
 });
 
-// T21：共享 fixture 的 not_media 组（没有 type 的 data 对象、没有 type 也没有 mime 字段的 data URL）插件不当媒体、原样不动；
+// 共享 fixture 的 not_media 组（没有 type 的 data 对象、没有 type 也没有 mime 字段的 data URL）插件不当媒体、原样不动；
 // 本地服务那一半（不当媒体、内容原样存）在 test_service_contract.py
 test("the shared not-media cases are left exactly as they are", async () => {
   const { not_media: cases } = JSON.parse(await readFile(join(HERE, "fixtures", "media-placeholder.json"), "utf8"));
@@ -380,7 +380,7 @@ test("when the local service restarts mid-upload the plugin resends from part 0 
   assert.equal(remote.bodies.length, 1, "a resent upload was recorded twice");
 });
 
-// 杀变异 ME03 / ME04 / ME05：嵌套的 image_url.url 也剥；不是媒体的对象（带 data: 的普通链接、带字符串 data 的普通结果）原样不动
+// 嵌套的 image_url.url 也剥；不是媒体的对象（带 data: 的普通链接、带字符串 data 的普通结果）原样不动
 test("media payloads nested under image_url.url are stripped, and objects that are not media are left exactly as they are", () => {
   const url = `data:image/png;base64,${"A".repeat(64)}`;
   assert.deepEqual(stripMedia({ type: "image_url", image_url: { url } }), {
@@ -398,7 +398,7 @@ test("media payloads nested under image_url.url are stripped, and objects that a
   for (const value of notMedia) assert.equal(stripMedia(value), value, JSON.stringify(value));
 });
 
-// 杀变异 PC02 / PC03 / PC04（拼批时少算了轮之间的逗号、轮里各条之间的逗号、信封里序号与 after_turn 的最长写法）：
+// 量批大小要算上轮之间的逗号、轮里各条之间的逗号、信封里序号与 after_turn 的最长写法：
 // 上限正好放得下两轮时拼成一批；少一个字节就拆成两批，每批按最长写法量都不超过上限
 test("batches are cut on exact request sizes: two turns that fit to the byte share a batch, one byte less splits them", async (t) => {
   const records = [codexTurn(0, "第一轮的答复"), codexTurn(1, "第二轮的答复")].flat();
@@ -420,7 +420,7 @@ test("batches are cut on exact request sizes: two turns that fit to the byte sha
   for (const item of split) assert.ok(longest(item) <= exact - 1, `a batch is ${longest(item)} bytes, over ${exact - 1}`);
 });
 
-// 杀变异 RP06（最后一块的回应里没有拼回的结果也当送成功）：没拼回就是没送成，可重试、整批重送
+// 没拼回就是没送成，可重试、整批重送
 test("a last part whose response carries no assembled remember result is a retryable failure", async () => {
   const parts = [0, 1].map((index) => ({ delivery_id: "d", part_index: index, part_count: 2, body_bytes: 2, body_sha256: "0".repeat(64), data: "" }));
   for (const result of [{}, { remember: null }, { remember: "ok" }]) {
@@ -431,7 +431,7 @@ test("a last part whose response carries no assembled remember result is a retry
   assert.deepEqual(done, { ok: true, status: 200, result: { next_sequence: 3 } });
 });
 
-// 杀变异 PC13（分块上传的租约不按块数放长）：块越多送得越久，租约要够送完，免得送到一半被另一个进程认领走
+// 块越多送得越久，租约要够送完，免得送到一半被另一个进程认领走
 test("the claim on a batch uploaded in parts lasts one request timeout longer for every part after the first", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const transcript = join(stateRoot, "rollout.jsonl");

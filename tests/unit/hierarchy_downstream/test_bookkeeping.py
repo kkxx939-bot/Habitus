@@ -197,38 +197,24 @@ def test_c7_siblings_form_relation_keys_as_before_even_with_their_parent_in_use(
 
 
 def test_c8_after_query_then_weekly_the_parent_relation_is_neither_hit_nor_missed(tmp_path: Path) -> None:
-    """查数据 → 写文档 成立（写周报不在用）；那一天他查了数据以后写了周报：时间线上那一刻对写文档是"不知道"，事件预期
-    不记命中也不记漏做（中性）。"""
+    """查数据 → 写文档 成立（写周报不在用）；那一天他查了数据以后写了周报：时间线上那一刻对写文档是"不知道"（只记影子，
+    不记命中）。"""
 
     world = World(tmp_path)
     world.use(WRITE_DOC, QUERY, MAIL, ACCOUNT)
     _parent_child_story(world, STORY_DAYS, primed=False)
     night = STORY_NIGHTS[1]
     world.generate(STORY_NIGHTS[0])
-    report = world.generate(night)
+    world.generate(night)
     established = {
         (relation.key.antecedent, relation.key.consequent, relation.key.condition)
         for relation in world.scene.relations.read("session", night).relations
         if relation.status.value == "established"
     }
     assert (QUERY, WRITE_DOC, "") in established
-    world.opportunities(report)
-    world.day_expectations()
     world.record(QUERY, at(night, 10, 0))
-    ticker = world.ticker()
-    world.tick(at(night, 10, 15), ticker)
-    (formed,) = [
-        item
-        for item in world.ledger.expectations_on(night)
-        if item.source == "事件" and item.kind_token == WRITE_DOC and f"|{QUERY}|" in item.trigger
-    ]
     weekly = world.record(WEEKLY, at(night, 10, 20))
-    world.set_clock(at(night + timedelta(days=1), 4))
-    world.settle(night)
-    (settled,) = [item for item in world.ledger.settlements_on(night) if item.expectation_id == formed.expectation_id]
-    (fact,) = [item for item in world.ledger.facts_of(formed.account) if item.expectation_id == formed.expectation_id]
     later = world.generate(night + timedelta(days=1))
-    assert (settled.occurrence_uri, fact.strength) == (None, 0.0)
     assert (weekly in _marks(later, WRITE_DOC), weekly in _shadows(later, WRITE_DOC)) == (False, True)
 
 

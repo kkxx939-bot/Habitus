@@ -438,11 +438,10 @@ def test_locale_is_one_group_shared_by_the_scene_and_foresight_layers(tmp_path) 
         LocaleConfig.from_mapping({"zone": "UTC"})
 
 
-def test_foresight_carries_the_loss_ratios_and_protective_limits_and_needs_both_derived_trees(tmp_path) -> None:
-    """预测层这一组没有算法参数：时窗来自历史那几次的实际时刻，转移窗住在 temporal 那边，升不升从账上算（裁定 49）。
-    这里只有开关、两档可接受误提醒率（产品决定）、重轻多久重判、几道保护闸，以及一个还没定的开关（默认关，裁定 46）。
+def test_foresight_carries_the_tick_the_outlet_and_its_limits_and_needs_the_semantic_layer(tmp_path) -> None:
+    """预测层这一组只剩开关、那一拍的节奏、提醒出口的取法与落盘的保护闸，外加关系行退休借的半衰期。
 
-    启用它却没启用语义树是**配置自相矛盾**：机会表、复现与关系全从语义树那一晚来（预测树删了，裁定 59）。
+    启用它却没启用语义树是**配置自相矛盾**：那一拍随语义树的下游管线一起装。
     """
 
     from habitus.config.foresight import ForesightConfig
@@ -451,64 +450,36 @@ def test_foresight_carries_the_loss_ratios_and_protective_limits_and_needs_both_
     assert config.foresight.enabled is False
     assert [field.name for field in dataclasses.fields(ForesightConfig)] == [
         "enabled",
-        "false_alarm_rate",
-        "shadow_uses_unestablished",
-        "daily_reminder_cap",
-        "open_reminders_judged",
-        "unit_prior_share",
         "tick_interval_seconds",
         "worker_shutdown_timeout_seconds",
         "unwatched_tolerance_slots",
         "generation_margin_slots",
         "half_life_opportunities",
-        "outlet_liveness_hours",
         "outlet_lease_minutes",
-        "outlet_max_attempts",
         "outlet_claim_limit",
-        "outlet_match_similarity",
-        "unseen_day_types",
         "store",
     ]
-    assert config.foresight.shadow_uses_unestablished is True
-    assert config.foresight.unseen_day_types == "skip"  # 待用户定之前不外推（裁定 59 第 7 条）
-    assert config.foresight.false_alarm_rate == pytest.approx(0.33)  # 线 0.67，所有账同一条（裁定 58 第 1 条）
     for field_name, bad in (
-        ("false_alarm_rate", 1.0),
-        ("false_alarm_rate", True),
-        ("daily_reminder_cap", 0),
-        ("open_reminders_judged", 0),
-        ("shadow_uses_unestablished", "yes"),
         ("worker_shutdown_timeout_seconds", 0),
-        ("unseen_day_types", "guess"),
-        ("outlet_liveness_hours", 0.5),
         ("outlet_lease_minutes", 0),
-        ("outlet_max_attempts", 0),
         ("outlet_claim_limit", 21),
-        ("outlet_match_similarity", 1.5),
+        ("unwatched_tolerance_slots", 0),
     ):
         with pytest.raises(ConfigError, match=f"foresight.{field_name}"):
             ForesightConfig.from_mapping({field_name: bad})
-    # 落盘的容量闸是运维边界（段 6 Q17）：整段可配、未知字段与越界都拒
+    # 落盘的容量闸是运维边界：整段可配、未知字段与越界都拒
     assert config.foresight.store.record_max_bytes == 1_000_000
-    tuned = ForesightConfig.from_mapping({"store": {"opportunity_table_max_bytes": 32 * 1024 * 1024}})
-    assert tuned.store.opportunity_table_max_bytes == 32 * 1024 * 1024
     with pytest.raises(ConfigError, match="foresight.store.record_max_bytes"):
         ForesightConfig.from_mapping({"store": {"record_max_bytes": 10}})
     with pytest.raises(ConfigError, match="unknown"):
         ForesightConfig.from_mapping({"store": {"max_files": 3}})
     with pytest.raises(ConfigError, match="unknown"):
         ForesightConfig.from_mapping({"window_days": 3})
-    with pytest.raises(ConfigError, match="unknown"):
-        ForesightConfig.from_mapping({"speak_after_net_hits": 1})  # 节奏项已删（裁定 48、49）
-    for removed in ("holdout_rate", "line_floor", "cost_ratio_unjudged", "severity_review_days"):
-        with pytest.raises(ConfigError, match="unknown"):  # 扣发与急缓这一版不做（裁定 58 第 1 条）
-            ForesightConfig.from_mapping({removed: 0.1})
 
     mapping = valid_mapping(tmp_path)
     mapping["foresight"] = {"enabled": True}
     with pytest.raises(ConfigError, match="config.foresight is enabled but config.scene is not"):
         HabitusConfig.from_mapping(mapping)
-    # 预测树删了（裁定 59）：预测层只要语义树开着，不再要求 config.prediction
     mapping["behavior"] = {"primary_subject": "家庭成员A"}
     mapping["scene"] = {"enabled": True}
     assert HabitusConfig.from_mapping(mapping).foresight.enabled is True
@@ -582,23 +553,6 @@ def test_the_model_queue_operating_numbers_are_validated_and_listed_in_the_examp
             SceneConfig.from_mapping({retired: 60})  # 未知字段
 
 
-def test_the_ledger_read_cache_size_loads_is_bounded_and_listed_in_the_example(tmp_path) -> None:
-    """账本读缓存的容量走唯一配置边界：默认 20000，能从 YAML 映射加载，越界与类型不对都拒绝，示例 YAML 里列着。"""
-
-    from habitus.config.foresight import ForesightConfig, ForesightStoreConfig
-
-    assert ForesightStoreConfig().read_cache_max_records == 20_000
-    loaded = ForesightConfig.from_mapping({"store": {"read_cache_max_records": 1}})
-    assert loaded.store.read_cache_max_records == 1
-    for bad in (0, 10_000_001):
-        with pytest.raises((ConfigError, ValueError), match="read_cache_max_records"):
-            ForesightStoreConfig.from_mapping({"read_cache_max_records": bad})
-    with pytest.raises(ConfigError, match="read_cache_max_records"):
-        ForesightStoreConfig.from_mapping({"read_cache_max_records": "20000"})
-    example = (Path(__file__).resolve().parents[3] / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8")
-    assert "#     read_cache_max_records: 20000 " in example
-
-
 def test_a_tick_is_one_slot(tmp_path) -> None:
     """实时化方案第 5 节：预测拍一拍一槽、对齐槽边界——预测层开着时 ``tick_interval_seconds`` 必须等于槽宽 × 60。"""
 
@@ -658,7 +612,7 @@ def test_out_of_range_overrides_are_refused_at_startup(
 
 
 def test_the_scene_relations_group_lists_every_relation_threshold() -> None:
-    """配置组与 ``RelationThresholds`` 两边各列一份字段：钉住一致，给门槛加一项而忘了加进配置就报红（第四轮评审 E17）。"""
+    """配置组与 ``RelationThresholds`` 两边各列一份字段：钉住一致，给门槛加一项而忘了加进配置就报红。"""
 
     from habitus.config.scene import SceneRelationsConfig
     from habitus.scene.relations import RelationThresholds
@@ -929,3 +883,47 @@ def test_idle_commit_settings_follow_openviking_load_from_yaml_and_reject_out_of
     payload["conversation"]["lifecycle"]["max_conversations_per_cycle"] = 100
     with pytest.raises(ConfigError, match="idle scan batch"):
         HabitusConfig.from_mapping(payload)
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value"),
+    [
+        ("foresight", "false_alarm_rate", 0.33),
+        ("foresight", "shadow_uses_unestablished", True),
+        ("foresight", "daily_reminder_cap", 10),
+        ("foresight", "open_reminders_judged", 5),
+        ("foresight", "unit_prior_share", 0.333),
+        ("foresight", "unseen_day_types", "skip"),
+        ("foresight", "outlet_match_similarity", 0.6),
+        ("foresight", "outlet_max_attempts", 3),
+        ("foresight", "outlet_liveness_hours", 48),
+        ("lifecycle", "feedback_kept", 100),
+    ],
+)
+def test_the_keys_of_the_removed_foresight_layer_are_rejected(tmp_path, section: str, key: str, value: object) -> None:
+    """旧预测层删了（预测重做片 2a）：只给建预期、递送、账本、认提问用的键不再是配置项，写了就按未知字段拒，不悄悄忽略。"""
+
+    payload = valid_mapping(tmp_path)
+    payload[section] = {**payload.get(section, {}), key: value}
+    with pytest.raises(ConfigError, match=key):
+        HabitusConfig.from_mapping(payload)
+
+
+def test_the_store_limits_of_the_removed_ledger_and_tables_are_rejected(tmp_path) -> None:
+    """账本、单元历史、机会表的容量闸跟着它们删了；出口自己的几道闸留着。"""
+
+    payload = valid_mapping(tmp_path)
+    for key in (
+        "directory_max_entries",
+        "unit_moment_max_records",
+        "unit_moment_max_record_bytes",
+        "unit_history_max_bytes",
+        "opportunity_table_max_bytes",
+        "nightly_max_entries",
+        "read_cache_max_records",
+    ):
+        payload["foresight"] = {"store": {key: 1000}}
+        with pytest.raises(ConfigError, match=key):
+            HabitusConfig.from_mapping(payload)
+    payload["foresight"] = {"store": {"record_max_bytes": 2_000_000, "outlet_max_entries": 500, "unreadable_max_paths": 50}}
+    assert HabitusConfig.from_mapping(payload).foresight.store.outlet_max_entries == 500

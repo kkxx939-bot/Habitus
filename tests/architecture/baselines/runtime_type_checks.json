@@ -19,7 +19,6 @@
   "habitus/benchmark/runner.py": 13,
   "habitus/benchmark/runtime_boundary.py": 6,
   "habitus/conditions/calendar.py": 2,
-  "habitus/foresight/opportunities/model.py": 1,
   "habitus/foundation/ids.py": 2,
   "habitus/infrastructure/observability/config.py": 1,
   "habitus/infrastructure/observability/logging.py": 1,
@@ -35,9 +34,7 @@
   "habitus/model_client/client.py": 4,
   "habitus/model_client/config.py": 4,
   "habitus/runtime/behavior.py": 3,
-  "habitus/runtime/components.py": 1,
-  "habitus/runtime/foresight_history_store.py": 1,
-  "habitus/runtime/runtime.py": 3,
+  "habitus/runtime/runtime.py": 2,
   "habitus/series/model.py": 1,
   "habitus/series/reader.py": 3
 }

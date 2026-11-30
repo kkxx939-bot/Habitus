@@ -141,7 +141,7 @@ test("a same-length rewrite at the head of a long transcript starts a new genera
   assert.deepEqual(second.records.map((record) => record.value), ["two", "tail"]);
 });
 
-// R2：读取额度按剥掉媒体载荷之后的大小算：一轮原样远超额度（几张截图）、剥完只剩几百字节，照样读得出、游标前进；剥完的才是给出的记录
+// 读取额度按剥掉媒体载荷之后的大小算：一轮原样远超额度（几张截图）、剥完只剩几百字节，照样读得出、游标前进；剥完的才是给出的记录
 test("the read limit counts records after their media payloads are stripped", async (t) => {
   const directory = await root(t);
   const path = join(directory, "transcript.jsonl");
@@ -164,9 +164,9 @@ test("a turn whose text alone is over the read limit still cannot be read", asyn
   await assert.rejects(readJsonlDelta(path, null, { maxBytes: 1024, selectCompleted: completed }), /a transcript turn exceeds the 1024-byte read limit/);
 });
 
-// T3（裁定 75 第 1 条）：一行原样就超过额度的一律跳过、不报错，不看它在文件里的什么位置（开头、整行落在一个 4 MiB 读块里、
+// 裁定 75 第 1 条：一行原样就超过额度的一律跳过、不报错，不看它在文件里的什么位置（开头、整行落在一个 4 MiB 读块里、
 // 跨读块边界、边界前只有一小段）、也不看它与对话相不相干；游标越过它，后面的照常读，skippedLines 报出第几行、多少字节。
-// 杀变异 J07（单行阈值放宽到几倍）：额度 1 MiB、一行 2 MiB，放宽了的话块内那几处会把它读进来
+// 额度 1 MiB、一行 2 MiB，单行阈值放宽了的话块内那几处会把它读进来
 test("a raw line over the read limit is skipped wherever it sits in the file, and the read goes on past it", async (t) => {
   const directory = await root(t);
   const MiB = 1024 * 1024;
@@ -233,7 +233,7 @@ test("a skipped line is reported once, when the cursor moves past it", async (t)
   assert.equal(next.skippedLines[0].bytes, Buffer.byteLength(JSON.stringify({ pad: "x".repeat(2048) })));
 });
 
-// 杀变异 JL04（跨块那一行的起点按这一块的开头算）：一行跨过 4 MiB 读块时，后面各行的结束位置与游标都要按文件里的真实字节位置
+// 一行跨过 4 MiB 读块时，后面各行的结束位置与游标都要按文件里的真实字节位置
 test("a line that spans two read chunks still leaves the cursor at its true byte offset", async (t) => {
   const directory = await root(t);
   const path = join(directory, "transcript.jsonl");
@@ -249,7 +249,7 @@ test("a line that spans two read chunks still leaves the cursor at its true byte
   assert.deepEqual(next.records.map((record) => record.value), ["three"]);
 });
 
-// 杀变异 JL01 / JL12（不核游标前 64 KiB 的尾锚点 / 锚点缩成几个字节）：开头 64 KiB 不变、游标前一段被同长度改写，也要换代重读
+// 开头 64 KiB 不变、游标前一段被同长度改写，也要换代重读
 test("a same-length rewrite past the first 64 KiB but before the cursor starts a new generation", async (t) => {
   const directory = await root(t);
   const path = join(directory, "transcript.jsonl");
@@ -263,7 +263,7 @@ test("a same-length rewrite past the first 64 KiB but before the cursor starts a
   assert.deepEqual(second.records.map((record) => record.value), ["head", "two"]);
 });
 
-// 杀变异 JL05（打开转写时跟随符号链接）：转写路径是符号链接就不读（宿主给的路径被换成链接时，不顺着它读到别处的文件）
+// 转写路径是符号链接就不读（宿主给的路径被换成链接时，不顺着它读到别处的文件）
 test("a transcript path that is a symlink is not followed", async (t) => {
   const directory = await root(t);
   const target = join(directory, "elsewhere.jsonl");
@@ -302,7 +302,7 @@ test("without O_NOFOLLOW a transcript symlink is still refused and a regular fil
   await assert.rejects(openNoFollow(join(directory, "missing.jsonl"), 0), { code: "ENOENT" });
 });
 
-// 杀变异 JL08（坏行当空行跳过）：一行完整却不是 JSON 时报错、游标不往前走（plugin-core 记成 captureFailure、doctor 列出来），
+// 一行完整却不是 JSON 时报错、游标不往前走（plugin-core 记成 captureFailure、doctor 列出来），
 // 不悄悄丢掉那一行接着读
 test("a complete line that is not JSON stops the read instead of being skipped", async (t) => {
   const directory = await root(t);
@@ -314,7 +314,7 @@ test("a complete line that is not JSON stops the read instead of being skipped",
   );
 });
 
-// 杀变异 J08（more 不看文件到没到头）：一轮还没做完、文件正好在额度处结束：这是读到了文件末尾、不是留满了额度，
+// 一轮还没做完、文件正好在额度处结束：这是读到了文件末尾、不是留满了额度，
 // 返回 null 等这一轮做完，不报"一轮超过额度"
 test("an unfinished turn that ends exactly at the read limit waits for the turn instead of failing", async (t) => {
   const directory = await root(t);

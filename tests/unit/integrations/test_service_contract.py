@@ -154,7 +154,7 @@ def test_a_media_only_tool_result_reads_the_same_before_and_after_the_plugin_str
 
 @pytest.mark.parametrize("case", _MEDIA_ONLY, ids=[case["name"] for case in _MEDIA_ONLY])
 def test_a_media_only_tool_result_is_stored_field_for_field_the_same_with_or_without_the_plugin(case: dict[str, Any]) -> None:
-    """Q6：经插件（占位）与不经插件（原载荷）存下的 OMITTED 消息逐字段相同，大小与摘要值都指原载荷。"""
+    """经插件（占位）与不经插件（原载荷）存下的 OMITTED 消息逐字段相同，大小与摘要值都指原载荷。"""
 
     reducer = ConversationToolResultReducer()
     via_plugin = reducer.reduce(_media_only_result(case["stripped"]))

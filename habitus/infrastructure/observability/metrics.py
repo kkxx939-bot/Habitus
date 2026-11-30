@@ -146,8 +146,6 @@ _LONG_DURATION_METRICS = frozenset(
 )
 #: 关系变化计数的标签（取值都是封闭枚举：lane、变化种类、状态、跨度段、带不带条件）。
 _RELATION_CHANGE_LABELS = ("lane", "kind", "status_from", "status_to", "segment", "conditioned")
-#: 预测拍按触发种类计的建了几条（种类是封闭枚举：日子、事件、情境）。
-_FORESIGHT_SOURCE_PREFIX = "recorded_"
 
 
 def _domain_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, ...]:
@@ -163,7 +161,7 @@ def _domain_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, ...]:
 
 
 def _by_lane(event: ObservationEvent, updates: tuple[MetricUpdate, ...]) -> tuple[MetricUpdate, ...]:
-    """换代、模型队列、预测拍两支各一条管线（裁定 42）：事件带着是哪一支时，指标多一个 ``lane`` 标签（两个取值，基数恒定）。"""
+    """换代、模型队列、预测拍两支各一条管线（裁定 42、102）：事件带着是哪一支时，指标多一个 ``lane`` 标签（两个取值，基数恒定）。"""
 
     lane = event.attributes.get("lane")
     if not isinstance(lane, str) or not lane:
@@ -275,25 +273,14 @@ def _generation_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, .
 
 
 def _tick_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, ...]:
-    """预测拍：离槽边界晚了多少、一拍用时（通用的操作直方图）、建了几条（按种类，补建单列）、说了几条（合盖后补说单列）、
-    没在看记了几段、共多少分钟。"""
+    """那一拍：离槽边界晚了多少、一拍用时（通用的操作直方图）、没在看记了几段、共多少分钟。"""
 
     attributes = event.attributes
     updates: list[MetricUpdate] = []
     lateness = _non_negative_number(attributes.get("lateness_seconds"))
     if lateness is not None:
         updates.append(MetricUpdate("foresight_tick_lateness_seconds", "histogram", lateness))
-    catch_up = "true" if attributes.get("catch_up") is True else "false"
-    for key, value in attributes.items():
-        if not key.startswith(_FORESIGHT_SOURCE_PREFIX):
-            continue
-        number = _non_negative_number(value)
-        if number:
-            labels = (("source", _label_value(key.removeprefix(_FORESIGHT_SOURCE_PREFIX))), ("catch_up", catch_up))
-            updates.append(MetricUpdate("foresight_expectations_recorded_total", "counter", number, labels))
     for attribute, metric_name in (
-        ("spoken", "foresight_reminders_spoken_total"),
-        ("spoken_after_gap", "foresight_reminders_spoken_after_gap_total"),
         ("unwatched_spans", "foresight_unwatched_spans_total"),
         ("unwatched_minutes", "foresight_unwatched_minutes_total"),
     ):

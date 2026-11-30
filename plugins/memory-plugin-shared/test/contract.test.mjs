@@ -105,7 +105,7 @@ test("the plugin accepts exactly the loopback hosts of the shared table", () => 
   }
 });
 
-// 杀变异 SC02（分块送到了别的路由）：每一块 POST 到 fixture 里的路径、请求体逐字是 fixture 的那一块；服务端按同一个路径收
+// 每一块 POST 到 fixture 里的路径、请求体逐字是 fixture 的那一块；服务端按同一个路径收
 test("each remember part is posted to the path the shared fixture names, with the fixture's part as its body", async () => {
   const { path, parts } = CONTRACT.remember_parts;
   const requests = [];
@@ -118,7 +118,7 @@ test("each remember part is posted to the path the shared fixture names, with th
   assert.deepEqual(requests, parts.map((part) => ({ url: `http://127.0.0.1:8787${path}`, method: "POST", body: rememberPartBody(part) })));
 });
 
-// 杀变异 CP02（0、负数的上限也收下）：服务给的 max_request_bytes 不是正整数时按默认上限拆批
+// 服务给的 max_request_bytes 不是正整数时按默认上限拆批
 test("a request limit that is not a positive integer falls back to the default", () => {
   for (const value of [0, -1, 1.5, "16777216", null]) {
     assert.equal(maxRequestBytes({ max_request_bytes: value }), DEFAULT_MAX_REQUEST_BYTES, String(value));
@@ -126,7 +126,7 @@ test("a request limit that is not a positive integer falls back to the default",
   assert.equal(maxRequestBytes({ max_request_bytes: 1024 }), 1024);
 });
 
-// 杀变异 HN03（Claude Code 的必需 hook 少了 PreCompact）：插件 hooks.json 里挂的每个 hook 都得是共用这个插件目录的某个宿主的必需 hook
+// 插件 hooks.json 里挂的每个 hook 都得是共用这个插件目录的某个宿主的必需 hook
 // （ZCode 借 Claude Code 的插件、只认其中一部分事件），每个宿主的必需 hook 都挂在 hooks.json 里；doctor 的 manifests 检查才拦得住少挂了一个的插件
 test("the hooks a plugin's hooks.json registers are the required hooks of the harnesses sharing that plugin", async () => {
   const byDirectory = new Map();
@@ -140,7 +140,7 @@ test("the hooks a plugin's hooks.json registers are the required hooks of the ha
   }
 });
 
-// 杀变异 HN02（特性清单里提示项的形状不再校验）：提示项要有 name 与 note，缺了是定义错误
+// 提示项要有 name 与 note，缺了是定义错误
 test("a harness whose advisory feature lacks a name or a note is a definition error", () => {
   const codex = HARNESS_REGISTRY.resolve("codex");
   for (const advisory of [[{ name: "x" }], [{ note: "y" }], "x"]) {
@@ -166,7 +166,7 @@ async function listen(t, handler) {
   return server;
 }
 
-// T15（README：本地服务只认回环地址）：插件的请求不跟随重定向。回环端口上回 3xx 的，转写不会被送到 Location 指的别处，
+// README：本地服务只认回环地址。插件的请求不跟随重定向。回环端口上回 3xx 的，转写不会被送到 Location 指的别处，
 // 当成这一次请求失败
 test("the plugin never follows a redirect: a 3xx from the loopback port is a failed request and nothing reaches its target", async (t) => {
   const received = [];
@@ -195,7 +195,7 @@ test("the plugin never follows a redirect: a 3xx from the loopback port is a fai
   assert.deepEqual(received, []);
 });
 
-// 杀变异 J31（音频不当媒体）：audio / input_audio 的 base64 也换成占位
+// audio / input_audio 的 base64 也换成占位
 test("audio payloads are replaced by placeholders like images", () => {
   for (const type of ["audio", "input_audio"]) {
     const data = "U".repeat(4000);

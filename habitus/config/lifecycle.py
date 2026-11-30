@@ -76,7 +76,7 @@ class LifecycleRetryConfig:
 class LifecycleConfig:
     worker: LifecycleWorkerConfig = field(default_factory=LifecycleWorkerConfig)
     retry: LifecycleRetryConfig = field(default_factory=LifecycleRetryConfig)
-    # 派生物（关系表、机会表、单元历史）当前一代之外留几代备用：读坏时往前退。
+    # 派生物（关系表）当前一代之外留几代备用：读坏时往前退。
     fallback_generations: int = 2
     # 关系迁移日志按大小轮转时留几份（它是关系迁移唯一的持久记录，不删）。
     transitions_rotate_files: int = 4
@@ -84,8 +84,6 @@ class LifecycleConfig:
     capacity_warning_share: float = 0.8
     # 物理 lane 上游最多补发多少天前的单位：段账、时段账按它出账，更早的交付整份拒收。
     physical_max_backfill_days: int = 7
-    # 单元的提醒反馈每个行为留最近几条（裁定 66）；更早的、所在那天已整天释放的删掉。不得小于读数窗口 M（组合根核）。
-    feedback_kept: int = 100
 
     def __post_init__(self) -> None:
         _integer(self.fallback_generations, "fallback_generations", minimum=1, maximum=30)
@@ -93,7 +91,6 @@ class LifecycleConfig:
         if not 0.0 < float(self.capacity_warning_share) < 1.0:
             raise ValueError("lifecycle.capacity_warning_share must lie in (0, 1)")
         _integer(self.physical_max_backfill_days, "physical_max_backfill_days", minimum=1, maximum=365)
-        _integer(self.feedback_kept, "feedback_kept", minimum=1, maximum=100_000)
 
     @classmethod
     def from_mapping(cls, value: Any) -> LifecycleConfig:

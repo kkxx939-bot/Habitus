@@ -40,19 +40,13 @@ from habitus.infrastructure.lifecycle import RetryLedger
 from habitus.model_client import CallFailureConfig, ModelResponse, ModelTransportError
 from habitus.model_client.breaker import CircuitBreaker
 from habitus.runtime import health as health_module
-from habitus.runtime.foresight import build_foresight_nightly
-from habitus.runtime.foresight_days import DayReport
-from habitus.runtime.foresight_forming import Formed
 from habitus.runtime.generation import Generation
 from habitus.runtime.generation_lease import Lease
 from habitus.runtime.generation_marks import GenerationMark, GenerationMarks
 from habitus.runtime.generation_result import (
-    DAYS,
     DEGRADED,
-    FALLBACK_RELATIONS,
     FALLBACK_UNSTAMPED,
     MARK,
-    OPPORTUNITIES,
     SCENE,
     STEPS,
 )
@@ -84,8 +78,7 @@ from habitus.series.reader import SeriesReader
 from tests.lock_store import ProcessLocalLockStore
 from tests.series_helpers import read_series
 from tests.unit.kind_ids import kind_id
-from tests.unit.runtime.test_foresight_nightly import components as foresight_components
-from tests.unit.runtime.test_generation import StubSettlement, assembled_with, generate, sealed_through
+from tests.unit.runtime.test_generation import assembled_with, generate, sealed_through
 from tests.unit.runtime.test_scene_night import (
     BREAKFAST,
     MEAL,
@@ -205,26 +198,10 @@ def straight(root: Path, **options) -> dict[str, bytes]:  # type: ignore[no-unty
     return disk(root)
 
 
-class StubDays:
-    def __init__(self) -> None:
-        self.ran = 0
+def generation_on(root: Path, site, scene, **options) -> Generation:  # type: ignore[no-untyped-def]
+    """真的语义树装成一个换代。"""
 
-    async def run_once(self):  # type: ignore[no-untyped-def]
-        self.ran += 1
-        return DayReport(datetime.now().astimezone(), Formed())
-
-
-def generation_on(root: Path, site, scene, **options) -> tuple[Generation, StubDays, object]:  # type: ignore[no-untyped-def]
-    """真的语义树 + 真的机会表（预测层的那一拍）+ 日子预期的替身，装成一个换代。"""
-
-    built = foresight_components(root, site)
-    foresight = build_foresight_nightly(
-        built, relations=scene.relations, relation_config=scene.relation_config, clock=lambda: NOW
-    )
-    run = assembled_with(root, site, scene, foresight=foresight, **options)
-    days = StubDays()
-    run.days = days  # type: ignore[assignment]
-    return run, days, built
+    return assembled_with(root, site, scene, **options)
 
 
 def explode(provider) -> list[str]:  # type: ignore[no-untyped-def]
@@ -243,9 +220,9 @@ def explode(provider) -> list[str]:  # type: ignore[no-untyped-def]
 # ── A1-5：换代时模型客户端一调就抛 ──────────────────────────────────────
 
 
-def test_a1_5_a_generation_writes_the_table_the_day_expectations_and_the_mark_while_the_model_throws(tmp_path) -> None:
+def test_a1_5_a_generation_writes_the_mark_while_the_model_throws(tmp_path) -> None:
     """A1-5（共享说明第 3 节"换代那一刻模型客户端一调就抛：这一代照样写出完成标记"）：队列一项都没做、模型一调就抛，这一代
-    仍 complete——机会表、日子预期、完成标记都写出，模型一次都没被调到；今晚那一天封口时直接生成了命中记录，没有"没封好"的。
+    仍 complete——完成标记写出，模型一次都没被调到；今晚那一天封口时直接生成了命中记录，没有"没封好"的。
 
     撤回即失败：把语义树那一步里任一处模型调用放回去（例如补问），``attempts`` 不再是空。"""
 
@@ -253,15 +230,12 @@ def test_a1_5_a_generation_writes_the_table_the_day_expectations_and_the_mark_wh
     attempts = explode(provider)
     advisor_attempts = explode(advisor)
     queue = queue_on(tmp_path, scene, site)
-    run, days, built = generation_on(
+    run = generation_on(
         tmp_path, site, scene, models_down=queue.state.down, queue_owed=queue.state.owed_now
     )
     result = generate(run)
     assert result.complete and result.failed is None
     assert run.marks.finished(TODAY) is True
-    assert days.ran == 1 and result.step(DAYS).outcome == STEP_DONE  # type: ignore[union-attr]
-    table = built.opportunities.read("session", TODAY)  # type: ignore[attr-defined]
-    assert table.night == TODAY
     assert attempts == [] and advisor_attempts == []
     assert result.fallbacks[FALLBACK_UNSTAMPED] == 0  # 封口时命中记录由代码直接生成：没有封不好的
     assert sealed_day(scene, TONIGHT)
@@ -281,7 +255,7 @@ def test_neither_the_generation_nor_the_queue_probes_the_model(tmp_path) -> None
     assert "probe" not in inspect.signature(ModelQueue.__init__).parameters
     site, scene, provider, _advisor = fresh(tmp_path)
     queue = queue_on(tmp_path, scene, site)
-    run, _days, _built = generation_on(
+    run = generation_on(
         tmp_path, site, scene, models_down=queue.state.down, queue_owed=queue.state.owed_now
     )
     assert generate(run).complete and provider.calls == 0
@@ -362,7 +336,7 @@ def test_the_generations_retry_closing_never_tries_an_item(tmp_path) -> None:
     stage = retry_stage(tmp_path, chains, reductions)
     item = chain_item("昨天没补回的链", TODAY - timedelta(days=1))
     stage.branches[0].backlog.put(item)
-    run, _days, _built = generation_on(tmp_path, site, scene, retry=stage)
+    run = generation_on(tmp_path, site, scene, retry=stage)
     result = generate(run)
     assert result.complete
     assert chains.attempted == [] and reductions == []
@@ -612,7 +586,7 @@ def test_a1_8_an_unreachable_model_opens_the_breaker_pauses_the_queue_and_nothin
 
 def test_a1_9_a_generation_during_the_backoff_writes_no_relation_table_and_uses_the_previous_one(tmp_path) -> None:
     """A1-9（裁定 96、立项第二部分第 2 节末）：第一天队列做完、换代写出关系表；第二天模型整个调不通，对话熔断打开——
-    第二天这一代照样 complete，但不写这一代的关系表，机会表用上一代的那一晚，``relations_previous`` 计 1。熔断是真的调用
+    第二天这一代照样 complete，但不写这一代的关系表。熔断是真的调用
     跑出来的（不是手填的布尔值）：连着几次模型调用失败就打开，这里配成 1 次（线上默认 3，裁定 108）。"""
 
     site, scene, _provider, advisor = fresh(tmp_path, advice=True)
@@ -622,28 +596,21 @@ def test_a1_9_a_generation_during_the_backoff_writes_no_relation_table_and_uses_
         tmp_path, scene, site, clock=lambda: clock[0], sealed=lambda: clock[0].date(), state=ModelQueueState(breaker)
     )
     assert asyncio.run(queue.drain()).clear
-    built = foresight_components(tmp_path, site)
-    foresight = build_foresight_nightly(
-        built, relations=scene.relations, relation_config=scene.relation_config, clock=lambda: clock[0]
-    )
 
     def generation() -> Generation:
         run = assembled_with(
             tmp_path,
             site,
             scene,
-            foresight=foresight,
             clock=lambda: clock[0],
             closed_days=sealed_through(clock[0].date() - timedelta(days=1)),
             models_down=queue.state.down,
             queue_owed=queue.state.owed_now,
         )
-        run.days = StubDays()  # type: ignore[assignment]
         return run
 
     first = generate(generation())
     assert first.complete and scene.relations.nights("session") == (TODAY,)
-    assert first.fallbacks[FALLBACK_RELATIONS] == 0
 
     # 第二天：又封口一天的记录、词表长出一个新类（先验有新题要问），模型整个调不通
     tomorrow = TODAY + timedelta(days=1)
@@ -660,12 +627,9 @@ def test_a1_9_a_generation_during_the_backoff_writes_no_relation_table_and_uses_
     second = generate(generation())
     assert second.complete and second.day == tomorrow
     assert scene.relations.nights("session") == (TODAY,)  # 这一代的关系表没写
-    assert second.fallbacks[FALLBACK_RELATIONS] == 1
-    assert second.relation_nights == {"session": TODAY}  # 机会表用的是上一代那一晚的关系表
-    assert built.opportunities.read("session", tomorrow).relation_night == TODAY
     step = second.step(SCENE)
     assert step is not None and step.outcome == DEGRADED and "模型调不通" in str(step.report["relations_held"])
-    assert second.step(OPPORTUNITIES).outcome == STEP_DONE and second.step(MARK).outcome == STEP_DONE  # type: ignore[union-attr]
+    assert second.step(MARK).outcome == STEP_DONE  # type: ignore[union-attr]
     assert second.fallbacks[FALLBACK_UNSTAMPED] == 0  # 昨天那两条封口时直接生成了命中记录
     # 换代报告记下换代那一刻队列欠着的
     assert second.queue_owed is not None and second.queue_owed[ADVICE] >= 1
@@ -716,7 +680,7 @@ def test_a1_10_todays_retryable_item_is_tried_the_same_day_kept_while_the_model_
 
     # 那天封口了：换代的重试收尾丢掉没成的，自己不试
     clock[0] = NOW + timedelta(days=1)
-    run, _days, _built = generation_on(
+    run = generation_on(
         tmp_path / "down",
         site,
         scene,
@@ -916,10 +880,10 @@ def test_a_prior_cache_that_is_not_canonical_json_fails_loudly_and_is_never_used
         with pytest.raises(AdviceStoreError):
             asyncio.run(queue.drain())
     assert advisor.calls == asked and victim.read_bytes() == tampered
-    run, _days, _built = generation_on(root, site, scene, models_down=queue.state.down)
+    run = generation_on(root, site, scene, models_down=queue.state.down)
     result = generate(run)
     assert result.complete and scene.relations.nights("session") == ()
-    assert result.fallbacks[FALLBACK_RELATIONS] == 1 and result.step(SCENE).outcome == DEGRADED  # type: ignore[union-attr]
+    assert result.step(SCENE).outcome == DEGRADED  # type: ignore[union-attr]
 
     victim.write_bytes(canonical)
     assert asyncio.run(queue.drain()).clear
@@ -1102,14 +1066,13 @@ def test_g5_a_corrupt_prior_cache_is_reported_per_category_and_the_earlier_ones_
 
 
 class SlowReduce:
-    """一支的归约替身：第一次按 ``first`` 的做法（等放行 / 锁被占），之后做成；``landed`` 记归约落树时那一天结算过没有。"""
+    """一支的归约替身：第一次按 ``first`` 的做法（等放行 / 锁被占），之后做成；``landed`` 记每次做成落树。"""
 
-    def __init__(self, first: str, settled: list[str], landed: list[bool]) -> None:
+    def __init__(self, first: str, landed: list[bool]) -> None:
         self.first = first
         self.runs = 0
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
-        self.settled = settled
         self.landed = landed
 
     async def __call__(self) -> Reduction:
@@ -1119,29 +1082,27 @@ class SlowReduce:
         if self.runs == 1:
             self.entered.set()
             await self.release.wait()
-        self.landed.append(bool(self.settled))  # 这一刻写回的判断落树
+        self.landed.append(True)  # 这一刻写回的判断落树
         return Reduction.DONE
 
 
 @pytest.mark.parametrize("first", ["in-flight", "busy"])
-def test_g6_a_written_back_item_still_waiting_for_its_reduction_defers_the_settlement(tmp_path, first: str) -> None:
-    """G6（裁定 68 第 3 条：写回的判断要在那天的结算之前落树）：队列就近重试写回了昨天的一项、还在等归约——归约正做到一半
-    （``in-flight``），或归约的锁被占、项留着（``busy``）——这时换代来了：
+def test_g6_a_written_back_item_still_waiting_for_its_reduction_is_left_alone(tmp_path, first: str) -> None:
+    """G6：队列就近重试写回了昨天的一项、还在等归约——归约正做到一半（``in-flight``），或归约的锁被占、项留着（``busy``）——
+    这时换代来了：
 
-    - 重试收尾不动那一项（不撤回、不丢弃、不推"重试到哪一天"）；
-    - 这一代的结算留到下次（``settlement_deferred`` 1、结算一次都没跑），其余各步照做、照写完成标记；
-    - 之后归约把那条判断落了树，落树的那一刻昨天还没结算；
-    - 昨天另一项没试成的仍会被就近试（日子没推），补回的判断同样落在结算之前；
-    - 下一代：重试收尾推了日子，留下的结算补上。
+    - 重试收尾不动那一项（不撤回、不丢弃、不推"重试到哪一天"），这一步照常做成，各步照做、照写完成标记；
+    - 之后归约把那条判断落了树；
+    - 昨天另一项没试成的仍会被就近试（日子没推）；
+    - 下一代：重试收尾推了日子。
 
-    撤回即失败：重试收尾不管有没有在等归约的项都照丢、照结算，``abandoned`` 不空、结算在落树之前跑了。"""
+    撤回即失败：重试收尾不管有没有在等归约的项都照丢，``abandoned`` 不空。"""
 
     yesterday = TODAY - timedelta(days=1)
     site, scene, _provider, _advisor = fresh(tmp_path)
     chains = CountingChains()
-    settled: list[str] = []
     landed: list[bool] = []
-    reduce = SlowReduce(first, settled, landed)
+    reduce = SlowReduce(first, landed)
     backlog = RetryBacklogStore(tmp_path / "backlog", max_items=10)
     stage = RetryStage([RetryBranch("session", backlog, {RetryKind.CHAIN: chains}, reduce)])  # type: ignore[dict-item]
     asyncio.run(queue_on(tmp_path, scene, site, sealed=lambda: None).drain())
@@ -1151,7 +1112,7 @@ def test_g6_a_written_back_item_still_waiting_for_its_reduction_defers_the_settl
     queue = queue_on(tmp_path, scene, site, retry=stage, clock=lambda: clock[0], sealed=lambda: None)
 
     def generation() -> Generation:
-        run, _days, _built = generation_on(
+        run = generation_on(
             tmp_path,
             site,
             scene,
@@ -1160,7 +1121,6 @@ def test_g6_a_written_back_item_still_waiting_for_its_reduction_defers_the_settl
             closed_days=sealed_through(clock[0].date() - timedelta(days=1)),
             models_down=queue.state.down,
         )
-        run.settlement = StubSettlement(settled)  # type: ignore[assignment]
         return run
 
     async def first_day():  # type: ignore[no-untyped-def]
@@ -1170,7 +1130,7 @@ def test_g6_a_written_back_item_still_waiting_for_its_reduction_defers_the_settl
         else:
             await draining
         result = await generation().run(TODAY)
-        snapshot = (list(chains.abandoned), backlog.count(), backlog.through(), list(settled), list(landed))
+        snapshot = (list(chains.abandoned), backlog.count(), backlog.through(), list(landed))
         late = chain_item("昨天另一条没试成的链", yesterday)
         backlog.put(late)  # 日子没推：昨天的项照收
         reduce.release.set()
@@ -1179,23 +1139,21 @@ def test_g6_a_written_back_item_still_waiting_for_its_reduction_defers_the_settl
         return result, snapshot, late
 
     result, snapshot, late = asyncio.run(first_day())
-    abandoned, count, through, settled_then, landed_then = snapshot
+    abandoned, count, through, landed_then = snapshot
     assert result.complete and result.held is None and generation().marks.finished(TODAY) is True
     assert abandoned == [] and count == 1 and through is None  # 重试收尾没动
-    assert settled_then == [] and landed_then == []  # 这一代没结算；那条判断还没落树
-    assert result.fallbacks["settlement_deferred"] == 1
-    retry_step, settle_step = result.step(RETRY_STEP), result.step("settle")
-    assert retry_step is not None and retry_step.outcome == DEGRADED and "等归约" in str(retry_step.reason)
-    assert settle_step is not None and settle_step.outcome == "skipped"
-    # 之后归约落了树：两项都在结算之前落的
-    assert landed and not any(landed) and settled == []
+    assert landed_then == []  # 那条判断还没落树
+    retry_step = result.step(RETRY_STEP)
+    assert retry_step is not None and retry_step.outcome == STEP_DONE and retry_step.reason is None
+    # 之后归约落了树
+    assert landed
     assert chains.attempted.count(item.item_id) == 1  # 写回的那一项没有再问一次模型
     assert late.item_id in chains.attempted and backlog.count() == 0 and chains.abandoned == []
 
-    # 下一代：推日子、把留下的结算补上
+    # 下一代：推日子
     clock[0] = NOW + timedelta(days=1)
     following = generate(generation())
-    assert following.complete and settled == ["结算"] and following.fallbacks["settlement_deferred"] == 0
+    assert following.complete
     assert backlog.through() == TODAY
     assert following.step(RETRY_STEP).report["retry"]["recovered"] == 2  # type: ignore[index, union-attr]
 

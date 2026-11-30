@@ -469,7 +469,7 @@ def test_noninteractive_init_hands_harness_installs_to_the_npm_command(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """插件装在 npm 包里（方案 36）：装了 ``habitus`` 命令就替用户跑 ``habitus plugin install``，宿主名原样转手；没装、
+    """插件装在 npm 包里：装了 ``habitus`` 命令就替用户跑 ``habitus plugin install``，宿主名原样转手；没装、
     或 PATH 上的 ``habitus`` 是早先 pip 留下的 Python 入口，就说怎么装，安装提示只打一遍。"""
 
     destination = tmp_path / "config" / "habitus.yaml"

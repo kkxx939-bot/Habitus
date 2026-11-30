@@ -328,7 +328,7 @@ def test_a_behavior_branch_that_cannot_start_does_not_block_the_runtime_or_the_o
 
 
 def test_storage_layout_follows_each_stores_root_contract(tmp_path: Path) -> None:
-    """全部存储传同一个行为根：传子目录会目录二次嵌套（评审实测的口吃布局）。"""
+    """全部存储传同一个行为根：传子目录会目录二次嵌套。"""
 
     providers = scripted_dependencies([PICK_BODY])
     runtime = build_runtime(
@@ -356,7 +356,7 @@ def test_storage_layout_follows_each_stores_root_contract(tmp_path: Path) -> Non
 
 def test_close_stops_behavior_workers_like_stop_does(tmp_path: Path) -> None:
     """``async with`` 的退出走 close 不走 stop——close 漏停行为循环会让它带着已关闭的
-    模型客户端继续空转（评审实测泄漏）。"""
+    模型客户端继续空转（实测会泄漏）。"""
 
     providers = scripted_dependencies([PICK_BODY])
     runtime = build_runtime(
@@ -429,7 +429,7 @@ def test_reduction_worker_treats_lock_busy_as_a_skip_not_a_failure() -> None:
 
 def test_the_behavior_participant_expires_physical_units_and_reports_words_in_use(tmp_path: Path) -> None:
     """6.14：行为侧参与者挂进生命周期 Worker，每轮放掉物理一支过了补发跨度的小账、报两支在用的词数对上限
-    （L10.14 补测；词表方案 2026-11-14 起没有变更日志可截）。"""
+    （裁定 101 起没有变更日志可截）。"""
 
     from datetime import UTC
 

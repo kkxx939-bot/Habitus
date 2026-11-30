@@ -49,11 +49,8 @@ from habitus.model_client import StructuredChatClient
 from habitus.runtime.assembly_shared import AssemblyShared
 from habitus.runtime.behavior import BehaviorBranches
 from habitus.runtime.components import RuntimeConversation
-from habitus.runtime.foresight import build_outlet_consumer
-from habitus.runtime.foresight_outlet_consumer import OutletObservingConsumer
 from habitus.runtime.lifecycle_idle import fully_sealed
 from habitus.runtime.lifecycle_retry import retry_ledger
-from habitus.runtime.pipeline_assembly import Downstream
 from habitus.runtime.session_lane import BehaviorSessionConsumer, answered_question_tools, session_salvager
 
 
@@ -90,7 +87,7 @@ class SourceStores:
 class SourceDelivery:
     """会话源的交付、协调、恢复与释放，以及交付名单里会话 lane 那一项。"""
 
-    behavior_session_consumer: BehaviorSessionConsumer | OutletObservingConsumer
+    behavior_session_consumer: BehaviorSessionConsumer
     inspector: ConversationConsumerStateInspector
     fence: ConversationConsumerExecutionFence
     delivery: ConversationConsumerDelivery
@@ -216,11 +213,10 @@ def build_source_delivery(
     stores: SourceStores,
     journal: ConversationMessageJournal,
     behavior: BehaviorBranches | None,
-    downstream: Downstream,
     shared: AssemblyShared,
 ) -> SourceDelivery:
     source_config = config.conversation.source
-    session_consumer = _session_consumer(stores, behavior, downstream, shared)
+    session_consumer = _session_consumer(stores, behavior, shared)
     inspector = ConversationConsumerStateInspector(stores.outcomes)
     fence = ConversationConsumerExecutionFence(
         shared.path_lock,
@@ -272,22 +268,18 @@ def build_source_delivery(
 
 
 def _session_consumer(
-    stores: SourceStores, behavior: BehaviorBranches | None, downstream: Downstream, shared: AssemblyShared
-) -> BehaviorSessionConsumer | OutletObservingConsumer:
+    stores: SourceStores, behavior: BehaviorBranches | None, shared: AssemblyShared
+) -> BehaviorSessionConsumer:
     # 行为侧没启用时消费者仍要注册（交付层要求名单里每一项都有实现），它把每份源落成"跳过"。
-    consumer = BehaviorSessionConsumer(
+    return BehaviorSessionConsumer(
         None if behavior is None else behavior.session_lane,
         stores.behavior_session_outputs,
         question_tools=answered_question_tools(shared.adapters),
     )
-    if downstream.outlet is None or not downstream.foresights:
-        return consumer
-    # 提醒出口：同一份会话先过出口（认出 agent 的提问、写「说了」与固定选项的回话），再进会话 lane
-    return build_outlet_consumer(downstream.outlet, consumer, observer=shared.observer, host_of=shared.adapters.host)
 
 
 def _salvage(config: HabitusConfig, behavior: BehaviorBranches | None, shared: AssemblyShared) -> SourceSalvage:
-    # 行为侧的账坏了的会话源：逐轮补救（没写过的轮落「没读懂」、进换代重试的堆，裁定 67、68）
+    # 行为侧的账坏了的会话源：逐轮补救（没写过的轮落「没读懂」、进重试的堆，裁定 67、68）
     return SourceSalvage(
         config.conversation_root,
         salvagers={

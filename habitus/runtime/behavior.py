@@ -61,7 +61,6 @@ from habitus.behavior.reduction import (
 from habitus.behavior.reduction.failed import ChainHandler, FailedChains
 from habitus.behavior.reduction.kinds_step import KindStamping
 from habitus.behavior.retry import Reduction, RetryBacklogStore, RetryBranch, RetryHandler, RetryKind, RetryStage
-from habitus.behavior.retry.reread import Rereader
 from habitus.behavior.tree import BehaviorTree
 from habitus.behavior.tree.config import BehaviorTreeConfig, BehaviorWriteConfig
 from habitus.behavior.tree.dirty_days import DirtyDayLog
@@ -479,20 +478,12 @@ def retry_stage_of(branches: Iterable[BehaviorRuntimeComponents]) -> RetryStage 
     return RetryStage(found) if found else None
 
 
-def rereader_of(branch: BehaviorRuntimeComponents) -> Callable[[datetime, datetime], Awaitable[bool]] | None:
-    """时窗末当场重读的口（裁定 68）：会话一支的重试堆 + 会话轮处理器；没有重试堆或不是会话一支就是 None。"""
-
-    if branch.retry_backlog is None or not isinstance(branch.fusion, SessionLane):
-        return None
-    return Rereader(branch.retry_backlog, TurnHandler(branch.fusion)).reread
-
-
 #: 重试段的归约碰到它就是模型用不了（与模型队列同一口径，``runtime.generation_result``）。
 _UNREACHABLE: tuple[type[BaseException], ...] = (ModelUnreachable, *MODEL_UNAVAILABLE)
 
 
 def _reduce(branch: BehaviorRuntimeComponents) -> Callable[[], Awaitable[Reduction]]:
-    """就近重试里这一支的那一次归约（裁定 94）：锁被另一进程拿着 = ``BUSY``（写回的项留着等下一次）；归类时模型
+    """就近重试里这一支的那一次归约（裁定 97 第 5 条）：锁被另一进程拿着 = ``BUSY``（写回的项留着等下一次）；归类时模型
     用不了 = ``UNREACHABLE``（抛的、或归约自己吞了只在报告里记的；没补回的项留着等下一次）；别的异常是 bug，原样抛出。"""
 
     async def reduce() -> Reduction:

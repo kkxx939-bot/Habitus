@@ -21,8 +21,6 @@ from pathlib import Path
 import pytest
 
 from tests.integration import generation_mp_worker as worker_module
-from tests.unit.runtime.test_foresight_tick import TODAY, site_with_three_mornings, stores
-from tests.unit.scene.fixtures import publish
 
 pytestmark = [
     pytest.mark.multiprocess,
@@ -106,35 +104,27 @@ def test_a_holder_killed_midway_is_taken_over_after_its_lease_expires(tmp_path: 
     assert len(_marks(tmp_path)) == 1
 
 
-def _seed_ticks(root: Path) -> None:
-    site, _codes = site_with_three_mornings(root)
-    stores(root, site)
-    publish(site.behavior_tree, TODAY, "讨论方案", 10, 0)  # 这一拍要建一条「事件」预期
-
-
 def _overlapping_writes(events: list[dict[str, object]]) -> int:
     writing: set[object] = set()
     overlaps = 0
     for item in sorted(events, key=lambda row: float(row["t"])):  # type: ignore[arg-type]
-        if item["ev"] == "record_start":
+        if item["ev"] == "write_start":
             if writing - {item["wid"]}:
                 overlaps += 1
             writing.add(item["wid"])
-        elif item["ev"] == "record_end":
+        elif item["ev"] == "write_end":
             writing.discard(item["wid"])
     return overlaps
 
 
-def test_two_processes_ticking_one_ledger_write_it_one_at_a_time(tmp_path: Path) -> None:
-    """不持预测根租约直接写账本时，两个进程会同时写同一身份（这里会变红）。"""
+def test_two_processes_ticking_one_root_write_its_watermark_one_at_a_time(tmp_path: Path) -> None:
+    """不持预测根租约直接写水位时，两个进程会同时写同一份水位（这里会变红）。"""
 
-    _seed_ticks(tmp_path)
     procs = [_spawn(tmp_path, "tick", "a"), _spawn(tmp_path, "tick", "b")]
     _go(tmp_path, procs)
     assert all(proc.wait(timeout=120) == 0 for proc in procs)
     events = _events(tmp_path)
     ticks = [item for item in events if item["ev"] == "tick"]
     assert len(ticks) == 2 and all(item["skipped"] is None for item in ticks)
+    assert [item["ev"] for item in events if item["ev"] == "write_end"] == ["write_end", "write_end"]
     assert _overlapping_writes(events) == 0
-    written = [item["id"] for item in events if item["ev"] == "record_end" and item["wrote"]]
-    assert sum(int(item["recorded"]) for item in ticks) == len(written) == len(set(written)) == 1  # type: ignore[arg-type]

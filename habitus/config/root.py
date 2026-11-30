@@ -249,15 +249,14 @@ def _require_layer_dependencies(config: HabitusConfig) -> None:
             "config.scene is enabled but config.behavior.primary_subject is empty; "
             "the semantic layer reads sealed days of the behaviour tree and has no input without it"
         )
-    # 预测层的机会表、复现与关系全从语义树那一代来，结算也是换代里的一步（裁定 59）。
-    # 语义树没开就没有换代、没有机会表——同一类配置自相矛盾，硬拒。
+    # 预测层那一拍随语义树的下游管线一起装（预测 worker 每槽先看一眼换代、再做那一拍）。
+    # 语义树没开就没有这条管线——同一类配置自相矛盾，硬拒。
     if config.foresight.enabled and not config.scene.enabled:
         raise ConfigError(
             "config.foresight is enabled but config.scene is not; "
-            "the foresight layer reads its opportunity table from the semantic layer's generation "
-            "and has nothing to build expectations from without it"
+            "the foresight tick runs in the semantic layer's downstream pipeline and has nowhere to run without it"
         )
-    # 预测拍一拍一槽、对齐槽边界：两个数各配一份迟早对不上，对不上就硬拒。
+    # 那一拍一拍一槽、对齐槽边界：两个数各配一份迟早对不上，对不上就硬拒。
     if config.foresight.enabled and config.foresight.tick_interval_seconds != config.temporal.slot_minutes * 60:
         raise ConfigError(
             f"config.foresight.tick_interval_seconds ({config.foresight.tick_interval_seconds:g}) must equal "

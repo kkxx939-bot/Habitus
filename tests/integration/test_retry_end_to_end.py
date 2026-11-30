@@ -1,4 +1,4 @@
-"""每晚重试的整条链（裁定 67、68；四方评审时测试工程师用真实组件写的用例收进来）：真实会话 lane + 真实归约 + 真实行为树
+"""每晚重试的整条链（裁定 67、68）：真实会话 lane + 真实归约 + 真实行为树
 + 真实重试编排。白天放弃 → 落「没读懂」、进堆 → 夜里补回 → 树上那条行为、按天读树不再算空白；重试写到一半失败、原覆盖
 记录早已删掉时，不让一组没被覆盖的凭据钉住之后的封口。"""
 
@@ -100,7 +100,7 @@ def test_a_given_up_turn_is_recovered_at_night_and_the_gap_stops_counting(tmp_pa
 
 
 def test_a_failed_retry_does_not_pin_the_seal_once_the_original_coverage_is_gone(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """评审 B1：会话源已到终态、原覆盖记录随观测释放删掉；夜里重试回执写入一直失败——撤回这一次写下的，第二天别的会话
+    """会话源已到终态、原覆盖记录随观测释放删掉；夜里重试回执写入一直失败——撤回这一次写下的，第二天别的会话
     照常封口落树。"""
 
     site = Site(tmp_path)

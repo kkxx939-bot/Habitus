@@ -5,14 +5,13 @@
 - 时钟：Runtime 不收时钟，各处取 ``datetime.now``。现场把 ``habitus`` 下各模块里的 ``datetime`` 换成一个 ``now`` 可拨的子类
   （``isinstance`` 照认真的 ``datetime``），收尾时换回。只为能把十几天的日子按槽走一遍；仓库里没有 time-machine / freezegun。
 - 物理交付走 ``runtime.deliver_physical``；会话的轮交给组合根装好的会话 lane（``branches.session.fusion.consume``，同第二步甲）；
-  归约走各支的 ``reduction_runner.run_once``；换代与预测拍走 ``components.slot_worker.run_once``（每槽一次：先看一眼换代、再做
-  预测拍）；模型队列走 ``components.model_queue.drain``；提醒出口走 ``runtime.claim_reminders``。
+  归约走各支的 ``reduction_runner.run_once``；换代与那一拍走 ``components.slot_worker.run_once``（每槽一次：先看一眼换代、再做
+  那一拍）；模型队列走 ``components.model_queue.drain``；提醒出口走 ``runtime.claim_reminders``。
 - 模型一律是确定性替身 ``PhysRouter``：会话那一面同第二步乙的 ``GrowRouter``；物理选词默认"按名字对词表"——【这一段】的名字
   在这一次的词表里有同名的词就答它，没有答 ``missing``；也可以排好答复（``Grow`` 写新节点、``Pick`` 原样答、异常）。
 
 断言只落在盘上与公开入口的返回上。两支的盘上布局按设计（共享说明 3.1）：语义树 ``<scene_root>/<lane>/``，预测层
-``<foresight_root>/<lane>/``；预测层的账本、单元历史直接用它们的存储类按目录读写（``ForesightLedgerStore``、``HistoryStore``），
-不经组合根的部件（实现会把预测层改成两支各一套，那时只有目录是定的）。
+``<foresight_root>/<lane>/``。
 
 "应当不变"那几条（S2、S4、S5）要在改动前后都过，会话一支的语义树目录用 ``session_scene``：``<scene_root>/session/`` 有换代目录
 就用它，否则是 ``<scene_root>/``（改动前的布局）。
@@ -30,12 +29,7 @@ from typing import Any, ClassVar
 
 from habitus.behavior.kinds.ids import ClassId
 from habitus.behavior.model import BehaviorKind
-from habitus.foresight.edges import PastMoment
-from habitus.foresight.history import Moment, UnitHistory
-from habitus.foresight.ledger import AccountFact, Delivery, Expectation, account_key
 from habitus.pre.conversation.adapters import ConversationAdapterRegistry
-from habitus.runtime.foresight_history_store import HistoryStore
-from habitus.runtime.foresight_ledger import ForesightLedgerStore
 from tests.unit.word_grow.site import Grow, GrowRouter, Literal, Named
 from tests.unit.word_pick.site import CST, RECORDS_HEADER, Pick, Raw, config, runtime_of, vocabulary_block, word_number
 
@@ -267,9 +261,6 @@ class World:
         folder = (self.session_scene() if lane == "session" else self.scene(lane)) / "generation"
         return sorted(item.stem for item in folder.glob("*.json")) if folder.is_dir() else []
 
-    def ledger(self, lane: str) -> ForesightLedgerStore:
-        return ForesightLedgerStore(self.foresight(lane))
-
     def branch(self, lane: str) -> Any:
         return self.session if lane == "session" else self.physical
 
@@ -390,69 +381,6 @@ class World:
     def gaps(self, lane: str) -> list[dict[str, Any]]:
         tree = self.branch(lane).tree
         return [dict(tree.read(address).fields) for address in tree.list_addresses(BehaviorKind.GAP)]
-
-    # ── 预测层（按目录读写这一支的账本与单元历史）──
-    def earn(self, lane: str, kind: str, before: datetime, *, hits: int = 8, trigger: str = "interval") -> str:
-        """这一支这本账前几天各一刻都来了（账上的流水 + 单元历史的快照），到提醒档。"""
-
-        ledger, store = self.ledger(lane), HistoryStore(self.foresight(lane))
-        account = account_key(kind, "日子", trigger)
-        moments = []
-        for offset in range(hits, 0, -1):
-            moment = before - timedelta(days=offset)
-            ledger.append_fact(AccountFact(account, moment, True, 1.0, "准时", f"old-{kind}-{offset}"))
-            moments.append(PastMoment(moment, frozenset({account}), True))
-        known = store.latest(lane)
-        units = dict(known.moments) if known is not None else {}
-        units[kind] = tuple(Moment(item, (f"{kind}-{index}",)) for index, item in enumerate(moments))
-        night = before.date() - timedelta(days=1)
-        if known is not None and known.night >= night:
-            night = known.night + timedelta(days=1)
-        store.write(UnitHistory(lane, night, units))
-        return account
-
-    def expect(
-        self,
-        lane: str,
-        identity: str,
-        kind: str,
-        *,
-        window: tuple[datetime, datetime],
-        deadline: datetime,
-        observed_from: datetime | None = None,
-        source: str = "日子",
-    ) -> Expectation:
-        formed = observed_from or at(window[0].date(), 0)
-        item = Expectation(
-            expectation_id=identity,
-            kind_token=kind,
-            day=window[0].date(),
-            formed_at=formed,
-            source=source,
-            trigger="interval",
-            trigger_instance=f"occ:{identity}.md",
-            window=window,
-            deadline=deadline,
-            basis=(),
-            opportunities=8,
-            hits=8,
-            observed_from=formed,
-        )
-        self.ledger(lane).record_expectation(item)
-        return item
-
-    def spoken(self, lane: str, item: Expectation, moment: datetime) -> None:
-        """这条预期 ``moment`` 说出口了（账上一条「说了」）。"""
-
-        self.ledger(lane).record_delivery(
-            item.day, Delivery(item.expectation_id, moment, 1, True, "说了", 1.0, "该做了", via="codex", turn="t1")
-        )
-
-    def reasons(self, lane: str, day: date) -> dict[str, list[str]]:
-        found: dict[str, list[str]] = {}
-        for item in sorted(self.ledger(lane).deliveries_on(day), key=lambda made: made.decided_at):
-            found.setdefault(item.expectation_id, []).append(item.reason)
-        return found
 
     def close(self) -> None:
         try:

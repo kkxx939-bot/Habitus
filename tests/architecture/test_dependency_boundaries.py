@@ -106,7 +106,7 @@ def imported_modules(path: Path) -> set[str]:
                 anchor = ".".join(parts[: len(parts) - (node.level - 1)]) if node.level > 1 else base
                 resolved = f"{anchor}.{node.module}" if node.module else anchor
                 modules.add(resolved)
-            # ``from habitus.scene.relations import store`` 拿到的是子模块：只记包名会让白名单放过它（第四轮评审架构 4）。
+            # ``from habitus.scene.relations import store`` 拿到的是子模块：只记包名会让白名单放过它。
             # 名字是仓库里真实存在的子模块的，一并记下。
             for alias in node.names:
                 candidate = f"{resolved}.{alias.name}"
@@ -397,7 +397,7 @@ def test_reduction_modules_reach_the_model_only_through_the_runner() -> None:
         return any(reaches_model_client(name, seen) for name in imported if name in graph)
 
     # 归约的模型触点：runner 编排，词表的选词一步（kinds_step，物理 lane 的判断不带选词结果）。stager（物化，读 kinds_step
-    # 的选词结果与放一边的原因）是从 runner 拆出的编排协作者（工程化 S3），自身不调模型。词表方案 2026-11-14 删了整理活
+    # 的选词结果与放一边的原因）是从 runner 拆出的编排协作者，自身不调模型。裁定 101 删了整理活
     # （kinds_jobs、vocabulary）与迁移（kinds_migration）。
     allowed = {
         "habitus.behavior.reduction",
@@ -432,7 +432,7 @@ def test_the_prediction_tree_is_gone_for_good() -> None:
 def test_the_behaviour_tree_is_read_into_the_series_in_one_place() -> None:
     """事件序列：值在 ``series.model``（零依赖），读行为树在 ``series.reader``，只有组合根用后者。
 
-    各个读者读的必须是同一份记录、同一套读法（第二轮评审 D5：「待定」两处各写一遍写反了）。所以：
+    各个读者读的必须是同一份记录、同一套读法（以前「待定」两处各写一遍写反了）。所以：
     - ``series`` 包里只有 ``reader`` import behavior，包根不转手它（读者 import 包根不会连带行为树与词表）；
     - 生产代码里只有 ``runtime`` import ``series.reader``——语义树、``temporal``、预测层都只认纯值。
     """
@@ -591,7 +591,7 @@ def _repository_closure(module: str) -> set[str]:
 
     只在一个包里走、又不算父包的闭包看不见这条路：``behavior/schema/fields.py`` import ``behavior.kinds.ids``，
     导入它会先执行 ``behavior/kinds/__init__``——那里曾经转手模型调用模块，于是行为树、语义树一导入就
-    把模型客户端带进来，包内闭包全绿（第二轮评审 C1）。
+    把模型客户端带进来，包内闭包全绿。
     """
 
     graph = _repository_graph()
@@ -795,12 +795,11 @@ def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
 
 
 def test_foresight_only_reads_the_derived_trees() -> None:
-    """预测层读派生树、不写任何树，也不认识组合根、记忆与配置。
+    """预测层不写任何树，也不认识组合根、记忆与配置。
 
-    ``foresight`` 站在 scene 之上：它读语义树给出的对象（机会表的原料、复现、日历情境）与 ``temporal`` 的纯算法，
-    但**不得**触达 behavior（行为树只有观测→融合→归约那一个写入口，而读它是 series 与
-    scene 的职责，不该再多一个消费者）、memory（人物层桥接住组合根）、runtime / config /
-    conversation / integrations / pre。反向依赖同样禁止：下层永远不知道预测层存在。
+    ``foresight`` 现在只有那一拍给还没封口的判断选词的读口与错误类：**不得**触达 behavior（行为树只有观测→融合→归约那一个
+    写入口）、memory、runtime / config / conversation / integrations / pre / infrastructure，也不碰语义树与模型客户端。反向依赖
+    同样禁止：下层永远不知道预测层存在。
     """
 
     root = SRC / "foresight"
@@ -809,108 +808,20 @@ def test_foresight_only_reads_the_derived_trees() -> None:
         path.relative_to(REPOSITORY_ROOT).as_posix()
         for path in root.rglob("*.py")
         if imported_roots(path)
-        & {"behavior", "memory", "config", "runtime", "conversation", "integrations", "pre", "infrastructure"}
+        & {
+            "behavior",
+            "memory",
+            "config",
+            "runtime",
+            "conversation",
+            "integrations",
+            "pre",
+            "infrastructure",
+            "scene",
+            "model_client",
+        }
     ]
     assert violations == []
-    # ``infrastructure`` 也在禁止之列：本包只读两棵派生树给出的对象，自己不开文件、不拿锁、
-    # 不碰向量库——"只读派生树"这句话要是允许它直接落盘，就等于没说。
-    # 模型触点只有判断这一处（提示词渲染 + 服务），客户端从构造器注入。证据装配、渲染、判断的产物
-    # 形状、schema 与装配校验都不得碰模型——它们一碰，"证据是纯函数装出来的"就只剩自觉了。
-    model_callers = sorted(
-        path.relative_to(SRC).as_posix() for path in root.rglob("*.py") if "model_client" in imported_roots(path)
-    )
-    assert set(model_callers) <= {"foresight/judge/prompt.py", "foresight/judge/service.py"}
-    # 直接依赖收敛了还不够，算传递闭包：包里除判断包的入口、提示词、服务之外，任何模块都不得经
-    # 两跳够到模型客户端（融合包那条已经用变异测试证伪过一次"只查一跳"）。
-    foresight_modules = {
-        f"habitus.foresight.{path.relative_to(root).with_suffix('').as_posix().replace('/', '.')}".removesuffix(
-            ".__init__"
-        ): path
-        for path in root.rglob("*.py")
-        if "__pycache__" not in path.parts
-    }
-    allowed_model_callers = {
-        "habitus.foresight.judge",
-        "habitus.foresight.judge.prompt",
-        "habitus.foresight.judge.service",
-    }
-
-    def reaches_model_client(module: str, seen: set[str]) -> bool:
-        if module in seen:
-            return False
-        seen.add(module)
-        path = foresight_modules.get(module)
-        if path is None:
-            return False
-        imported = imported_modules(path)
-        if any(name == "habitus.model_client" or name.startswith("habitus.model_client.") for name in imported):
-            return True
-        return any(reaches_model_client(name, seen) for name in imported if name in foresight_modules)
-
-    leaking = sorted(
-        module
-        for module in foresight_modules
-        if module not in allowed_model_callers and reaches_model_client(module, set())
-    )
-    assert leaking == [], f"这些确定性模块传递性地依赖了 ModelClient: {leaking}"
-    # 认识 scene 读侧的只有结算（读行的形状）、机会表的构建（语义树同一条时间线）、触发里链合并与装配、重标单元的历史
-    # （同一条时间线、与建预期同一把尺，裁定 55 新版第 2 条），清单里那几个文件；
-    # 账本与机会表的形状、日子与情境两种触发对 scene 零知识。清单是穷举的：
-    # 新文件要碰 scene 必须先改这一行，改的时候就得想清楚它属于哪一侧。
-    scene_readers = sorted(
-        path.relative_to(SRC).as_posix() for path in root.rglob("*.py") if "scene" in imported_roots(path)
-    )
-    assert scene_readers == [
-        "foresight/history.py",
-        "foresight/ledger/settle.py",
-        "foresight/opportunities/build.py",
-        "foresight/triggers/assemble.py",
-        "foresight/triggers/conditions.py",
-        "foresight/triggers/events.py",
-        "foresight/triggers/marks.py",
-    ]
-    # 而且只经读口进：``habitus.scene.views``（或包根），外加关系与概念的**对象**（``scene.relations`` 包根、
-    # ``scene.concepts.model``，都是纯的）——关系的历史由机会表带着，白天那一拍不读关系存储。裁定 59 又加两样纯的：
-    # 语义树登记的复现（``scene.recurrence``，「离上次够久」从它来）与日历情境的纯函数（``calendar_situations``，
-    # 机会表取日历关系的键与取值、只留最具体的）。
-    # 新语义树的存储与写侧都不许直接碰：绕过读口就等于在预测层里重新长出一条读语义树的路。
-    beyond_the_views = sorted(
-        f"{path.relative_to(SRC)}: {module}"
-        for path in root.rglob("*.py")
-        for module in imported_modules(path)
-        if module.startswith("habitus.scene")
-        and module
-        not in {
-            "habitus.scene",
-            "habitus.scene.views",
-            "habitus.scene.relations",
-            "habitus.scene.concepts.model",
-            "habitus.scene.recurrence",
-            "habitus.scene.concepts.calendar_situations",
-        }
-    )
-    assert beyond_the_views == []
-    # 上面查的是直接 import；再按全仓传递闭包查一遍：预测层不经任何一条路碰到语义树的概念存储与关系存储（2026-10-18 四方评审：
-    # 白名单里的模块挂在会转手存储的包根下，直接 import 干净不等于传递干净；概念包根已不再转手存储）。
-    # 已知还连着的：包根 ``habitus.scene`` 导出 views（读行为树），``scene.occurrences`` 包根导出命中存储——见评审待定项。
-    reached = set()
-    for path in root.rglob("*.py"):
-        if "__pycache__" not in path.parts:
-            relative = path.relative_to(SRC).with_suffix("").as_posix().replace("/", ".").removesuffix(".__init__")
-            reached |= _repository_closure(f"habitus.{relative}")
-    assert {"habitus.scene.concepts.store", "habitus.scene.relations.store"} & reached == set()
-    assert "scene" not in imported_roots(root / "model.py")
-    # 账本的形状与编解码对 scene 零知识（结算规则要读行的形状，是唯一例外）；落盘只在组合根的
-    # ``runtime/foresight_ledger.py``——foresight 整包不许 import infrastructure（上面已钉），这里再钉"写 foresight_root 的只有它一个"。
-    for name in ("model.py", "codec.py"):
-        assert "scene" not in imported_roots(root / "ledger" / name)
-        assert "scene" not in imported_roots(root / "opportunities" / name)
-    ledger_writers = sorted(
-        path.relative_to(SRC).as_posix()
-        for path in (SRC / "runtime").rglob("*.py")
-        if "habitus.foresight.ledger" in imported_modules(path) and "infrastructure" in imported_roots(path)
-    )
-    assert ledger_writers == ["runtime/foresight_ledger.py"]
     upstream = [
         path.relative_to(REPOSITORY_ROOT).as_posix()
         for name in ("behavior", "scene", "series", "temporal", "conditions", "memory")
@@ -918,9 +829,9 @@ def test_foresight_only_reads_the_derived_trees() -> None:
         if "foresight" in imported_roots(path)
     ]
     assert upstream == []
-    # 组合根伸进行为侧写侧内部（融合存储、归约）的只有三处：行为管线的组装、预测层的组装（拿三份存储的类型）、
-    # 未封口那座桥。桥只许拿"哪些判断还没归约"这一个事实（``reduction.pending``）与账本、归约的选词器，不许自己
-    # 并链、解析记录——那是在组合根里重抄归约的算法。
+    # 组合根伸进行为侧写侧内部（融合存储、归约）的只有三处：行为管线的组装、会话 lane 的口、未封口那座桥。桥只许拿
+    # "哪些判断还没归约"这一个事实（``reduction.pending``）与账本、归约的选词器，不许自己并链、解析记录——那是在组合根里
+    # 重抄归约的算法。
     runtime_root = SRC / "runtime"
     inside_behavior = sorted(
         path.relative_to(SRC).as_posix()
@@ -930,29 +841,18 @@ def test_foresight_only_reads_the_derived_trees() -> None:
             for module in imported_modules(path)
         )
     )
-    assert (
-        inside_behavior
-        == [
-            "runtime/behavior.py",
-            "runtime/foresight_responses.py",  # 开着的提醒与回话的桥：实现会话 lane 的 ``ReminderFeedback`` 接口（方案 30 第五节）
-            "runtime/session_lane.py",
-            "runtime/unsealed.py",
-        ]
-    )
+    assert inside_behavior == ["runtime/behavior.py", "runtime/session_lane.py", "runtime/unsealed.py"]
     bridge_imports = {
         module for module in imported_modules(runtime_root / "unsealed.py") if module.startswith("habitus.behavior")
     }
-    # 选词用归约自己的选词器与材料（``KindStamping`` 的选词器 + ``record_material``），不另起一套口径；占位标记与选词失败的
-    # 错误类型取词表自己的（``kinds.ids``、``kinds.calls``），判断的形状取归约的只读视图（``reduction.record``）。
+    # 选词用归约自己的选词器与材料（``KindStamping`` 的选词器 + ``record_material``），不另起一套口径；选词失败的错误类型取
+    # 词表自己的（``kinds.calls``），判断的形状取归约的只读视图（``reduction.record``）。
     assert bridge_imports <= {
         "habitus.behavior.fusion.store",
         "habitus.behavior.kinds.calls",
-        "habitus.behavior.kinds.ids",
         "habitus.behavior.reduction.kinds_step",
         "habitus.behavior.reduction.ledger",
         "habitus.behavior.reduction.record",
-        # 空判断落成哪种空白用归约自己的口径（``gap_kind_of``）：「未观测」不是看不到，不进未封口的空白行（实时化方案第 6 节）
-        "habitus.behavior.reduction.payloads",
         "habitus.behavior.reduction.pending",
     }
 
@@ -1024,21 +924,6 @@ def test_infrastructure_lifecycle_depends_only_on_foundation_and_store() -> None
     assert violations == []
 
 
-def test_ledger_compaction_reaches_storage_only_through_the_ledger_facade() -> None:
-    """账本压实的编排（26 号清单 4.8）只接 ``foresight`` 的策略与账本门面：压哪些、压成什么在领域包里，字节在门面里，
-    编排一旦直接碰存储，"先写累计值、再删文件"的顺序就有了第二个地方可以写错。"""
-
-    path = SRC / "runtime" / "foresight_compaction.py"
-    allowed = (
-        "habitus.foresight",
-        "habitus.runtime.foresight_ledger",
-    )
-    violations = sorted(
-        module for module in imported_modules(path) if module.startswith("habitus") and not module.startswith(allowed)
-    )
-    assert violations == []
-
-
 def test_temporal_reads_only_series_values_and_conditions() -> None:
     """``habitus.temporal`` 是纯算法：只读行为记录的纯值（``series.model``）与外部条件，不认识语义树、预测层、行为树与模型（裁定 59）。"""
 
@@ -1051,6 +936,43 @@ def test_temporal_reads_only_series_values_and_conditions() -> None:
     )
     assert violations == []
     assert not (SRC / "scene" / "views" / "clock.py").exists()  # 钟面算术只在 temporal.slots 一处
+
+
+def test_scene_weights_is_pure_and_reads_only_series_values_temporal_and_conditions() -> None:
+    """``habitus.scene.weights`` 是纯算法：事件序列的纯值、``temporal``、``conditions`` 进，权重表和把握出。不读盘、不调模型、
+    不认识语义树别的支（上下级由调用方以映射传进来）、预测层和配置组合根；标准库也只用算数和纯值的几样。
+    ``adapter`` 是唯一认识 ``SeriesRecord``、``SeriesGap`` 的文件。"""
+
+    root = SRC / "scene" / "weights"
+    allowed = ("habitus.scene.weights", "habitus.series.model", "habitus.temporal", "habitus.conditions")
+    standard = {
+        "__future__",
+        "collections",
+        "dataclasses",
+        "datetime",
+        "enum",
+        "functools",
+        "math",
+        "statistics",
+        "types",
+        "typing",
+    }
+    files = sorted(path for path in root.rglob("*.py") if "__pycache__" not in path.parts)
+    assert files
+    violations = sorted(
+        f"{path.relative_to(SRC)}: {module}"
+        for path in files
+        for module in imported_modules(path)
+        if (module.startswith("habitus") and not module.startswith(allowed))
+        or (not module.startswith("habitus") and module.split(".")[0] not in standard)
+    )
+    assert violations == []
+    series_readers = sorted(
+        path.relative_to(SRC).as_posix()
+        for path in files
+        if any(module.startswith("habitus.series") for module in imported_modules(path))
+    )
+    assert series_readers == ["scene/weights/adapter.py"]
 
 
 def test_the_calendar_only_knows_about_dates() -> None:
@@ -1112,7 +1034,7 @@ def test_the_session_lane_meets_the_conversation_source_only_in_the_composition_
         "lane.py",
         "material.py",
         "model.py",
-        "picking.py",  # 选词口：实现（词表包的选词器）由组合根注入，lane 不 import 词表的模型触点（词表方案 2026-11-14）
+        "picking.py",  # 选词口：实现（词表包的选词器）由组合根注入，lane 不 import 词表的模型触点（裁定 101）
         "prompt.py",
         "protocol.py",
         "recorder.py",
@@ -1134,8 +1056,7 @@ def test_the_session_lane_meets_the_conversation_source_only_in_the_composition_
         and any(module.startswith("habitus.behavior.fusion.lanes.session") for module in imported_modules(path))
         and path.relative_to(SRC).parts[0] != "behavior"
     )
-    # 第三座桥：开着的提醒与回话（方案 30 第五节）——预测层的账本实现会话 lane 的 ``ReminderFeedback`` 接口，也住在组合根
-    assert bridges == ["runtime/behavior.py", "runtime/foresight_responses.py", "runtime/session_lane.py"]
+    assert bridges == ["runtime/behavior.py", "runtime/session_lane.py"]
     # 两条 lane 共用的那几样（判断、派生、存储、回执、覆盖索引）不认识任何一条 lane。
     shared = [path for path in (SRC / "behavior" / "fusion").glob("*.py")]
     assert [
@@ -1212,10 +1133,8 @@ def test_every_package_entry_exports_only_things_that_exist() -> None:
         "habitus.scene.views",
         "habitus.scene.concepts",
         "habitus.scene.occurrences",
+        "habitus.scene.weights",
         "habitus.foresight",
-        "habitus.foresight.ledger",
-        "habitus.foresight.opportunities",
-        "habitus.foresight.triggers",
         "habitus.temporal",
         "habitus.conditions",
         "habitus.integrations.http_api",
@@ -1428,22 +1347,20 @@ def test_the_shared_tree_layer_knows_no_domain() -> None:
     assert defining == ["infrastructure/tree/address.py"]
 
 
-def test_habits_and_reminder_records_are_written_only_and_never_read_by_prediction() -> None:
-    """习惯卡片与提醒记录（裁定 113）、关系卡片（裁定 115）只做记录：生产代码里引用这几类读写模块的文件只有写它们的那几处
-    与装配；目录名只在布局与各自的读写模块里出现——预测、语义树、归约、记忆这半边都没有路径读到它们。"""
+def test_habit_and_relation_cards_are_written_only_and_never_read_by_prediction() -> None:
+    """习惯卡片（裁定 113）、关系卡片（裁定 115）只做记录：生产代码里引用这几类读写模块的文件只有写它们的那几处与装配；
+    目录名只在布局与各自的读写模块里出现——预测、语义树、归约、记忆这半边都没有路径读到它们。提醒记录的目录名只留在布局里
+    （写它的那一层随旧预测层删了，盘上的旧目录照样认得，不当成未知的东西）。"""
 
     owners = {
         "habitus.scene.habits": ["runtime/generation_steps.py", "runtime/habit_cards.py"],
         "habitus.runtime.record_files": [
             "runtime/habit_cards.py",
             "runtime/relation_cards.py",
-            "runtime/reminder_records.py",
         ],
         "habitus.scene.relations.cards": ["runtime/relation_cards.py"],
         "habitus.runtime.relation_cards": ["runtime/generation.py", "runtime/generation_steps.py", "runtime/scene.py"],
         "habitus.runtime.habit_cards": ["runtime/generation.py", "runtime/generation_steps.py", "runtime/scene.py"],
-        "habitus.runtime.reminder_records": ["runtime/foresight.py", "runtime/foresight_reminder_records.py"],
-        "habitus.runtime.foresight_reminder_records": ["runtime/foresight.py"],
     }
     for module, expected in owners.items():
         importers = sorted(
@@ -1453,7 +1370,7 @@ def test_habits_and_reminder_records_are_written_only_and_never_read_by_predicti
     for constant, expected in (
         # 关系卡片只拿它拼指向习惯卡片的地址（普通字符串），不读习惯卡片（裁定 115 第 7 条）
         ("HABITS_DIRECTORY", ["infrastructure/tree/layout.py", "runtime/habit_cards.py", "runtime/relation_cards.py"]),
-        ("REMINDERS_DIRECTORY", ["infrastructure/tree/layout.py", "runtime/reminder_records.py"]),
+        ("REMINDERS_DIRECTORY", ["infrastructure/tree/layout.py"]),
         ("RELATION_CARDS_DIRECTORY", ["infrastructure/tree/layout.py", "runtime/relation_cards.py"]),
     ):
         users = sorted(
@@ -1462,23 +1379,3 @@ def test_habits_and_reminder_records_are_written_only_and_never_read_by_predicti
             if constant in path.read_text(encoding="utf-8")
         )
         assert users == expected, constant
-
-
-def test_loss_readings_are_read_back_only_by_the_codec_and_the_scorer() -> None:
-    """loss 尺子只量（裁定 114）：递送上存下的读数（``Delivery.loss_readings``）只有编解码与算分读回——预测拍、建预期、单元、阶梯、
-    结算的判法、语义树、归约都不读，存的是给尺子看的记录、不是权重（裁定 56 第 2 条）。读回只能是取属性 ``.loss_readings``、拿
-    ``"loss_readings"`` 这个名字（``getattr``、字典键）或按类模式匹配（``case Delivery(loss_readings=x)``）；写进递送用关键字
-    参数，不算读。"""
-
-    readers = sorted(
-        path.relative_to(SRC).as_posix()
-        for path in SRC.rglob("*.py")
-        if "__pycache__" not in path.parts
-        and any(
-            (isinstance(node, ast.Attribute) and node.attr == "loss_readings")
-            or (isinstance(node, ast.Constant) and node.value == "loss_readings")
-            or (isinstance(node, ast.MatchClass) and "loss_readings" in node.kwd_attrs)
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-        )
-    )
-    assert readers == ["foresight/ledger/codec.py", "foresight/loss.py"]

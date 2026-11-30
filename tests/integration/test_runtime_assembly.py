@@ -6,14 +6,13 @@ import sqlite3
 import sys
 from contextlib import closing
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 
 import httpx
 import pytest
 import yaml
 
-from habitus.behavior.tree import BehaviorTree
 from habitus.config import HabitusConfig
 from habitus.infrastructure.store.contracts import PathLock
 from habitus.integrations.http_api import create_http_app
@@ -380,14 +379,12 @@ def test_runtime_public_conversation_interface_returns_pending_consistency_handl
             "pi",
             "zcode",
         )
-        # 记忆树的公开浏览经同一棵树（方案 36 第 2 步）：初始化后根下只有固定分支、还没有文档
+        # 记忆树的公开浏览经同一棵树：初始化后根下只有固定分支、还没有文档
         root = await runtime.list_memory()
         assert str(root.uri) == "habitus://" and root.documents == ()
         assert "habitus://preferences" in {str(item) for item in root.directories}
         with pytest.raises(MemoryBrowseNotFoundError):
             await runtime.read_memory("habitus://profile.md")
-        assert (await runtime.reminders(date(2026, 7, 28))).reminders == ()  # 还没有提醒
-        assert (await runtime.reminders()).day == datetime.now(runtime.config.locale.zone()).date()
         report = await runtime.health()
         assert report.status.value in {"healthy", "degraded"}
         assert "habitus_" in runtime.prometheus_metrics()
@@ -546,62 +543,38 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     assert isinstance(session_handlers[RetryKind.CHAIN], ChainHandler)
     assert session_handlers[RetryKind.CHAIN].failed is branches.session.reduction_runner.failed_chains
     assert branches.session.fusion.tree is branches.session.tree  # 补救时认"已经落树"（裁定 68 第 5 条）
-    # 时窗末当场重读接着会话一支的重试堆（裁定 68 第 1 条）
-    assert pipeline.tick.reread is not None
     assert runtime.reminders_enabled()
     foresight = pipeline.foresight
-    assert foresight is not None
-    assert foresight.read_side.behavior_tree is behavior.tree
-    # 账本在 storage.root/foresight/<支>；结算认的是归约的定稿日。
-    assert foresight.ledger.root == runtime.config.foresight_root / "session"
-    assert foresight.settlement.ledger is foresight.ledger
-    assert foresight.settlement.closed_days == behavior.reduction_runner.closed_days
-    # 机会表与账本同住这一支的目录（``opportunities/<lane>/<晚>.json``）
-    assert foresight.opportunities.root == foresight.ledger.root
-    # 白天那一拍的常驻 worker 接上了：读会话那一支的机会表、同一本账本，未封口的判断经那座桥读（不读预测树，裁定 59）
+    assert foresight is not None and foresight.lane == "session"
     from habitus.runtime.foresight_worker import ForesightWorker
     from habitus.runtime.unsealed import UnsealedFromJudgements
 
     assert isinstance(slots, ForesightWorker)
     tick = pipeline.tick
-    assert tick.ledger is foresight.ledger and tick.opportunities is foresight.opportunities
-    # 提醒出口（方案 32）：递送那一拍按它的活性问不问模型；会话源的行为侧消费者外面包着它，同一份会话先过出口再进 lane
+    # 提醒出口（裁定 64）只剩传输：两支共用一个（丙二 D4），传输状态按支存；会话源的行为侧消费者不再包着它
     from habitus.conversation import ConversationSourceConsumer
     from habitus.runtime.foresight_outlet import ReminderOutlet
-    from habitus.runtime.foresight_outlet_consumer import OutletObservingConsumer
+    from habitus.runtime.session_lane import BehaviorSessionConsumer
 
-    # 出口两支共用一个（丙二 D4）；传输状态与账都按支存
-    assert isinstance(foresight.outlet, ReminderOutlet) and foresight.outlet.ledgers.get("session") is foresight.ledger
-    assert foresight.outlet is runtime.components.outlet and physical.foresight is not None
-    assert foresight.outlet.ledgers.get("physical") is physical.foresight.ledger
-    assert foresight.outlet.store.of("session").root == foresight.ledger.root / "outlet"
-    assert foresight.outlet.store.of("physical").root == physical.foresight.ledger.root / "outlet"
-    assert tick.delivery.outlet.outlet is foresight.outlet and tick.delivery.outlet.lane == "session"
+    assert isinstance(foresight.outlet, ReminderOutlet) and foresight.outlet is runtime.components.outlet
+    assert physical.foresight is not None and physical.foresight.outlet is foresight.outlet
+    assert foresight.outlet.store.of("session").root == runtime.config.foresight_root / "session" / "outlet"
+    assert foresight.outlet.store.of("physical").root == runtime.config.foresight_root / "physical" / "outlet"
     consumer = runtime.components.conversation.behavior_session_consumer
-    assert isinstance(consumer, OutletObservingConsumer) and consumer.outlet is foresight.outlet
-    assert consumer.inner.lane is branches.session_lane
+    assert isinstance(consumer, BehaviorSessionConsumer) and consumer.lane is branches.session_lane
     assert (
         runtime.components.conversation.source_delivery.consumers[ConversationSourceConsumer.BEHAVIOR_SESSION]
         is consumer
     )
-    # 换代：结算在读序列之前，语义树读同一棵行为树、机会表写进同一本账本旁边（语义树第 11 步）；"今天"按主体所在地算
+    # 换代：语义树读同一棵行为树；"今天"按主体所在地算
     from habitus.runtime.generation import Generation
 
     nightly = generation
     assert isinstance(nightly, Generation)
     assert nightly.behavior_tree is behavior.tree and nightly.zone == runtime.config.locale.zone()
-    # 当地日历只建一份：语义树、预测层的读侧共用，整晚开头重读的就是它（2026-10-18 四方评审）
-    assert nightly.scene.calendar is foresight.read_side.calendar and nightly.refresh_calendar is not None
-    assert nightly.foresight.calendar is foresight.read_side.calendar
+    assert nightly.refresh_calendar is not None
     assert nightly.scene.behavior_tree is behavior.tree and nightly.scene.relations.root == scene_root
-    assert nightly.foresight is not None and nightly.foresight.store is foresight.opportunities
     assert nightly.closed_days == behavior.reduction_runner.closed_days
-    assert nightly.settlement is foresight.settlement
-    # 当天的日子预期是换代必须成的一步，与预测拍读同一座未封口的桥、写同一本账。实时化阶段 2（A1）：换代里没有模型调用，
-    # 日子预期读的是那座桥只读缓存的那一份（归类由模型队列在换代之前做，不再在换代里问模型）
-    assert nightly.days is foresight.days and foresight.days is not None
-    assert foresight.days.ledger is foresight.ledger and foresight.days.opportunities is foresight.opportunities
-    assert foresight.days.forming.unsealed.bridge is tick.forming.unsealed  # type: ignore[attr-defined]
     # 模型队列（A1）：做的是换代那棵语义树的活，换代读它的状态认"是不是在整体退避""各类还欠着几项"；与换代共用重试堆的编排、
     # 未封口的桥、完成标记；租约与语义树写锁不同键
     queue_worker = runtime.components.model_queue
@@ -610,48 +583,26 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     assert queue_worker.queues == (queue, physical.queue)
     assert queue.scene is nightly.scene and queue.sealed_day == nightly.sealed_day
     assert nightly.models_down == queue.state.down and nightly.queue_owed == queue.state.owed_now
-    assert queue.daily.retry is nightly.retry and queue.daily.bridge is tick.forming.unsealed
+    assert queue.daily.retry is nightly.retry and queue.daily.bridge is tick.unsealed
     assert queue.marks is nightly.marks
     assert queue.lease.key.startswith("scene:model-queue:") and queue.lease.key != scene_lock.lease.key
     assert queue.settings.poll_seconds == runtime.config.scene.model_queue_poll_seconds
     assert queue_worker.shutdown_timeout_seconds == runtime.config.scene.model_queue_shutdown_timeout_seconds
     assert queue.sealed.reader.tree is behavior.tree and queue.sealed.reader.name == "model_queue"
-    # 完成标记只有一份：换代写，结算读同一个"这一天的换代做完了没有"（裁定 94 第 9 条）
-    assert foresight.settlement.finished == generation.marks.finished
-    # 预测拍取表（只用那一代做完了的）读同一份完成标记（F5）；换代数的是会话一支的在用状态（词表方案 2026-11-14）
-    assert tick.finished == generation.marks.finished
     assert generation.vocabulary.store is branches.session.kind_store
     assert worker.settings.retry_base_seconds == runtime.config.scene.generation_retry_base_seconds
-    # 预测拍的水位落在这一支的预测根下；触发换代也读它；没在看的时段写进会话一支
+    # 那一拍的水位落在这一支的预测根下；触发换代也读它；没在看的时段写进会话一支
     assert tick.track is not None and tick.track.store is foresight.watermark
-    assert tick.track.store.root == foresight.ledger.root and tick.track.unwatched is not None
+    assert tick.track.store.root == runtime.config.foresight_root / "session" and tick.track.unwatched is not None
     assert tick.track.slot.total_seconds() == runtime.config.foresight.tick_interval_seconds
     assert generation.watermark is not None and generation.margin.total_seconds() == 30 * 60
     # 序列读者按名字记脏日水位（实时化缺陷 5）
     assert generation.series.name == "generation" and generation.series.logs == (behavior.reduction_runner.dirty_days,)
-    # 单元历史：夜里那一拍重标、白天的单元读同一份（裁定 55 新版第 2 条）
-    assert nightly.foresight.history is foresight.history and foresight.history.store.root == foresight.ledger.root
-    assert tick.delivery.units.history is foresight.history.store
-    assert not hasattr(tick, "prediction") and tick.read_side is foresight.read_side
-    unsealed = tick.forming.unsealed
+    # 那一拍给还没封口的判断选词用的是这一支那座桥
+    unsealed = tick.unsealed
     assert isinstance(unsealed, UnsealedFromJudgements) and unsealed.judgements is behavior.judgements
-    assert tick.delivery is not None and tick.delivery.ledger is foresight.ledger
+    assert tick.zone == runtime.config.locale.zone()
     assert slots.interval_seconds == runtime.config.foresight.tick_interval_seconds
-    # 「离上次够久」的时窗往后接几天用的是递送那同一条线（裁定 89 第 1 条）：配置里的 1 − 可接受的误提醒率
-    assert tick.forming.tolerance == tick.delivery.tolerance == foresight.days.forming.tolerance
-    assert tick.forming.tolerance.line == pytest.approx(1.0 - runtime.config.foresight.false_alarm_rate)
-    from habitus.runtime.foresight import ForesightRuntimeComponents
-
-    other = BehaviorTree(tmp_path / "elsewhere", lane="session")
-    with pytest.raises(ValueError, match="assembled behaviour tree"):
-        ForesightRuntimeComponents(
-            lane="session",
-            read_side=replace(foresight.read_side, behavior_tree=other),
-            ledger=foresight.ledger,
-            settlement=foresight.settlement,
-            opportunities=foresight.opportunities,
-            history=foresight.history,
-        )
 
 
 def test_the_runtime_starts_and_stops_the_foresight_worker(tmp_path: Path) -> None:
@@ -715,27 +666,19 @@ def test_with_the_scene_on_and_foresight_off_the_slot_worker_drives_the_generati
     asyncio.run(scenario())
 
 
-def test_an_enabled_foresight_layer_that_is_not_attached_to_the_generation_is_refused(tmp_path: Path) -> None:
-    """接线漏了的话，进程照常启动、health 全绿、结算与新语义树的各步一代都不会跑，而配置里还开着——无处可查。"""
+def test_a_pipeline_whose_parts_are_not_wired_together_is_refused(tmp_path: Path) -> None:
+    """接线漏了的话，进程照常启动、health 全绿、新语义树的各步一代都不会跑，而配置里还开着——无处可查。"""
 
     runtime = _fully_enabled_runtime(tmp_path)
     components = runtime.components
     pipeline = components.pipeline("physical")
     assert pipeline is not None and pipeline.foresight is not None
     generation = pipeline.generation.generation
-    generation.settlement = None  # type: ignore[assignment]
-
-    with pytest.raises(ValueError, match="settlement stage must be a step of the generation"):
-        replace(pipeline)
     # A1：模型队列随换代一起有、一起没有
     with pytest.raises(ValueError, match="come with the pipelines"):
         replace(components, pipelines=())
     with pytest.raises(ValueError, match="model queue worker must drive every pipeline"):
         replace(components, model_queue=None)
-    generation.settlement = pipeline.foresight.settlement
-    generation.foresight = None
-    with pytest.raises(ValueError, match="opportunity table the foresight layer reads"):
-        replace(pipeline)
     # A2：换代没有自己的循环，驱动它的必须是那个每槽的 worker；语义树写锁换代与队列必须是同一把
     with pytest.raises(ValueError, match="the slot worker must drive every pipeline"):
         replace(components, slot_worker=None)
@@ -751,17 +694,11 @@ def test_an_enabled_foresight_layer_that_is_not_attached_to_the_generation_is_re
         replace(components, pipelines=(pipeline, session))
 
 
-def test_the_runtime_starts_and_stops_the_generation_worker_and_reports_how_old_the_opportunity_table_is(
-    tmp_path: Path,
-) -> None:
+def test_the_runtime_starts_and_stops_the_generation_worker(tmp_path: Path) -> None:
     """换代没有自己的循环（阶段 2 第二小步）：Runtime 起停的是预测 worker（每槽先看一眼换代）与模型队列；健康面上没有
-    ``generation_worker`` 一项（A2-12），循环存活看 ``foresight_worker``；接了预测层时再看机会表最晚一晚有多旧（清单 5.1、5.3）。"""
+    ``generation_worker`` 一项（A2-12），循环存活看 ``foresight_worker``。"""
 
     import asyncio
-    from datetime import UTC, datetime, timedelta
-
-    from habitus.foresight.opportunities import OpportunityTable
-
     runtime = _fully_enabled_runtime(tmp_path)
     pipeline = runtime.components.pipeline("session")
     assert pipeline is not None
@@ -773,8 +710,6 @@ def test_the_runtime_starts_and_stops_the_generation_worker_and_reports_how_old_
         return next(item for item in report.checks if item.name == name)
 
     async def scenario() -> None:
-        report = await runtime.health()
-        assert check(report, "opportunities_session").detail == "never_written"  # 第一夜还没到：不算故障
         await runtime.start()
         await asyncio.sleep(0.05)
         assert slots.running and queue_worker.running  # A1：模型队列的 worker 也由 Runtime 起停
@@ -786,7 +721,6 @@ def test_the_runtime_starts_and_stops_the_generation_worker_and_reports_how_old_
         assert not slots.running and not queue_worker.running
 
     asyncio.run(scenario())
-    zone = runtime.config.locale.zone()
     # 放假数据有年份读不了：健康面报出来（非关键），进程照常
     worker.generation.scene.calendar.problems = ("2027.json: 写坏了",)  # type: ignore[attr-defined]
     calendar_check = check(asyncio.run(runtime.health()), "calendar")
@@ -796,30 +730,17 @@ def test_the_runtime_starts_and_stops_the_generation_worker_and_reports_how_old_
         and not calendar_check.critical
     )
     worker.generation.scene.calendar.problems = ()  # type: ignore[attr-defined]
-    today = datetime.now(UTC).astimezone(zone).date()
-    stale = today - timedelta(days=1)  # 昨天已定稿、今天这一代的表还没出来：落后于"最后定稿日 + 1"（裁定 68 第 4 条）
-    worker.generation.closed_days = lambda: (today - timedelta(days=1),)
-    foresight.opportunities.write(OpportunityTable("session", stale, stale, 15, 3, (), ()))
-    report = asyncio.run(runtime.health())
-    assert check(report, "opportunities_session").status.value == "degraded"
-    foresight.opportunities.write(OpportunityTable("session", today, today, 15, 3, (), ()))
-    report = asyncio.run(runtime.health())
-    item = check(report, "opportunities_session")
-    assert item.status.value == "healthy" and item.detail == f"night:{today}" and not item.critical
+    assert not [item for item in asyncio.run(runtime.health()).checks if item.name.startswith("opportunities")]
 
 
-def test_every_derived_store_keeps_the_configured_number_of_fallback_generations(tmp_path: Path) -> None:
-    """6.12：关系表、机会表、单元历史快照都留"当前一代 + ``lifecycle.fallback_generations`` 代"（L10.14 补测：默认值碰巧
-    与各存储自己的默认相等，接线断了测试也看不出来——这里配一个不同于默认的数）。"""
+def test_the_relation_table_keeps_the_configured_number_of_fallback_generations(tmp_path: Path) -> None:
+    """6.12：关系表留"当前一代 + ``lifecycle.fallback_generations`` 代"（L10.14 补测：默认值碰巧与存储自己的默认相等，接线
+    断了测试也看不出来——这里配一个不同于默认的数）。"""
 
     runtime = _fully_enabled_runtime(tmp_path, lifecycle={"fallback_generations": 4})
     pipeline = runtime.components.pipeline("session")
     assert pipeline is not None
-    foresight, scene = pipeline.foresight, pipeline.scene
-    assert foresight is not None
-    assert scene.relations.fallback_generations == 4
-    assert foresight.opportunities._files.retained_nights == 5
-    assert foresight.history.store._files.retained_nights == 5
+    assert pipeline.scene.relations.fallback_generations == 4
 
 
 def test_a_host_transcript_with_parallel_tools_whose_times_go_backwards_is_remembered_over_http(tmp_path: Path) -> None:
@@ -929,78 +850,6 @@ def test_rounds_a_host_ended_with_a_quota_error_are_remembered_and_do_not_hold_u
     asyncio.run(scenario())
 
 
-def test_a_daily_reminder_is_not_held_back_as_a_return_after_absence_by_the_settlement_lag(tmp_path: Path) -> None:
-    """G3：天天做、已在提醒档的事，第 T 天白天账上的事实只到 T−2（D 日那条 D+2 04:00 才结），T−1 那条已形成还没结算。
-    经 ``build_runtime`` 组装的递送那一拍，时窗开时记「等时窗末」，不记「久别回来」。"""
-
-    from datetime import timedelta
-
-    from habitus.foresight.edges import PastMoment
-    from habitus.foresight.history import Moment, UnitHistory
-    from habitus.foresight.ledger import AccountFact, AccountLevel, Expectation, UnitLevel, account_key
-    from habitus.foresight.opportunities import DayWatch, OpportunityTable
-    from habitus.runtime.foresight_delivery import JudgeMaterials
-
-    runtime = _fully_enabled_runtime(tmp_path)
-    pipeline = runtime.components.pipeline("session")
-    assert pipeline is not None and pipeline.tick is not None
-    foresight = pipeline.foresight
-    assert foresight is not None
-    delivery = pipeline.tick.delivery
-    assert delivery is not None
-    ledger = foresight.ledger
-    zone = runtime.config.locale.zone()
-    kind = "s-k0002"
-    account = account_key(kind, "日子", "rel")
-    today = datetime(2026, 10, 31, 9, 0, tzinfo=zone)
-
-    def formed(offset: int) -> Expectation:
-        at = today - timedelta(days=offset)
-        return Expectation(
-            expectation_id=f"e-{offset}",
-            kind_token=kind,
-            day=at.date(),
-            formed_at=at,
-            source="日子",
-            trigger="rel",
-            trigger_instance=f"occ:e-{offset}.md",
-            window=(at + timedelta(minutes=10), at + timedelta(minutes=40)),
-            deadline=datetime.combine(at.date() + timedelta(days=1), datetime.min.time(), tzinfo=zone),
-            basis=(),
-            opportunities=8,
-            hits=8,
-            observed_from=at,
-        )
-
-    settled = range(30, 1, -1)  # T−30 … T−2：结过、那天结完了
-    for offset in settled:
-        item = formed(offset)
-        ledger.record_expectation(item)
-        ledger.append_fact(AccountFact(account, item.formed_at, True, 1.0, "准时", item.expectation_id))
-        ledger.mark_final(item.day, at=item.formed_at + timedelta(days=2))
-    ledger.record_expectation(formed(1))  # T−1：已形成，最晚时限那天还没定稿，没结算
-    ledger.record_expectation(formed(0))
-    ledger.record_level(AccountLevel(account, today - timedelta(days=31), 1))
-    ledger.record_unit_level(UnitLevel(kind, today - timedelta(days=31), 1))
-    foresight.history.store.write(
-        UnitHistory(
-            "session",
-            (today - timedelta(days=1)).date(),
-            {
-                kind: tuple(
-                    Moment(PastMoment(formed(offset).formed_at, frozenset({account}), True), (f"{kind}-{offset}",))
-                    for offset in settled
-                )
-            },
-        )
-    )
-    watch = tuple(DayWatch((today - timedelta(days=offset)).date(), 1.0) for offset in range(31, 0, -1))
-    table = OpportunityTable("session", (today - timedelta(days=1)).date(), None, 15, 3, (), (), watch=watch)
-
-    report = asyncio.run(delivery.run_once(today + timedelta(minutes=15), JudgeMaterials(table, lambda uris: {})))
-    assert report.by_reason == {"等时窗末": 1} and report.by_level == {1: 1}
-
-
 def _extreme_base(tmp_path: Path, shape: str) -> Path:
     if shape == "chinese-space-user":
         return tmp_path / "Users" / "张三 李四"
@@ -1039,7 +888,7 @@ def test_runtime_remembers_a_turn_under_extreme_storage_roots(tmp_path: Path, sh
     让 Windows 上实例锁那一层若先断，Runtime 建根与 SQLite 这两层仍各自被测到。
 
     全用真实存储：实例锁、SQLite 锁库与召回状态库。windows-latest 上关掉了系统长路径支持，这条用例在那里
-    如实反映不经耐久写入层的部分能否越过 MAX_PATH（"需要用户定的事"第 2 条等它的结果）。"""
+    如实反映不经耐久写入层的部分能否越过 MAX_PATH。"""
 
     base = _extreme_base(tmp_path, shape)
     config = _real_storage_config(base)

@@ -6,7 +6,7 @@ import asyncio
 import time
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from habitus.config import HabitusConfig
@@ -57,7 +57,6 @@ from habitus.runtime.behavior import deliver_physical as _deliver_physical
 from habitus.runtime.components import RuntimeComponents
 from habitus.runtime.consistency import MemoryConsistencyService, MemoryConsistencySnapshot
 from habitus.runtime.foresight_outlet import ClaimedReminder
-from habitus.runtime.foresight_reminders import ReminderDay, reminder_day
 from habitus.runtime.health import RuntimeHealthReport, RuntimeHealthService
 from habitus.runtime.lifecycle import LifecycleWorkerState
 from habitus.runtime.lifecycle_sources import memory_jobs_restored
@@ -347,7 +346,7 @@ class Runtime:
     async def claim_reminders(
         self, *, host: str, session: str, at: datetime, limit: int
     ) -> tuple[ClaimedReminder, ...]:
-        """提醒出口的取口：宿主在他敲一句话时来取此刻可取的提醒（带租约），顺手留下活性。预测层没开就是空。
+        """提醒出口的取口：宿主在他敲一句话时来取此刻可取的提醒（带租约）。预测层没开就是空。
         ``limit`` 是正整数；超过 ``config.foresight.outlet_claim_limit`` 的按这个上限取（宿主那边的上限各自配，不因为配得大就一条都取不到）。
         ``at`` 由宿主给、带时区。同步的文件读写下沉线程。"""
 
@@ -360,21 +359,7 @@ class Runtime:
         if outlet is None:
             return ()
         capped = min(limit, self.config.foresight.outlet_claim_limit)
-        hold = self.components.claim_check.for_one_claim()
-        return await asyncio.to_thread(outlet.claim, host, session, at, capped, hold=hold)
-
-    async def reminders(self, day: date | None = None) -> ReminderDay:
-        """``day``（省略是本地今天）进了提醒出口的每条提醒（两支的都在）走到了哪一步。没开预测层是空。只读。"""
-
-        self._require_initialized("reminder report")
-        resolved = day if day is not None else datetime.now(self.config.locale.zone()).date()
-        if isinstance(resolved, datetime):
-            raise ValueError("day must be a date")
-        foresights = self.components.foresights
-        if not foresights:
-            return ReminderDay(resolved, ())
-        ledgers = {item.lane: item.ledger for item in foresights}
-        return await asyncio.to_thread(reminder_day, ledgers, self.components.outlet, resolved)
+        return await asyncio.to_thread(outlet.claim, host, session, at, capped)
 
     def _require_behavior(self) -> BehaviorBranches:
         behavior = self.components.behavior

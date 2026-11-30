@@ -1,4 +1,4 @@
-// 宿主插件的注册方式（方案 36）：每种方式一组 present / inspect / install / remove / restore，安装器与 doctor 都按定义里的
+// 宿主插件的注册方式：每种方式一组 present / inspect / install / remove / restore，安装器与 doctor 都按定义里的
 // ``registration`` 选一组来用，不在各处按方式写分支。加一种方式（比如 pi 的 npm 扩展）就是在这里加一组、注册表里声明。
 //
 // - marketplace：调宿主原生命令（`plugin marketplace add` / `plugin add` …），宿主自己记它装了什么（Codex、Claude Code）。

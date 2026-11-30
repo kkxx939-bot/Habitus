@@ -1,12 +1,10 @@
 """第二步丙一（下游认上下级、停用后不说、删候选条件；上下级分工按裁定 105）测试共用的现场。
 
 一份真实的盘：真实行为树（记录直接发布进去，``kind_token`` 用会话初始词表的编号）、真实词表状态（``BehaviorKindStore``，在用与
-自己长的节点直接写进状态）、组合根装的语义树（``runtime.scene.build_scene_nightly``）与预测层（``runtime.foresight`` 的
-``build_foresight_components`` / ``build_foresight_nightly`` / ``build_foresight_days`` / ``build_foresight_tick``，词表状态经
-``kind_store`` 交进去）。时钟由现场拨。
+自己长的节点直接写进状态）、组合根装的语义树（``runtime.scene.build_scene_nightly``）。时钟由现场拨。
 
-断言只落在这些口子与盘上：换代的语义树一步交出的材料（概念集、时间线上的记号、复现）、关系表、机会表、账本里的预期 / 递送 /
-结算、提醒出口的可取清单、归约盖 ``reminded`` 的查法。模型一律是确定性替身：语义树与预测层不该调模型（``ModelMustNotBeCalled``），
+断言只落在这些口子与盘上：换代的语义树一步交出的材料（概念集、时间线上的记号、复现）、关系表。模型一律是确定性替身：语义树不该
+调模型（``ModelMustNotBeCalled``），
 模型队列那几条用照着提示词答的替身（``tests.unit.scene.advice_fixtures``）。
 
 ``plain`` 把这些产物换成可比的 JSON（浮点保留 10 位有效数字：跨平台的末位差不算变）；``assert_contains`` 逐项比，只认基线里
@@ -30,22 +28,9 @@ from habitus.behavior.kinds.model import Vocabulary, Word, WordOrigin
 from habitus.behavior.kinds.store import BehaviorKindStore
 from habitus.conditions import LocalCalendar
 from habitus.config import HabitusConfig
-from habitus.foresight.edges import PastMoment
-from habitus.foresight.history import Moment, UnitHistory
-from habitus.foresight.ledger import AccountFact, Delivery, Expectation, account_key
-from habitus.foresight.model import NoUnsealed
 from habitus.infrastructure.store.sqlite import SQLiteLockStore
 from habitus.model_client import ChatClient
 from habitus.model_client.structured import StructuredChatClient
-from habitus.runtime.evidence import evidence_of
-from habitus.runtime.foresight import (
-    build_foresight_components,
-    build_foresight_days,
-    build_foresight_nightly,
-    build_foresight_tick,
-    build_outlet,
-    foresight_ledger,
-)
 from habitus.runtime.scene import build_scene_nightly, scene_branch_root
 from habitus.runtime.scene_night import NightReport, SceneNightlyRun
 from tests.series_helpers import read_series
@@ -129,7 +114,6 @@ class World:
         assert run is not None
         self.scene: SceneNightlyRun = run
         self.closed: list[date] = []
-        self._foresight: Any | None = None
 
     # ── 时钟 ──
     def clock(self) -> datetime:
@@ -227,156 +211,6 @@ class World:
             )
         )
 
-    # ── 预测层 ──
-    @property
-    def foresight(self) -> Any:
-        if self._foresight is None:
-            evidence = evidence_of(self.config)
-            ledger = foresight_ledger(self.config, "session")
-            self._foresight = build_foresight_components(
-                self.config,
-                lane="session",
-                ledger=ledger,
-                outlet=build_outlet(self.config, {"session": ledger}, kind_stores={"session": self.store}),
-                behavior_tree=self.tree,
-                closed_days=lambda: tuple(self.closed),
-                evidence=evidence,
-                clock=self.clock,
-                calendar=self.calendar,
-                kind_store=self.store,
-                finished=lambda _day: True,
-            )
-        return self._foresight
-
-    def opportunities(self, report: NightReport) -> Any:
-        """机会表那一拍（换代里语义树之后那一步）：用语义树这一代交出来的材料写这一代的表。"""
-
-        materials = report.materials
-        assert materials is not None
-        nightly = build_foresight_nightly(
-            self.foresight, relations=self.scene.relations, relation_config=self.scene.relation_config, clock=self.clock
-        )
-        return nightly.run(
-            night=report.night,
-            concepts=materials.concepts,
-            timelines=materials.timelines,
-            recurrences=materials.recurrences,
-            coverage=materials.coverage,
-        )
-
-    def day_expectations(self) -> Any:
-        """换代里当天的日子预期那一步。"""
-
-        stage = build_foresight_days(
-            self.foresight,
-            config=self.config,
-            unsealed=NoUnsealed(),
-            evidence=evidence_of(self.config),
-            clock=self.clock,
-        )
-        return asyncio.run(stage.run_once())
-
-    def ticker(self, unsealed: Any | None = None) -> Any:
-        return build_foresight_tick(
-            self.foresight,
-            config=self.config,
-            unsealed=unsealed if unsealed is not None else NoUnsealed(),
-            evidence=evidence_of(self.config),
-            clock=self.clock,
-        )
-
-    def tick(self, moment: datetime, ticker: Any | None = None) -> Any:
-        """``moment`` 那一拍（建预期、递送）。"""
-
-        self.set_clock(moment)
-        return asyncio.run((ticker or self.ticker()).run_once())
-
-    def settle(self, *days: date) -> Any:
-        """结算那一拍：``days`` 定稿了。"""
-
-        self.closed = sorted(set(self.closed) | set(days))
-        return self.foresight.settlement.run_once()
-
-    # ── 账 ──
-    @property
-    def ledger(self) -> Any:
-        return self.foresight.ledger
-
-    def earn(
-        self, kind: str, source: str = "日子", trigger: str = "interval", *, before: datetime, hits: int = 8
-    ) -> str:
-        """这本账前几天各一刻都来了（账上的流水 + 单元历史的快照），让它到提醒档。返回账的键。"""
-
-        account = account_key(kind, source, trigger)
-        moments = []
-        for offset in range(hits, 0, -1):
-            moment = before - timedelta(days=offset)
-            self.ledger.append_fact(AccountFact(account, moment, True, 1.0, "准时", f"old-{kind}-{offset}"))
-            moments.append(PastMoment(moment, frozenset({account}), True))
-        store = self.foresight.history.store
-        known = store.latest("session")
-        units = dict(known.moments) if known is not None else {}
-        units[kind] = tuple(Moment(item, (f"{kind}-{index}",)) for index, item in enumerate(moments))
-        night = before.date() - timedelta(days=1)
-        if known is not None and known.night >= night:
-            night = known.night + timedelta(days=1)
-        store.write(UnitHistory("session", night, units))
-        return account
-
-    def host_alive(self, moment: datetime) -> None:
-        """有宿主来取过（提醒出口算活着）。"""
-
-        outlet = self.foresight.outlet
-        outlet.claim(outlet.tools[0].host, "probe", moment, 1)
-
-    def deliveries(self, day: date) -> dict[str, list[str]]:
-        """预期 → 它的递送原因（按决定先后）。"""
-
-        found: dict[str, list[str]] = {}
-        for item in sorted(self.ledger.deliveries_on(day), key=lambda made: made.decided_at):
-            found.setdefault(item.expectation_id, []).append(item.reason)
-        return found
-
-
-def expectation(
-    identity: str,
-    kind: str,
-    formed: datetime,
-    *,
-    window: tuple[int, int] = (10, 40),
-    deadline_minutes: int = 120,
-    source: str = "日子",
-    trigger: str = "interval",
-    observed_from: datetime | None = None,
-) -> Expectation:
-    """一条预期（窗、最晚时限按 ``formed`` 起算的分钟数；说中的范围是 (``observed_from``, 最晚时限]）。默认是「日子」触发：
-    事件触发要机会表上的关系已成立才能开口（``foresight.units.voiced``），这里没有机会表；递送那几条测的是范围与上下级，不是依据。"""
-
-    return Expectation(
-        expectation_id=identity,
-        kind_token=kind,
-        day=formed.date(),
-        formed_at=formed,
-        source=source,
-        trigger=trigger,
-        trigger_instance=f"occ:{identity}.md",
-        window=(formed + timedelta(minutes=window[0]), formed + timedelta(minutes=window[1])),
-        deadline=formed + timedelta(minutes=deadline_minutes),
-        basis=(),
-        opportunities=8,
-        hits=8,
-        observed_from=observed_from or formed,
-    )
-
-
-def spoken(world: World, item: Expectation, moment: datetime) -> None:
-    """这条预期 ``moment`` 说出口了（「说了」）。"""
-
-    world.ledger.record_expectation(item)
-    world.ledger.record_delivery(
-        item.day, Delivery(item.expectation_id, moment, 1, True, "说了", 1.0, "该做了", via="codex", turn="t1")
-    )
-
 
 # ── 基线那一份数据（S1、S4、C30、S5、C28）─────────────────────────────────
 
@@ -413,26 +247,11 @@ def plant_baseline(world: World, *, in_use: Iterable[str] = BASELINE_IN_USE) -> 
     world.use(*in_use, since=BASELINE_START)
 
 
-#: 基线那一天（第二代的截止日）里的记录：回邮件 → 书房写周报（预期写方案）→ 下午写摘要。
-def baseline_today(world: World) -> None:
-    today = BASELINE_NIGHTS[1]
-    world.record(REPLY, at(today, 10, 0))
-    world.record(WEEKLY, at(today, 10, 20), place="书房")
-    world.record(ABSTRACT, at(today, 15, 0))
-
-
 def run_baseline(world: World) -> dict[str, Any]:
-    """整条链跑一遍：两代语义树 → 第二代的机会表与当天的日子预期 → 那一天 09:00–20:00 每一拍（建预期、递送）。返回 S1 的产物。"""
+    """整条链跑一遍：两代语义树。返回 S1 的产物里语义树那一半（预测层那一半随旧预测层删了）。"""
 
     first = world.generate(BASELINE_NIGHTS[0])
     second = world.generate(BASELINE_NIGHTS[1])
-    today = second.night
-    table_report = world.opportunities(second)
-    days = world.day_expectations()
-    baseline_today(world)
-    ticker = world.ticker()
-    for slot in range(9 * 4, 20 * 4):
-        world.tick(at(today, 0) + timedelta(minutes=15 * slot), ticker)
     materials = second.materials
     assert materials is not None
     return {
@@ -446,16 +265,6 @@ def run_baseline(world: World) -> dict[str, Any]:
         "relations": {
             night.isoformat(): plain(world.scene.relations.read("session", night)) for night in BASELINE_NIGHTS
         },
-        "opportunities": plain(world.foresight.opportunities.latest("session")),
-        "opportunity_report": {"failed": list(table_report.failed)},
-        "day_expectations": {"skipped": days.skipped},
-        "expectations": sorted(
-            (plain(item) for item in world.ledger.expectations_on(today)), key=lambda item: item["expectation_id"]
-        ),
-        "deliveries": sorted(
-            (plain(item) for item in world.ledger.deliveries_on(today)),
-            key=lambda item: (item["expectation_id"], item["decided_at"], item["reason"]),
-        ),
     }
 
 

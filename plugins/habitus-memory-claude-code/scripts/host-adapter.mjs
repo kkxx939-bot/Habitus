@@ -65,7 +65,7 @@ function selectCompleted(records, injectionReceipts, { more = false, skipped = n
 export const claudeCodeAdapter = Object.freeze({
   host: "claude-code",
   protocol: "claude_code",
-  // agent 向人提问、等人作答的工具（方案 32 第 4.2 条）
+  // agent 向人提问、等人作答的工具（裁定 64）
   questionTool: "AskUserQuestion",
   nativeSessionId(input) { return safeIdentifier(input?.session_id); },
   // 子代理里触发的 hook 带 agent_id：子代理的会话不进记忆（它的提示是主 agent 写的任务，结果已回到主会话的转写里）

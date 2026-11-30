@@ -536,31 +536,6 @@ def test_an_item_whose_day_closes_while_it_is_being_tried_is_withdrawn(tmp_path:
     assert chains.abandoned == ["链", "链"]  # 重试收尾撤一次，试完发现封口了再撤一次
 
 
-def test_an_item_claimed_elsewhere_is_not_tried_at_the_same_time(tmp_path: Path) -> None:
-    """就近试与时窗末当场重读共用一个堆：一方占着的项（正在试、或写回了在等归约）另一方不再问一次模型。"""
-
-    from habitus.behavior.retry.reread import Rereader
-
-    stores = Stores(tmp_path)
-    session, provider = lane(stores, [description()])
-    turn = _turn("统计一下行数", 0)
-    item = _turn_item(turn)
-    stores.backlog.put(item)
-    assert stores.backlog.claim(item.item_id) and not stores.backlog.claim(item.item_id)
-
-    report = asyncio.run(_stage(stores, session).run_once(through=DAY))
-    reread = asyncio.run(
-        Rereader(stores.backlog, TurnHandler(session)).reread(
-            turn.instructed_at, turn.instructed_at + timedelta(hours=1)
-        )
-    )
-
-    assert report == RetryReport(taken=1) and reread is False
-    assert provider.calls == 0 and stores.backlog.count() == 1
-    stores.backlog.release(item.item_id)
-    assert asyncio.run(_stage(stores, session).run_once(through=DAY)) == RetryReport(taken=1, recovered=1)
-
-
 def test_closing_waits_while_a_written_item_of_that_day_is_still_to_be_reduced(tmp_path: Path) -> None:
     """修复轮 G6（裁定 68 第 3 条）：就近试写回了判断、这一支的归约还没做成（正做到一半、或它的锁被占）——这时做重试收尾并
     结算，写回的判断可能落进已经结算的日子。所以重试收尾什么都不动、报告记下在等的支（换代据此把这一代的结算留到下次）；

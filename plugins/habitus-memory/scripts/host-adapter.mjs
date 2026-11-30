@@ -40,7 +40,7 @@ function selectCompleted(records, injectionReceipts, { skipped = new Set() } = {
 export const hostAdapter = Object.freeze({
   host: "codex",
   protocol: "codex_rollout",
-  // agent 向人提问、等人作答的工具（方案 32 第 4.2 条）：CLI 是 request_user_input，Desktop 用 request_user_input_async
+  // agent 向人提问、等人作答的工具（裁定 64）：CLI 是 request_user_input，Desktop 用 request_user_input_async
   questionTool: "request_user_input（Desktop 里是 request_user_input_async）",
   nativeSessionId(input) { return safeIdentifier(input?.session_id || input?.conversation_id); },
   // 子代理线程不进记忆（提示是主 agent 写的任务，结果已回到主线程）。认法：hook 输入带 agent_id，或转写开头的 session_meta

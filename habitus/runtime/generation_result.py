@@ -13,24 +13,21 @@ from datetime import date, datetime
 from habitus.model_client import MODEL_UNAVAILABLE, ModelUnreachable
 from habitus.runtime.generation_summary import UNREACHABLE, reason_code
 
-CALENDAR, RETRY, SETTLE = "calendar", "retry", "settle"
-SERIES, ACTIVE, SCENE, OPPORTUNITIES, DAYS, MARK = "series", "active", "scene", "opportunities", "days", "mark"
+CALENDAR, RETRY = "calendar", "retry"
+SERIES, ACTIVE, SCENE, MARK = "series", "active", "scene", "mark"
 HABITS, RELATION_CARDS = "habits", "relation_cards"
 #: 换代的各步，按先后。"数在用的词"在读序列之后、语义树之前（裁定 101：要按日子数就得先有序列；
-#: 数出来的集合显式交给这一代的语义树）。单元历史与压实在机会表那一步里、跟在表后面（各自一个 ``foresight.*`` 子 span）。
-#: 习惯卡片（裁定 113）与关系卡片（裁定 115）只做记录、预测不读：排在必须成的几步之后、完成标记之前，这一代要写成了才更新卡片。
-STEPS = (CALENDAR, RETRY, SETTLE, SERIES, ACTIVE, SCENE, OPPORTUNITIES, DAYS, HABITS, RELATION_CARDS, MARK)
+#: 数出来的集合显式交给这一代的语义树）。
+#: 习惯卡片（裁定 113）与关系卡片（裁定 115）只做记录：排在语义树之后、完成标记之前。
+STEPS = (CALENDAR, RETRY, SERIES, ACTIVE, SCENE, HABITS, RELATION_CARDS, MARK)
 #: 必须成的几步：失败 = 今天没有这一代。
-MUST = frozenset({SERIES, OPPORTUNITIES, DAYS, MARK})
+MUST = frozenset({SERIES, MARK})
 LABELS = {
     CALENDAR: "重读放假数据",
     RETRY: "重试收尾",
-    SETTLE: "结算",
     SERIES: "读序列",
     ACTIVE: "数在用的词",
     SCENE: "语义树",
-    OPPORTUNITIES: "机会表",
-    DAYS: "日子预期",
     HABITS: "习惯卡片",
     RELATION_CARDS: "关系卡片",
     MARK: "完成标记",
@@ -43,8 +40,6 @@ DONE, DEGRADED, SKIPPED, FAILED, HELD = "done", "degraded", "skipped", "failed",
 MODEL_UNREACHABLE = UNREACHABLE
 LOCK_BUSY = "锁被另一进程拿着"
 NO_RECORDS = "序列里还没有记录"
-RETRY_UNFINISHED = "重试收尾没完成"
-RETRY_REDUCING = "就近重试写回的判断还在等归约"
 QUEUE_BACKING_OFF = "模型队列在整体退避"
 NO_MATERIALS = "语义树没有交出材料"
 NO_RELATION_TABLE = "还没有关系表"
@@ -53,10 +48,6 @@ ALREADY_DONE = "今天这一代已经做完"
 REWOUND = "日期回到了已换代的日子之前"
 
 #: 各个退路的计数名（``fallbacks``；指标 ``generation_fallbacks_total{kind}``、span 属性 ``fallback.<名>``）。
-FALLBACK_RELATIONS = "relations_previous"  # 关系判定退到上一代：机会表用的不是这一代关系表的 lane 数
-FALLBACK_SETTLEMENT = "settlement_deferred"  # 结算留到下次
-FALLBACK_HISTORY = "unit_history_skipped"  # 单元历史没做成（压实因此跳过）的 lane 数
-FALLBACK_COMPACTION = "compaction_failed"  # 账本压实没做成的条数
 FALLBACK_UNSTAMPED = "unstamped_records"  # 换代时序列里还没封好（那一天没有日完成章）的记录数
 FALLBACK_CALENDAR = "calendar_stale"  # 放假数据重读失败，照用上一次的
 FALLBACK_SCENE = "scene_step_failed"  # 语义树那一步里没做成的段数（同步词表、关系判定）
@@ -64,10 +55,6 @@ FALLBACK_ACTIVE = "active_count_failed"  # 数在用的词没做成：语义树�
 FALLBACK_HABITS = "habit_cards_failed"  # 习惯卡片没对成：卡片停在上一次，下一代再对
 FALLBACK_RELATION_CARDS = "relation_cards_failed"  # 关系卡片没对成（含关系表读不出）：卡片停在上一次，下一代再对
 FALLBACKS = (
-    FALLBACK_RELATIONS,
-    FALLBACK_SETTLEMENT,
-    FALLBACK_HISTORY,
-    FALLBACK_COMPACTION,
     FALLBACK_UNSTAMPED,
     FALLBACK_CALENDAR,
     FALLBACK_SCENE,
@@ -126,7 +113,6 @@ class GenerationResult:
     deleted_words: int | None = None
     exited_words: int | None = None
     candidate_words: int | None = None
-    relation_nights: dict[str, date | None] = field(default_factory=dict)
     stamped_days: int | None = None
     #: 截止日之前还没归约的空判断条数（按槽留余量的读数：正常为 0）。
     unreduced_gaps: int | None = None
@@ -213,10 +199,6 @@ def generation_attributes(result: GenerationResult) -> dict[str, object]:
         "unwatched_spans": len(result.unwatched),
         "unwatched_minutes": round(sum((end - start).total_seconds() for start, end in result.unwatched) / 60, 1),
         **{f"fallback.{kind}": result.fallbacks.get(kind, 0) for kind in FALLBACKS},
-        **{
-            f"relation_night.{lane}": "" if night is None else night.isoformat()
-            for lane, night in sorted(result.relation_nights.items())
-        },
         **{f"outcome.{item.step}": item.outcome for item in result.steps},
         **{f"queue_owed.{category}": count for category, count in sorted((result.queue_owed or {}).items())},
     }
@@ -228,7 +210,6 @@ def generation_attributes(result: GenerationResult) -> dict[str, object]:
 __all__ = [
     "ALREADY_DONE",
     "CALENDAR",
-    "DAYS",
     "DEGRADED",
     "DONE",
     "FAILED",
@@ -243,16 +224,12 @@ __all__ = [
     "MUST",
     "NO_RECORDS",
     "NO_RELATION_TABLE",
-    "OPPORTUNITIES",
     "QUEUE_BACKING_OFF",
     "RELATION_CARDS",
     "RETRY",
-    "RETRY_REDUCING",
-    "RETRY_UNFINISHED",
     "REWOUND",
     "SCENE",
     "SERIES",
-    "SETTLE",
     "SKIPPED",
     "STEPS",
     "UNREACHABLE_ERRORS",

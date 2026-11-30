@@ -10,8 +10,6 @@ import asyncio
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from habitus.runtime.foresight_days import DayReport
-from habitus.runtime.foresight_forming import Formed
 from habitus.runtime.generation_marks import GenerationMark
 from habitus.runtime.health import _generation_state_checks
 from tests.unit.runtime.test_generation import NOW, TODAY, wired
@@ -27,11 +25,10 @@ def names(worker) -> set[str]:  # type: ignore[no-untyped-def]
 def test_a_failure_is_no_longer_reported_once_todays_generation_has_its_mark(tmp_path) -> None:
     run = wired(tmp_path, [])
 
-    class Stale:
-        async def run_once(self):  # type: ignore[no-untyped-def]
-            return DayReport(datetime.now().astimezone(), Formed(), "今天这一代的机会表还没有")
+    def unreadable(*, cutoff):  # type: ignore[no-untyped-def]
+        raise OSError("behaviour tree")
 
-    run.days = Stale()  # type: ignore[assignment]
+    run.series.read = unreadable  # type: ignore[method-assign]  # 读序列（必须成）没成
     worker = worker_for(run, tmp_path)
     failed = asyncio.run(worker.look())
     assert failed is not None and not failed.complete

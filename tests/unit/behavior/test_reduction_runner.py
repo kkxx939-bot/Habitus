@@ -589,7 +589,7 @@ def test_a_day_is_closed_only_after_its_chains_seal_and_its_local_day_ends(tmp_p
 
 def test_run_once_works_with_the_production_sqlite_lock_store(tmp_path) -> None:
     """接缝测试：生产锁实现（SQLite）下整轮 sweep 必须能跑通——租约互斥 + 短围栏，
-    不许出现"sweep 事务压住 writer 文档锁"的自死锁（评审在旧实现下实测过每轮必败）。"""
+    不许出现"sweep 事务压住 writer 文档锁"的自死锁（旧实现下实测过每轮必败）。"""
 
     from habitus.infrastructure.store.sqlite.lock_store import SQLiteLockStore
 
