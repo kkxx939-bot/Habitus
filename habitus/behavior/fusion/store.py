@@ -31,7 +31,10 @@ from typing import Any
 from habitus.behavior.fusion.config import BehaviorFusionConfig
 from habitus.behavior.fusion.derivation import DurableJudgement, judgement_payload
 from habitus.behavior.fusion.errors import BehaviorFusionError, BehaviorFusionLimitError
-from habitus.behavior.kinds.ids import KindIdError, lane_of_token
+from habitus.behavior.kinds.ids import KindIdError, is_word, lane_of_token
+from habitus.behavior.model import readable_text
+from habitus.behavior.schema.vocabulary import RAISED_BY
+from habitus.foundation.validation import is_nonblank_str
 from habitus.infrastructure.store.filesystem import (
     DurablePathIntegrityError,
     ImmutableArtifactConflictError,
@@ -42,7 +45,7 @@ from habitus.infrastructure.store.filesystem import (
     read_regular_bytes,
 )
 
-JUDGEMENT_SCHEMA_VERSION = "behavior_judgement_v3"
+JUDGEMENT_SCHEMA_VERSION = "behavior_judgement_v4"
 
 # 读路径按名字取这些键，所以写路径必须逐个要求它们存在——否则一条缺键的记录写得进、读不回，
 # 而它会让 ``list()`` 抛裸 KeyError（连错误谱系都不在），且本层没有删除接口，枚举就此永久报废。
@@ -66,8 +69,10 @@ _JUDGEMENT_KEYS = frozenset(
         "fusion_version",
         "prompt_version",
         "kind_token",
+        "contents",
     }
 )
+_CONTENT_KEYS = frozenset({"quote", "text", "raised_by", "words", "deadline"})
 _JUDGEMENT_FILE = re.compile(r"^(?P<judgement_id>[0-9a-f]{64})\.json$")
 
 # 释放门槛不是保留期而是消费：归约发布后 ``discard``；"当日实况"已封口部分读树、未封口部分读这里。观测同理在链
@@ -114,7 +119,11 @@ class BehaviorJudgementStore:
         encoded = self._read_bytes(judgement_id)
         if encoded is None:
             return None
-        record = self._decode(encoded)
+        try:
+            record = self._decode(encoded)
+        except BehaviorFusionError as exc:
+            # 点出是哪个文件：旧版本的判断要人照报错手工处理（裁定 117）
+            raise BehaviorFusionError(f"judgement file {self._path(judgement_id)}: {exc}") from exc
         if record["judgement_id"] != judgement_id:
             raise BehaviorFusionError("judgement filename does not match its judgement_id")
         return record
@@ -166,8 +175,13 @@ class BehaviorJudgementStore:
             record = json.loads(encoded)
         except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
             raise BehaviorFusionError("judgement record is corrupt") from exc
-        if not isinstance(record, dict) or record.get("schema_version") != JUDGEMENT_SCHEMA_VERSION:
+        if not isinstance(record, dict):
             raise BehaviorFusionError("judgement record schema is invalid")
+        if record.get("schema_version") != JUDGEMENT_SCHEMA_VERSION:
+            # 旧版本的判断不迁移、直接拒（裁定 117）：报出盘上是哪一版，人照报错手工处理
+            raise BehaviorFusionError(
+                f"judgement record schema is invalid: {record.get('schema_version')!r} is not {JUDGEMENT_SCHEMA_VERSION}"
+            )
         if set(record) != _JUDGEMENT_KEYS:
             missing = sorted(_JUDGEMENT_KEYS - set(record))
             unknown = sorted(set(record) - _JUDGEMENT_KEYS)
@@ -182,6 +196,7 @@ class BehaviorJudgementStore:
                 raise BehaviorFusionError(
                     f"judgement file {record['judgement_id']}.json: kind_token is neither a word id nor a marker: {token!r}"
                 ) from exc
+        _require_contents(record)
         return record
 
     def _require_decodable(self, encoded: bytes, judgement_id: str) -> None:
@@ -206,6 +221,32 @@ class BehaviorJudgementStore:
         if len(encoded) > self.config.max_judgement_file_bytes:
             raise BehaviorFusionLimitError("judgement exceeds its configured file bound")
         return encoded
+
+
+def _require_contents(record: Mapping[str, Any]) -> None:
+    """记下的内容（裁定 117）：null（没记）或一组五格齐全的条目；文字规矩与行为树同一条，写得进就落得了树。"""
+
+    contents = record["contents"]
+    if contents is None:
+        return
+    where = f"judgement file {record['judgement_id']}.json: contents"
+    if not isinstance(contents, list):
+        raise BehaviorFusionError(f"{where} must be null or an array")
+    for index, entry in enumerate(contents, start=1):
+        if not isinstance(entry, dict) or set(entry) != _CONTENT_KEYS:
+            raise BehaviorFusionError(f"{where}[{index}] must have exactly the keys {sorted(_CONTENT_KEYS)}")
+        texts = [entry["quote"], entry["text"], *([] if entry["deadline"] is None else [entry["deadline"]])]
+        if any(not is_nonblank_str(text) or not readable_text(text) for text in texts):
+            raise BehaviorFusionError(f"{where}[{index}] quote, text and deadline must be plain non-empty text")
+        if entry["raised_by"] not in RAISED_BY:
+            raise BehaviorFusionError(f"{where}[{index}] raised_by must be one of {list(RAISED_BY)}")
+        words = entry["words"]
+        if (
+            not isinstance(words, list)
+            or len(set(map(str, words))) != len(words)
+            or any(not isinstance(word, str) or not is_word(word) for word in words)
+        ):
+            raise BehaviorFusionError(f"{where}[{index}] words must be distinct word ids")
 
 
 __all__ = ["JUDGEMENT_SCHEMA_VERSION", "BehaviorJudgementStore"]

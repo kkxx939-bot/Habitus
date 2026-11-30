@@ -85,6 +85,6 @@
     "habitus/pre/conversation/adapters.py::CodexRolloutConversationAdapter.adapt": 108,
     "habitus/pre/conversation/adapters.py::_add_anthropic_content": 76,
     "habitus/pre/conversation/messages/model.py::ConversationMessage.__post_init__": 67,
-    "habitus/runtime/behavior.py::_build_branch": 121
+    "habitus/runtime/behavior.py::_build_branch": 118
   }
 }

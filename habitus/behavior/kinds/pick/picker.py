@@ -17,7 +17,7 @@
 模型整个用不了的原样抛出。
 
 会话 lane 的上文（最近的记录、这场对话里之前的几轮）只在进程里记（材料用完不存，裁定 33），重启之后从空开始，
-拿不到就少给。
+拿不到就少给。之前的几轮由 ``earlier`` 读出，记内容那次调用读的是同一份（裁定 117）。
 """
 
 from __future__ import annotations
@@ -175,7 +175,7 @@ class WordPicker:
         records = [seen for seen in listed if seen.conversation == conversation]
         mine_count = len(records)
         records += [seen for seen in listed if seen.conversation != conversation]
-        earlier = self._earlier(conversation, at)
+        earlier = self.earlier(conversation, at)
         lines = [
             f"{number}. {seen.at:%m-%d %H:%M} 他说「{_said(seen.material)}」→ {_display(vocabulary, seen.token)}"
             for number, seen in enumerate(records, start=1)
@@ -289,8 +289,9 @@ class WordPicker:
         chosen.update({id(seen): seen for seen in _tail(mine, self.config.recent_same_conversation)})
         return sorted(chosen.values(), key=lambda seen: seen.at)
 
-    def _earlier(self, conversation: str, at: datetime) -> list[str]:
-        """这场对话里这一轮之前的几轮（最多 ``earlier_turns`` 轮，每轮材料截 ``earlier_chars`` 字）。"""
+    def earlier(self, conversation: str, at: datetime) -> list[str]:
+        """这场对话里时刻早于 ``at`` 的最后几轮（最多 ``earlier_turns`` 轮，每轮材料截 ``earlier_chars`` 字），是选词那次
+        【这场对话里之前的几轮】的那一份。记内容的第三次调用也读它当背景（裁定 117）；只读，不改这里记什么、什么时候记。"""
 
         before = sorted(
             (seen for seen in self._by_conversation.get(conversation, ()) if seen.at < at), key=lambda seen: seen.at

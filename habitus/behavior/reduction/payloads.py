@@ -90,6 +90,8 @@ def occurrence_payload(
         "original_name": original_name,
         "basis": basis,
         **({"prompted_by": "system" if reminded else prompted_by} if (reminded or prompted_by is not None) else {}),
+        # 记下的内容（裁定 117）：没记的不写这个字段（旧事件、物理一支、通知轮同样不写），记了、这一轮没有的写空数组
+        **({"contents": [dict(item) for item in record.contents]} if record.contents is not None else {}),
         "chain_digest": record.chain_digest,
         "fusion_version": record.fusion_version,
         "reduction_version": REDUCTION_VERSION,

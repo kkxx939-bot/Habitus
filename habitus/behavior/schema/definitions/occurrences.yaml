@@ -21,6 +21,7 @@ fields:
   - {name: subjects, type: string_list, role: semantic, required: true, description: 谁做的，多值；共同行动的人都写上。}
   - {name: place, type: optional_string, role: semantic, required: true, description: 发生地点；上游契约尚未提供时为空。}
   - {name: original_name, type: optional_string, role: semantic, required: true, description: 撞车消歧时的原始行为名，仅后缀消歧的记录非空。非空即已知消歧重复——预测树计数与语义层摘要/统计一律机械跳过本记录；消费者若确需引用本记录（如链接目标），行为名以此字段为准而不是带后缀的地址名。}
+  - {name: contents, type: content_list, role: semantic, required: false, description: "这一轮压在他身上、还没了结的事（裁定 117，只记不用）：每条照抄他的原话、一句话、谁提出来的（别人要他做 / 他自己要做）、了结它要做的词（编号，不进正文）、期限原话（可空）。没记就不写这个字段（旧事件、物理一支、通知轮、没记成）；记了、这一轮没有是空数组。"}
   - {name: basis, type: basis_list, role: semantic, required: true, description: 构成这件事的步骤，每步带写入时物化的起止与可知时刻；与 goal 空非空互不约束。}
   - {name: chain_digest, type: sha256, role: system, required: true, description: 产生本条的归约链身份（消费账本条目）；原料在发布后即释放，逐条 id 只会是死引用，故溯源只留这一个身份。}
   - {name: fusion_version, type: string, role: system, required: true, description: 产出判断的融合链路版本。}

@@ -39,6 +39,7 @@ from habitus.behavior.fusion.lanes.physical import (
     parse_delivery,
 )
 from habitus.behavior.fusion.lanes.session import (
+    SessionContentsNoter,
     SessionLane,
     SessionLaneConfig,
     SessionTurnDescriber,
@@ -412,20 +413,17 @@ def _build_branch(
     lane_clock = clock if clock is not None else (lambda: datetime.now(UTC))
     fusion: SessionLane | PhysicalLane
     if lane is Lane.SESSION:
-        fusion = SessionLane(
-            SessionTurnDescriber(structured_chat, zone=zone, config=domain.session),
-            SessionTurnRecorder(
-                observations=observations,
-                judgements=judgements,
-                receipts=receipts,
-                coverage=coverage,
-                primary_subject=behavior_config.primary_subject,
-                zone=zone,
-                clock=lane_clock,
-            ),
-            picker=_SessionPicks(picker),
-            backlog=backlog,
-            tree=tree,
+        recorder = SessionTurnRecorder(
+            observations=observations,
+            judgements=judgements,
+            receipts=receipts,
+            coverage=coverage,
+            primary_subject=behavior_config.primary_subject,
+            zone=zone,
+            clock=lane_clock,
+        )
+        fusion = _session_lane(
+            structured_chat, recorder, domain.session, picker=picker, kinds=kind_store, tree=tree, backlog=backlog
         )
     else:
         fusion = PhysicalLane(
@@ -533,6 +531,29 @@ def _span(controller: SpanController | None, operation: str) -> AbstractContextM
     if controller is None:
         return nullcontext()
     return controller.start_span("behavior", operation)
+
+
+def _session_lane(
+    structured_chat: StructuredChatClient,
+    recorder: SessionTurnRecorder,
+    config: SessionLaneConfig,
+    *,
+    picker: WordPicker,
+    kinds: BehaviorKindStore,
+    tree: BehaviorTree,
+    backlog: RetryBacklogStore | None,
+) -> SessionLane:
+    """会话一支的融合：描述、选词、记内容三次调用（记内容是第三次，裁定 117，只记不用；词表读这一支此刻的状态，
+    之前的几轮读选词器记着的那一份）。"""
+
+    return SessionLane(
+        SessionTurnDescriber(structured_chat, zone=recorder.zone, config=config),
+        recorder,
+        picker=_SessionPicks(picker),
+        backlog=backlog,
+        tree=tree,
+        contents=SessionContentsNoter(structured_chat, kinds, zone=recorder.zone, config=config, earlier=picker),
+    )
 
 
 class _SessionPicks:

@@ -7,6 +7,7 @@ from dataclasses import fields, is_dataclass
 
 import pytest
 
+from habitus.behavior.fusion.lanes.session import SessionLaneConfig
 from habitus.config import (
     ConversationConfig,
     ConversationLifecycleConfig,
@@ -86,6 +87,7 @@ CONFIG_INSTANCES = (
     MemoryWorkflowLifecycleConfig(),
     SnapshotReadConfig(),
     SQLiteLockStoreConfig(),
+    SessionLaneConfig(),
 )
 
 

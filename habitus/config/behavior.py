@@ -64,6 +64,13 @@ class BehaviorConfig:
     session_max_steps: int | None = None
     session_max_summary_chars: int | None = None
     session_max_step_chars: int | None = None
+    session_max_contents: int | None = None
+    session_max_quote_chars: int | None = None
+    session_max_content_chars: int | None = None
+    session_max_deadline_chars: int | None = None
+    session_max_content_words: int | None = None
+    session_content_repairs: int | None = None
+    session_contents_max_output_tokens: int | None = None
     # 物理 lane 的保护上限：留空取 ``behavior/fusion/lanes/physical/config.py`` 的默认值。
     # 字段名 = ``physical_`` + PhysicalLaneConfig 的同名字段。
     physical_max_segments: int | None = None

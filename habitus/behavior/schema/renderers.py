@@ -1,8 +1,8 @@
 """把已经校验完成的领域字段确定性渲染为人类可读的 L2 正文。
 
 正文只呈现语义面与一行数字面摘要；system（溯源）角色不进正文，只存在于末尾结构块。
-守卫测试保证每个非 system 字段都出现在渲染结果里。唯一的例外是 ``kind_token``：它是统计用的
-词编号或占位标记，正文不写它（裁定 19）。
+守卫测试保证每个非 system 字段都出现在渲染结果里。例外是词编号：``kind_token`` 与记下的内容里指向的词都是统计用的
+编号，正文不写它们（裁定 19）。
 """
 
 from __future__ import annotations
@@ -85,7 +85,22 @@ def _render_occurrence(payload: Mapping[str, Any]) -> str:
                 f"（{_local_time(step['started_at'])}–{_local_time(step['ended_at'])}，"
                 f"可知于 {_local_time(step['available_at'])}）"
             )
+    if "contents" in payload:
+        lines.extend(_contents(payload["contents"]))
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _contents(contents: Any) -> list[str]:
+    """记下的内容（裁定 117）：原话、一句话、谁提出来的、期限；指向的词是编号，不写。记了、这一轮没有的也写一行。"""
+
+    if not contents:
+        return ["", "## 压在他身上的事", "这一轮没有。"]
+    lines = ["", f"## 压在他身上的事（共 {len(contents)} 条）"]
+    for index, entry in enumerate(contents, start=1):
+        deadline = "" if entry["deadline"] is None else f"，期限「{entry['deadline']}」"
+        lines.append(f"{index}. {entry['text']}（{entry['raised_by']}{deadline}）")
+        lines.append(f"   原话「{entry['quote']}」")
+    return lines
 
 
 _GAP_TEXT = {

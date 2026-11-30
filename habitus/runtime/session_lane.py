@@ -21,6 +21,7 @@ from dataclasses import asdict
 from datetime import datetime
 
 from habitus.behavior.fusion.lanes.session import (
+    CONTENTS_PROMPT_VERSION,
     SESSION_FUSION_VERSION,
     SessionLane,
     SessionLaneConfig,
@@ -149,12 +150,14 @@ class BehaviorSessionConsumer:
         self.output_store = store
         self.question_tools = question_tools
         config = SessionLaneConfig() if lane is None else lane.describer.config
-        # 提示词、材料上限或回执形状变了，同一份源就该算另一种处理结果。
+        # 提示词、材料上限或回执形状变了，同一份源就该算另一种处理结果。记内容（裁定 117）的提示词另进指纹：它不进判断的版本，
+        # 不然没接这一步时树上的 fusion_version 也会变。
         self.processor_fingerprint = canonical_digest(
             {
                 "schema_version": _FINGERPRINT_SCHEMA,
                 "output_schema_version": BEHAVIOR_SESSION_OUTPUT_SCHEMA_VERSION,
                 "fusion_version": SESSION_FUSION_VERSION,
+                "contents_version": None if lane is None or lane.contents is None else CONTENTS_PROMPT_VERSION,
                 "config": asdict(config),
                 "enabled": lane is not None,
             }

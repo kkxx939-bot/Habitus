@@ -164,11 +164,11 @@ def assemble_description(
     steps = parsed.get("steps")
     if not isinstance(steps, list) or any(not isinstance(item, str) for item in steps):
         raise BehaviorFusionError("steps must be an array of text")
-    kept = tuple(_clip(redact(" ".join(item.split())), limits.max_step_chars) for item in steps if item.strip())
+    kept = tuple(clip(redact(" ".join(item.split())), limits.max_step_chars) for item in steps if item.strip())
     description = TurnDescription(
         name=name,
-        summary=_clip(redact(" ".join(summary.split())), limits.max_summary_chars),
-        goal=None if goal is None else _clip(redact(" ".join(goal.split())), limits.max_summary_chars),
+        summary=clip(redact(" ".join(summary.split())), limits.max_summary_chars),
+        goal=None if goal is None else clip(redact(" ".join(goal.split())), limits.max_summary_chars),
         steps=kept[: limits.max_steps],
         responses=_responses(parsed.get("responses", []), reminder_numbers),
     )
@@ -209,7 +209,7 @@ def _responses(raw: object, numbers: Sequence[int]) -> tuple[tuple[int, str], ..
 _BREAKS = "。；;！？!?，,、 "
 
 
-def _clip(text: str, limit: int) -> str:
+def clip(text: str, limit: int) -> str:
     """超出上限时截在最近的一处停顿上并标出省略，不从一个词中间硬切。"""
 
     if len(text) <= limit:
@@ -226,5 +226,6 @@ __all__ = [
     "SESSION_SYSTEM_PROMPT",
     "TurnDescription",
     "assemble_description",
+    "clip",
     "session_json_schema",
 ]

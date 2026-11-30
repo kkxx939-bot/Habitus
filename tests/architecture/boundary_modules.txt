@@ -45,6 +45,7 @@ behavior/schema/fields.py
 behavior/schema/validators.py
 
 # D 模型输出
+behavior/fusion/lanes/session/contents_prompt.py
 behavior/fusion/lanes/session/prompt.py
 behavior/fusion/lanes/session/service.py
 behavior/kinds/calls.py

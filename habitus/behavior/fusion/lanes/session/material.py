@@ -231,7 +231,27 @@ def render_reminders(reminders: Sequence[PendingReminder], *, zone: tzinfo) -> s
     return "\n".join(lines)
 
 
-def _render(turn: SessionTurn, limits: SessionLaneConfig) -> str:
+def spoken(turn: SessionTurn, *, config: SessionLaneConfig | None = None) -> tuple[str, ...]:
+    """他这一轮说的话：给模型看的材料里他开口的那句和他中途又说的话，与 ``render_turn`` 里的写法逐字相同（抹过密钥、截过长）。
+    开这一轮的是叫醒通知、或是出口已记过回话的作答时，打头那句是系统写的标签，不算他说的。助手的答复、工具调用都不在里面。"""
+
+    limits = config or SessionLaneConfig()
+    instruction, interjections = _said(turn, limits)
+    labelled = turn.woken or turn.instruction == ANSWERED_LABEL
+    lines = ([] if labelled else [instruction]) + interjections
+    return tuple(redact(own) for own in (_own_words(text) for text in lines) if own)
+
+
+def _own_words(line: str) -> str:
+    """作答那一行（"（回答助手的提问）问题 → 答案"）只有箭头后面是他说的；分不出问题和答案的整行不算。"""
+
+    if not line.startswith(ANSWER_PREFIX):
+        return line
+    _question, arrow, answer = line.rpartition(" → ")
+    return answer if arrow else ""
+
+
+def _said(turn: SessionTurn, limits: SessionLaneConfig) -> tuple[str, list[str]]:
     instruction = _head_tail(redact(turn.instruction), limits.max_instruction_chars)
     # 第一句之后的人说的话都是他在助手干活时说的（作答、补一句、叫停）；人说的话不削，只按单句上限截
     interjections = [
@@ -239,6 +259,11 @@ def _render(turn: SessionTurn, limits: SessionLaneConfig) -> str:
         for item in turn.messages[1:]
         if item.role is SessionMessageRole.PROMPT and item.content.strip()
     ]
+    return instruction, interjections
+
+
+def _render(turn: SessionTurn, limits: SessionLaneConfig) -> str:
+    instruction, interjections = _said(turn, limits)
     replies = [
         redact(item.content.strip())
         for item in turn.messages[1:]
@@ -333,6 +358,7 @@ __all__ = [
     "render_reminders",
     "render_turn",
     "question_calls",
+    "spoken",
     "split_turns",
     "without_answered",
 ]
