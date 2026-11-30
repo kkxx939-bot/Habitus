@@ -2,7 +2,7 @@
 
 预测层开着装一份全开的运行时，会话一支的行为树里写几天记录，跑一代换代：
 
-- 换代正好 ``calendar → retry → series → active → scene → habits → mark`` 七步、都做成，必须成的只有 ``series`` 与 ``mark``；
+- 换代正好 ``calendar → retry → series → active → scene → weights → relation_cards → habits → mark`` 九步、都做成，必须成的只有 ``series`` 与 ``mark``；
 - 完成标记是 ``generation_mark_v3``、没有 ``stamped_days``；盘上 v2 的标记读的时候报错、点名文件；
 - 语义树那一步只同步词表、算复现：这一支的根下没有关系表、命中记录、先验缓存，``concepts/`` 下只有行为概念，
   概念文件里没有 ``situation`` 键；带这个键的旧概念文件读的时候报错、说出多了哪个字段；
@@ -33,7 +33,7 @@ from tests.lock_store import ProcessLocalLockStore
 from tests.unit.scene.fixtures import CST, publish
 
 START = date(2026, 4, 1)
-SEVEN = ["calendar", "retry", "series", "active", "scene", "habits", "mark"]
+NINE = ["calendar", "retry", "series", "active", "scene", "weights", "relation_cards", "habits", "mark"]
 
 
 def _payload(tmp_path: Path) -> dict[str, Any]:
@@ -69,17 +69,17 @@ def _generate(runtime, days: int) -> tuple[date, Any]:  # type: ignore[no-untype
     return today, asyncio.run(generation.run(today))
 
 
-def test_a_generation_runs_seven_steps_and_writes_a_v3_mark_without_stamped_days(tmp_path: Path) -> None:
-    assert list(STEPS) == SEVEN
+def test_a_generation_runs_nine_steps_and_writes_a_v3_mark_without_stamped_days(tmp_path: Path) -> None:
+    assert list(STEPS) == NINE
     assert MUST == frozenset({"series", "mark"})
     runtime = _runtime(tmp_path)
     try:
         today, result = _generate(runtime, 5)
-        assert [(item.step, item.outcome) for item in result.steps] == [(step, "done") for step in SEVEN]
+        assert [(item.step, item.outcome) for item in result.steps] == [(step, "done") for step in NINE]
         mark = json.loads((runtime.config.scene_root / "session" / "generation" / f"{today}.json").read_text("utf-8"))
         assert mark["schema"] == "generation_mark_v3"
         assert "stamped_days" not in mark
-        assert sorted(mark["steps"]) == sorted(SEVEN[:-1])  # 标记里记的是它之前的六步
+        assert sorted(mark["steps"]) == sorted(NINE[:-1])  # 标记里记的是它之前的八步
     finally:
         asyncio.run(runtime.close())
 

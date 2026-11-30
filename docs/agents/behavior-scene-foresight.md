@@ -1,6 +1,6 @@
 # 行为侧、语义树、预测层
 
-适用：改 `habitus/behavior/**`、`habitus/scene/**`、`habitus/foresight/**`、`habitus/series/**`、`habitus/temporal/**`、`habitus/conditions/**`、`habitus/runtime/generation*`、`habitus/runtime/scene*`、`habitus/runtime/foresight*`、`habitus/runtime/model_queue*`、`habitus/runtime/habit_cards.py`、`habitus/runtime/record_files.py`、`habitus/runtime/behavior_records.py` 时读。
+适用：改 `habitus/behavior/**`、`habitus/scene/**`、`habitus/foresight/**`、`habitus/series/**`、`habitus/temporal/**`、`habitus/conditions/**`、`habitus/runtime/generation*`、`habitus/runtime/scene*`、`habitus/runtime/foresight*`、`habitus/runtime/model_queue*`、`habitus/runtime/habit_cards.py`、`habitus/runtime/relation_cards.py`、`habitus/runtime/record_files.py`、`habitus/runtime/behavior_records.py` 时读。
 
 设计以 `docs/rulings/README.md` 的编号裁定为准；下面只列不变量，细节（默认值、字段、步骤实现）以代码与 `habitus/config/example.yaml` 为准。
 
@@ -34,8 +34,16 @@
 - 系统写、只做记录。不是长期记忆（不进四类枚举、不经提取、不参与冷热和淘汰、不调模型，助手的检索、浏览、提取时的只读动作都查不到）；也不是事件或空白（不进那两类枚举、不经只增写入器）。
 - 预测、语义树、归约的任何计算都不读它们（架构测试守着）。
 - 目录第一次写时才建：语义树没开就没有 `habits`。
-- 树根布局里的 `reminders/<lane>/`、`relations/<lane>/` 只剩目录名（盘上旧目录照样认得），没有代码写它们。
+- 树根布局里的 `reminders/<lane>/` 只剩目录名（盘上旧目录照样认得），没有代码写它；`relations/<lane>/` 是下面的关系卡片。
 - 习惯卡片只由换代的"习惯卡片"一步写。
+
+## 权重表与关系卡片（裁定 116）
+
+- 权重表：每个词一个逻辑回归，换代时用截至昨天的全部历史从头训练、整张重写（`scene/weights/`，纯算法），存 `<scene_root>/<lane>/weights/<lane>/<截止日>.json`（文件名是训练用到的最后一天，不是换代那天）；只认 `habitus.scene.weights/v1`，只许往后写或重写最晚一代，留最晚一代加 `lifecycle.fallback_generations` 代。白天还没有读者。
+- 切段：一个词第一次自然发生那天，到第一次自己做完为止的段不要（段号、`done_before` 不重排）；别的词当"今天做过 X"按没并的每一条算，这个词自己、它的下级照旧用并好的一次。训练、切某一天、白天读三条路都经 `cut_word_day`。
+- 上下级用语义树一步交出的概念集（`NightMaterials.concepts`、`ConceptSet.above`），算权重表那一步不再读盘。
+- 关系卡片 `relations/<lane>/<词的编号>.md`：表里自己做过至少一次的词各一张，只做记录，预测、语义树、归约的任何计算都不读它（架构测试守着）；每代照这一代的表整份对一遍，不在集合里的删。目录里留着旧写法（一对词一张、带子目录）的，不读、不删、不迁移，那一步降级并点名目录，要人手工删。
+- 数值在 `scene.weights`（步子、遍数、分档、卡片两边各列几样、出现过几段才列）；并成一次的窗口用 `temporal.merge_window_seconds`。
 
 ## 按支装配（裁定 102）
 
@@ -43,16 +51,16 @@
 - 预测 Worker 与模型队列 Worker 各一个，每一槽依次做两支（会话在前）；一支的失败只算这一支的。
 - 提醒的出口共用一个，传输状态按支存在 `<foresight_root>/<lane>/outlet/`（`open.json`、`claims/`）。
 
-## 换代（裁定 96、97、99、101、113）
+## 换代（裁定 96、97、99、101、113、116）
 
 - 换代取代原来的夜线 Job Worker 与它的 Job 账；没有自己的 Worker，也没有换代租约，在预测 Worker 每个槽边界、那一拍之前做。
 - "同一根同一天只换一次"由预测根租约加完成标记保证。进程起来第一次看换代时，先撤回上一次中途被杀剩下的重试项。
 - 做今天这一代的条件（全部满足）：今天的完成标记还没有；当地今天不早于最晚一份完成标记的日子；定稿日从最早一天连续到昨天；那一拍的水位过了 max(今天零点, 最后一段跨过零点的「未观测」的结尾) 再 `foresight.generation_margin_slots` 槽（今天白天合盖写的空白不让等待重来，裁定 99）。
-- 步骤顺序固定（7 步）：重读放假数据 → 重试收尾（不试，只推日子、丢弃、撤回；没收完不记降级）→ 读序列 → 数在用的词 → 语义树（同步词表 → 算复现；不封口、不建时间线、不检验关系、不写关系表）→ 习惯卡片 → 完成标记 `<scene_root>/<lane>/generation/<日期>.json`。
+- 步骤顺序固定（9 步）：重读放假数据 → 重试收尾（不试，只推日子、丢弃、撤回；没收完不记降级）→ 读序列 → 数在用的词 → 语义树（同步词表 → 算复现；不封口、不建时间线、不检验关系、不写关系表）→ 算权重表 → 关系卡片 → 习惯卡片 → 完成标记 `<scene_root>/<lane>/generation/<日期>.json`。序列里一条记录都没有时语义树、算权重表、关系卡片三步都不跑；语义树没交出概念集时算权重表降级；这一代没有表时关系卡片跳过。
 - 概念只有行为概念一种（每个在用的词一个）；日历情境概念不再生成，文件里没有 `situation` 键，带这个键的旧概念文件读到时报错、点出多了的字段。
 - 换代里没有模型调用。
 - 必须成的步：读序列、完成标记。没成就是今天没有这一代、不写标记，同一天按 `scene.generation_retry_*` 退避一直重试；退避只在进程里，重启后从头。
-- 其余各步尽力而为：失败要报出、走退路、计数，这一代照常写完，同一天不重做。习惯卡片一步只做记录、尽力而为、不在语义树写锁里。
+- 其余各步尽力而为：失败要报出、走退路、计数，这一代照常写完，同一天不重做。算权重表、关系卡片、习惯卡片三步尽力而为、不在语义树写锁里。
 - 锁被另一进程拿着是还没准备好：这一槽到此为止，不算失败、不退避。
 - 完成标记存在，这一天就不再做；标记坏了明确报错，不当做过、也不当没做。
 - 完成标记的形状是 `generation_mark_v3`（没有 `stamped_days`）；旧版本的标记读到时报错并点名文件，不迁移。旧的夜线 Job 账与 `last_run.json` 不读、不迁移。

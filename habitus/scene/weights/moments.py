@@ -2,12 +2,13 @@
 
 - 同一个词相邻两条开始相差不超过窗口就并成一次（``temporal.merge_starts``，一条接一条往下连，跨午夜照并、归到开始那天）；
   并完的最后所见取几条里最晚的，算不算被提醒看第一条，上级取几条的并集。
+- 给一个词切段时，它自己、它的下级、没选上词的事用并好的一次；别的词按没并的每一条算（日子、算不算下级都跟它所在那一次）。
 - 一件事做完的那一刻是它的最后所见；晚于当天下一件事的开始（两件交叠）时取它自己的开始。
 - 一天开始那一刻（当天第一件事的开始）开第 1 段，在场的是一天开始就有的那几样；不是这个词的事做完，"今天做过它"在这一段
   第一次出现；这个词自然做完，这一段做了；被提醒才做的、下级做了，这一段不知道；两种都在做完那一刻开下一段，新段只有
   "自己今天做过"那一样。当天结束是全部的事最后所见里最晚的那一刻，最后一段到这时还没做就是没做（扣掉看不到的时段以后
   一点在场的时间都不剩是不知道）。
-- 一个词第一次自然发生的那天之前不切段。
+- 一个词第一次自然发生的那天之前不切段；那一天到第一次自己做完为止的段也不要（留下的段号、"今天已经做了几次"不重排）。
 - 没选上词的事不切段、不当信息，只算进一天开始、当天结束和交叠判断里的"下一件"。
 """
 
@@ -48,7 +49,11 @@ REACHED_USUAL = "已经到了平时"
 
 @dataclass(frozen=True)
 class Occurrence:
-    """并完的一次。``word`` 是 ``None`` 的是没选上词的事，每条自己一次。"""
+    """并完的一次。``word`` 是 ``None`` 的是没选上词的事，每条自己一次。
+
+    ``members``：并进这一次的每一条，各自的开始、最后所见、被提醒，日子和上级取这一次的（它们自己的 ``members`` 是空的）。
+    没选上词的事不当信息，不带。
+    """
 
     word: str | None
     day: date
@@ -56,6 +61,7 @@ class Occurrence:
     last_seen: datetime
     reminded: bool
     parents: tuple[str, ...]
+    members: tuple[Occurrence, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -96,7 +102,11 @@ def merge_events(events: Sequence[Event], *, window_seconds: int) -> tuple[Occur
                 parents.extend(parent for parent in member.parents if parent not in parents)
             first = members[0]
             last_seen = max(member.last_seen for member in members)
-            found.append(Occurrence(word, first.day, first.started_at, last_seen, first.reminded, tuple(parents)))
+            raw = tuple(
+                Occurrence(word, first.day, member.started_at, member.last_seen, member.reminded, tuple(parents))
+                for member in members
+            )
+            found.append(Occurrence(word, first.day, first.started_at, last_seen, first.reminded, tuple(parents), raw))
     return tuple(found)
 
 
@@ -113,6 +123,14 @@ def day_occurrences(lane: str, events: Sequence[Event], day: date, config: Weigh
         raise WeightsError("events must all belong to the table's lane")
     merged = merge_events(events, window_seconds=config.merge_window_seconds)
     return day_order([item for item in merged if item.day == day])
+
+
+def word_day(word: str, ordered: Sequence[Occurrence]) -> tuple[Occurrence, ...]:
+    """给 ``word`` 切段用的那一串：它自己、它的下级、没选上词的用并好的一次，别的词用没并的每一条，再按当天的顺序排。"""
+
+    own = [item for item in ordered if item.word is None or item.word == word or word in item.parents]
+    others = [member for item in ordered if item.word != word and word not in item.parents for member in item.members]
+    return day_order(own + others)
 
 
 def finish_moments(ordered: Sequence[Occurrence]) -> tuple[datetime, ...]:
@@ -195,12 +213,17 @@ def cut_word_day(
     *,
     closed: bool,
 ) -> tuple[Segment, ...]:
-    """``ordered``：这条 lane 这一天（到此刻为止）的事，已按当天的顺序排。``closed`` 为假时最后一段不结束（白天读）。"""
+    """``ordered``：这条 lane 这一天（到此刻为止）并好的事，已按当天的顺序排。``closed`` 为假时最后一段不结束（白天读）。
+
+    今天是这个词第一次自然发生的那天（``prior`` 里还没有）时，到第一次自己做完为止的段不要。
+    """
 
     if not ordered:
         return ()
-    if prior.first_natural is None and not any(item.word == word and not item.reminded for item in ordered):
+    first_day = prior.first_natural is None
+    if first_day and not any(item.word == word and not item.reminded for item in ordered):
         return ()
+    ordered = word_day(word, ordered)
     cutter = _DayCutter(word, calendar.day, prior.usual_per_day)
     cutter.open(ordered[0].started_at, ordered[0].started_at, opening_signals(prior, calendar, config))
     for item, finish in zip(ordered, finish_moments(ordered), strict=True):
@@ -219,6 +242,9 @@ def cut_word_day(
         cutter.close(end, _unfinished_answer(cutter.started_at, end, unseen))
     else:
         cutter.close(None, None)
+    if first_day:
+        first = next(index for index, item in enumerate(cutter.done) if item.answer is Answer.DONE)
+        return tuple(cutter.done[first + 1 :])
     return tuple(cutter.done)
 
 
@@ -292,4 +318,5 @@ __all__ = [
     "merge_events",
     "opening_signals",
     "usual_count",
+    "word_day",
 ]

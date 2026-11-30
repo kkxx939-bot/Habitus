@@ -1,4 +1,4 @@
-"""换代：一天定稿之后，把"截至昨天的历史"算好（语义树、习惯卡片）。
+"""换代：一天定稿之后，把"截至昨天的历史"算好（语义树、权重表、关系卡片、习惯卡片）。
 
 触发（``ready``）：今天的完成标记还没有，且
 
@@ -24,8 +24,11 @@
  4      数在用的词（纯计数、落盘，裁定 101）                否          语义树按盘上已有的在用状态
  5      语义树（整步持语义树写锁）：同步词表（概念落盘）→    否          同步词表没做成 → 按盘上现有的概念集算复现
         算复现
- 6      习惯卡片（只做记录，裁定 113；锁外）                否          卡片停在上一次，下一代再对
- 7      完成标记 ``generation/<今天>.json``                  是          —
+ 6      算权重表（截至昨天的全部历史从头训练、整张写盘；     否          盘上最晚的一张照旧；语义树没交出概念集也算没成
+        锁外，概念集用语义树一步交出的那一份）
+ 7      关系卡片（只做记录；锁外）                          否          卡片停在上一次；这一代没有表就不对
+ 8      习惯卡片（只做记录，裁定 113；锁外）                否          卡片停在上一次，下一代再对
+ 9      完成标记 ``generation/<今天>.json``                  是          —
 =====  ==================================================  ==========  ==================================================
 
 只有必须成的那几步失败才算"今天没有这一代"（不写完成标记，下一眼从头再做：各步本来可重做）；其余失败大声报出（step 的结局、
@@ -70,12 +73,14 @@ from habitus.runtime.generation_result import (
     MARK,
     MODEL_UNREACHABLE,
     MUST,
+    RELATION_CARDS,
     RETRY,
     REWOUND,
     SCENE,
     SERIES,
     SKIPPED,
     UNREACHABLE_ERRORS,
+    WEIGHTS,
     Degrade,
     GenerationResult,
     MustFailed,
@@ -89,9 +94,12 @@ from habitus.runtime.generation_summary import flatten, reason_code
 from habitus.runtime.generation_trace import GENERATION_SPAN, STEP_SPAN_PREFIX
 from habitus.runtime.generation_vocabulary import Counted, VocabularyCounter
 from habitus.runtime.generation_watermark import TickWatermark
+from habitus.runtime.generation_weights import LaneWeights
 from habitus.runtime.habit_cards import HabitCards
+from habitus.runtime.relation_cards import RelationCards
 from habitus.runtime.scene_lock import SceneWriteLock
 from habitus.runtime.scene_night import NightReport, SceneNightlyRun
+from habitus.scene.weights import WeightTable
 from habitus.series import EventSeries
 from habitus.series.reader import SeriesReader
 
@@ -118,6 +126,8 @@ class Generation:
         closed_at: Callable[[date], datetime | None] | None = None,
         unreduced_gaps: Callable[[date], int] | None = None,
         habits: HabitCards | None = None,
+        weights: LaneWeights | None = None,
+        relation_cards: RelationCards | None = None,
         lane: str = "",
     ) -> None:
         _require_wired(behavior_tree, scene, series)
@@ -144,6 +154,8 @@ class Generation:
         #: 某一天什么时候定的稿（归约的定稿日账：量"从昨天定稿到今天这一代写出"）；截止日之前还没归约的空判断条数。
         self.closed_at, self.unreduced_gaps = closed_at, unreduced_gaps
         self.habits = habits  # 这一支的习惯卡片（只做记录，裁定 113）；没接是 None
+        #: 这一支的权重表、关系卡片（只做记录）；没接是 None。
+        self.weights, self.relation_cards = weights, relation_cards
         self.clock: Callable[[], datetime] = clock if clock is not None else lambda: datetime.now(UTC)
 
     def today(self) -> date:
@@ -235,6 +247,13 @@ class Generation:
         scene: list[NightReport] = []
         if result.nothing is None:
             await self._step(result, SCENE, lambda report: steps.scene_step(self, report, series, words, result, scene))
+            tables: list[WeightTable] = []
+            await self._step(
+                result, WEIGHTS, lambda report: steps.weights_step(self, report, series, scene, result, tables)
+            )
+            await self._step(
+                result, RELATION_CARDS, lambda report: steps.relation_cards_step(self, report, tables, result)
+            )
         await self._step(result, HABITS, lambda report: steps.habits_step(self, report, series, scene, result))
         await self._step(result, MARK, lambda report: steps.mark_step(self, report, result))
 

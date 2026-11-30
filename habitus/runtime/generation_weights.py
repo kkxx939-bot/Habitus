@@ -1,0 +1,46 @@
+"""换代里"算权重表"那一步要的材料怎么搬：这一代的序列、语义树一步交出的概念集（上下级）、当地日历 → ``scene.weights`` 训练出
+这条 lane 的权重表 → 写盘。算法全在 ``scene.weights``，这里只取材料、调用、落盘。"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import date
+
+from habitus.conditions import DayTypeCalendar
+from habitus.scene.concepts.model import ConceptSet
+from habitus.scene.weights import WeightsConfig, WeightTable, lane_history, train_table
+from habitus.scene.weights.store import WeightStore
+from habitus.series import EventSeries
+
+
+def parents_of(concepts: ConceptSet) -> dict[str, tuple[str, ...]]:
+    """词的编号 → 管着它的在用上级的编号（``ConceptSet.above`` 给的是概念身份，换回它们自己的那个编号）。"""
+
+    found: dict[str, tuple[str, ...]] = {}
+    for identity in concepts.behaviors():
+        word = concepts[identity].classes[0]
+        above = tuple(concepts[item].classes[0] for item in concepts.above(word))
+        if above:
+            found[word] = above
+    return found
+
+
+class LaneWeights:
+    """一支的权重表：``store`` 是这一支的存储（lane 由它定），``config`` 是组合根抄好的那几个数。"""
+
+    def __init__(self, store: WeightStore, config: WeightsConfig) -> None:
+        self.store, self.config = store, config
+
+    def refresh(
+        self, series: EventSeries, concepts: ConceptSet, calendar: DayTypeCalendar, *, through: date
+    ) -> WeightTable:
+        """用 ``through``（含）以前的全部历史从头训练出这一代的表，整张写盘。"""
+
+        parents: Mapping[str, tuple[str, ...]] = parents_of(concepts)
+        history = lane_history(series, lane=self.store.lane, parents=parents, calendar=calendar)
+        table = train_table(history, self.config, through=through)
+        self.store.write(table)
+        return table
+
+
+__all__ = ["LaneWeights", "parents_of"]

@@ -3,7 +3,7 @@
 ```
 B1  同步词表：这一代在用的词（换代数出来、显式交进来，裁定 101）
       · 每个在用的词一个行为概念：新在用的生成、改名 / 改定义跟着改、不在用了的停用
-    材料  每个在用的词的复现（交给习惯卡片）
+    材料  每个在用的词的复现（交给习惯卡片）、这一代的概念集（上下级，交给算权重表）
 ```
 
 换代里没有模型调用；模型队列只在"同步到的版本没记、又没有要写的概念"时记下同步到的版本（``syncing.run``）。
@@ -33,8 +33,10 @@ from habitus.temporal import Coverage, Rulers
 
 @dataclass(frozen=True)
 class NightMaterials:
-    """这一代算出的材料，交给排在语义树之后的习惯卡片。只在内存里传一代，不落盘。"""
+    """这一代算出的材料，交给排在语义树之后的算权重表与习惯卡片。只在内存里传一代，不落盘。"""
 
+    #: 这一代的概念集（同步之后的；同步没做成是盘上现有的那一份）：算权重表从它取上下级，不再自己读盘。
+    concepts: ConceptSet
     #: 每个类的复现规律（裁定 59）。
     recurrences: Mapping[str, Recurrence] = field(default_factory=dict)
 
@@ -94,7 +96,7 @@ class SceneNightlyRun:
         return await NightRun(self, series, words, now, failures).run()
 
     def _materials(self, series: EventSeries, concepts: ConceptSet, coverage: Mapping[str, Coverage]) -> NightMaterials:
-        return NightMaterials(recurrences=recurrences_of(series, self.rulers, concepts, coverage))
+        return NightMaterials(concepts=concepts, recurrences=recurrences_of(series, self.rulers, concepts, coverage))
 
 
 __all__ = [

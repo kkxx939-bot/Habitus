@@ -388,6 +388,12 @@ workflow:
 #   model_queue_shutdown_timeout_seconds: 30 # 停机时等模型队列当前这一项多久，超时取消（下次从盘上重新认出来）
 #   model_queue_backlog_warning_items: 50    # 欠账到这么多项，健康面报降级（non-critical；清完自动消掉）
 #   model_queue_backlog_warning_seconds: 21600 # ……或最老一项等了这么久（秒）
+#   weights:                             # 换代算权重表、写关系卡片（并成一次的窗口用 temporal.merge_window_minutes）
+#     step: 0.1                          # 每段更新的步子 α（第一版不挑，固定）
+#     passes: 10                         # 整份历史放几遍 K（整数）
+#     gap_bands: [1, 8, 17, 33]          # "自己离上次"分档的每档天数上界：昨天 / 2–8 天 / 9–17 天 / 18–33 天 / 更久
+#     card_signals: 5                    # 关系卡片上"更可能 / 更不可能发生"各列几样
+#     min_occurrences: 10                # 一样信息出现过的段数少于它就不列在卡片上
 
 # 读行为记录时间用的尺子（裁定 59）：语义树与预测层都经 habitus.temporal 用它们，全系统只此一处。
 # temporal:

@@ -901,11 +901,16 @@ def test_temporal_reads_only_series_values_and_conditions() -> None:
 
 
 def test_scene_weights_is_pure_and_reads_only_series_values_temporal_and_conditions() -> None:
-    """``habitus.scene.weights`` 是纯算法：事件序列的纯值、``temporal``、``conditions`` 进，权重表和把握出。不读盘、不调模型、
+    """``habitus.scene.weights`` 的算法是纯的：事件序列的纯值、``temporal``、``conditions`` 进，权重表和把握出。不读盘、不调模型、
     不认识语义树别的支（上下级由调用方以映射传进来）、预测层和配置组合根；标准库也只用算数和纯值的几样。
-    ``adapter`` 是唯一认识 ``SeriesRecord``、``SeriesGap`` 的文件。"""
+    ``adapter`` 是唯一认识 ``SeriesRecord``、``SeriesGap`` 的文件。落盘只在两个文件：编码 ``document`` 另许规范 JSON
+    （``foundation.integrity``、``json``），存储 ``store`` 另许语义树的存储底座与它继承来的那几样；别的文件都不许 import 它们俩。"""
 
     root = SRC / "scene" / "weights"
+    disk = {
+        "document.py": ("habitus.foundation.integrity", "json"),
+        "store.py": ("habitus.scene.storage", "habitus.foundation.ids", "pathlib"),
+    }
     allowed = ("habitus.scene.weights", "habitus.series.model", "habitus.temporal", "habitus.conditions")
     standard = {
         "__future__",
@@ -925,10 +930,20 @@ def test_scene_weights_is_pure_and_reads_only_series_values_temporal_and_conditi
         f"{path.relative_to(SRC)}: {module}"
         for path in files
         for module in imported_modules(path)
-        if (module.startswith("habitus") and not module.startswith(allowed))
-        or (not module.startswith("habitus") and module.split(".")[0] not in standard)
+        if not any(module == item or module.startswith(f"{item}.") for item in disk.get(path.name, ()))
+        and (
+            (module.startswith("habitus") and not module.startswith(allowed))
+            or (not module.startswith("habitus") and module.split(".")[0] not in standard)
+        )
     )
     assert violations == []
+    readers_of_disk = sorted(
+        f"{path.relative_to(SRC)}: {module}"
+        for path in files
+        for module in imported_modules(path)
+        if module in {"habitus.scene.weights.document", "habitus.scene.weights.store"} and path.name not in disk
+    )
+    assert readers_of_disk == []
     series_readers = sorted(
         path.relative_to(SRC).as_posix()
         for path in files
@@ -1309,14 +1324,16 @@ def test_the_shared_tree_layer_knows_no_domain() -> None:
 
 
 def test_habit_cards_are_written_only_and_never_read_by_prediction() -> None:
-    """习惯卡片（裁定 113）只做记录：生产代码里引用它的读写模块的文件只有写它的那几处与装配；目录名只在布局与它的读写模块里
-    出现——预测、语义树、归约、记忆这半边都没有路径读到它们。提醒记录、关系卡片的目录名只留在布局里（写它们的那一层随旧预测层、
-    关系检验删了，盘上的旧目录照样认得，不当成未知的东西）。"""
+    """习惯卡片（裁定 113）与关系卡片只做记录：生产代码里引用它们读写模块的文件只有写它们的那几处与装配；目录名只在布局与
+    各自的读写模块里出现——预测、语义树、归约、记忆这半边都没有路径读到它们。提醒记录的目录名只留在布局里（写它的那一层随
+    旧预测层删了，盘上的旧目录照样认得，不当成未知的东西）。"""
 
     owners = {
         "habitus.scene.habits": ["runtime/generation_steps.py", "runtime/habit_cards.py"],
-        "habitus.runtime.record_files": ["runtime/habit_cards.py"],
+        "habitus.runtime.record_files": ["runtime/habit_cards.py", "runtime/relation_cards.py"],
         "habitus.runtime.habit_cards": ["runtime/generation.py", "runtime/generation_steps.py", "runtime/scene.py"],
+        "habitus.scene.weights.cards": ["runtime/relation_cards.py"],
+        "habitus.runtime.relation_cards": ["runtime/generation.py", "runtime/generation_steps.py", "runtime/scene.py"],
     }
     for module, expected in owners.items():
         importers = sorted(
@@ -1326,7 +1343,7 @@ def test_habit_cards_are_written_only_and_never_read_by_prediction() -> None:
     for constant, expected in (
         ("HABITS_DIRECTORY", ["infrastructure/tree/layout.py", "runtime/habit_cards.py"]),
         ("REMINDERS_DIRECTORY", ["infrastructure/tree/layout.py"]),
-        ("RELATION_CARDS_DIRECTORY", ["infrastructure/tree/layout.py"]),
+        ("RELATION_CARDS_DIRECTORY", ["infrastructure/tree/layout.py", "runtime/relation_cards.py"]),
     ):
         users = sorted(
             path.relative_to(SRC).as_posix()

@@ -4,7 +4,7 @@
 ``<scene_root>/<lane>``（裁定 42：``scene/<lane>/``，两支各一整套，不共用任何东西）；算复现的时间尺子只认
 ``config.temporal``。未启用时返回 None。
 
-换代的串法（重读放假数据 → 重试收尾 → 读序列 → 数在用的词 → 语义树 → 习惯卡片 → 完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
+换代的串法（重读放假数据 → 重试收尾 → 读序列 → 数在用的词 → 语义树 → 算权重表 → 关系卡片 → 习惯卡片 → 完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
 （``runtime.generation_runner.GenerationRunner``：连续定稿到昨天、预测拍水位过了余量后做今天这一代），交给预测 worker
 每槽先调（``runtime.foresight_worker``，同一次预测根租约之内先换代、再做那一拍）。完成标记、每代报告与
 trace 都在这一支的 ``<scene_root>/<lane>/generation`` 下。换代里没有模型调用：调模型的活（出错重试、物理 lane 未封口判断的选词）
@@ -42,16 +42,20 @@ from habitus.runtime.generation_report import GenerationReports
 from habitus.runtime.generation_runner import GenerationRunner, GenerationSettings
 from habitus.runtime.generation_trace import ModelCallTracer, SpanBackend, TraceFiles
 from habitus.runtime.generation_vocabulary import VocabularyCounter
+from habitus.runtime.generation_weights import LaneWeights
 from habitus.runtime.habit_cards import HabitCards
 from habitus.runtime.lifecycle_retry import retry_ledger
 from habitus.runtime.model_queue import ModelQueue, ModelQueueState, QueueJournal, QueueSettings
 from habitus.runtime.model_queue_worker import ModelQueueWorker
 from habitus.runtime.pipeline import ScenePipeline
+from habitus.runtime.relation_cards import RelationCards
 from habitus.runtime.scene_lock import SceneWriteLock
 from habitus.runtime.scene_night import SceneNightlyRun
 from habitus.runtime.scene_vocabulary import VocabularyCatalog, kind_resolution
 from habitus.runtime.unsealed import UnsealedFromJudgements, unreduced_gaps
 from habitus.scene.concepts.store import ConceptStore
+from habitus.scene.weights import WeightsConfig
+from habitus.scene.weights.store import WeightStore
 from habitus.series.reader import SeriesReader
 from habitus.temporal import Rulers
 
@@ -144,7 +148,47 @@ def build_generation(
         closed_at=closed_at,
         unreduced_gaps=unreduced_gaps,
         habits=habit_cards(config, kind_store.lane.value),
+        weights=lane_weights(config, kind_store.lane.value),
+        relation_cards=relation_cards(config, kind_store.lane.value),
         lane=kind_store.lane.value,  # 是哪一支：记在 span 与报告上
+    )
+
+
+def weights_config(config: HabitusConfig) -> WeightsConfig:
+    """算权重表的数：步子、遍数、分档从 ``scene.weights`` 抄，并成一次的窗口从 ``temporal`` 抄（和复现同一把尺子）。"""
+
+    weights = config.scene.weights
+    return WeightsConfig(
+        step=float(weights.step),
+        passes=weights.passes,
+        merge_window_seconds=config.temporal.merge_window_seconds,
+        gap_bands=weights.gap_bands,
+    )
+
+
+def lane_weights(config: HabitusConfig, lane: str) -> LaneWeights:
+    """一支的权重表：存在这一支的语义树根下（``<scene_root>/<lane>/weights/<lane>/``），最晚一代之外留
+    ``lifecycle.fallback_generations`` 代。"""
+
+    store = WeightStore(
+        scene_branch_root(config, lane), lane=lane, fallback_generations=config.lifecycle.fallback_generations
+    )
+    return LaneWeights(store, weights_config(config))
+
+
+def relation_cards(config: HabitusConfig, lane: str) -> RelationCards:
+    """一支的关系卡片（``habitus/relations/<支>/``，只做记录）：目录子项与单个文件的上限沿用习惯卡片那一组；两边各列几样、
+    出现过几段才列从 ``scene.weights`` 抄。"""
+
+    domain = behavior_domain_configs(config.behavior)
+    weights = config.scene.weights
+    return RelationCards(
+        config.tree_root,
+        lane=lane,
+        max_children=domain.tree.max_children_per_directory,
+        max_bytes=domain.document.max_encoded_bytes,
+        signals=weights.card_signals,
+        min_occurrences=weights.min_occurrences,
     )
 
 
@@ -417,9 +461,12 @@ __all__ = [
     "generation_settings",
     "generation_traces",
     "habit_cards",
+    "lane_weights",
     "model_queue_lease_key",
     "model_queue_settings",
     "model_tracer",
+    "relation_cards",
     "scene_branch_root",
     "scene_write_lock_key",
+    "weights_config",
 ]

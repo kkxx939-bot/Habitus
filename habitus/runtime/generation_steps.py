@@ -14,10 +14,14 @@ from habitus.runtime.generation_result import (
     FALLBACK_ACTIVE,
     FALLBACK_CALENDAR,
     FALLBACK_HABITS,
+    FALLBACK_RELATION_CARDS,
     FALLBACK_SCENE,
+    FALLBACK_WEIGHTS,
     LOCK_BUSY,
     MODEL_UNREACHABLE,
+    NO_MATERIALS,
     NO_RECORDS,
+    NO_TABLE,
     UNREACHABLE_ERRORS,
     Degrade,
     GenerationResult,
@@ -28,8 +32,10 @@ from habitus.runtime.generation_result import (
 from habitus.runtime.generation_summary import kept_errors, pending_by_branch, retry_summary, scene_summary
 from habitus.runtime.generation_vocabulary import Counted
 from habitus.runtime.habit_cards import HabitSync
+from habitus.runtime.relation_cards import LeftoverCardDirectories, RelationSync
 from habitus.runtime.scene_night import NightReport
 from habitus.scene.habits import habit_numbers
+from habitus.scene.weights import WeightTable
 from habitus.series import EventSeries, GapKind
 
 if TYPE_CHECKING:
@@ -171,7 +177,72 @@ async def scene_step(
         )
 
 
-# ── 6–7：习惯卡片、完成标记 ───────────────────────────────────────────
+# ── 6–7：算权重表、关系卡片 ───────────────────────────────────────────
+
+
+async def weights_step(
+    gen: Generation,
+    report: dict[str, object],
+    series: EventSeries,
+    scene: list[NightReport],
+    result: GenerationResult,
+    holder: list[WeightTable],
+) -> None:
+    """算权重表（尽力而为）：这一代的序列、语义树一步交出的概念集（上下级）、当地日历 → 截至昨天的表，整张写盘，同一份交给
+    关系卡片。没做成：盘上最晚的一张照旧。不在语义树写锁里，概念集不再读盘，用语义树一步交出的那一份。"""
+
+    if gen.weights is None:
+        raise Skip("没接权重表")
+    weights = gen.weights
+    materials = scene[0].materials if scene else None
+    if materials is None:
+        result.fallbacks[FALLBACK_WEIGHTS] += 1
+        raise Degrade(NO_MATERIALS)
+    through = result.day - timedelta(days=1)
+    try:
+        table = await asyncio.to_thread(
+            weights.refresh, series, materials.concepts, gen.scene.calendar, through=through
+        )
+    except BaseException:
+        result.fallbacks[FALLBACK_WEIGHTS] += 1
+        raise
+    holder.append(table)
+    report.update(
+        {
+            "through": through.isoformat(),
+            "words": len(table.words),
+            "signals": sum(len(entry.weights) for entry in table.words.values()),
+        }
+    )
+
+
+async def relation_cards_step(
+    gen: Generation, report: dict[str, object], tables: list[WeightTable], result: GenerationResult
+) -> None:
+    """关系卡片（只做记录，生产代码不读）尽力而为：拿这一代的权重表把这一支的卡片整份对一遍。这一代没有表就不对，盘上原有的
+    卡片不动。目录里有旧写法留下的子目录：不读、不删，这一步降级并点名它们。"""
+
+    if gen.relation_cards is None:
+        raise Skip("没接关系卡片")
+    if not tables:
+        raise Skip(NO_TABLE)
+    cards, table = gen.relation_cards, tables[0]
+
+    def sync() -> RelationSync:
+        return cards.sync(table, gen.vocabulary.store.read(), now=gen.clock())
+
+    try:
+        synced = await asyncio.to_thread(sync)
+    except LeftoverCardDirectories as exc:
+        result.fallbacks[FALLBACK_RELATION_CARDS] += 1
+        raise Degrade(f"关系卡片目录里有旧写法留下的子目录（要手工删）：{', '.join(exc.directories)}") from exc
+    except BaseException:
+        result.fallbacks[FALLBACK_RELATION_CARDS] += 1
+        raise
+    report.update({"written": synced.written, "deleted": synced.deleted})
+
+
+# ── 8–9：习惯卡片、完成标记 ───────────────────────────────────────────
 
 
 async def habits_step(

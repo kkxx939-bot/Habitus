@@ -1,7 +1,9 @@
 """一个词的一天怎么切成段和时刻：每条规矩一个最小的例子（并成一次、交叠、一天开始与当天结束、被提醒、下级做了、
-第一次自然发生之前、日型答不出、离上次的档、平时的次数、看不到的时段、停用的上级），外加白天读和"不看当天及以后"。
+第一次自然发生之前与那一天第一次自己做完之前、别的词按没并的每一条、日型答不出、离上次的档、平时的次数、看不到的时段、
+停用的上级），外加白天读和"不看当天及以后"。
 
 每个例子写清进来的事（钟点 +08:00）、应得的段（段号、答案、起、止）和每个时刻（钟点、新出现的信息）。
+第一次自然发生那天、到第一次自己做完为止没有段；要看一天从开始切的例子，在被看的那天前面加一天（``D0``）这个词自己做过一次。
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from habitus.conditions import LocalCalendar
 from habitus.scene.weights import (
     Answer,
     DayCalendar,
+    Event,
     LaneHistory,
     Segment,
     WeightsConfig,
@@ -32,9 +35,12 @@ from habitus.series.model import SeriesGap, SeriesRecord
 from tests.unit.temporal.fixtures import LANE, at, gap, record, series
 
 D1 = date(2026, 3, 2)  # 周一
+D0 = D1 - timedelta(days=1)
 DONE, NOT_DONE, UNKNOWN = Answer.DONE, Answer.NOT_DONE, Answer.UNKNOWN
 CONFIG = WeightsConfig(step=0.1, passes=10, merge_window_seconds=2700, gap_bands=(1, 8, 17, 33))
-FIRST_DAY_OPENING = [("自己离上次", "从没做过"), ("周几", "周一"), ("日型", "工作日"), ("几号", "2")]
+#: 前一天（``D0``）自己做过一次时 D1 一天开始那几样。
+D1_OPENING = [("自己昨天做过",), ("自己离上次", "昨天"), ("周几", "周一"), ("日型", "工作日"), ("几号", "2")]
+REACHED = ("自己今天做过", "已经到了平时")
 
 
 def T(clock: str, day: date = D1) -> datetime:
@@ -82,6 +88,28 @@ def lane(
     )
 
 
+def did_before(*records: SeriesRecord, word: str = "w") -> list[SeriesRecord]:
+    """被看的那天前面加一天（``D0`` 9:00）``word`` 自己做过一次：D1 不是它第一次自然发生的那天。"""
+
+    return [E(word, "9:00", day=D0), *records]
+
+
+def raw_lane(events: Sequence[Event]) -> LaneHistory:
+    """直接拿事造一条 lane 的历史（同一个词几条各带不同的上级时用）。"""
+
+    return LaneHistory(
+        lane=LANE,
+        events=tuple(events),
+        unseen=(),
+        calendars={event.day: DayCalendar(day=event.day, day_type="工作日") for event in events},
+    )
+
+
+def event(word: str, start: str, *, parents: tuple[str, ...] = ()) -> Event:
+    moment = T(start)
+    return Event(word=word, lane=LANE, day=D1, started_at=moment, last_seen=moment, parents=parents)
+
+
 def cut(history: LaneHistory, word: str, day: date) -> list[Segment]:
     through = max(history.calendars)
     return [segment for segment in lane_segments(history, CONFIG, through=through).get(word, ()) if segment.day == day]
@@ -120,10 +148,10 @@ def test_merging_chains_by_start_within_the_window() -> None:
 
 def test_merging_runs_across_midnight_and_belongs_to_the_start_day() -> None:
     d2 = D1 + timedelta(days=1)
-    history = lane([E("A", "23:00"), E("w", "23:50"), E("w", "0:20", day=d2), E("A", "8:00", day=d2)])
+    history = lane(did_before(E("A", "23:00"), E("w", "23:50"), E("w", "0:20", day=d2), E("A", "8:00", day=d2)))
     # 第一天：w 那一次的最后所见到了第二天 0:20，当天结束也就是 0:20
     assert shape(cut(history, "w", D1)) == [
-        (1, DONE, "23:00", "23:50", [("23:00", FIRST_DAY_OPENING), ("23:00", [("今天做过", "A")])]),
+        (1, DONE, "23:00", "23:50", [("23:00", D1_OPENING), ("23:00", [("今天做过", "A")])]),
         (2, NOT_DONE, "00:20", "00:20", [("00:20", [("自己今天做过", "已经到了平时")])]),
     ]
     # 第二天：0:20 那条已经并进前一天，第二天没有 w，一段到底，开头看到"昨天做过"
@@ -144,24 +172,24 @@ def test_merging_ignores_reminders_and_follows_the_first_record() -> None:
 
 def test_an_overlapped_event_finishes_at_its_own_start() -> None:
     # A 9:00–9:30 和 B 9:10–9:20 交叠：A 做完那一刻取 A 的开始 9:00；B 9:20 做完（不晚于 w 10:00 开始）
-    history = lane([E("A", "9:00", "9:30"), E("B", "9:10", "9:20"), E("w", "10:00", "10:05")])
+    history = lane(did_before(E("A", "9:00", "9:30"), E("B", "9:10", "9:20"), E("w", "10:00", "10:05")))
     assert shape(cut(history, "w", D1)) == [
         (
             1,
             DONE,
             "09:00",
             "10:00",
-            [("09:00", FIRST_DAY_OPENING), ("09:00", [("今天做过", "A")]), ("09:20", [("今天做过", "B")])],
+            [("09:00", D1_OPENING), ("09:00", [("今天做过", "A")]), ("09:20", [("今天做过", "B")])],
         ),
         (2, NOT_DONE, "10:05", "10:05", [("10:05", [("自己今天做过", "已经到了平时")])]),
     ]
 
 
 def test_another_word_appears_once_per_segment_and_a_new_segment_starts_clean() -> None:
-    history = lane([E("A", "8:00"), E("A", "9:00"), E("w", "10:00"), E("A", "11:00"), E("B", "12:00")])
+    history = lane(did_before(E("A", "8:00"), E("A", "9:00"), E("w", "10:00"), E("A", "11:00"), E("B", "12:00")))
     segments = cut(history, "w", D1)
     assert shape(segments) == [
-        (1, DONE, "08:00", "10:00", [("08:00", FIRST_DAY_OPENING), ("08:00", [("今天做过", "A")])]),
+        (1, DONE, "08:00", "10:00", [("08:00", D1_OPENING), ("08:00", [("今天做过", "A")])]),
         (
             2,
             NOT_DONE,
@@ -178,9 +206,9 @@ def test_another_word_appears_once_per_segment_and_a_new_segment_starts_clean() 
 
 
 def test_two_events_finishing_at_the_same_instant_are_two_moments() -> None:
-    history = lane([E("A", "9:00"), E("B", "9:00"), E("w", "9:30")])
+    history = lane(did_before(E("A", "9:00"), E("B", "9:00"), E("w", "9:30")))
     assert shape(cut(history, "w", D1))[0][4] == [
-        ("09:00", FIRST_DAY_OPENING),
+        ("09:00", D1_OPENING),
         ("09:00", [("今天做过", "A")]),
         ("09:00", [("今天做过", "B")]),
     ]
@@ -188,11 +216,13 @@ def test_two_events_finishing_at_the_same_instant_are_two_moments() -> None:
 
 def test_events_without_a_word_bound_the_day_but_are_neither_cut_nor_signals() -> None:
     history = lane(
-        [E(None, "7:30", "7:40"), E("A", "9:00", "9:30"), E(None, "9:10"), E("w", "10:00"), E(None, "12:00", "12:30")]
+        did_before(
+            E(None, "7:30", "7:40"), E("A", "9:00", "9:30"), E(None, "9:10"), E("w", "10:00"), E(None, "12:00", "12:30")
+        )
     )
     # 一天从没选上词的 7:30 开始、到它的 12:30 结束；A 和没选上词的 9:10 交叠，A 做完取它自己的开始 9:00
     assert shape(cut(history, "w", D1)) == [
-        (1, DONE, "07:30", "10:00", [("07:30", FIRST_DAY_OPENING), ("09:00", [("今天做过", "A")])]),
+        (1, DONE, "07:30", "10:00", [("07:30", D1_OPENING), ("09:00", [("今天做过", "A")])]),
         (2, NOT_DONE, "10:00", "12:30", [("10:00", [("自己今天做过", "已经到了平时")])]),
     ]
     # w 从没自然发生的日子不切
@@ -200,31 +230,33 @@ def test_events_without_a_word_bound_the_day_but_are_neither_cut_nor_signals() -
 
 
 def test_when_the_last_event_is_the_word_an_empty_last_segment_is_not_done() -> None:
-    history = lane([E("A", "9:00"), E("w", "10:00", "10:05")])
+    history = lane(did_before(E("A", "9:00"), E("w", "10:00", "10:05")))
     assert shape(cut(history, "w", D1)) == [
-        (1, DONE, "09:00", "10:00", [("09:00", FIRST_DAY_OPENING), ("09:00", [("今天做过", "A")])]),
+        (1, DONE, "09:00", "10:00", [("09:00", D1_OPENING), ("09:00", [("今天做过", "A")])]),
         (2, NOT_DONE, "10:05", "10:05", [("10:05", [("自己今天做过", "已经到了平时")])]),
     ]
 
 
 # ── 被提醒、下级做了 ──
 
-# 下面两个例子里 w 的第 2 段都是不知道：第 1 段做了、第 3 段没做才算进去
+# 下面两个例子里 w 在 D1 的第 2 段都是不知道：第 1 段做了、第 3 段没做才算进去；D0（w 第一次自然发生那天）只剩做完以后
+# 那一段（没做，开头是"自己今天做过"）
 UNKNOWN_SECOND_SEGMENT_PRESENCE = {
-    ("自己离上次", "从没做过"): (1, 1),
+    ("自己昨天做过",): (1, 1),
+    ("自己离上次", "昨天"): (1, 1),
     ("周几", "周一"): (1, 1),
     ("日型", "工作日"): (1, 1),
     ("几号", "2"): (1, 1),
-    ("自己今天做过", "已经到了平时"): (1, 0),
+    ("自己今天做过", "已经到了平时"): (2, 0),
     ("今天做过", "B"): (1, 0),
 }
 
 
 def test_a_reminded_occurrence_makes_the_segment_unknown_and_still_counts() -> None:
-    history = lane([E("w", "8:00"), E("A", "9:00"), E("w", "10:00", reminded=True), E("B", "11:00")])
+    history = lane(did_before(E("w", "8:00"), E("A", "9:00"), E("w", "10:00", reminded=True), E("B", "11:00")))
     segments = cut(history, "w", D1)
     assert shape(segments) == [
-        (1, DONE, "08:00", "08:00", [("08:00", FIRST_DAY_OPENING)]),
+        (1, DONE, "08:00", "08:00", [("08:00", D1_OPENING)]),
         (
             2,
             UNKNOWN,
@@ -242,23 +274,25 @@ def test_a_reminded_occurrence_makes_the_segment_unknown_and_still_counts() -> N
     ]
     assert [item.done_before for item in segments] == [0, 1, 2]
     table = train_table(history, CONFIG, through=D1)
-    # 被提醒的也算做过、也算进当天几次；自然做过只数一次
-    assert (table.words["w"].usual_per_day, table.words["w"].last_day, table.words["w"].natural_count) == (2.0, D1, 1)
+    # 被提醒的也算做过、也算进当天几次（D1 2 次、D0 1 次，中位数 1.5）；自然做过不数被提醒的那一次（D0、D1 各一次）
+    assert (table.words["w"].usual_per_day, table.words["w"].last_day, table.words["w"].natural_count) == (1.5, D1, 2)
     # 不知道的那一段不算进"在场过几段"：今天做过 A 只在第 2 段出现过，自己今天做过只数第 3 段
     assert dict(table.words["w"].presence) == UNKNOWN_SECOND_SEGMENT_PRESENCE
 
 
 def test_a_child_occurrence_makes_the_parent_segment_unknown_and_is_not_a_signal_for_it() -> None:
-    records = [E("w", "8:00"), E("A", "9:00"), E("x", "10:00"), E("B", "12:00")]
+    # D0：w、x 各做过一次（x 那次也算 w 当天几次：w 平时一天 2 次）
+    records = [E("w", "7:00", day=D0), E("x", "7:30", day=D0)]
+    records += [E("w", "8:00"), E("A", "9:00"), E("x", "10:00"), E("B", "12:00")]
     history = lane(records, parents={"x": ["w"]})
     assert shape(cut(history, "w", D1)) == [
-        (1, DONE, "08:00", "08:00", [("08:00", FIRST_DAY_OPENING)]),
+        (1, DONE, "08:00", "08:00", [("08:00", D1_OPENING)]),
         (
             2,
             UNKNOWN,
             "08:00",
             "10:00",
-            [("08:00", [("自己今天做过", "已经到了平时")]), ("09:00", [("今天做过", "A")])],
+            [("08:00", [("自己今天做过", "还没到平时")]), ("09:00", [("今天做过", "A")])],
         ),
         (
             3,
@@ -269,13 +303,13 @@ def test_a_child_occurrence_makes_the_parent_segment_unknown_and_is_not_a_signal
         ),
     ]
     table = train_table(history, CONFIG, through=D1)
-    assert table.words["w"].usual_per_day == 2.0  # 次数照加
-    assert table.words["w"].recent_days == (D1,)  # "做过"只算 w 自己
+    assert table.words["w"].usual_per_day == 2.0  # 次数照加：D0、D1 各是 w 一次加 x 一次
+    assert table.words["w"].recent_days == (D0, D1)  # "做过"只算 w 自己
     assert dict(table.words["w"].presence) == UNKNOWN_SECOND_SEGMENT_PRESENCE
     # 下级自己照常：x 的段里 w 是普通信息
     x = cut(history, "x", D1)
     assert shape(x)[0][4] == [
-        ("08:00", FIRST_DAY_OPENING),
+        ("08:00", D1_OPENING),
         ("08:00", [("今天做过", "w")]),
         ("09:00", [("今天做过", "A")]),
     ]
@@ -284,7 +318,8 @@ def test_a_child_occurrence_makes_the_parent_segment_unknown_and_is_not_a_signal
 
 def test_only_active_parents_collect_child_occurrences() -> None:
     # 调用方只给在用的上级：健身停用了，跑步只对运动算"下级做了"；跑步是它自己的上级这种写法丢掉
-    records = [E("运动", "8:00"), E("健身", "8:30"), E("跑步", "9:00"), E("A", "10:00")]
+    records = [E("运动", "7:00", day=D0), E("健身", "7:30", day=D0)]
+    records += [E("运动", "8:00"), E("健身", "8:30"), E("跑步", "9:00"), E("A", "10:00")]
     history = lane(records, parents={"跑步": ["运动", "跑步"]})
     assert [event.parents for event in history.events if event.word == "跑步"] == [("运动",)]
     assert [item.answer for item in cut(history, "运动", D1)] == [DONE, UNKNOWN, NOT_DONE]
@@ -297,24 +332,109 @@ def test_only_active_parents_collect_child_occurrences() -> None:
 
 
 def test_no_segments_before_the_first_natural_occurrence() -> None:
-    d2, d3 = D1 + timedelta(days=1), D1 + timedelta(days=2)
+    d2, d3, d4 = D1 + timedelta(days=1), D1 + timedelta(days=2), D1 + timedelta(days=3)
     records = [
         E("w", "9:00", reminded=True),
         E("A", "10:00"),
         E("A", "9:00", day=d2),
         E("A", "8:00", day=d3),
         E("w", "9:00", day=d3),
+        E("A", "8:00", day=d4),
+        E("w", "9:00", day=d4),
     ]
     history = lane(records)
-    segments = lane_segments(history, CONFIG, through=d3)["w"]
-    assert [(item.day, item.number, item.answer) for item in segments] == [(d3, 1, DONE), (d3, 2, NOT_DONE)]
-    # 那一天的第 1 段开头：前 2–7 天做过（D1 那次被提醒的也算做过），离上次 2 天
-    assert list(segments[0].moments[0].new) == [
+    segments = lane_segments(history, CONFIG, through=d4)["w"]
+    # D1、d2 不切；d3（第一次自然发生）只剩第一次自己做完以后的那一段
+    assert [(item.day, item.number, item.answer) for item in segments] == [
+        (d3, 2, NOT_DONE),
+        (d4, 1, DONE),
+        (d4, 2, NOT_DONE),
+    ]
+    # d4 的第 1 段开头：前 2–7 天做过（只有 D1 那次被提醒的落在前 2–7 天里：被提醒的也算做过），昨天做过，离上次 1 天
+    assert list(segments[1].moments[0].new) == [
+        ("自己昨天做过",),
         ("自己前2–7天做过",),
-        ("自己离上次", "2–8 天"),
-        ("周几", "周三"),
+        ("自己离上次", "昨天"),
+        ("周几", "周四"),
         ("日型", "工作日"),
-        ("几号", "4"),
+        ("几号", "5"),
+    ]
+
+
+# ── 第一次自然发生那天：到第一次自己做完为止不要 ──
+
+
+def test_on_the_first_natural_day_segments_start_after_the_first_own_occurrence() -> None:
+    d3, d4 = D1 + timedelta(days=2), D1 + timedelta(days=3)
+    # D1 只有一次被提醒才做的 w；d3 8:00 被提醒做了一次 w、9:00 才第一次自己做；d4 照常从一天开始切
+    records = [
+        E("w", "9:00", reminded=True),
+        E("w", "8:00", day=d3, reminded=True),
+        E("A", "8:30", day=d3),
+        E("w", "9:00", day=d3),
+        E("A", "10:00", day=d3),
+        E("A", "8:00", day=d4),
+        E("w", "9:00", day=d4),
+    ]
+    history = lane(records)
+    segments = lane_segments(history, CONFIG, through=d4)["w"]
+    # 段号、"今天已经做了几次"不重排
+    assert [(item.day, item.number, item.answer, item.done_before) for item in segments] == [
+        (d3, 3, NOT_DONE, 2),
+        (d4, 1, DONE, 0),
+        (d4, 2, NOT_DONE, 1),
+    ]
+    assert shape(cut(history, "w", d3)) == [
+        (3, NOT_DONE, "09:00", "10:00", [("09:00", [REACHED]), ("10:00", [("今天做过", "A")])]),
+    ]
+    # 当天第一件事就是第一次自己做：只剩它做完以后的那一段
+    assert shape(cut(lane([E("w", "9:00"), E("A", "10:00")]), "w", D1)) == [
+        (2, NOT_DONE, "09:00", "10:00", [("09:00", [REACHED]), ("10:00", [("今天做过", "A")])]),
+    ]
+
+
+def test_daytime_reading_on_the_first_natural_day_waits_for_the_first_own_occurrence() -> None:
+    d2 = D1 + timedelta(days=1)
+    # 表里有 w（D1 只被提醒做过），它今天才第一次自己做
+    history = lane([E("w", "9:00", reminded=True), E("A", "8:00", day=d2), E("w", "9:00", day=d2), E("A", "10:00", day=d2)])
+    table = train_table(history, CONFIG, through=D1)
+    assert table.words["w"].first_natural is None
+    today = DayCalendar(day=d2, day_type="工作日")
+    for until in ("8:00", "8:59"):
+        upto = [item for item in history.events if item.day == d2 and item.started_at <= T(until, d2)]
+        assert read_moment(table, upto, today, CONFIG, "w") is None
+    after = read_moment(table, [item for item in history.events if item.day == d2], today, CONFIG, "w")
+    assert after is not None and after.segment_number == 2
+    assert after.present == (REACHED, ("今天做过", "A"))
+    # 切某一天和白天读同一套：今天的段也只从第一次自己做完起
+    assert [item.number for item in cut_day(table, history.events, today, (), CONFIG)["w"]] == [2]
+
+
+# ── 别的词当"今天做过 X"按没并的每一条；这个词自己、它的下级照旧并 ──
+
+
+def test_another_word_counts_each_record_while_the_word_itself_stays_merged() -> None:
+    # A 9:00、9:40、10:20 并起来是 9:00 开始的一次；w 9:20 做完以后 A 还在做：第 2 段 9:40 那一刻有"今天做过 A"
+    history = lane([E("A", "9:00"), E("w", "9:20"), E("A", "9:40"), E("A", "10:20")])
+    assert shape(cut(history, "w", D1)) == [
+        (2, NOT_DONE, "09:20", "10:20", [("09:20", [REACHED]), ("09:40", [("今天做过", "A")])]),
+    ]
+    # w 9:00、9:30 是一次：这一次还没完 A 9:10 就开始了，w 做完那一刻取它自己的开始 9:00，A 在 9:10 进来
+    history = lane([E("w", "9:00"), E("A", "9:10"), E("w", "9:30"), E("A", "11:00")])
+    assert shape(cut(history, "w", D1)) == [
+        (2, NOT_DONE, "09:00", "11:00", [("09:00", [REACHED]), ("09:10", [("今天做过", "A")])]),
+    ]
+    assert train_table(history, CONFIG, through=D1).words["w"].usual_per_day == 1.0  # w 当天一次，不是两次
+
+
+def test_a_child_record_follows_the_parents_of_its_merged_occurrence() -> None:
+    # x 9:00 带上级 w、x 9:20 不带：两条并成一次，这一次算 w 的下级；两条都不当 w 的"今天做过 x"
+    history = raw_lane(
+        [event("w", "8:00"), event("x", "9:00", parents=("w",)), event("x", "9:20"), event("B", "12:00")]
+    )
+    assert shape(cut(history, "w", D1)) == [
+        (2, UNKNOWN, "08:00", "09:00", [("08:00", [REACHED])]),
+        (3, NOT_DONE, "09:20", "12:00", [("09:20", [REACHED]), ("12:00", [("今天做过", "B")])]),
     ]
 
 
@@ -322,9 +442,10 @@ def test_no_segments_before_the_first_natural_occurrence() -> None:
 
 
 def test_an_unknown_day_type_leaves_out_the_day_type_signal() -> None:
-    history = lane([E("w", "9:00")], day_type=None)
+    history = lane(did_before(E("w", "9:00")), day_type=None)
     assert list(cut(history, "w", D1)[0].moments[0].new) == [
-        ("自己离上次", "从没做过"),
+        ("自己昨天做过",),
+        ("自己离上次", "昨天"),
         ("周几", "周一"),
         ("几号", "2"),
     ]
@@ -373,7 +494,8 @@ def test_reaching_the_usual_count_uses_the_median_of_earlier_days() -> None:
     assert train_table(history, CONFIG, through=days[0]).words["w"].usual_per_day == 2.0
     assert train_table(history, CONFIG, through=days[2]).words["w"].usual_per_day == 2.5  # 中位数(2, 3)
     first_day = cut(history, "w", days[0])
-    assert first_day[1].moments[0].new == (("自己今天做过", "已经到了平时"),)  # 还没有做过的日子时平时取 1
+    # 第一次自然发生那天：第 1 段不要，第 2 段开头已经做了 1 次——还没有做过的日子时平时取 1
+    assert first_day[0].number == 2 and first_day[0].moments[0].new == (("自己今天做过", "已经到了平时"),)
     assert [item.moments[0].new[-1] for item in cut(history, "w", days[3])[1:]] == [
         ("自己今天做过", "还没到平时"),
         ("自己今天做过", "还没到平时"),
@@ -386,10 +508,10 @@ def test_reaching_the_usual_count_uses_the_median_of_earlier_days() -> None:
 
 def test_unseen_time_is_taken_out_of_the_last_segment() -> None:
     # w 第 2 段 8:00–11:00，中间 9:30–10:00 看不到；扣完还有在场的时间 → 没做
-    records = [E("w", "8:00"), E("A", "9:00", "9:10"), E("B", "11:00")]
+    records = did_before(E("w", "8:00"), E("A", "9:00", "9:10"), E("B", "11:00"))
     assert [item.answer for item in cut(lane(records, gaps=[gap(T("9:30"), T("10:00"))]), "w", D1)] == [DONE, NOT_DONE]
     # 第 2 段 10:00–11:00 整段看不到（两段交叠的看不到先并起来再扣）→ 不知道
-    records = [E("C", "9:30", "11:00"), E("w", "10:00")]
+    records = did_before(E("C", "9:30", "11:00"), E("w", "10:00"))
     gaps = [gap(T("10:00"), T("10:30")), gap(T("10:20"), T("11:30"))]
     found = cut(lane(records, gaps=gaps), "w", D1)
     assert [(item.answer, clock(item.started_at), clock(item.ended_at)) for item in found] == [

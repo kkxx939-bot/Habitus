@@ -28,7 +28,7 @@ from habitus.config.loader import (
     strict_object,
 )
 from habitus.config.locale import LocaleConfig
-from habitus.config.scene import SceneConfig
+from habitus.config.scene import SceneConfig, SceneWeightsConfig
 from habitus.infrastructure.editor.snapshot import SnapshotReadConfig
 from habitus.infrastructure.store.sqlite import SQLiteLockStoreConfig
 from habitus.memory.conversation import (
@@ -58,6 +58,7 @@ CONFIG_INSTANCES = (
     LifecycleWorkerConfig(),
     LifecycleRetryConfig(),
     SceneConfig(),
+    SceneWeightsConfig(),
     ForesightConfig(),
     LocaleConfig(),
     ConversationLifecycleConfig(),

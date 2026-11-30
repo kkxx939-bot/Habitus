@@ -5,10 +5,47 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
-from habitus.config.loader import construct_config
+from habitus.config.loader import construct_config, group_fields
+
+
+@dataclass(frozen=True)
+class SceneWeightsConfig:
+    """换代算权重表与写关系卡片用的数。并成一次的窗口不在这里，从 ``temporal.merge_window_seconds`` 抄。"""
+
+    # 每段更新的步子 α 与整份历史放几遍 K：第一版不挑，固定 0.1、10。
+    step: float = 0.1
+    passes: int = 10
+    # "自己离上次"的分档：每一档天数的上界（含），从 1 起严格递增；默认是 昨天 / 2–8 天 / 9–17 天 / 18–33 天 / 更久。
+    gap_bands: tuple[int, ...] = (1, 8, 17, 33)
+    # 关系卡片上"让它更可能 / 更不可能发生的"各列几样。
+    card_signals: int = 5
+    # 一样信息出现过的段数少于它就不列在卡片上（和"至少做过几次才说"同一个数，先取 10）。
+    min_occurrences: int = 10
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "gap_bands", tuple(self.gap_bands))
+        if not 0.0 < float(self.step) <= 10.0:
+            raise ValueError("scene.weights.step must be a number above 0 and at most 10")
+        if not 1 <= self.passes <= 1_000:
+            raise ValueError("scene.weights.passes must be an integer between 1 and 1000")
+        bands = self.gap_bands
+        if (
+            not bands
+            or bands[0] != 1
+            or any(later <= earlier for earlier, later in zip(bands, bands[1:], strict=False))
+        ):
+            raise ValueError("scene.weights.gap_bands must start at 1 and strictly increase")
+        if not 1 <= self.card_signals <= 100:
+            raise ValueError("scene.weights.card_signals must be an integer between 1 and 100")
+        if not 1 <= self.min_occurrences <= 100_000:
+            raise ValueError("scene.weights.min_occurrences must be an integer between 1 and 100000")
+
+    @classmethod
+    def from_mapping(cls, value: Any) -> SceneWeightsConfig:
+        return construct_config(cls, value, "config.scene.weights")
 
 
 @dataclass(frozen=True)
@@ -37,6 +74,8 @@ class SceneConfig:
     # 欠账到这么多项、或最老一项等了这么久，健康面报降级（non-critical；清完自动消掉）。
     model_queue_backlog_warning_items: int = 50
     model_queue_backlog_warning_seconds: float = 21_600.0
+    # 权重表与关系卡片。
+    weights: SceneWeightsConfig = field(default_factory=SceneWeightsConfig)
 
     def __post_init__(self) -> None:
         if not 1 <= self.generation_kept_days <= 3_660:
@@ -64,7 +103,9 @@ class SceneConfig:
 
     @classmethod
     def from_mapping(cls, value: Any) -> SceneConfig:
-        return construct_config(cls, value, "config.scene")
+        data = dict(group_fields(cls, value, "config.scene"))
+        data["weights"] = SceneWeightsConfig.from_mapping(data.get("weights", {}))
+        return construct_config(cls, data, "config.scene")
 
 
-__all__ = ["SceneConfig"]
+__all__ = ["SceneConfig", "SceneWeightsConfig"]

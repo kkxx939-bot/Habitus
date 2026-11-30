@@ -1,8 +1,9 @@
-"""权重表：事件序列进，每个词的权重表和某一刻的把握出。纯算法、不调模型、不碰盘。
+"""权重表：事件序列进，每个词的权重表和某一刻的把握出。算法部分不调模型、不碰盘。
 
-只依赖自己、``series.model``、``temporal``、``conditions`` 与标准库；数值从 ``WeightsConfig`` 进。
+算法只依赖自己、``series.model``、``temporal``、``conditions`` 与标准库；数值从 ``WeightsConfig`` 进。
 对外三件事：``train_table``（一条 lane 的历史 → 权重表）、``cut_day``（某一天完整的事 → 每个词的段和时刻）、
 ``read_moment``（白天某个词这一刻的把握）。后两件和训练用同一套切段（``cut_word_day``）。
+``cards`` 从表里挑关系卡片上的内容（纯函数）；落盘只在 ``document``（编码）与 ``store``（按代存），包根不导出它们。
 """
 
 from habitus.scene.weights.adapter import day_calendar, events_of, lane_history, unseen_of
