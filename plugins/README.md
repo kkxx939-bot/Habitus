@@ -24,7 +24,7 @@ habitus-server serve       # 起服务（前台运行），默认 http://127.0.0
 
 `init` 新建配置时检测系统时区，交互时请你确认或改填（检测不到默认 `Asia/Singapore`），地区码从时区推（新加坡 `SG`、中国大陆 `CN`，别的时区请你填）；`--non-interactive` 时输出里有一行说明写了什么。记忆和行为记录的日期都按这个时区算。
 
-`init` 写出的配置只开记忆：插件会召回记忆，但没有提醒（`habitus doctor` 报 warn "reminders are off"）。要提醒，在配置里补上 `behavior.primary_subject`、`scene.enabled: true`、`foresight.enabled: true`，重启服务；见仓库 README 的[打开提醒](https://github.com/kkxx939-bot/Habitus/blob/main/README.zh-CN.md#打开提醒)与 [`habitus/config/example.yaml`](https://github.com/kkxx939-bot/Habitus/blob/main/habitus/config/example.yaml)。
+`init` 写出的配置只开记忆：插件会召回记忆，但没有提醒（`habitus doctor` 报 warn "reminders are off"）。提醒的通道要在配置里补上 `behavior.primary_subject`、`scene.enabled: true`、`foresight.enabled: true` 并重启服务才开；服务现在还不产生提醒，开了取到的也是空的。见仓库 README 的[打开提醒](https://github.com/kkxx939-bot/Habitus/blob/main/README.zh-CN.md#打开提醒)与 [`habitus/config/example.yaml`](https://github.com/kkxx939-bot/Habitus/blob/main/habitus/config/example.yaml)。
 
 ## 装插件
 
@@ -53,7 +53,6 @@ habitus doctor                            # 服务、宿主注册、hook 开关
 habitus status                 # 服务健康、版本与特性
 habitus recall <问题>           # 搜记忆
 habitus memory tree            # 记忆树一览；memory ls / memory read <habitus:// 地址>；都接受 --json
-habitus reminders [--day D]    # 某天每条提醒走到哪一步
 habitus --version              # npm 包版本
 ```
 
@@ -91,7 +90,7 @@ habitus-server serve       # starts the service (in the foreground), default htt
 
 When `init` creates a configuration it detects the system time zone and asks you to confirm or change it (falling back to `Asia/Singapore` when nothing is detected); the region code follows from the zone (`SG` for Singapore, `CN` for mainland China, otherwise you are asked). With `--non-interactive`, one output line says what was written. Memory and behavior records are dated in this time zone too.
 
-The configuration written by `init` enables memory only: the plugins recall memories but there are no reminders (`habitus doctor` warns "reminders are off"). To get reminders, add `behavior.primary_subject`, `scene.enabled: true` and `foresight.enabled: true` to the configuration and restart the service; see [Turn on reminders](https://github.com/kkxx939-bot/Habitus/blob/main/README.md#turn-on-reminders) in the repository README and [`habitus/config/example.yaml`](https://github.com/kkxx939-bot/Habitus/blob/main/habitus/config/example.yaml).
+The configuration written by `init` enables memory only: the plugins recall memories but there are no reminders (`habitus doctor` warns "reminders are off"). The reminder channel opens once `behavior.primary_subject`, `scene.enabled: true` and `foresight.enabled: true` are added to the configuration and the service is restarted; the service does not produce reminders yet, so it stays empty even then; see [Turn on reminders](https://github.com/kkxx939-bot/Habitus/blob/main/README.md#turn-on-reminders) in the repository README and [`habitus/config/example.yaml`](https://github.com/kkxx939-bot/Habitus/blob/main/habitus/config/example.yaml).
 
 ### Install the plugins
 
@@ -113,7 +112,6 @@ Sub-agent sessions and non-interactive sessions (Claude Code `claude -p` / Agent
 habitus status                 # service health, version and features
 habitus recall <question>      # search memory
 habitus memory tree            # overview of the memory tree; memory ls / memory read <habitus:// address>; all accept --json
-habitus reminders [--day D]    # how far each reminder of a day got
 habitus --version              # npm package version
 ```
 

@@ -49,7 +49,7 @@ class SpanRecord:
 
 
 class TraceSink(Protocol):
-    """span 的落地处：开始时（可以进 OTel 的 span）与结束时（写本地文件）各调一次。"""
+    """span 的落地处：开始时（可以开一个 OTel 的 span）与结束时（补上属性、结束 span）各调一次。"""
 
     def started(self, record: SpanRecord) -> object: ...
 

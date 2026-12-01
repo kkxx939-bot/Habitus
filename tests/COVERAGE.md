@@ -1,13 +1,13 @@
 # Habitus 新记忆链测试覆盖矩阵
 
-本目录只针对当前 `Conversation -> MemoryJob -> Memory Editor -> MemoryTree -> Semantic/Vector -> SearchService`
+本目录只针对当前 `Conversation -> MemoryJob -> Memory Editor -> MemoryTree -> Semantic(L0/L1) -> SearchService`
 主链编写测试，不恢复任何旧记忆接口或旧测试资产。每项先以领域不变量为测试依据，再覆盖正向、拒绝、幂等、边界和组合场景。
 
 ## 用例有效性准入
 
 - 每条用例必须对应当前源码中可到达的公开行为、领域不变量、耐久数据损坏风险或外部依赖故障；不存在的 Agent、CLI、HTTP/API、Skill 和旧记忆兼容能力不写测试。
 - 参数化只用于有不同失效机理的等价类，例如 Python `bool` 冒充 `int`、数字字符串被宽松转换、`null` 绕过容量上限；不适用组合在参数生成时排除，不以运行时 `skip` 增加数量。
-- 测试替身只隔离模型、时钟、锁竞争或故障注入（向量库默认是本地文件，可直接真跑）。关键流程必须另有真实领域对象、真实文件存储或 Runtime 组装后的集成用例交叉验证。
+- 测试替身只隔离模型、时钟、锁竞争或故障注入。关键流程必须另有真实领域对象、真实文件存储或 Runtime 组装后的集成用例交叉验证。
 - 不绕过领域构造器伪造生产路径不可能产生的数据对象来追求分支覆盖；防御分支只有在耐久损坏或外部输入确实可到达时才测试。
 - 覆盖率用于发现未观察区域，不以行数或参数化实例数证明业务充分性。
 
@@ -17,10 +17,9 @@
 | `pre/conversation/messages` | 角色混淆、工具调用不闭合、序号错误 | `unit/pre/test_conversation_messages.py` | 正向、反向、工具组合 |
 | `pre/conversation/summaries` | 摘要冒充原文、范围不连续、来源摘要不匹配 | `unit/pre/test_conversation_summaries.py` | Segment、Range、Archive 组合 |
 | `Config` | 未知字段、宽松类型、跨域容量冲突、秘密进入 YAML | `unit/config/` | 文件、环境选择、跨模块组合 |
-| `ModelClient` | 协议差异、重试越界、流式重放、JSON 有损修复 | `unit/model_client/` | Chat、Embedding、结构化输出、Adapter |
+| `ModelClient` | 协议差异、重试越界、流式重放、JSON 有损修复 | `unit/model_client/` | Chat、结构化输出、Adapter |
 | 通用快照与锁 | 读集不完整、锁丢失、临界区被重放 | `unit/infrastructure/test_snapshot_and_locks.py`, `test_sqlite_lock_store.py` | 缺失快照、容量、进程内/SQLite fencing、过期接管、损坏布局 |
 | 耐久文件 | 路径逃逸、符号链接、半写文件 | `unit/infrastructure/test_durable_files.py` | 原子创建/替换、损坏与恢复 |
-| 向量抽象与本地后端 | provider/adapter 混淆、发布中间态可见、checkpoint 回退、矩阵与文件不一致 | `unit/infrastructure/test_vector_*`, `test_local_sqlite_vector.py` | 工厂、全量/增量发布；本地 SQLite+numpy 的过滤、余弦排序、重启读回、跨连接可见、busy 映射、篡改检测 |
 | Conversation Journal | 重放冲突、history 非连续、释放后序号回退 | `unit/conversation/test_journal.py` | append、seal、release、枚举 |
 | Conversation 切段 | 拆断完整轮次或 tool_call/result、超大载荷长期保存 | `unit/conversation/test_retention.py` | afterTurn、flush、软硬阈值、降载 |
 | Summary 与压缩 | 来源错配、范围重叠、过早清理、无限层级 | `unit/conversation/test_summary_and_compaction.py`, `test_summary_generation.py` | 真实结构化生成、完整原文上限、幂等、Range、Archive、清理 |
@@ -30,14 +29,21 @@
 | 节点变更与身份 | 同址覆盖、字段策略失真、误 MERGE/DELETE | `unit/editor/test_mutation_and_identity.py`, `test_identity_planner_rules.py` | CREATE/UPDATE/NOOP、同类合并、跨类/事件拒绝、整节点删除、PATCH/REPLACE |
 | Links/Backlinks | 单边关系、删除未迁移、自环、显式 REMOVE 误用 | `unit/editor/test_relationships.py` | ADD/REMOVE、双向派生、MERGE 迁移、损坏拒绝 |
 | 写入（裁定 111） | 写之前文件被改、写到一半停下、合并目标没写成就删来源、悬空与单边关联 | `integration/test_memory_commit_chain.py`, `unit/workflow/test_light_write.py`, `integration/test_memory_job_full_chain.py` | 锁内版本比对、固定写入顺序、中途失败不回滚可重做、关联跳过与修复 |
-| L0/L1 与 Memory Vector | 派生层混入权威字段、索引与树不一致 | `unit/semantic/` | 刷新、重建、增量、过滤、陈旧源 |
+| L0/L1 目录概览 | 派生层混入权威字段、概览与树不一致 | `unit/semantic/` | 刷新、重建、增量、过滤、陈旧源 |
 | 记忆检索 SearchService | Summary 抢占 Memory、kinds 截断关系、completed 占名额 | `unit/retrieval/` | 主召回、多查询失败、一跳非递归、关系损坏拒绝、充分性判断、条件后备 |
 | Job | 跨会话乱序、租约 ABA、失败不挡后面、卡片已写完后崩溃 | `unit/workflow/`, `integration/test_memory_job_full_chain.py` | 顺序、lease、退避、自动重试期间挡后面、判失败后放行、STAGED 恢复、"卡片已写完"阶段续做、人工重试与放弃、原文按段到期释放与过期 Job 清理 |
 | Worker/Runtime | 重复启动、无心跳执行、失败 Job 无运维入口、错误组装 | `unit/runtime/`, `integration/test_runtime_assembly.py` | Job Worker、LifecycleWorker、全局 lease、耐久游标、局部失败、共享依赖、Runtime 启停/重启/关闭 |
 | 架构边界 | 旧 Evidence/Context 复活、领域反向依赖、双轨 Schema | `architecture/` | 源码静态约束 |
 | 归约循环与「未观测」（裁定 121） | 合盖醒来空白没落树就换代、空白写到一半钉住视界、记号坏了卡住、同一段写两条 | `unit/physical_downstream/test_unwatched_rounds.py`, `unit/runtime/test_behavior_loop.py`, `unit/runtime/test_unwatched_gauge.py`, `unit/behavior/test_session_unwatched.py` | 三步先后与报错优先级、换代第四条、补完沿用盘上信封、欠着的那一段原样重写、记号只往前推、等下一轮两个钟 |
 | 换代外面削掉以后留下的（裁定 122） | 走了退路看不见、卡住要等几眼才报、span 不到 OTel、队列一项的模型调用数错、清旧文件漏一样或一代没写成也清 | `unit/runtime/test_generation_trimmed.py` | 退路只记结局、卡住看到就报好了就消、span 交给假 backend、有无 backend 的调用数、四样清与不清、标记 v4 与旧版点名、配置未知字段 |
-| 提醒出口（方案 32） | 租约过期后别的会话取不到、两个会话同时取到同一条、续租换了取走时刻 | `unit/runtime/test_foresight_outlet.py`, `unit/integrations/test_http_reminders.py`, `integration/test_generation_and_tick_shell.py` | 重写清单 / 按时限取 / 租约 / 续租 / 时限后清扫、HTTP 契约、没人写时取回空 |
+| 词表与选词（裁定 101） | 一个词进出在用算错、选词失败拖垮整轮、上下级混算 | `unit/word_pick/`, `unit/word_grow/`, `unit/hierarchy_downstream/` | 选词与重问、物理一支封口时选、转在用与退出、自己长的节点、上级对下级是"不知道" |
+| 记内容（裁定 117） | 第三次调用失败连累前两次、原话核不过仍落树、被计算读回 | `unit/turn_contents/`, `architecture/test_dependency_boundaries.py::test_noted_contents_are_written_only_and_never_read_by_any_calculation` | 记成 / 没记成 / 逐条丢、落到事件字段、之前几轮当背景、只记不读 |
+| 权重表（裁定 116） | 切段规则错、和参考实现对不上、存储写回旧一代或坏文件不报 | `unit/scene/test_weights_rules.py`, `test_weights_update.py`, `test_weights_reference.py`, `test_weights_store.py`, `unit/runtime/test_generation_weights.py` | 每条切段规则的最小例子、手算一段的更新、参考数据逐项对上、按代存与往前退、换代里尽力而为 |
+| 昨天的过线（裁定 118） | 算错日子、用了这一代刚写的表、过线时刻或类别错 | `unit/scene/test_weights_crossings.py`, `test_crossing_store.py`, `unit/runtime/test_generation_crossings.py`, `integration/test_crossings_generation.py` | 第一次过线与三类、loss 与够不够多、算哪几天、没有能用的表跳过、经组合根连跑两天 |
+| 关系卡片与习惯卡片（裁定 113、116、123） | 卡片被计算读回、门槛混用、目录里认不得的条目被删 | `unit/runtime/test_relation_cards.py`, `unit/runtime/test_habit_cards.py`, `integration/test_weight_tables_and_relation_cards.py`, `architecture/test_dependency_boundaries.py::test_habit_cards_are_written_only_and_never_read_by_prediction` | 一个词一张、`card_min_segments`、在用 / 停用 / 删除、只做记录 |
+| 换代各步（裁定 96、121、122、123） | 十步先后错、必须成的没成仍写标记、触发条件放早、报告漏段 | `unit/runtime/test_generation.py`, `test_generation_runner.py`, `test_generation_attempt.py`, `test_generation_health.py`, `test_generation_rewound.py`, `test_generation_report.py`, `integration/test_generation_ten_steps.py` | 触发四条、必须成与尽力而为、完成标记 v4、报告 v2 与 `unwatched`、卡住与日期回退、健康面 |
+| 白天记过线的口（裁定 119） | 口的错连累这一轮、同一段记两次、和第二天事后算对不上 | `unit/runtime/test_daytime_crossings.py`, `test_daytime_events.py`, `test_daytime_log.py`, `test_daytime_wiring.py`, `integration/test_daytime_crossings_generation.py` | 第一次过线落一行、去重、什么时候装上口、文件形状、对账数 |
+| 提醒出口（方案 32） | 租约过期后别的会话取不到、两个会话同时取到同一条、续租换了取走时刻 | `unit/runtime/test_foresight_outlet.py`, `unit/integrations/test_http_reminders.py`, `integration/test_generation_ten_steps.py` | 重写清单 / 按时限取 / 租约 / 续租 / 时限后清扫、HTTP 契约、没人写时取回空 |
 | Conversation 主链 | History 已发布但 Job 丢失，或 Job 重复 | `integration/test_conversation_to_job.py` | afterTurn、outbox、重放、flush |
 | 完整 MemoryJob 主链 | 组件分别正确但写入顺序或续做边界错误 | `integration/test_memory_job_full_chain.py` | Summary/Editor 并行、摘要生成即落盘、写卡片、记"卡片已写完"、刷概览失败后不重新提取、Job 终态 |
 
@@ -53,7 +59,6 @@
 
 ## 外部系统验证边界
 
-- 默认向量库是进程内本地文件，单元与集成测试直接跑真实的 SQLite+numpy 后端（`tmp_path` 下），不需要任何云账号。
 - 模型 Adapter 用 MockTransport/受控 Provider 覆盖协议与结构化语义，不消耗真实 API Key。
 - 真实供应商连通性、配额、服务端索引最终一致时间属于独立 smoke/contract 环境，不伪装成离线单元测试。
 - 当前仓库没有 Agent 执行入口、CLI 或 HTTP/API 入口，因此本测试集只覆盖 Runtime 暴露的记忆检索门面和 SearchService，不能宣称覆盖“用户请求 -> Agent -> 模型/工具 -> 返回”的 Agent 主链。

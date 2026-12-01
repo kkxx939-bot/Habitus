@@ -166,7 +166,7 @@ class ProviderFactory:
             value = ProviderFactory._credential(route, api_key)
             return {} if not value else {"api_key": value}
         if api_key:
-            raise ModelConfigurationError("pass either model credentials or the legacy api_key, not both")
+            raise ModelConfigurationError("pass either model credentials or api_key, not both")
         resolved = dict(credentials)
         if not route.credential_ref:
             if resolved:

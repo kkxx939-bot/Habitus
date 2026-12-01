@@ -47,9 +47,9 @@ class HabitusConfig:
     scene: SceneConfig = field(default_factory=SceneConfig)
     foresight: ForesightConfig = field(default_factory=ForesightConfig)
     temporal: TemporalConfig = field(default_factory=TemporalConfig)
-    # 统一生命周期：Worker 调度、重试账、派生物代数、容量告警（裁定 60）。
+    # 统一生命周期：Worker 调度、重试账、权重表留几代、容量告警（裁定 60）。
     lifecycle: LifecycleConfig = field(default_factory=LifecycleConfig)
-    # 主体所在地：情景读侧标日型、预测层造"此刻"时钟，两处必须同一个地方，所以单独一组。
+    # 主体所在地：权重表标日型、各处定本地日界，必须同一个地方，所以单独一组。
     locale: LocaleConfig = field(default_factory=LocaleConfig)
     workflow: WorkflowConfig = field(default_factory=WorkflowConfig)
     http: HTTPAPIConfig = field(default_factory=HTTPAPIConfig)

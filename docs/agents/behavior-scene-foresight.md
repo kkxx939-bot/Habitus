@@ -1,6 +1,6 @@
 # 行为侧、语义树、预测层
 
-适用：改 `habitus/behavior/**`、`habitus/scene/**`、`habitus/foresight/**`、`habitus/series/**`、`habitus/temporal/**`、`habitus/conditions/**`、`habitus/runtime/generation*`、`habitus/runtime/scene*`、`habitus/runtime/foresight*`、`habitus/runtime/model_queue*`、`habitus/runtime/habit_cards.py`、`habitus/runtime/relation_cards.py`、`habitus/runtime/record_files.py`、`habitus/runtime/behavior_records.py` 时读。
+适用：改 `habitus/behavior/**`、`habitus/scene/**`、`habitus/foresight/**`、`habitus/series/**`、`habitus/temporal/**`、`habitus/conditions/**`、`habitus/runtime/generation*`、`habitus/runtime/scene*`、`habitus/runtime/foresight*`、`habitus/runtime/model_queue*`、`habitus/runtime/habit_cards.py`、`habitus/runtime/relation_cards.py`、`habitus/runtime/record_files.py`、`habitus/runtime/behavior_records.py`、`habitus/runtime/behavior_loop.py`、`habitus/runtime/session_lane.py`、`habitus/runtime/daytime_*`、`habitus/runtime/unsealed.py`、`habitus/runtime/dated_files.py` 时读。
 
 设计以 `docs/rulings/README.md` 的编号裁定为准；下面只列不变量，细节（默认值、字段、步骤实现）以代码与 `habitus/config/example.yaml` 为准。
 
@@ -51,7 +51,7 @@
 - 切段：一个词第一次自然发生那天，到第一次自己做完为止的段不要（段号、`done_before` 不重排）；别的词当"今天做过 X"按没并的每一条算，这个词自己、它的下级照旧用并好的一次。训练、切某一天、白天读三条路都经 `cut_word_day`。
 - 上下级用语义树一步交出的概念集（`SceneMaterials.concepts`、`ConceptSet.above`），算权重表那一步不再读盘。
 - 关系卡片 `relations/<lane>/<词的编号>.md`：表里自己做过至少一次的词各一张，只做记录，预测、语义树、归约的任何计算都不读它（架构测试守着）；每代照这一代的表整份对一遍，不在集合里的删。目录里不是 `<词的编号>.md` 文件的条目（子目录、别的后缀的文件）不读、不删、不报。
-- 数值在 `scene.weights`（步子、遍数、分档、卡片两边各列几样、卡片上出现过几段才列 `card_min_segments`、自然做过几次才算够多 `min_occurrences`、说出口的线；两个门槛各管各的，裁定 123）；并成一次的窗口用 `temporal.merge_window_seconds`。
+- 数值在 `scene.weights`（步子、遍数、分档、卡片两边各列几样、卡片上出现过几段才列 `card_min_segments`、自然做过几次才算够多 `min_occurrences`、过线的线 `line`（现在只记不说）；两个门槛各管各的，裁定 123）；并成一次的窗口用 `temporal.merge_window_seconds`。
 - 昨天的过线（裁定 118，事后算）：换代时从盘上最晚一份过线记录的后一天起到昨天，每一天用截止日早于它的最晚一张表（不是这一代刚写的那张）、`cut_day` 整天切段，记下表里有的词每一段第一次把握不低于 `scene.weights.line` 的那一刻、三类（一天刚开始 / 这个词刚做完 / 别的事做完推的）、答案、loss、自然做过够不够 `min_occurrences` 次；存 `<scene_root>/<lane>/crossings/<lane>/<日子>.json`（`habitus.scene.crossings/v1`，同一天重算整份盖掉，留 `scene.generation_kept_days` 天，这一代写成以后清，裁定 122）。没有能用的表的日子不算不写。报告里只有数。白天不碰，记录现在没有读者，不要给它加读的接口。
 - 白天实时记过线（裁定 119，只记不说）：会话 lane 每正常记下一轮（描述、选词、记成；重试成功、接着写完、通知轮、落「错误」、补救都不算），在 `_consume` 的 try 外面调一次"这一轮记下来了"的口（行为层的 `TurnRecorded`，只收普通值，由 `SessionLane` 的构造器收进来；行为侧装会话一支时、预测层和语义树都开着才造 `runtime/daytime_crossings.py` 的实现，物理一支没有；用的当地日历和两支语义树、换代是同一个对象）。口里：选上的不是真的词什么都不做；用盘上最晚一张表（截止日不早于开口那一刻的本地日子就不记；有表可用时那一天的记录文件不存在就先建一个空的）；先读还没落树的判断（`WordedFromJudgements.worded`，判断存储 + 消费账本）、再读树（`SeriesReader.read_days`，不走缓存），按 `chain_digest` 去重，跳过、换算、认词和换代同一份代码；`open_segments` 取每个词还开着的那一段，`first_crossing` 找第一次过线；这一段（那一天、词、段号）今天没记过就往 `<foresight_root>/<lane>/crossings/<那一天>.jsonl` 加一行。口出任何错只写日志，不连累这一轮。第二天"昨天的过线"一步按"落在事后算的哪一段"对账（纯函数在 `scene/weights/daytime.py`；没有文件都是 0，有文件哪怕空的照算），数只进这一步报告的 `daytime`；白天的文件不改写，这一代写成以后和事后算的过线记录一起按 `scene.generation_kept_days` 清（裁定 122）。
 
@@ -102,4 +102,4 @@
 - 每代一个 span、每步一个子 span，模型队列每项一个 span；span 交给 `runtime/generation_trace.py` 的 `SpanSink`：开了 OTLP 时进 OTel，不落本地文件，模型队列一项调了几次模型由它折进 span 记录（裁定 122）。写指标与 INFO 日志；每代写报告文件（`generation_report_v2`；含换代时各类还欠几项；「未观测」`unwatched` 收开头落在上一份完成标记的那一天到昨天的段，没有上一份或标记读不了只收昨天，裁定 123；没写成的也写）。
 - 清旧文件只在一处：这一代写成以后（`GenerationRunner._prune`）按 `scene.generation_kept_days` 清完成标记、每代报告、过线记录、白天的过线记录；一代没写成不清。模型队列流水由队列自己清。
 - 用户派生的文字只进本地报告，不进 span；span 属性只放计数、固定枚举与受控原因码。
-- 健康面读：换代的最近结果、卡住的日子、日期回退、下一次重试时刻与最新完成标记；模型队列的循环存活、积压与跨过换代的欠账；三种模型能力的熔断（开着时写出给人看的原因）与长期记忆跳过的段；系统时区与配置时区的偏移。
+- 健康面读：换代的最近结果、卡住的日子、日期回退、下一次重试时刻与最新完成标记；模型队列的循环存活、积压与跨过换代的欠账；对话模型的熔断（`model_chat`，唯一的模型能力；开着时写出给人看的原因）与长期记忆跳过的段；系统时区与配置时区的偏移。

@@ -16,7 +16,7 @@ from habitus.temporal.slots import MINUTES_PER_DAY
 class TemporalConfig:
     """槽宽（分钟）、合并窗口（分钟，按开始时刻的秒数判断）、日内分布的邻域宽度（槽）、两档收缩强度与复现看最近几个发生日。"""
 
-    # 槽宽：提醒精度目标与链内相邻间隔低分位里取小的那个。须整除一天。
+    # 槽宽：复现读日内时段用（只进习惯卡片上的数）。须整除一天。
     slot_minutes: int = 15
     # 同一类相邻两条开始时刻相隔不超过这么多分钟算同一次（扎堆合并，裁定 59）。须是槽宽的整数倍。
     merge_window_minutes: int = 45

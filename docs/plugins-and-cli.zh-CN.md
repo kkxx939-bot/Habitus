@@ -22,7 +22,7 @@ OpenCode 与 pi 是进程内插件：它们在各自的事件上（OpenCode 的 
 
 ### 召回与提醒的注入
 
-你说一句话时，插件先确认服务兼容（API 版本 `1.0`、支持这个会话协议、具备 `conversation_cursor`、`flush`、`recall`、`remember`、`remember_idempotency_v1` 五个特性）并且服务的召回已就绪（`/ready` 结果里的 `recall_ready`：只是记忆写入侧停住，例如有 Job 失败或在等模型恢复时，它仍为 true，召回照常），再调召回；服务有 `reminders_v1` 特性（只在预测层开着时公布）时，再取到期的提醒（一次最多 3 条，可配；插件要的条数超过本地服务的 `foresight.outlet_claim_limit` 时，本地服务按自己的上限给）。子代理的"一句话"是主 agent 写的任务，它的结果已经回到主会话的转写里：子代理的会话不召回、不取提醒，也不送进记忆（Codex 的子线程从 rollout 开头的 `session_meta` 认，Claude Code 认 `agent_id`，OpenCode 与 DeepSeek Harness 认父会话）。非交互会话同样跳过：Claude Code 的 `claude -p` 与 Agent SDK 会话（hook 进程环境里 `CLAUDE_CODE_ENTRYPOINT` 以 `sdk-` 开头）、Codex 的 `codex exec` 会话（rollout 开头 `session_meta.source` 为 `exec`），不召回、不取提醒、不送转写，也不留会话状态。
+你说一句话时，插件先确认服务兼容（API 版本 `1.0`、支持这个会话协议、具备 `conversation_cursor`、`flush`、`recall`、`remember`、`remember_idempotency_v1` 五个特性）并且服务的召回已就绪（`/ready` 结果里的 `recall_ready`：只是记忆写入侧停住，例如有 Job 失败或在等模型恢复时，它仍为 true，召回照常），再调召回；服务有 `reminders_v1` 特性（只在预测层开着时公布）时，再取到期的提醒（一次最多 3 条，可配；插件要的条数超过本地服务的 `foresight.outlet_claim_limit` 时，本地服务按自己的上限给）；服务现在还不产生提醒，取回来的总是空的。子代理的"一句话"是主 agent 写的任务，它的结果已经回到主会话的转写里：子代理的会话不召回、不取提醒，也不送进记忆（Codex 的子线程从 rollout 开头的 `session_meta` 认，Claude Code 认 `agent_id`，OpenCode 与 DeepSeek Harness 认父会话）。非交互会话同样跳过：Claude Code 的 `claude -p` 与 Agent SDK 会话（hook 进程环境里 `CLAUDE_CODE_ENTRYPOINT` 以 `sdk-` 开头）、Codex 的 `codex exec` 会话（rollout 开头 `session_meta.source` 为 `exec`），不召回、不取提醒、不送转写，也不留会话状态。
 
 这一路有一个总预算（默认 20 秒，`HABITUS_PLUGIN_PROMPT_BUDGET_MS`），给召回留出足够时间、也保证整个 hook 在宿主给的 30 秒内结束；服务没有响应时这一轮什么都不注入，你的话照常交给 agent。取提醒出错只丢掉提醒，召回到的记忆照样注入。
 
@@ -45,7 +45,7 @@ Habitus 的提醒，不是用户说的话。在做任何别的事之前，先用
    选项：现在就做 / 这次不用 / 知道了 / 已经做过了
 ```
 
-agent 问没问出口、你怎么答的，服务都从送回的转写里认出来。
+agent 问没问出口、你怎么答的，服务这一侧现在还没有东西去读。
 
 ### 送转写：切批、outbox 与重送
 
@@ -88,10 +88,9 @@ agent 问没问出口、你怎么答的，服务都从送回的转写里认出�
 | `habitus status [--json]` | 服务健康、就绪（未就绪时列出不健康的项）、版本与特性；未就绪时退出码 1 |
 | `habitus recall <问题> [--limit N] [--json]` | 搜记忆 |
 | `habitus memory ls [地址] [--json]` / `tree [地址] [-L N] [--json]` / `read <地址> [--json]` | 浏览记忆树（地址可省略 `habitus://` 前缀；`tree` 默认 3 层，最多 6 层） |
-| `habitus reminders [--day YYYY-MM-DD] [--json]` | 某天（默认服务时区的今天）每条提醒走到哪一步：待取 / 取走了 / 说了 / 宿主没取 / 已发生（被问之前你已经做了），以及回话与结算 |
 | `habitus --version` | 打印 npm 包版本 |
 
-每个子命令都接受 `--help`。命令行与插件找服务的方式相同：`HABITUS_URL`，否则 `connection.json`，否则 `http://127.0.0.1:8787`。需要服务新特性的命令（`memory` 要 `memory_tree_v1`、`reminders` 要 `reminders_report_v1`）在服务太老时会说明。
+每个子命令都接受 `--help`。命令行与插件找服务的方式相同：`HABITUS_URL`，否则 `connection.json`，否则 `http://127.0.0.1:8787`。需要服务新特性的命令（`memory` 要 `memory_tree_v1`）在服务太老时会说明。
 
 ### `habitus-server`（pip）
 

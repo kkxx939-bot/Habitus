@@ -1,6 +1,6 @@
 """``habitus-server init`` 定主体所在地（``locale.timezone``、``locale.region``）：检测系统时区，交互时请用户确认。
 
-为什么 init 要问：时区决定"今天是哪一天"——记忆抽取按它定 Event 落在哪一天，行为侧与预测层按它定本地日界与槽位；
+为什么 init 要问：时区决定"今天是哪一天"——记忆抽取按它换算日期，行为侧、换代与白天记过线按它定本地日界；
 地区决定读哪一份当地放假安排。默认值（新加坡）只是兜底，装在别处的人不该悄悄按新加坡算。
 
 - 检测用 ``tzlocal``：macOS、Linux 读 ``TZ`` 与 ``/etc/localtime``，Windows 把注册表里的时区名换成 IANA 名，三个平台一套
@@ -237,7 +237,7 @@ def locale_change_notice(previous: LocaleChoice, choice: LocaleChoice) -> str:
 
     - 已存的行为 occurrence、记忆 Event、观测都在写入时把日期与偏移定死，换了不改写（``behavior/model.py``、
       ``memory/model.py`` 的地址带本地日期）；
-    - 每代从行为树全量重读算统计：节律与槽位按记录自带的偏移（``temporal/profile.py``），所以换时区前后
+    - 每代从行为树全量重读算统计：复现（习惯卡片上的数）按记录自带的偏移（``temporal/profile.py``），所以换时区前后
       是两段墙钟接在一起；
     - 日型不存盘、读时现算，"那天人在哪个地区"还没接（``runtime/conditions.py`` 模块说明的待办），所以换地区后
       过去的日子按新地区重新打日型。
@@ -259,8 +259,7 @@ def _time_zone_effects(previous: str, current: str) -> list[str]:
         f"  - Recorded behaviours and memory events keep the dates and times they were recorded with; new ones use {current}.",
         "  - Habit statistics join the history before and after the change on the local clock: right if you moved and keep",
         "    the same local routine; if you only corrected a wrong setting, the earlier history stays on the old clock.",
-        "  - The day of the change is longer or shorter than 24 hours; reminders and missed-habit judgements around it",
-        "    may be off.",
+        "  - The day of the change is longer or shorter than 24 hours; habit statistics around it may be off.",
     ]
 
 

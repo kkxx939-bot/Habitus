@@ -1,9 +1,9 @@
 """统一生命周期的运维配置（各层生命周期统一设定，裁定 15、裁定 60）。
 
-- ``worker``：LifecycleWorker 的周期、全局 lease、心跳与停机等待。各参与者（memory 会话链与 L2、行为侧、
-  语义树、预测层、会话源）共用这一个 Worker。
+- ``worker``：LifecycleWorker 的周期、全局 lease、心跳与停机等待。各参与者（memory 会话链与 L2、会话源、行为侧、
+  重试账回收）共用这一个 Worker。
 - ``retry``：重试账的退避与次数上限，全仓一份。
-- 派生物留几代、重试账放弃项留几天（``retry.given_up_days``）、容量告警线、物理 lane 上游补发跨度。
+- 权重表留几代、重试账放弃项留几天（``retry.given_up_days``）、容量告警线、物理 lane 上游补发跨度。
 
 本模块只有纯标量与校验。
 """
@@ -76,7 +76,7 @@ class LifecycleRetryConfig:
 class LifecycleConfig:
     worker: LifecycleWorkerConfig = field(default_factory=LifecycleWorkerConfig)
     retry: LifecycleRetryConfig = field(default_factory=LifecycleRetryConfig)
-    # 派生物当前一代之外留几代备用：读坏时往前退。
+    # 权重表在最晚一代之外留几代备用：最晚一张读坏时往前退。
     fallback_generations: int = 2
     # 容量快照里有上限的量，到这个占比报告警（non-critical）。
     capacity_warning_share: float = 0.8

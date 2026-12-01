@@ -15,13 +15,12 @@ Success responses are `{"status":"ok","result":…,"request_id":…}`; errors ar
 | `POST /api/v1/memory/flush` | Seal what has been sent for a conversation |
 | `POST /api/v1/memory/recall` | Recall memories |
 | `GET /api/v1/memory/tree`, `GET /api/v1/memory/document` | Browse the memory tree, read one memory |
-| `GET /api/v1/reminders` | Reminder progress for a day |
-| `POST /api/v1/reminders/claim` | A host fetches due reminders (only hosts that have a question tool) |
-| `GET /api/v1/memory/jobs`, `/memory/jobs/blocked`, `/memory/jobs/{sequence}` | Status of memory write jobs; `/memory/jobs` and `/memory/jobs/{sequence}` require the query parameters `conversation_id` (1–240 UTF-8 bytes, the same limit on every endpoint that takes one; longer is a 400 `INVALID_ARGUMENT`) and `started_on` (a date), otherwise 400 `INVALID_ARGUMENT` |
-| `POST /api/v1/operations/memory/jobs/{sequence}/retry` | Operations: retry a failed write job; requires the query parameters `conversation_id` and `started_on` and the body `{"expected_version": <version>}`, all four values taken from the `job` returned by `GET /memory/jobs/blocked` |
+| `POST /api/v1/reminders/claim` | A host fetches due reminders (only hosts that have a question tool). Nothing produces reminders yet, so the list is always empty |
+| `GET /api/v1/memory/jobs`, `/memory/jobs/failed`, `/memory/jobs/{sequence}` | Status of memory write jobs (`/memory/jobs/failed`: how many jobs failed after their retries ran out, and the oldest of them, up to `limit`, 1–100, default 50); `/memory/jobs` and `/memory/jobs/{sequence}` require the query parameters `conversation_id` (1–240 UTF-8 bytes, the same limit on every endpoint that takes one; longer is a 400 `INVALID_ARGUMENT`) and `started_on` (a date), otherwise 400 `INVALID_ARGUMENT` |
+| `POST /api/v1/operations/memory/jobs/{sequence}/retry` | Operations: retry a failed write job; requires the query parameters `conversation_id` and `started_on` and the body `{"expected_version": <version>}`, all four values taken from an entry of `jobs` returned by `GET /memory/jobs/failed` |
 | `GET /api/v1/operations/audit` | Operations: recent audit events |
 | `GET /health`, `GET /ready`, `GET /metrics` | Health, readiness (503 when not ready, with the health reading in the body; also 503 while a memory job has failed or is waiting for the model, in which case `recall_ready` in the result stays true and the plugins keep recalling), Prometheus metrics |
 
-Features: `conversation_cursor`, `flush`, `memory_jobs`, `memory_tree_v1`, `recall`, `remember`, `remember_idempotency_v1`, `remember_parts_v1`, `reminders_v1`, `reminders_report_v1`. Clients negotiate on these: the plugins refuse a service missing a required feature; a missing optional feature only disables that function.
+Features: `conversation_cursor`, `flush`, `memory_jobs`, `memory_tree_v1`, `recall`, `remember`, `remember_idempotency_v1`, `remember_parts_v1`, `reminders_v1` (advertised only while the prediction layer is on). Clients negotiate on these: the plugins refuse a service missing a required feature; a missing optional feature only disables that function.
 
 Error codes and HTTP status: `INVALID_ARGUMENT` 400, `NOT_FOUND` 404, `METHOD_NOT_ALLOWED` 405, `CONFLICT` / `ABORTED` 409, `FAILED_PRECONDITION` 412, `REQUEST_TOO_LARGE` 413, `RESOURCE_EXHAUSTED` 429, `UNAVAILABLE` 503, `DEADLINE_EXCEEDED` 504, `INTERNAL` 500. Request validation failures are always 400, with `details.validation_errors` listing each field.
