@@ -1,5 +1,6 @@
 """换代的那一眼（实时化方案第 3、9、10 节；不是常驻 worker，裁定 121 起由各支的归约循环每一轮调）：完成标记在就
-同一天只做一次、进程起来第一眼撤回剩下的重试项、定稿日不连续连着几眼就报卡住的那一天、每代一份报告、trace 里各步子 span 按先后挂在 ``generation.run`` 下、指标有每步耗时与各个退路的计数。"""
+同一天只做一次、进程起来第一眼撤回剩下的重试项、看到定稿日不连续就报卡住的那一天、每代一份报告、各步子 span 按先后挂在
+``generation.run`` 下、指标有每步耗时；走了退路的那一步只记结局 ``degraded``，不再另记"退路几次"（裁定 122）。"""
 
 from __future__ import annotations
 
@@ -7,11 +8,12 @@ import asyncio
 from datetime import timedelta
 
 from habitus.foundation.observability import ObservationEvent
+from habitus.foundation.tracing import SpanRecord
 from habitus.infrastructure.observability import MetricRegistry
 from habitus.runtime.generation_report import GenerationReports
-from habitus.runtime.generation_result import FALLBACKS, STEPS
-from habitus.runtime.generation_runner import GenerationRunner, GenerationSettings
-from habitus.runtime.generation_trace import GENERATION_SPAN, TraceFiles
+from habitus.runtime.generation_result import DEGRADED, STEPS
+from habitus.runtime.generation_runner import GenerationRunner
+from habitus.runtime.generation_trace import GENERATION_SPAN, SpanSink
 from tests.unit.runtime.test_generation import TODAY, StubRetry, wired
 
 
@@ -23,13 +25,24 @@ class Recorder:
         self.events.append(event)
 
 
-def worker_for(run, tmp_path, *, observer=None, stuck_ticks=3):  # type: ignore[no-untyped-def]
+class RecordingSink(SpanSink):
+    """交 span 的那一处，另外记下结束了的每个 span（不落盘，测试自己看父子与先后）。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.finished_spans: list[SpanRecord] = []
+
+    def finished(self, record: SpanRecord, handle: object) -> None:
+        super().finished(record, handle)
+        self.finished_spans.append(record)
+
+
+def worker_for(run, tmp_path, *, observer=None):  # type: ignore[no-untyped-def]
     root = tmp_path / "scene" / "generation"
     return GenerationRunner(
         run,
-        settings=GenerationSettings(stuck_ticks=stuck_ticks),
         reports=GenerationReports(root / "reports", artifact_root=tmp_path),
-        traces=TraceFiles(root / "traces", artifact_root=tmp_path),
+        spans=RecordingSink(),
         observer=observer,
     )
 
@@ -51,19 +64,22 @@ def test_a_day_done_by_one_look_is_not_done_again_and_leftovers_are_cleaned_once
     assert retry.cleaned == 2
 
 
-def test_a_stuck_day_is_reported_after_the_configured_looks(tmp_path) -> None:
+def test_a_stuck_day_is_reported_at_the_first_look_that_sees_it(tmp_path) -> None:
+    """裁定 122：看到就报（不数连着几眼），一直不连续就一直报。"""
+
     order: list[str] = []
     yesterday = TODAY - timedelta(days=1)
     run = wired(tmp_path, order, closed_days=lambda: (yesterday - timedelta(days=2), yesterday))
-    worker = worker_for(run, tmp_path, stuck_ticks=2)
+    worker = worker_for(run, tmp_path)
     asyncio.run(worker.look())
-    assert worker.stuck is None  # 正常只持续一轮归约
+    assert worker.stuck == yesterday - timedelta(days=1)
     asyncio.run(worker.look())
     assert worker.stuck == yesterday - timedelta(days=1)
 
 
-def test_each_step_is_a_child_span_in_order_and_the_report_and_metrics_carry_the_fallbacks(tmp_path) -> None:
-    """E17 / 观测验收：trace 里每步一个子 span、按先后挂在 ``generation.run`` 下；每代一份报告；指标有每步耗时与退路计数。"""
+def test_each_step_is_a_child_span_in_order_and_a_fallback_is_its_outcome_only(tmp_path) -> None:
+    """E17 / 观测验收：每步一个子 span、按先后挂在 ``generation.run`` 下；每代一份报告；指标有每步耗时。走了退路的那一步在
+    span、报告、指标里都是结局 ``degraded``，没有"退路几次"（裁定 122）。"""
 
     order: list[str] = []
     run = wired(tmp_path, order)
@@ -83,18 +99,21 @@ def test_each_step_is_a_child_span_in_order_and_the_report_and_metrics_carry_the
     worker = worker_for(run, tmp_path, observer=Both())
     result = asyncio.run(worker.look())
     assert result is not None and result.complete and worker.last_error is not None  # 退路照样报到健康面
-    spans = worker.traces.read(TODAY)  # type: ignore[union-attr]
-    (parent,) = [item for item in spans if item["name"] == GENERATION_SPAN]
-    children = [item for item in spans if item["parent_id"] == parent["span_id"]]
-    assert [item["name"] for item in children] == [f"generation.{step}" for step in STEPS]
-    assert [item["started_at"] for item in children] == sorted(item["started_at"] for item in children)
-    assert parent["attributes"]["fallback.calendar_stale"] == 1
+    spans = worker.spans.finished_spans  # type: ignore[union-attr]
+    (parent,) = [item for item in spans if item.name == GENERATION_SPAN]
+    children = [item for item in spans if item.parent_id == parent.span_id]
+    assert [item.name for item in children] == [f"generation.{step}" for step in STEPS]
+    assert [item.started_at for item in children] == sorted(item.started_at for item in children)
+    assert parent.attributes["outcome.calendar"] == DEGRADED
+    assert not [key for key in parent.attributes if key.startswith("fallback")]
     report = worker.reports.read(TODAY)  # type: ignore[union-attr]
-    assert report is not None and report["complete"] is True and report["fallbacks"]["calendar_stale"] == 1
+    assert report is not None and report["complete"] is True and "fallbacks" not in report
+    assert report["steps"]["calendar"]["outcome"] == DEGRADED  # type: ignore[index]
     snapshot = registry.snapshot()
-    assert snapshot.counters["generation_fallbacks_total[kind=calendar_stale]"] == 1
+    assert not [key for key in snapshot.counters if key.startswith("generation_fallbacks")]
+    assert snapshot.counters["generation_step_outcomes_total[step=calendar,outcome=degraded]"] == 1
     assert snapshot.counters["generation_runs_total[outcome=complete]"] == 1
-    assert {event.attributes["kind"] for event in recorder.events if event.operation == "fallback"} == set(FALLBACKS)
+    assert not [event for event in recorder.events if event.operation == "fallback"]
     assert any(key.startswith("generation_step_duration_seconds[step=scene]") for key in snapshot.duration_seconds)
 
 

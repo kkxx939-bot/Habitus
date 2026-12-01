@@ -108,10 +108,8 @@ def test_c23_a_grown_node_in_use_not_picked_for_twenty_days_is_deleted_and_its_c
     site.record("conv-x", at(d(4, 14), 9), "再写一份需求书", Named(X))
     site.generate(d(4, 15))
     assert grown(1) in site.in_use()
-    generation = site.runtime.components.pipelines[0].generation.generation
-    site.generate(d(5, 3))
-    kept = generation.marks.read(d(5, 3))
-    assert kept is not None and X in names(site.probe(d(5, 3)))
+    kept = site.generate(d(5, 3))  # 词表版本记在这一代的结果上（完成标记不再记，裁定 122）
+    assert kept.complete and kept.vocabulary_version is not None and X in names(site.probe(d(5, 3)))
     result = site.generate(d(5, 4))
     assert X not in names(site.probe(d(5, 4)))
     assert grown(1) not in site.in_use()

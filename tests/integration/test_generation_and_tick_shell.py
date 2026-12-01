@@ -4,7 +4,7 @@
 预测层开着（``foresight.enabled``）装一份全开的运行时，行为树里写几天记录，跑一代换代、会话一支的归约循环两轮：
 
 - 换代正好 ``calendar → retry → series → active → scene → weights → crossings → relation_cards → habits → mark`` 十步、第一代"昨天的过线"跳过、别的都做成，必须成的只有 ``series`` 与 ``mark``；
-  完成标记是 ``generation_mark_v3``、没有 ``relation_nights``、``stamped_days``；
+  完成标记是 ``generation_mark_v4``、没有 ``relation_nights``、``stamped_days``；
 - 两轮隔 40 分钟（容差 30 分钟）：中间那段写成会话一支的「未观测」，记号推到第二轮（裁定 121，原来是那一拍与水位）；
 - 预测根下面没有东西（出口的传输状态只在有东西要传时才建）：不建预期、不写账、不写机会表与单元历史；
 - 宿主来取：空清单。
@@ -80,7 +80,7 @@ def test_a_generation_runs_the_ten_steps_and_writes_a_v3_mark(tmp_path: Path) ->
         today, result = _generate(runtime, 5)
         assert [(item.step, item.outcome) for item in result.steps] == [(step, FIRST.get(step, "done")) for step in TEN]  # type: ignore[attr-defined]
         mark = json.loads((runtime.config.scene_root / "session" / "generation" / f"{today}.json").read_text("utf-8"))
-        assert mark["schema"] == "generation_mark_v3"
+        assert mark["schema"] == "generation_mark_v4"
         assert "relation_nights" not in mark and "stamped_days" not in mark
         assert sorted(mark["steps"]) == sorted(TEN[:-1])  # 标记里记的是它之前的九步
     finally:

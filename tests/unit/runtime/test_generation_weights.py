@@ -13,8 +13,6 @@ from habitus.runtime.generation_result import (
     CROSSINGS,
     DEGRADED,
     DONE,
-    FALLBACK_RELATION_CARDS,
-    FALLBACK_WEIGHTS,
     HABITS,
     MARK,
     NO_MATERIALS,
@@ -98,7 +96,7 @@ def test_without_a_concept_set_from_the_scene_the_table_degrades_and_the_cards_a
     weights, cards = result.step(WEIGHTS), result.step(RELATION_CARDS)
     assert weights is not None and weights.outcome == DEGRADED and weights.reason == NO_MATERIALS
     assert cards is not None and cards.outcome == SKIPPED
-    assert result.fallbacks[FALLBACK_WEIGHTS] == 1 and result.complete
+    assert result.complete
     assert HABITS in outcomes(result) and outcomes(result)[MARK] == DONE  # 后面的步照常进行
 
 
@@ -117,7 +115,7 @@ def test_a_failing_table_skips_the_cards_and_leaves_the_old_ones_alone(tmp_path:
     weights, cards = result.step(WEIGHTS), result.step(RELATION_CARDS)
     assert weights is not None and weights.outcome == DEGRADED and "权重表出错" in (weights.reason or "")
     assert cards is not None and cards.outcome == SKIPPED
-    assert result.fallbacks[FALLBACK_WEIGHTS] == 1 and result.complete
+    assert result.complete
     assert old.read_text(encoding="utf-8") == "上一代的卡片"
 
 
@@ -130,7 +128,6 @@ def test_an_old_card_subdirectory_degrades_the_card_step_naming_it(tmp_path: Pat
     result = generate(run)
     cards = result.step(RELATION_CARDS)
     assert cards is not None and cards.outcome == DEGRADED and "s-k0043" in (cards.reason or "")
-    assert result.fallbacks[FALLBACK_RELATION_CARDS] == 1
     assert outcomes(result)[WEIGHTS] == DONE and run.weights.store.days() == (YESTERDAY,)  # type: ignore[union-attr]
     assert result.complete and outcomes(result)[MARK] == DONE
     assert (leftover / "s-k0046--早上.md").exists()  # 不读、不删、不迁移

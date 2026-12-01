@@ -462,17 +462,15 @@ def test_the_generation_has_no_clock_time_only_operating_numbers() -> None:
         config.generation_kept_days,
         config.generation_lease_ttl_seconds,
         config.generation_heartbeat_seconds,
-        config.generation_stuck_ticks,
         config.generation_retry_base_seconds,
         config.generation_retry_max_seconds,
-    ) == (366, 120.0, 30.0, 3, 300.0, 3600.0)
+    ) == (366, 120.0, 30.0, 300.0, 3600.0)
     for removed in ("generation_poll_seconds", "generation_shutdown_timeout_seconds"):
         with pytest.raises(ConfigError, match=removed):
             SceneConfig.from_mapping({removed: 30.0})
     for field_name, bad in (
         ("generation_kept_days", 0),
         ("generation_lease_ttl_seconds", 1.0),
-        ("generation_stuck_ticks", 0),
         ("generation_retry_base_seconds", 0.5),
     ):
         with pytest.raises(ConfigError, match=f"scene.{field_name}"):

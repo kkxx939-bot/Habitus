@@ -4,17 +4,17 @@
 一眼（``look``）：
 
 1. 进程起来后第一眼：上一次中途被杀剩下的重试项撤回（裁定 96 第 4 条，``clean_leftovers``；等锁的状态只在进程里）；
-2. 看能不能换代（``Generation.ready``）：连续定稿到昨天、没有开头早于今天的未归约空判断、今天的完成标记还没有。定稿日不连续的
-   那一天连着 ``generation_stuck_ticks`` 眼都没好，``stuck`` 记下它（健康面报出；一眼是归约循环的一轮）；
+2. 看能不能换代（``Generation.ready``）：连续定稿到昨天、没有开头早于今天的未归约空判断、今天的完成标记还没有。这一眼看到
+   定稿日不连续，``stuck`` 就是卡住的那一天（健康面报出），下一眼连续了就消掉；
 3. 能就做一代（``Generation.run``）。必须成的那一步没成：按退避（``scene.generation_retry_*``）在之后的轮再试；还没准备好（锁被
    占）不算失败、不退避，下一轮再看。
 
 ``attempt`` 是归约循环调的口：一眼抛了只记 ``last_error`` 与观测，不往外抛。
 
-可查的痕迹：这一代一个 ``generation.run`` span、每步一个子 span（落本地 trace 文件，一天一份）；每步一条指标事件（耗时、结局）、
-每代一条（写成没有、多久、从昨天定稿到写出隔多久）、每个退路一条计数；开始 / 结束各一行 INFO 日志；每代一份报告（没写成的
-也写）。健康面读这里的 ``last_result``、``stuck``、``rewound``、``retry_at``、``last_error`` 与最新
-的完成标记。
+可查的痕迹：这一代一个 ``generation.run`` span、每步一个子 span（交给 ``SpanSink``：开了 OTLP 时进 OTel）；每步一条指标事件
+（耗时、结局）、每代一条（写成没有、多久、从昨天定稿到写出隔多久）；开始 / 结束各一行 INFO 日志；每代一份报告（没写成的
+也写）。写成了的那一代之后按留的天数清旧文件（完成标记、报告、过线记录、白天的过线记录）。健康面读这里的 ``last_result``、
+``stuck``、``rewound``、``retry_at``、``last_error`` 与最新的完成标记。
 """
 
 from __future__ import annotations
@@ -38,12 +38,11 @@ from habitus.runtime.generation_result import (
     ALREADY_DONE,
     DEGRADED,
     FAILED,
-    FALLBACKS,
     HELD,
     GenerationResult,
     word_counts,
 )
-from habitus.runtime.generation_trace import TraceFiles
+from habitus.runtime.generation_trace import SpanSink
 
 logger = logging.getLogger("habitus.generation")
 
@@ -62,7 +61,6 @@ class GenerationSettings:
     """换代的运维数（``config.scene.generation_*``，组合根换算过来）。"""
 
     kept_days: int = 366
-    stuck_ticks: int = 3
     #: 必须成的那一步没成之后的退避：逐次加倍、有封顶，同一天一直重试、不放弃。
     retry_base_seconds: float = 300.0
     retry_max_seconds: float = 3_600.0
@@ -75,7 +73,7 @@ class GenerationRunner:
         *,
         settings: GenerationSettings | None = None,
         reports: GenerationReports | None = None,
-        traces: TraceFiles | None = None,
+        spans: SpanSink | None = None,
         observer: Observer | None = None,
         clock: Callable[[], datetime] | None = None,
         worker_id: str | None = None,
@@ -83,7 +81,7 @@ class GenerationRunner:
         self.generation = generation
         self.settings = settings or GenerationSettings()
         self.reports = reports
-        self.traces = traces
+        self.spans = spans
         self.observer: Observer = observer if observer is not None else NullObserver()
         self.worker_id = worker_id or f"generation-{os.getpid()}-{uuid.uuid4().hex[:12]}"
         self._clock = clock or (lambda: datetime.now(UTC))
@@ -95,8 +93,8 @@ class GenerationRunner:
         self.last_error: BaseException | None = None
         #: ``last_error`` 是不是一眼抛出来的（不是这一代的结果）：下一眼顺利就清掉。
         self._look_failed = False
-        #: 定稿日不连续卡住的那一天，与连着几眼都是它。
-        self._stuck: tuple[date, int] | None = None
+        #: 最近一眼看到定稿日不连续时卡住的那一天，连续了是 None（健康面报）。
+        self.stuck: date | None = None
         #: 最近一眼当地日期回到了已换代的日子之前：（今天, 最晚完成标记的日子）；日期追上后下一眼清掉（健康面报）。
         self.rewound: tuple[date, date] | None = None
         self._retries = _Retries(BackoffPolicy(self.settings.retry_base_seconds, self.settings.retry_max_seconds))
@@ -106,14 +104,6 @@ class GenerationRunner:
         """今天这一代没成、正在退避时下一次最早什么时候再做；没在退避是 None。"""
 
         return self._retries.at
-
-    @property
-    def stuck(self) -> date | None:
-        """定稿日不连续、连着 ``stuck_ticks`` 眼都卡在同一天时是那一天，否则 None（正常只持续一轮归约）。"""
-
-        if self._stuck is None or self._stuck[1] < self.settings.stuck_ticks:
-            return None
-        return self._stuck[0]
 
     @property
     def look_error(self) -> BaseException | None:
@@ -147,8 +137,7 @@ class GenerationRunner:
             self._cleaned = True
             await asyncio.to_thread(self.generation.clean_leftovers)
         readiness = await asyncio.to_thread(self.generation.ready)
-        self._track_stuck(readiness.stuck)
-        self.rewound = readiness.rewound
+        self.stuck, self.rewound = readiness.stuck, readiness.rewound
         if readiness.reason == ALREADY_DONE and self.last_result is not None and not self.last_result.complete:
             # 今天这一代已有完成标记（另一个进程写成的、或日期已越过没写成的那一天）：上一次没写成的那一代过时了，
             # 健康面不再挂着它
@@ -170,17 +159,9 @@ class GenerationRunner:
     ) -> None:
         record_observation(self.observer, "generation", operation, status, started=started, attributes=attributes)
 
-    def _track_stuck(self, day: date | None) -> None:
-        if day is None:
-            self._stuck = None
-        elif self._stuck is not None and self._stuck[0] == day:
-            self._stuck = (day, self._stuck[1] + 1)
-        else:
-            self._stuck = (day, 1)
-
     async def _generate(self, day: date) -> GenerationResult:
         logger.info("generation started day=%s worker=%s", day.isoformat(), self.worker_id)
-        trace = open_trace(self.traces.sink(day)) if self.traces is not None else nullcontext()
+        trace = open_trace(self.spans) if self.spans is not None else nullcontext()
         with trace:
             return await self.generation.run(day)
 
@@ -222,15 +203,6 @@ class GenerationRunner:
                 item.reason or "-",
                 item.duration_seconds,
             )
-        # 退路一个计数一条事件（零也记：看得见"这一代没走退路"）
-        for kind in FALLBACKS:
-            record_observation(
-                self.observer,
-                "generation",
-                "fallback",
-                ObservationStatus.SUCCESS,
-                attributes={"kind": kind, "count": result.fallbacks.get(kind, 0), "day": day},
-            )
         duration = sum(item.duration_seconds for item in result.steps)
         attributes: dict[str, str | int | float | bool] = {
             "day": day,
@@ -260,13 +232,15 @@ class GenerationRunner:
         )
 
     def _prune(self, day: date) -> None:
+        """这一代写成以后清旧文件，只在这一处：完成标记、报告按今天算天数，过线记录与白天的过线记录按昨天算。"""
+
         kept = self.settings.kept_days
         try:
             self.generation.marks.prune(day, kept)
             if self.reports is not None:
                 self.reports.prune(day, kept)
-            if self.traces is not None:
-                self.traces.prune(day, kept)
+            if self.generation.crossings is not None:
+                self.generation.crossings.prune(day - timedelta(days=1), kept)
         except Exception as exc:  # noqa: BLE001 - 留存清理是旁路：清不掉下一代再清
             self._observe("prune", ObservationStatus.FAILURE, {"error_type": type(exc).__name__})
 

@@ -12,7 +12,7 @@ from typing import cast
 from habitus.behavior.retry import RetryReport, RetryStage
 from habitus.runtime.scene_night import NightReport
 
-#: 只进本地每代报告、不进 span 属性（OTLP 与本地 trace）的报告键：信号是给人看的句子，带概念名这类用户派生文字。
+#: 只进本地每代报告、不进 span 属性（OTLP）的报告键：信号是给人看的句子，带概念名这类用户派生文字。
 LOCAL_ONLY_KEYS = frozenset({"signals"})
 #: 失败原因里"模型调不通"后面跟的是异常文字（可能带供应商返回的内容）：span 上只留这个原因码，全文在每代报告里。
 #: ``runtime.generation`` 记"模型调不通"用的就是这一句。

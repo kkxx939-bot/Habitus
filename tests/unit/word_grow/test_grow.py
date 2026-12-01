@@ -324,17 +324,14 @@ def test_d2_a_step_a_state_file_is_refused_and_names_the_file(site: GrowSite) ->
 
 def test_d3_a_generation_that_only_saw_new_candidates_keeps_the_vocabulary_version(site: GrowSite) -> None:
     site.record("conv-d3", at(D13, 9), "帮我写一份本周周报", Word(WEEKLY))
-    site.generate(D14)
-    generation = site.runtime.components.pipelines[0].generation.generation
-    before = generation.marks.read(D14)
+    # 词表版本记在这一代的结果上（进每代报告的 inputs；完成标记不再记，裁定 122）
+    before = site.generate(D14).vocabulary_version
     assert before is not None
     site.record("conv-d3", at(D14, 9), "帮我写一份产品需求文档", Grow("写文档", node("写需求书")))
-    site.generate(D15)  # 这一代只看到一个新候选
-    after = generation.marks.read(D15)
-    assert after is not None and after.vocabulary_version == before.vocabulary_version
+    after = site.generate(D15)  # 这一代只看到一个新候选
+    assert after.complete and after.vocabulary_version == before
     assert "写需求书" in names(site.probe(D15))
     site.record("conv-d3", at(D15, 9), "再写一份需求书", Named("写需求书"))
-    site.generate(D16)  # 两个不同日子：候选转在用，在用集合变了
+    turned = site.generate(D16)  # 两个不同日子：候选转在用，在用集合变了
     assert grown(1) in site.in_use()
-    turned = generation.marks.read(D16)
-    assert turned is not None and turned.vocabulary_version == before.vocabulary_version + 1
+    assert turned.complete and turned.vocabulary_version == before + 1

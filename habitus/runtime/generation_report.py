@@ -1,7 +1,6 @@
-"""每代报告文件 ``<scene_root>/generation/reports/<日子>.json``（数据逻辑看这里，不开 OTLP 也能看）：
+"""每代报告文件 ``<scene_root>/<lane>/generation/reports/<日子>.json``（数据逻辑看这里，不开 OTLP 也能看）：
 
-- 每一步：结局、原因、耗时、起止、调模型次数（按触点）、这一步原有的报告；
-- 各个退路的计数（放假数据没重读成、语义树里没做成的段……）；
+- 每一步：结局（走了退路的那一步是 ``degraded``）、原因、耗时、起止、这一步原有的报告；
 - 换代时模型队列各类还欠着几项（``queue_owed``：出错重试、同步词表；没接队列是 null）；
 - 这一代读到的输入是哪一代（序列截止日、词表版本），截止日之前还没归约的空判断条数；
 - 昨天没在看的时段（「未观测」空白，从这一代读到的序列里取）。
@@ -16,8 +15,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from habitus.infrastructure.store.filesystem import atomic_replace_bytes, read_regular_bytes
-from habitus.runtime.generation_result import FALLBACKS, GenerationResult
-from habitus.runtime.generation_trace import prune_dated
+from habitus.runtime.dated_files import prune_dated
+from habitus.runtime.generation_result import GenerationResult
 
 _SCHEMA = "generation_report_v1"
 _MAX_BYTES = 64 * 1024 * 1024
@@ -66,7 +65,6 @@ class GenerationReports:
                 "candidate_words": result.candidate_words,
                 "unreduced_gaps": result.unreduced_gaps,
             },
-            "fallbacks": {kind: result.fallbacks.get(kind, 0) for kind in FALLBACKS},
             "queue_owed": None if result.queue_owed is None else dict(sorted(result.queue_owed.items())),
             "unwatched": [
                 {"started_at": start.isoformat(), "ended_at": end.isoformat()} for start, end in result.unwatched
@@ -79,8 +77,7 @@ class GenerationReports:
                     "duration_seconds": round(item.duration_seconds, 3),
                     "started_at": item.started_at.isoformat(),
                     "finished_at": item.finished_at.isoformat(),
-                    "model_calls": item.report.get("model_calls", {}),
-                    "report": {key: value for key, value in item.report.items() if key != "model_calls"},
+                    "report": dict(item.report),
                 }
                 for item in result.steps
             },

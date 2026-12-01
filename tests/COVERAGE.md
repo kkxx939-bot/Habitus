@@ -36,6 +36,7 @@
 | Worker/Runtime | 重复启动、无心跳执行、失败 Job 无运维入口、错误组装 | `unit/runtime/`, `integration/test_runtime_assembly.py` | Job Worker、LifecycleWorker、全局 lease、耐久游标、局部失败、共享依赖、Runtime 启停/重启/关闭 |
 | 架构边界 | 旧 Evidence/Context 复活、领域反向依赖、双轨 Schema | `architecture/` | 源码静态约束 |
 | 归约循环与「未观测」（裁定 121） | 合盖醒来空白没落树就换代、空白写到一半钉住视界、记号坏了卡住、同一段写两条 | `unit/physical_downstream/test_unwatched_rounds.py`, `unit/runtime/test_behavior_loop.py`, `unit/runtime/test_unwatched_gauge.py`, `unit/behavior/test_session_unwatched.py` | 三步先后与报错优先级、换代第四条、补完沿用盘上信封、欠着的那一段原样重写、记号只往前推、等下一轮两个钟 |
+| 换代外面削掉以后留下的（裁定 122） | 走了退路看不见、卡住要等几眼才报、span 不到 OTel、队列一项的模型调用数错、清旧文件漏一样或一代没写成也清 | `unit/runtime/test_generation_trimmed.py` | 退路只记结局、卡住看到就报好了就消、span 交给假 backend、有无 backend 的调用数、四样清与不清、标记 v4 与旧版点名、配置未知字段 |
 | 提醒出口（方案 32） | 租约过期后别的会话取不到、两个会话同时取到同一条、续租换了取走时刻 | `unit/runtime/test_foresight_outlet.py`, `unit/integrations/test_http_reminders.py`, `integration/test_generation_and_tick_shell.py` | 重写清单 / 按时限取 / 租约 / 续租 / 时限后清扫、HTTP 契约、没人写时取回空 |
 | Conversation 主链 | History 已发布但 Job 丢失，或 Job 重复 | `integration/test_conversation_to_job.py` | afterTurn、outbox、重放、flush |
 | 完整 MemoryJob 主链 | 组件分别正确但写入顺序或续做边界错误 | `integration/test_memory_job_full_chain.py` | Summary/Editor 并行、摘要生成即落盘、写卡片、记"卡片已写完"、刷概览失败后不重新提取、Job 终态 |

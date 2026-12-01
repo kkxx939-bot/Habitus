@@ -1,13 +1,13 @@
 """换代里"昨天的过线"那一步要的材料怎么搬（裁定 118）：这一代的序列、语义树一步交出的概念集（上下级）、当地日历、盘上的权重表
-→ ``scene.weights`` 算出每一天的过线 → 一天一份写盘、按天数清旧的。算法全在 ``scene.weights``，这里只取材料、调用、落盘。
+→ ``scene.weights`` 算出每一天的过线 → 一天一份写盘。算法全在 ``scene.weights``，这里只取材料、调用、落盘。
 
 - 算哪几天：盘上最晚一份过线记录的后一天起到昨天，每一天一份（漏掉的日子在这里补上）；一份都没有、或最晚一份就是昨天，
   只算昨天（同一天重算整份盖掉）。
 - 某一天用哪张表：盘上截止日早于那一天的最晚一张；没有就那一天不算、不写，数进"没有表的日子"；截止日不是前一天的照算，数进
   "用了更早的表的日子"。
 - 对账（裁定 119）：算出的每一天顺带读那一天白天实时记的过线（``daytime``，组合根注入；没接、或那一天没有白天的文件，数都是
-  0），按落在事后算的哪一段对，几天的数加在一起进这一步的报告（``daytime``）；白天的文件不改写，事后的记录形状不变。白天的
-  文件和事后的记录一起按留的天数清。
+  0），按落在事后算的哪一段对，几天的数加在一起进这一步的报告（``daytime``）；白天的文件不改写，事后的记录形状不变。
+- 按天数清：白天的文件和事后的记录一起清（``prune``），由换代在这一代写成以后调（``runtime.generation_runner``），这一步不清。
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ class CrossingRun:
 
 class LaneCrossings:
     """一支的过线记录：``weights`` 是这一支的权重表存储（只读），``store`` 是过线记录的存储，数值由组合根抄好；``daytime`` 是这一支
-    白天实时记的过线（只读、按天数清；没接是 None）。"""
+    白天实时记的过线（只读；没接是 None）。"""
 
     def __init__(
         self,
@@ -64,12 +64,11 @@ class LaneCrossings:
         store: CrossingStore,
         config: WeightsConfig,
         rule: CrossingRule,
-        kept_days: int,
         daytime: DaytimeLog | None = None,
     ) -> None:
         if weights.lane != store.lane:
             raise ValueError("the weight tables and the crossing records must belong to the same lane")
-        self.weights, self.store, self.config, self.rule, self.kept_days = weights, store, config, rule, kept_days
+        self.weights, self.store, self.config, self.rule = weights, store, config, rule
         self.daytime = daytime
 
     def refresh(
@@ -97,10 +96,14 @@ class LaneCrossings:
                 crossed.append(found)
                 reconciled = add_reconciliation(reconciled, self._reconcile(found.record))
             day += timedelta(days=1)
-        self.store.prune(yesterday, self.kept_days)
-        if self.daytime is not None:
-            self.daytime.prune(yesterday, self.kept_days)
         return CrossingRun(tuple(crossed), tuple(missing), tuple(earlier), reconciled)
+
+    def prune(self, yesterday: date, kept_days: int) -> None:
+        """事后的记录与白天的文件里早于 ``yesterday − kept_days`` 的删掉。"""
+
+        self.store.prune(yesterday, kept_days)
+        if self.daytime is not None:
+            self.daytime.prune(yesterday, kept_days)
 
     def _reconcile(self, record: DayCrossings) -> dict[str, Any]:
         if self.daytime is None:

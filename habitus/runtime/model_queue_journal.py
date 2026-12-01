@@ -11,9 +11,9 @@ from pathlib import Path
 
 from habitus.foundation.observability import ObservationStatus, Observer, record_observation
 from habitus.infrastructure.store.filesystem import ensure_real_directory, require_safe_artifact_path
+from habitus.runtime.dated_files import prune_dated
 from habitus.runtime.generation_marks import GenerationMarkError, GenerationMarks
 from habitus.runtime.generation_summary import reason_code
-from habitus.runtime.generation_trace import prune_dated
 from habitus.runtime.model_queue_state import CATEGORIES, STATUS, Item, ItemResult, ModelQueueState, Round
 
 logger = logging.getLogger("habitus.model_queue")
@@ -95,9 +95,6 @@ class QueueRecorder:
             "duration_seconds": result.duration_seconds,
             "model_calls": result.model_calls,
         }
-        lock = result.detail.get("lock_seconds")
-        if isinstance(lock, int | float):
-            attributes["sweep_lock_seconds"] = float(lock)  # 词表整理活整段持 sweep 锁多久
         record_observation(
             self.observer,
             "model_queue",

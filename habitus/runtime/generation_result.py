@@ -1,11 +1,10 @@
-"""换代的结果与口径（``runtime.generation``）：各步与它们的先后、哪几步必须成、一步的结局、各个退路的计数名、做一代的结果。
+"""换代的结果与口径（``runtime.generation``）：各步与它们的先后、哪几步必须成、一步的结局、做一代的结果。
 
 换代里没有模型调用：调模型的活都归模型队列（``runtime.model_queue``），步骤表里没有它们；换代只记下"换代时模型队列各类
 还欠着几项"（``GenerationResult.queue_owed``）。"""
 
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
@@ -50,24 +49,6 @@ NO_EARLIER_TABLE = "盘上还没有截止日早于要算的日子的权重表"
 ALREADY_DONE = "今天这一代已经做完"
 REWOUND = "日期回到了已换代的日子之前"
 
-#: 各个退路的计数名（``fallbacks``；指标 ``generation_fallbacks_total{kind}``、span 属性 ``fallback.<名>``）。
-FALLBACK_CALENDAR = "calendar_stale"  # 放假数据重读失败，照用上一次的
-FALLBACK_SCENE = "scene_step_failed"  # 语义树那一步里没做成的段数（同步词表）
-FALLBACK_ACTIVE = "active_count_failed"  # 数在用的词没做成：语义树按盘上已有的在用状态
-FALLBACK_HABITS = "habit_cards_failed"  # 习惯卡片没对成：卡片停在上一次，下一代再对
-FALLBACK_WEIGHTS = "weight_table_failed"  # 权重表没算成：盘上最晚的一张照旧（白天用它）
-FALLBACK_RELATION_CARDS = "relation_cards_failed"  # 关系卡片没对成：卡片停在上一次，下一代再对
-FALLBACK_CROSSINGS = "crossings_failed"  # 昨天的过线没算成：漏掉的日子下一代补
-FALLBACKS = (
-    FALLBACK_CALENDAR,
-    FALLBACK_SCENE,
-    FALLBACK_ACTIVE,
-    FALLBACK_HABITS,
-    FALLBACK_WEIGHTS,
-    FALLBACK_RELATION_CARDS,
-    FALLBACK_CROSSINGS,
-)
-
 #: 线上任何一处调模型碰到它就是模型整个调不通：触点抛的 ``ModelUnreachable``，以及模型客户端原样抛出的"整个用不了"。
 UNREACHABLE_ERRORS: tuple[type[BaseException], ...] = (ModelUnreachable, *MODEL_UNAVAILABLE)
 
@@ -96,12 +77,11 @@ class StepOutcome:
 
 @dataclass
 class GenerationResult:
-    """做一代的结果：每一步的结局、各个退路的计数、这一代读到的输入是哪一代、有没有写成。"""
+    """做一代的结果：每一步的结局（走了退路的那一步是 ``degraded``）、这一代读到的输入是哪一代、有没有写成。"""
 
     day: date
     started_at: datetime
     steps: list[StepOutcome] = field(default_factory=list)
-    fallbacks: Counter[str] = field(default_factory=Counter)
     #: 必须成的那一步没成：哪一步、为什么（写成了是 None）。
     failed: str | None = None
     reason: str | None = None
@@ -187,7 +167,7 @@ def word_counts(result: GenerationResult) -> dict[str, int]:
 
 
 def generation_attributes(result: GenerationResult) -> dict[str, object]:
-    """``generation.run`` 的读数：写成没有、哪一步没成、读到的输入是哪一代、各个退路的计数、按槽留余量的读数。"""
+    """``generation.run`` 的读数：写成没有、哪一步没成、读到的输入是哪一代、各步的结局、截止日之前还没归约的空判断条数。"""
 
     found: dict[str, object] = {
         "complete": result.complete,
@@ -201,7 +181,6 @@ def generation_attributes(result: GenerationResult) -> dict[str, object]:
         "unreduced_gaps": -1 if result.unreduced_gaps is None else result.unreduced_gaps,
         "unwatched_spans": len(result.unwatched),
         "unwatched_minutes": round(sum((end - start).total_seconds() for start, end in result.unwatched) / 60, 1),
-        **{f"fallback.{kind}": result.fallbacks.get(kind, 0) for kind in FALLBACKS},
         **{f"outcome.{item.step}": item.outcome for item in result.steps},
         **{f"queue_owed.{category}": count for category, count in sorted((result.queue_owed or {}).items())},
     }
@@ -217,7 +196,6 @@ __all__ = [
     "DEGRADED",
     "DONE",
     "FAILED",
-    "FALLBACKS",
     "ACTIVE",
     "HABITS",
     "HELD",

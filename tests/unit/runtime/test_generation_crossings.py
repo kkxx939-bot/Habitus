@@ -4,7 +4,8 @@
   相同）、每一天用截止日早于它的最晚一张表（不是这一代刚写出的那张）、没有表的日子不算不写、用了更早的表的日子照算并记下、
   按天数清旧的；
 - 换代里这一步：排在算权重表之后、关系卡片之前；第一代（盘上没有截止日早于昨天的表）跳过、写明原因；序列为空不跑；语义树没交
-  出概念集降级；出错降级、记退路，后面的步和完成标记照常；报告里只有数。
+  出概念集降级；出错降级（完成标记里这一步是 ``degraded``），后面的步和完成标记照常；报告里只有数。清旧记录不在这一步，
+  在换代写成以后（``LaneCrossings.prune``，裁定 122）。
 """
 
 from __future__ import annotations
@@ -18,7 +19,6 @@ from habitus.runtime.generation_result import (
     CROSSINGS,
     DEGRADED,
     DONE,
-    FALLBACK_CROSSINGS,
     MARK,
     NO_EARLIER_TABLE,
     NO_MATERIALS,
@@ -57,10 +57,10 @@ def history(last: int) -> EventSeries:
     return series(records, cutoff=day(last + 1))
 
 
-def lane_parts(tmp_path: Path, kept_days: int = 366) -> tuple[WeightStore, CrossingStore, LaneCrossings]:
+def lane_parts(tmp_path: Path) -> tuple[WeightStore, CrossingStore, LaneCrossings]:
     weights = WeightStore(tmp_path / "scene" / LANE, lane=LANE, fallback_generations=2)
     crossings = CrossingStore(tmp_path / "scene" / LANE, lane=LANE)
-    return weights, crossings, LaneCrossings(weights, crossings, CONFIG, RULE, kept_days=kept_days)
+    return weights, crossings, LaneCrossings(weights, crossings, CONFIG, RULE)
 
 
 def stored_table(weights: WeightStore, through: date) -> None:
@@ -131,11 +131,14 @@ def test_rewriting_the_same_day_gives_the_same_bytes(tmp_path: Path) -> None:
 
 
 def test_old_records_are_pruned_by_the_kept_days(tmp_path: Path) -> None:
-    weights, crossings, lane = lane_parts(tmp_path, kept_days=2)
+    weights, crossings, lane = lane_parts(tmp_path)
     stored_table(weights, day(1))
     refresh(lane, 2, 2)
+    lane.prune(day(2), 2)
     stored_table(weights, day(4))
     refresh(lane, 5, 5)
+    assert crossings.days() == (day(2), day(3), day(4), day(5))  # 这一步自己不清
+    lane.prune(day(5), 2)  # 换代写成以后清（裁定 122）
     assert crossings.days() == (day(3), day(4), day(5))
 
 
@@ -172,7 +175,7 @@ def test_the_report_holds_only_numbers_and_dates(tmp_path: Path) -> None:
 
 def crossing_parts(tmp_path: Path) -> dict[str, object]:
     weights = WeightStore(tmp_path / "scene", lane="session", fallback_generations=2)
-    return {"crossings": LaneCrossings(weights, CrossingStore(tmp_path / "scene", lane="session"), CONFIG, RULE, 366)}
+    return {"crossings": LaneCrossings(weights, CrossingStore(tmp_path / "scene", lane="session"), CONFIG, RULE)}
 
 
 def test_the_step_runs_after_the_weights_and_before_the_cards_and_skips_on_the_first_generation(tmp_path: Path) -> None:
@@ -220,11 +223,10 @@ def test_without_a_concept_set_the_step_degrades_and_the_rest_carries_on(tmp_pat
     result = generate(run)
     step = result.step(CROSSINGS)
     assert step is not None and step.outcome == DEGRADED and step.reason == NO_MATERIALS
-    assert result.fallbacks[FALLBACK_CROSSINGS] == 1
     assert outcomes(result)[MARK] == DONE and result.complete
 
 
-def test_a_failing_step_degrades_counts_its_fallback_and_does_not_stop_the_generation(tmp_path: Path) -> None:
+def test_a_failing_step_degrades_and_does_not_stop_the_generation(tmp_path: Path) -> None:
     site, run = wired(tmp_path, **crossing_parts(tmp_path))
     publish_tonight(site)
 
@@ -235,6 +237,5 @@ def test_a_failing_step_degrades_counts_its_fallback_and_does_not_stop_the_gener
     result = generate(run)
     step = result.step(CROSSINGS)
     assert step is not None and step.outcome == DEGRADED and "昨天的过线出错" in (step.reason or "")
-    assert result.fallbacks[FALLBACK_CROSSINGS] == 1
     assert outcomes(result)[RELATION_CARDS] == DONE and outcomes(result)[MARK] == DONE and result.complete
-    assert run.marks.read(TODAY).fallbacks == {FALLBACK_CROSSINGS: 1}  # type: ignore[union-attr]
+    assert run.marks.read(TODAY).steps[CROSSINGS] == {"outcome": DEGRADED, "reason": step.reason}  # type: ignore[union-attr]

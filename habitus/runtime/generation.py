@@ -33,7 +33,7 @@
 =====  ==================================================  ==========  ==================================================
 
 只有必须成的那几步失败才算"今天没有这一代"（不写完成标记，下一眼从头再做：各步本来可重做）；其余失败大声报出（step 的结局、
-健康面）、走退路、计数（``fallbacks``）、接着做。同一代不重写：完成标记存在就不再做。
+健康面）、走退路、接着做（这一步的结局是 ``degraded``，带原因）。同一代不重写：完成标记存在就不再做。
 
 ``sealed_day`` 是"已封口的日子的活现在可以做了"的那一天：日期没有回退、连续定稿到昨天时是今天（不看今天的完成标记，也不查没
 归约的空判断）。
@@ -50,7 +50,6 @@
 from __future__ import annotations
 
 import time
-from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import UTC, date, datetime, timedelta
@@ -58,7 +57,7 @@ from zoneinfo import ZoneInfo
 
 from habitus.behavior.retry import RetryStage
 from habitus.behavior.tree import BehaviorTree
-from habitus.foundation.tracing import current_span, set_attributes, span
+from habitus.foundation.tracing import set_attributes, span
 from habitus.runtime import generation_steps as steps
 from habitus.runtime.generation_crossings import LaneCrossings
 from habitus.runtime.generation_marks import GenerationMarkError, GenerationMarks
@@ -175,8 +174,8 @@ class Generation:
         if readiness.day is not None and self.unreduced_gaps is not None:
             held = self.unreduced_gaps(today)
             if held:
-                # 昨天及以前还有「未观测」空判断没落树：读序列会漏掉它（裁定 121）
-                return Readiness(None, f"还有 {held} 条开头早于今天的「未观测」空判断没归约")
+                # 昨天及以前还有空判断没落树：读序列会漏掉它（裁定 121）
+                return Readiness(None, f"还有 {held} 条开头早于今天的空判断没归约")
         return readiness
 
     def sealed_day(self) -> date | None:
@@ -235,7 +234,7 @@ class Generation:
 
     async def _run(self, result: GenerationResult) -> None:
         day = result.day
-        await self._step(result, CALENDAR, lambda report: steps.calendar_step(self, report, result))
+        await self._step(result, CALENDAR, lambda report: steps.calendar_step(self, report))
         await self._step(result, RETRY, lambda report: steps.retry_step(self, report, day))
         holder: list[EventSeries] = []
         await self._step(result, SERIES, lambda report: steps.series_step(self, report, day, result, holder))
@@ -253,10 +252,8 @@ class Generation:
             await self._step(
                 result, CROSSINGS, lambda report: steps.crossings_step(self, report, series, scene, result)
             )
-            await self._step(
-                result, RELATION_CARDS, lambda report: steps.relation_cards_step(self, report, tables, result)
-            )
-        await self._step(result, HABITS, lambda report: steps.habits_step(self, report, series, scene, result))
+            await self._step(result, RELATION_CARDS, lambda report: steps.relation_cards_step(self, report, tables))
+        await self._step(result, HABITS, lambda report: steps.habits_step(self, report, series, scene))
         await self._step(result, MARK, lambda report: steps.mark_step(self, report, result))
 
     async def _step(
@@ -280,12 +277,6 @@ class Generation:
                 outcome, reason = (FAILED if name in MUST else DEGRADED), f"{MODEL_UNREACHABLE}: {exc}"
             except Exception as exc:  # noqa: BLE001 - 一步抛了：必须成的这一代不成，尽力的报出、走退路、接着做
                 outcome, reason = (FAILED if name in MUST else DEGRADED), f"{LABELS[name]}出错: {type(exc).__name__}"
-            record = current_span()
-            if record is not None and record.model_calls:
-                calls: Counter[str] = Counter()
-                for (touch, _provider, _model), count in record.model_calls.items():
-                    calls[touch] += count
-                report["model_calls"] = dict(calls)
             set_attributes(attributes, {"outcome": outcome, "reason": reason_code(reason), **flatten(report)})
         result.steps.append(
             StepOutcome(name, outcome, reason, started_at, self.clock(), max(0.0, time.monotonic() - started), report)

@@ -1,6 +1,6 @@
 """换代各步的做法（``runtime.generation`` 按先后调它们）：每步拿换代本身（``gen``）取它要的部件，把这一步的读数写进 ``report``；
-这一代不做它抛 ``Skip``、没做成但不是异常抛 ``Degrade``，退路计数记进 ``result.fallbacks``。必须成与尽力而为由 ``Generation``
-按 ``MUST`` 判，这里不判。"""
+这一代不做它抛 ``Skip``、没做成但不是异常抛 ``Degrade``（抛别的异常也是没做成）。必须成与尽力而为、这一步的结局由
+``Generation`` 按 ``MUST`` 判，这里不判。"""
 
 from __future__ import annotations
 
@@ -11,13 +11,6 @@ from typing import TYPE_CHECKING
 from habitus.runtime.generation_lease import LeaseBusyError
 from habitus.runtime.generation_marks import GenerationMark
 from habitus.runtime.generation_result import (
-    FALLBACK_ACTIVE,
-    FALLBACK_CALENDAR,
-    FALLBACK_CROSSINGS,
-    FALLBACK_HABITS,
-    FALLBACK_RELATION_CARDS,
-    FALLBACK_SCENE,
-    FALLBACK_WEIGHTS,
     LOCK_BUSY,
     MODEL_UNREACHABLE,
     NO_EARLIER_TABLE,
@@ -46,16 +39,12 @@ if TYPE_CHECKING:
 # ── 1–2：重读放假数据、重试收尾 ─────────────────────────────────────
 
 
-async def calendar_step(gen: Generation, report: dict[str, object], result: GenerationResult) -> None:
+async def calendar_step(gen: Generation, report: dict[str, object]) -> None:
     """重读放假数据。读不了的年份日历自己跳过；再有别的失败照用上一次读到的日历。"""
 
     if gen.refresh_calendar is None:
         raise Skip("没接放假数据")
-    try:
-        await asyncio.to_thread(gen.refresh_calendar)
-    except Exception:
-        result.fallbacks[FALLBACK_CALENDAR] += 1
-        raise
+    await asyncio.to_thread(gen.refresh_calendar)
     report["refreshed"] = True
 
 
@@ -117,11 +106,7 @@ async def active_step(
     """数词表（裁定 101）：按这一代的序列先退出、删掉久没被选中的，再转在用，词表状态落盘，在用的集合
     交给这一代的语义树。纯计数、不调模型。没做成走退路：语义树按盘上已有的在用状态（下一代重数补上）。"""
 
-    try:
-        counted = await asyncio.to_thread(gen.vocabulary.count, series, day)
-    except BaseException:
-        result.fallbacks[FALLBACK_ACTIVE] += 1
-        raise
+    counted = await asyncio.to_thread(gen.vocabulary.count, series, day)
     holder.append(counted)
     result.vocabulary_version = counted.words.version
     result.active_words, result.waiting_words = len(counted.words.words), counted.waiting
@@ -167,7 +152,6 @@ async def scene_step(
     holder.append(night)
     report.update(scene_summary(night))
     if failures:
-        result.fallbacks[FALLBACK_SCENE] += len(failures)
         report["failed_steps"] = [step for step, _exc in failures]
         raise Degrade(
             "; ".join(
@@ -198,16 +182,9 @@ async def weights_step(
     weights = gen.weights
     materials = scene[0].materials if scene else None
     if materials is None:
-        result.fallbacks[FALLBACK_WEIGHTS] += 1
         raise Degrade(NO_MATERIALS)
     through = result.day - timedelta(days=1)
-    try:
-        table = await asyncio.to_thread(
-            weights.refresh, series, materials.concepts, gen.scene.calendar, through=through
-        )
-    except BaseException:
-        result.fallbacks[FALLBACK_WEIGHTS] += 1
-        raise
+    table = await asyncio.to_thread(weights.refresh, series, materials.concepts, gen.scene.calendar, through=through)
     holder.append(table)
     report.update(
         {
@@ -230,24 +207,17 @@ async def crossings_step(
     crossings = gen.crossings
     materials = scene[0].materials if scene else None
     if materials is None:
-        result.fallbacks[FALLBACK_CROSSINGS] += 1
         raise Degrade(NO_MATERIALS)
     yesterday = result.day - timedelta(days=1)
-    try:
-        run = await asyncio.to_thread(
-            crossings.refresh, series, materials.concepts, gen.scene.calendar, yesterday=yesterday
-        )
-    except BaseException:
-        result.fallbacks[FALLBACK_CROSSINGS] += 1
-        raise
+    run = await asyncio.to_thread(
+        crossings.refresh, series, materials.concepts, gen.scene.calendar, yesterday=yesterday
+    )
     report.update(run.report())
     if not run.days:
         raise Skip(NO_EARLIER_TABLE)
 
 
-async def relation_cards_step(
-    gen: Generation, report: dict[str, object], tables: list[WeightTable], result: GenerationResult
-) -> None:
+async def relation_cards_step(gen: Generation, report: dict[str, object], tables: list[WeightTable]) -> None:
     """关系卡片（只做记录，生产代码不读）尽力而为：拿这一代的权重表把这一支的卡片整份对一遍。这一代没有表就不对，盘上原有的
     卡片不动。目录里有旧写法留下的子目录：不读、不删，这一步降级并点名它们。"""
 
@@ -263,11 +233,7 @@ async def relation_cards_step(
     try:
         synced = await asyncio.to_thread(sync)
     except LeftoverCardDirectories as exc:
-        result.fallbacks[FALLBACK_RELATION_CARDS] += 1
         raise Degrade(f"关系卡片目录里有旧写法留下的子目录（要手工删）：{', '.join(exc.directories)}") from exc
-    except BaseException:
-        result.fallbacks[FALLBACK_RELATION_CARDS] += 1
-        raise
     report.update({"written": synced.written, "deleted": synced.deleted})
 
 
@@ -275,7 +241,7 @@ async def relation_cards_step(
 
 
 async def habits_step(
-    gen: Generation, report: dict[str, object], series: EventSeries, scene: list[NightReport], result: GenerationResult
+    gen: Generation, report: dict[str, object], series: EventSeries, scene: list[NightReport]
 ) -> None:
     """习惯卡片（裁定 113，只做记录、预测不读）尽力而为：按词表此刻的状态对一遍这一支的卡片，数取这一代语义树一步算出的复现
     （没有就只对停用与删除、不清数）。写的是 habitus 树，不在语义树写锁里；同一支的换代在这一支的归约循环里一轮一轮串行，同一支不会有两个在写。"""
@@ -289,11 +255,7 @@ async def habits_step(
         numbers = None if materials is None else habit_numbers(series, materials.recurrences)
         return habits.sync(gen.vocabulary.store.read(), numbers, now=gen.clock())
 
-    try:
-        synced = await asyncio.to_thread(sync)
-    except BaseException:
-        result.fallbacks[FALLBACK_HABITS] += 1
-        raise
+    synced = await asyncio.to_thread(sync)
     report.update({"written": synced.written, "deleted": synced.deleted, "waiting": synced.waiting})
 
 
@@ -307,10 +269,7 @@ async def mark_step(gen: Generation, report: dict[str, object], result: Generati
     mark = GenerationMark(
         day=result.day,
         finished_at=finished,
-        series_cutoff=result.series_cutoff,
-        vocabulary_version=result.vocabulary_version,
         steps={item.step: {"outcome": item.outcome, "reason": item.reason} for item in result.steps},
-        fallbacks={kind: count for kind, count in result.fallbacks.items() if count},
         problems=tuple(item[:500] for item in problems),
     )
     await asyncio.to_thread(gen.marks.write, mark)

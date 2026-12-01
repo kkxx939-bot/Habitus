@@ -1,6 +1,6 @@
 """换代（实时化方案第 3 节，阶段 1）：取代夜线的五段 Job。迁自 ``test_nightly.py`` / ``test_nightly_line.py`` 里仍须成立的不变式
 （先后、只读一次序列、本地日、同一棵树），加上换代自己的：触发要连续定稿到
-昨天与没有开头早于今天的未归约空判断（裁定 121，取代原来"预测拍水位过了余量"）、必须成 / 尽力而为、各个退路的计数、完成标记的三值。
+昨天与没有开头早于今天的未归约空判断（裁定 121，取代原来"预测拍水位过了余量"）、必须成 / 尽力而为（尽力的那一步没成记 ``degraded``）、完成标记的三值。
 
 实时化阶段 2（A1）起换代里没有模型调用：探模型、词表的每晚新增与定期拆改、语义树里调模型的那几段归模型队列
 （``test_model_queue.py``），重试收尾只丢弃不试。这里原来守着"换代里调模型"的那几条按新行为改了（各条的文档串里写了改了
@@ -26,8 +26,6 @@ from habitus.runtime.generation_result import (
     CROSSINGS,
     DEGRADED,
     DONE,
-    FALLBACK_CALENDAR,
-    FALLBACK_SCENE,
     HABITS,
     MARK,
     NO_RECORDS,
@@ -167,7 +165,8 @@ def test_a_generation_runs_its_steps_in_the_ruled_order_and_writes_its_mark(tmp_
     ]
     assert result.complete and run.marks.finished(TODAY) is True
     mark = run.marks.read(TODAY)
-    assert mark is not None and mark.series_cutoff == TODAY and mark.vocabulary_version == 1
+    # 序列截止日与词表版本不在完成标记里（裁定 122），在结果里（进每代报告的 ``inputs``）
+    assert mark is not None and result.series_cutoff == TODAY and result.vocabulary_version == 1
 
 
 def test_one_read_feeds_the_semantic_layer_and_is_done_off_the_event_loop(tmp_path, monkeypatch) -> None:
@@ -247,7 +246,7 @@ def test_a_generation_waits_while_a_gap_starting_before_today_is_unreduced(tmp_p
 
     _site, run = assembled(tmp_path, unreduced_gaps=unreduced)
     ready = run.ready()
-    assert ready.day is None and "未观测" in ready.reason
+    assert ready.day is None and "空判断没归约" in ready.reason  # 数的是所有种类的空判断（裁定 122 第 8 条）
     assert asked == [TODAY]  # 截止日就是今天：开头早于今天的
     assert run.sealed_day() == TODAY
     held[0] = 0
@@ -271,7 +270,7 @@ def test_the_calendar_is_refreshed_first_and_a_failing_refresh_is_a_fallback(tmp
     run = wired(tmp_path / "b", order)
     run.refresh_calendar = broken
     result = generate(run)
-    assert outcomes(result)[CALENDAR] == DEGRADED and result.fallbacks[FALLBACK_CALENDAR] == 1
+    assert outcomes(result)[CALENDAR] == DEGRADED
     assert result.complete and order == ALL
 
 
@@ -304,7 +303,6 @@ def test_a_scene_step_failing_falls_back_and_the_generation_goes_on(tmp_path) ->
     run.scene.syncing.run = broken  # type: ignore[method-assign]
     result = generate(run)
     assert outcomes(result)[SCENE] == DEGRADED and "b1" in str(result.step(SCENE).reason)  # type: ignore[union-attr]
-    assert result.fallbacks[FALLBACK_SCENE] == 1
     assert result.complete and outcomes(result)[MARK] == DONE
 
 
@@ -357,8 +355,9 @@ def test_a_corrupt_mark_is_reported_not_taken_for_done(tmp_path) -> None:
     assert run.ready().day == TODAY  # 坏的标记不当"今天做过"
 
 
-def test_the_mark_is_version_three_without_stamped_days_and_an_old_one_is_refused_naming_its_file(tmp_path) -> None:
-    """完成标记去掉了 ``stamped_days``、升到 ``generation_mark_v3``（预测重做片 2b；片 2a 去掉了 ``relation_nights``）。盘上旧版本的
+def test_the_mark_is_version_four_without_stamped_days_and_an_old_one_is_refused_naming_its_file(tmp_path) -> None:
+    """完成标记去掉了 ``stamped_days``（预测重做片 2b；片 2a 去掉了 ``relation_nights``），片 5c 又去掉了三栏、升到
+    ``generation_mark_v4``（裁定 122）。盘上旧版本的
     标记不迁移：读的时候明确报错、点名是哪个文件，``exists`` / ``finished`` 也不把它当成做过或没做过。"""
 
     import json
@@ -366,7 +365,7 @@ def test_the_mark_is_version_three_without_stamped_days_and_an_old_one_is_refuse
     marks = GenerationMarks(tmp_path / "generation", artifact_root=tmp_path)
     marks.write(GenerationMark(day=TODAY - timedelta(days=1), finished_at=NOW))
     written = json.loads(marks.path(TODAY - timedelta(days=1)).read_text(encoding="utf-8"))
-    assert written["schema"] == "generation_mark_v3" and "stamped_days" not in written
+    assert written["schema"] == "generation_mark_v4" and "stamped_days" not in written
     old = {**written, "schema": "generation_mark_v2", "day": TODAY.isoformat(), "stamped_days": 3}
     marks.path(TODAY).write_text(json.dumps(old), encoding="utf-8")
     for read in (marks.read, marks.exists, marks.finished):

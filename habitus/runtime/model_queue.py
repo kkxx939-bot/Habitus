@@ -31,8 +31,8 @@ retry 之外都是已封口的日子的活：只在"换代的触发条件里除�
 做到没有欠账：``drain`` 一轮一轮做，直到没有可做的项、或进入整体退避，返回这一趟做了哪些、还欠哪些。常驻 worker
 （``runtime.model_queue_worker``）有活连着做、没活按间隔看。
 
-可查的痕迹：每一项一个 ``model_queue.item`` span（类别、结局、用时；模型调用是它下面的 ``model.call`` 子 span）、一条指标事件、
-一行本地流水（``<scene_root>/model_queue/<日期>.jsonl``，带信号文字，只在本地）；各类还欠多少、最老一项等了多久、整体退避的
+可查的痕迹：每一项一个 ``model_queue.item`` span（类别、结局、用时；模型调用是它下面的 ``model.call`` 子 span；交给 ``SpanSink``，
+它数出这一项调了几次模型，开了 OTLP 时进 OTel）、一条指标事件、一行本地流水（``<scene_root>/model_queue/<日期>.jsonl``，带信号文字，只在本地）；各类还欠多少、最老一项等了多久、整体退避的
 次数与时长记指标，健康面读 ``ModelQueueState``。
 """
 
@@ -53,7 +53,7 @@ from habitus.runtime.generation_lease import Lease, LeaseBusyError
 from habitus.runtime.generation_marks import GenerationMarks
 from habitus.runtime.generation_result import LOCK_BUSY, MODEL_UNREACHABLE, UNREACHABLE_ERRORS
 from habitus.runtime.generation_summary import flatten, reason_code
-from habitus.runtime.generation_trace import TraceFiles
+from habitus.runtime.generation_trace import SpanSink
 from habitus.runtime.model_queue_journal import QueueJournal, QueueRecorder
 from habitus.runtime.model_queue_state import (
     CATEGORIES,
@@ -103,7 +103,7 @@ class ModelQueue:
         marks: GenerationMarks | None = None,
         retry: RetryStage | None = None,
         settings: QueueSettings | None = None,
-        traces: TraceFiles | None = None,
+        spans: SpanSink | None = None,
         journal: QueueJournal | None = None,
         observer: Observer | None = None,
         clock: Callable[[], datetime] | None = None,
@@ -125,7 +125,7 @@ class ModelQueue:
         self.scene_lock = scene_lock
         self.marks = marks
         self.settings = settings or QueueSettings()
-        self.traces = traces
+        self.spans = spans
         self.journal = journal
         #: 指标、日志、本地流水与留存清理（都是旁路）。
         self.recorder = QueueRecorder(
@@ -251,7 +251,7 @@ class ModelQueue:
         reason: str | None = None
         error: BaseException | None = None
         calls = 0
-        trace = open_trace(self.traces.sink(current.today)) if self.traces is not None else nullcontext()
+        trace = open_trace(self.spans) if self.spans is not None else nullcontext()
         with (
             trace,
             span(

@@ -19,7 +19,7 @@ from habitus.series import EventSeries
 
 
 def scene_branch_root(config: HabitusConfig, lane: str) -> Path:
-    """一支的语义树根 ``<scene_root>/<lane>``（裁定 42）：这一支的概念集、完成标记、换代报告、trace、模型队列流水与重试账
+    """一支的语义树根 ``<scene_root>/<lane>``（裁定 42）：这一支的概念集、完成标记、换代报告、模型队列流水与重试账
     都在它下面，锁与租约的键也由它派生。"""
 
     return config.scene_root / lane

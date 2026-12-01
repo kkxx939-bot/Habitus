@@ -1,7 +1,7 @@
 """白天实时记过线的记录文件（裁定 119）：``<foresight_root>/<lane>/crossings/<那一天>.jsonl``，一行一条 JSON（键排序、带版本号），
 ``O_APPEND`` 一次写一行，不加跨进程锁、不 fsync（照模型队列流水）；口那一天第一次真的去看时就建出来（一条都没记也有一个空
-文件），没有文件的日子对账都是 0。读回时读不出的行另数、不算失败；留的天数由换代"昨天的过线"那一步按
-``scene.generation_kept_days`` 清。白天的文件只往后加，第二天不改写。一行的值对象与对账在 ``scene.weights.daytime``。
+文件），没有文件的日子对账都是 0。读回时读不出的行另数、不算失败；换代写成以后按 ``scene.generation_kept_days`` 清
+（``LaneCrossings.prune``）。白天的文件只往后加，第二天不改写。一行的值对象与对账在 ``scene.weights.daytime``。
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from typing import Any
 
 from habitus.config import HabitusConfig
 from habitus.infrastructure.store.filesystem import ensure_real_directory, require_safe_artifact_path
-from habitus.runtime.generation_trace import prune_dated
+from habitus.runtime.dated_files import prune_dated
 from habitus.scene.weights.crossings import Kind
 from habitus.scene.weights.daytime import DaytimeLine
 

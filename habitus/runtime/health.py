@@ -338,9 +338,9 @@ def _generation_state_checks(worker: GenerationRunner) -> list[RuntimeHealthChec
     """换代要人看的（都是 non-critical）：
 
     - ``generation``：最近一次做的那一代没写成（必须成的那一步没成），今天没有这一代，带下一次重试的时刻；
-    - ``generation_fallbacks``：最近一次写成的那一代走了退路（放假数据没重读成、语义树里没做成的段……），逐步列出；
+    - ``generation_fallbacks``：最近一次写成的那一代走了退路（完成标记里结局是 ``degraded`` 的步），逐步列出；
     - ``generation_errors``：重试收尾之后仍保持「错误·看不到」的（我们自己处理不了的、内容安全拦下的、格式不合再试仍不合的）；
-    - ``generation_stuck``：定稿日不连续、连着几眼都卡在同一天（有判断一直封不了口）；最新的完成标记读不了也报（那一眼抛了见 ``_look_checks``，日期回退见 ``_rewound_checks``）。"""
+    - ``generation_stuck``：最近一眼看到定稿日不连续（有判断封不了口），报卡住的那一天，下一眼连续了就消；最新的完成标记读不了也报（那一眼抛了见 ``_look_checks``，日期回退见 ``_rewound_checks``）。"""
 
     checks: list[RuntimeHealthCheck] = []
     result = worker.last_result

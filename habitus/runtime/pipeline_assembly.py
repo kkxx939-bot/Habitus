@@ -1,5 +1,5 @@
 """一支的下游管线在组合根的组装（裁定 102，裁定 42 两条独立管线）：``assemble_downstream`` 对行为侧的每一支调一次
-``assemble_pipeline``——这一支的完成标记、trace，再交 ``runtime.scene.assemble_branch`` 装语义树、换代与模型队列。代码一套，
+``assemble_pipeline``——这一支的完成标记、交 span 的那一处，再交 ``runtime.scene.assemble_branch`` 装语义树、换代与模型队列。代码一套，
 按支各装一份、各用各的根；这一支发出的观测事件都带上 lane。换代那一眼由各支的归约循环带动（``runtime.behavior_loop``）。"""
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from habitus.runtime.generation_trace import SpanBackend
 from habitus.runtime.generation_weights import scene_branch_root
 from habitus.runtime.model_queue_worker import ModelQueueWorker
 from habitus.runtime.pipeline import ScenePipeline
-from habitus.runtime.scene import assemble_branch, build_model_queue_worker, generation_marks, generation_traces
+from habitus.runtime.scene import assemble_branch, build_model_queue_worker, generation_marks, span_sink
 
 
 def assemble_pipeline(
@@ -32,7 +32,7 @@ def assemble_pipeline(
     observer: Observer,
     span_backend: SpanBackend,
 ) -> ScenePipeline | None:
-    """一支的下游管线：这一支的完成标记与 trace，再交 ``assemble_branch`` 装语义树、换代与模型队列。这一支发出的观测事件都带上
+    """一支的下游管线：这一支的完成标记与交 span 的那一处，再交 ``assemble_branch`` 装语义树、换代与模型队列。这一支发出的观测事件都带上
     lane。没开语义树是 None（没有换代就没有这一支的下游）。"""
 
     if not config.scene.enabled:
@@ -40,14 +40,14 @@ def assemble_pipeline(
     lane = branch.lane.value
     observer = LaneObserver(observer, branch.lane)
     root = scene_branch_root(config, lane)
-    marks, traces = generation_marks(root), generation_traces(root, span_backend)
+    marks, spans = generation_marks(root), span_sink(span_backend)
     return assemble_branch(
         config,
         branch=branch,
         calendar=calendar,
         structured_chat=structured_chat,
         marks=marks,
-        traces=traces,
+        spans=spans,
         lock_store=lock_store,
         observer=observer,
     )

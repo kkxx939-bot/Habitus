@@ -3,7 +3,7 @@
 - ``generation``：必须成的那一步没成（今天没有这一代），带下一次重试的时刻；锁被占（还没准备好）不报；
 - ``generation_fallbacks``：最近写成的那一代走了退路，逐步列出；
 - ``generation_errors``：重试收尾之后仍保持「错误·看不到」的；
-- ``generation_stuck``：定稿日不连续、连着配置的眼数卡在同一天；
+- ``generation_stuck``：这一眼看到定稿日不连续就报卡住的那一天（裁定 122）；
 - ``generation_marks``：最新的完成标记读不了。
 
 都走真实的 ``GenerationWorker.look()``（各步是 ``test_generation.wired`` 的替身）。原来夜线健康面有 3 条测试，换代之后没有接上。
@@ -87,13 +87,11 @@ def test_fallbacks_and_errors_kept_after_the_retry_are_reported_from_the_latest_
     assert found["generation_errors"].detail == "错误·看不到：处理不了 1，内容安全 1，格式不合 0"
 
 
-def test_a_stuck_closed_day_is_reported_once_it_has_lasted_the_configured_looks(tmp_path) -> None:
+def test_a_stuck_closed_day_is_reported_at_the_first_look_that_sees_it(tmp_path) -> None:
     yesterday = TODAY - timedelta(days=1)
     run = wired(tmp_path, [], closed_days=lambda: (yesterday - timedelta(days=2), yesterday))
-    worker = worker_for(run, tmp_path, stuck_ticks=3)
-    for _ in range(2):
-        asyncio.run(worker.look())
-        assert "generation_stuck" not in checks_of(worker)
+    worker = worker_for(run, tmp_path)
+    assert "generation_stuck" not in checks_of(worker)  # 还没看过
     asyncio.run(worker.look())
     check = checks_of(worker)["generation_stuck"]
     assert check.status is RuntimeHealthStatus.DEGRADED and str(yesterday - timedelta(days=1)) in check.detail

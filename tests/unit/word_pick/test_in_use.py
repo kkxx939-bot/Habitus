@@ -128,19 +128,17 @@ def test_d5_the_generation_counts_words_in_use_after_the_series_and_before_the_s
 def test_d8b_the_vocabulary_version_is_the_in_use_revision_and_stays_when_the_set_does_not_change(site: Site) -> None:
     site.record("conv-a", at(D13, 9), "帮我写一份本周周报", Word("s-k0002"))
     site.record("conv-a", at(D14, 9), "这周的周报也帮我写一下", Word("s-k0002"))
-    generation = site.runtime.components.pipelines[0].generation.generation
     concepts = ConceptStore(site.runtime.config.scene_root / "session")
 
-    site.generate(D15)
+    # 词表版本记在这一代的结果上（进每代报告的 inputs；完成标记不再记，裁定 122）
+    first = site.generate(D15)
     assert set(behaviours(site)) == {"s-k0002"}
     assert concepts.synced_version() == 1  # 在用集合从空变成一个词：修订号 0 → 1
-    first = generation.marks.read(D15)
-    assert first is not None and first.vocabulary_version == 1
+    assert first.complete and first.vocabulary_version == 1
 
-    site.generate(D16)  # 中间没有新选的词：在用集合没变
+    second = site.generate(D16)  # 中间没有新选的词：在用集合没变
     assert concepts.synced_version() == 1
-    second = generation.marks.read(D16)
-    assert second is not None and second.vocabulary_version == 1
+    assert second.complete and second.vocabulary_version == 1
 
 
 def test_d1_a_fresh_disk_has_no_word_in_use(site: Site) -> None:

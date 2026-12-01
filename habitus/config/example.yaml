@@ -387,10 +387,9 @@ workflow:
 # 语义关联层。缺省未启用；置 enabled: true 即启用（行为侧必须也启用）。
 # scene:
 #   enabled: true
-#   generation_kept_days: 366            # 完成标记、每代报告、trace 文件留几天（scene/generation/{<日>.json,reports,traces}）
+#   generation_kept_days: 366            # 完成标记、每代报告、过线记录、白天的过线记录留几天（这一代写成以后清）
 #   generation_lease_ttl_seconds: 120    # 语义树写锁、模型队列租约多久过期（换代由这一支的归约循环每一轮看一眼；"同一天只换代一次"由完成标记加 habitus serve 的实例锁保证）
 #   generation_heartbeat_seconds: 30     # 多久续一次租约（必须小于 generation_lease_ttl_seconds）
-#   generation_stuck_ticks: 3            # 连续几眼看到定稿日不连续（较早一天没定稿、较晚一天已定稿）就在健康面报出卡住的那一天（一眼是归约循环的一轮，默认 5 分钟）
 #   generation_retry_base_seconds: 300   # 必须成的那一步没成（读序列、完成标记）：同一天按退避一直重试，首次等多久
 #   generation_retry_max_seconds: 3600   #   ……逐次加倍，最多等这么久（锁被占不算失败、不退避，下一轮从头做）
 #   model_queue_poll_seconds: 60             # 模型队列没活时隔多久从盘上看一眼有没有新欠账（原来换代里调模型的活都在它那里做）

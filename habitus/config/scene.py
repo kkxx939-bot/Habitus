@@ -59,15 +59,12 @@ class SceneConfig:
     enabled: bool = False
     # 换代什么时候做不是配置：这一支的归约循环每一轮归约之后看一眼，连续定稿到昨天、没有开头早于今天的未归约空判断就做
     # （裁定 121）。
-    # 完成标记、每代报告、trace 文件留几天（一年）：结算认"那天没有这一代"只往回看到过期待决的预期还没裁的那一段。
+    # 完成标记、每代报告、过线记录、白天的过线记录留几天（一年）；这一代写成以后清（裁定 122）。
     generation_kept_days: int = 366
     # 两把锁（语义树写锁、模型队列租约）共用的租期：多久过期、多久续一次（两个进程挂同一个 storage root 时语义树同一时刻
     # 只有一个写者、同一时刻只有一个进程在做队列的活）。
     generation_lease_ttl_seconds: float = 120.0
     generation_heartbeat_seconds: float = 30.0
-    # 连续几眼看到"定稿日不连续"（较早一天还没定稿、较晚一天已定稿）就在健康面报出卡住的那一天；正常只持续一轮归约。一眼
-    # 是归约循环的一轮（默认 5 分钟，3 眼约 15 分钟，裁定 121）。
-    generation_stuck_ticks: int = 3
     # 必须成的那一步（改树、读序列、机会表、日子预期、完成标记）没成之后，同一天按退避一直重试：首次等多久、最多等多久
     # （逐次加倍）。退避只在进程里，重启后从头。
     generation_retry_base_seconds: float = 300.0
@@ -90,8 +87,6 @@ class SceneConfig:
             raise ValueError("scene.generation_lease_ttl_seconds must be between 5 and 3600")
         if not 1.0 <= float(self.generation_heartbeat_seconds) < float(self.generation_lease_ttl_seconds):
             raise ValueError("scene.generation_heartbeat_seconds must be at least 1 and below the lease ttl")
-        if not 1 <= self.generation_stuck_ticks <= 10_000:
-            raise ValueError("scene.generation_stuck_ticks must be an integer between 1 and 10000")
         base, cap = float(self.generation_retry_base_seconds), float(self.generation_retry_max_seconds)
         if not 1.0 <= base <= cap <= 86_400.0:
             raise ValueError(

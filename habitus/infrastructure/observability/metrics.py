@@ -172,7 +172,7 @@ def _by_lane(event: ObservationEvent, updates: tuple[MetricUpdate, ...]) -> tupl
 
 def _model_queue_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, ...]:
     """模型队列：每一项的用时与结局（按类别）、各类还欠多少与最老一项等了多久、整体退避的次数与时长、按（类别, 触点）的
-    调模型次数与其中没成的、词表整理活持 sweep 锁多久。标签只放低基数的（类别、结局、触点都是封闭枚举）。"""
+    调模型次数与其中没成的。标签只放低基数的（类别、结局、触点都是封闭枚举）。"""
 
     attributes = event.attributes
     category = (("category", _label_value(attributes.get("category"))),)
@@ -187,9 +187,6 @@ def _model_queue_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, 
                 category + (("outcome", _label_value(attributes.get("outcome"))),),
             ),
         ]
-        held = _non_negative_number(attributes.get("sweep_lock_seconds"))
-        if held is not None:
-            updates.append(MetricUpdate("model_queue_sweep_lock_seconds", "gauge", held))
         return tuple(updates)
     if event.operation == "owed":
         return (
@@ -211,8 +208,7 @@ def _model_queue_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, 
 
 
 def _generation_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, ...]:
-    """换代：每步耗时与结局、每代写成没有与多久、从昨天定稿到写出隔多久、各个退路的计数、按（步, 触点）的调模型次数、
-    关系表的双向变化。标签只放低基数的。"""
+    """换代：每步耗时与结局、每代写成没有与多久、从昨天定稿到写出隔多久、关系表的双向变化。标签只放低基数的。"""
 
     attributes = event.attributes
     operation = (event.category, event.operation)
@@ -247,16 +243,6 @@ def _generation_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, .
             if value is not None:
                 updates.append(MetricUpdate(f"generation_{attribute}", "gauge", value))
         return tuple(updates)
-    if operation == ("generation", "fallback"):
-        count = _non_negative_number(attributes.get("count")) or 0.0
-        kind = (("kind", _label_value(attributes.get("kind"))),)
-        return (
-            MetricUpdate("generation_fallbacks_total", "counter", count, kind),
-            MetricUpdate("generation_fallbacks_last", "gauge", count, kind),
-        )
-    if operation == ("generation", "model_call"):
-        touch = (("step", _label_value(attributes.get("step"))), ("touch", _label_value(attributes.get("touch"))))
-        return (MetricUpdate("generation_model_calls_total", "counter", 1.0, touch),)
     return ()
 
 

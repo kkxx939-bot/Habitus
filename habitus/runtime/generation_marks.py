@@ -1,8 +1,8 @@
 """换代的完成标记：``<scene_root>/generation/<日子>.json``，一天一份，原子写入。
 
 标记存在、读得出来就是"这一天的换代做完了"：同一代不再做（中途被杀的那一代没有标记，下一眼从头做）。标记坏了明确报错，
-不当"做过"（换代把它当没做、重做时整份重写；健康面报出）。内容只放给健康面与报告看的东西：
-日子、完成时刻、这一代用的序列截止日 / 词表版本、各步的结局、各个退路的计数。
+不当"做过"（换代把它当没做、重做时整份重写；健康面报出）。内容只放健康面要看的东西：日子、完成时刻、各步的结局与原因、
+要人看的问题（这一代读到的输入是哪一代在每代报告里）。
 
 "这天处理了没有"（``finished``，三值）：有标记 True；晚于留存里第一个标记、没有标记 False；更早
 （或一个标记都没有）None——认不出，调用方各按各的保守口径。问到的那一天的标记要读出、校验，坏了抛错。
@@ -27,21 +27,10 @@ from habitus.infrastructure.store.filesystem import (
     real_directory_exists,
 )
 
-_SCHEMA = "generation_mark_v3"
+_SCHEMA = "generation_mark_v4"
 _MAX_BYTES = 1_048_576
 _MAX_FILES = 8_192
-_KEYS = frozenset(
-    {
-        "schema",
-        "day",
-        "finished_at",
-        "series_cutoff",
-        "vocabulary_version",
-        "steps",
-        "fallbacks",
-        "problems",
-    }
-)
+_KEYS = frozenset({"schema", "day", "finished_at", "steps", "problems"})
 
 
 class GenerationMarkError(ValueError):
@@ -50,15 +39,12 @@ class GenerationMarkError(ValueError):
 
 @dataclass(frozen=True)
 class GenerationMark:
-    """一天的完成标记。``steps`` 是每一步的结局（``done`` / ``degraded`` / ``skipped``）与原因，``fallbacks`` 是各个退路的计数，
+    """一天的完成标记。``steps`` 是每一步的结局（``done`` / ``degraded`` / ``skipped``）与原因（走了退路的那一步是 ``degraded``），
     ``problems`` 是要人看的（重试收尾之后仍「错误·看不到」的计数这类）。"""
 
     day: date
     finished_at: datetime
-    series_cutoff: date | None = None
-    vocabulary_version: int | None = None
     steps: Mapping[str, Mapping[str, str | None]] = field(default_factory=dict)
-    fallbacks: Mapping[str, int] = field(default_factory=dict)
     problems: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -67,7 +53,7 @@ class GenerationMark:
 
 
 class GenerationMarks:
-    """完成标记的落盘：一天一份文件（目录里的子目录——报告、trace——不是标记）。"""
+    """完成标记的落盘：一天一份文件（目录里的子目录——每代报告——不是标记）。"""
 
     def __init__(self, root: str | Path, *, artifact_root: str | Path) -> None:
         self.root = Path(root)
@@ -164,10 +150,7 @@ def encode_mark(mark: GenerationMark) -> bytes:
         "schema": _SCHEMA,
         "day": mark.day.isoformat(),
         "finished_at": mark.finished_at.isoformat(),
-        "series_cutoff": None if mark.series_cutoff is None else mark.series_cutoff.isoformat(),
-        "vocabulary_version": mark.vocabulary_version,
         "steps": {step: dict(value) for step, value in mark.steps.items()},
-        "fallbacks": dict(sorted(mark.fallbacks.items())),
         "problems": list(mark.problems),
     }
     encoded = json.dumps(raw, ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8")
@@ -183,14 +166,11 @@ def decode_mark(raw: bytes, *, day: date) -> GenerationMark:
             raise GenerationMarkError("generation mark has unexpected fields")
         if data["schema"] != _SCHEMA or date.fromisoformat(data["day"]) != day:
             raise GenerationMarkError("generation mark belongs to another schema or day")
-        steps, fallbacks, problems = data["steps"], data["fallbacks"], data["problems"]
-        if not isinstance(steps, dict) or not isinstance(fallbacks, dict):
-            raise GenerationMarkError("generation mark sections must be objects")
+        steps, problems = data["steps"], data["problems"]
+        if not isinstance(steps, dict):
+            raise GenerationMarkError("generation mark steps must be an object")
         if not isinstance(problems, list) or not all(isinstance(item, str) for item in problems):
             raise GenerationMarkError("generation mark problems must be a list of text")
-        version = data["vocabulary_version"]
-        if version is not None and (isinstance(version, bool) or not isinstance(version, int)):
-            raise GenerationMarkError("generation mark counters must be integers")
         decoded_steps: dict[str, dict[str, str | None]] = {}
         for step, value in steps.items():
             if not isinstance(value, dict) or not all(
@@ -198,19 +178,10 @@ def decode_mark(raw: bytes, *, day: date) -> GenerationMark:
             ):
                 raise GenerationMarkError("generation mark steps must map text to text")
             decoded_steps[str(step)] = dict(value)
-        decoded_fallbacks: dict[str, int] = {}
-        for kind, count in fallbacks.items():
-            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
-                raise GenerationMarkError("generation mark fallbacks must be non-negative integers")
-            decoded_fallbacks[str(kind)] = count
-        cutoff = data["series_cutoff"]
         return GenerationMark(
             day=day,
             finished_at=datetime.fromisoformat(data["finished_at"]),
-            series_cutoff=None if cutoff is None else date.fromisoformat(cutoff),
-            vocabulary_version=version,
             steps=decoded_steps,
-            fallbacks=decoded_fallbacks,
             problems=tuple(problems),
         )
     except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:

@@ -1,6 +1,6 @@
 """经组合根装一份全开的运行时，会话一支写十来天记录，连跑两天的换代（预测重做片 4a）：
 
-- 第二天那一代正好 10 步、按这个顺序、每步 ``done``，完成标记仍是 ``generation_mark_v3``；
+- 第二天那一代正好 10 步、按这个顺序、每步 ``done``，完成标记是 ``generation_mark_v4``；
 - 盘上有第一天那一天的过线记录 ``<scene_root>/session/crossings/session/<那一天>.json``，读回来和"拿同一份序列、同一张表
   （截止日是那一天的前一天）、同一份上下级直接调纯函数"得到的逐项相同；
 - 这一步报告里的数和这份文件数出来的一致，报告里没有词的编号和信息的文字。
@@ -107,7 +107,7 @@ def test_two_generations_write_yesterdays_crossings_equal_to_the_pure_function(t
         config = runtime.config
         branch_root = config.scene_root / "session"
         mark = json.loads((branch_root / "generation" / f"{today}.json").read_text(encoding="utf-8"))
-        assert mark["schema"] == "generation_mark_v3" and sorted(mark["steps"]) == sorted(TEN[:-1])
+        assert mark["schema"] == "generation_mark_v4" and sorted(mark["steps"]) == sorted(TEN[:-1])
         day = today - timedelta(days=1)
         stored = CrossingStore(branch_root, lane="session")
         assert stored.days() == (day,)

@@ -6,8 +6,8 @@
 
 换代的串法（重读放假数据 → 重试收尾 → 读序列 → 数在用的词 → 语义树 → 算权重表 → 昨天的过线（顺带和白天记的对账）→ 关系卡片 → 习惯卡片 → 完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
 （``runtime.generation_runner.GenerationRunner``：连续定稿到昨天、没有开头早于今天的未归约空判断时做今天这一代），交给这一支的
-归约循环每一轮归约之后调（``runtime.behavior_loop``，裁定 121）。完成标记、每代报告与
-trace 都在这一支的 ``<scene_root>/<lane>/generation`` 下。换代里没有模型调用：调模型的活（出错重试）
+归约循环每一轮归约之后调（``runtime.behavior_loop``，裁定 121）。完成标记与每代报告
+都在这一支的 ``<scene_root>/<lane>/generation`` 下；span 交给 ``SpanSink``（开了 OTLP 时进 OTel，不落本地文件）。换代里没有模型调用：调模型的活（出错重试）
 由模型队列做（``runtime.model_queue``，``build_model_queue``
 装好、交给 ``ModelQueueWorker``）；两边共用一份 ``ModelQueueState``——换代读"各类还欠着几项"，
 队列读"换代是不是在做"——与一把语义树写锁（``runtime.scene_lock``）。这几样都是一支一份：两支的换代、队列、锁、租约、
@@ -40,7 +40,7 @@ from habitus.runtime.generation_lease import Lease
 from habitus.runtime.generation_marks import GenerationMarks
 from habitus.runtime.generation_report import GenerationReports
 from habitus.runtime.generation_runner import GenerationRunner, GenerationSettings
-from habitus.runtime.generation_trace import ModelCallTracer, SpanBackend, TraceFiles
+from habitus.runtime.generation_trace import ModelCallTracer, SpanBackend, SpanSink
 from habitus.runtime.generation_vocabulary import VocabularyCounter
 from habitus.runtime.generation_weights import LaneWeights, scene_branch_root, weights_config
 from habitus.runtime.habit_cards import HabitCards
@@ -158,8 +158,9 @@ def lane_weights(config: HabitusConfig, lane: str) -> LaneWeights:
 
 def lane_crossings(config: HabitusConfig, lane: str) -> LaneCrossings:
     """一支昨天的过线（裁定 118）：记录存在这一支的语义树根下（``<scene_root>/<lane>/crossings/<lane>/``），和权重表读同一个
-    根；线与"够不够多"的门槛从 ``scene.weights`` 抄，留几天用换代报告的 ``scene.generation_kept_days``。开了预测层的会话一支另
-    接白天实时记的过线（裁定 119，``<foresight_root>/<lane>/crossings/``），这一步顺带对账、按同样的天数清。"""
+    根；线与"够不够多"的门槛从 ``scene.weights`` 抄。开了预测层的会话一支另接白天实时记的过线（裁定 119，
+    ``<foresight_root>/<lane>/crossings/``），这一步顺带对账。两样都由换代在这一代写成以后按 ``scene.generation_kept_days`` 清
+    （裁定 122）。"""
 
     root = scene_branch_root(config, lane)
     weights = config.scene.weights
@@ -168,7 +169,6 @@ def lane_crossings(config: HabitusConfig, lane: str) -> LaneCrossings:
         CrossingStore(root, lane=lane),
         weights_config(config),
         CrossingRule(line=float(weights.line), min_occurrences=weights.min_occurrences),
-        kept_days=config.scene.generation_kept_days,
         daytime=daytime_log_of(config, lane) if config.foresight.enabled and lane == Lane.SESSION.value else None,
     )
 
@@ -209,7 +209,7 @@ def assemble_branch(
     calendar: DayTypeCalendar | None,
     structured_chat: StructuredChatClient,
     marks: GenerationMarks,
-    traces: TraceFiles,
+    spans: SpanSink,
     lock_store: LockStore,
     observer: Observer,
 ) -> ScenePipeline | None:
@@ -243,10 +243,10 @@ def assemble_branch(
         ),
         queue=state,
     )
-    look = build_generation_runner(config, generation, root=root, traces=traces, observer=observer)
+    look = build_generation_runner(config, generation, root=root, spans=spans, observer=observer)
     queue = build_model_queue(
         config, root=root, scene=scene, generation=generation, branch=branch, state=state, retry=retry,
-        traces=traces, lock_store=lock_store, observer=observer, scene_lock=scene_lock,
+        spans=spans, lock_store=lock_store, observer=observer, scene_lock=scene_lock,
     )  # fmt: skip
     return ScenePipeline(behavior=branch, scene=scene, generation=look, queue=queue)
 
@@ -272,7 +272,7 @@ def build_model_queue(
     branch: BehaviorRuntimeComponents,
     state: ModelQueueState,
     retry: RetryStage | None,
-    traces: TraceFiles | None,
+    spans: SpanSink | None,
     lock_store: LockStore,
     observer: Observer | None = None,
     clock: Callable[[], datetime] | None = None,
@@ -309,7 +309,7 @@ def build_model_queue(
         marks=generation.marks,
         retry=retry,
         settings=model_queue_settings(config),
-        traces=traces,
+        spans=spans,
         journal=QueueJournal(root / "model_queue", artifact_root=root, zone=config.locale.zone()),
         observer=observer,
         clock=clock,
@@ -377,20 +377,20 @@ def generation_settings(config: HabitusConfig) -> GenerationSettings:
     scene = config.scene
     return GenerationSettings(
         kept_days=scene.generation_kept_days,
-        stuck_ticks=scene.generation_stuck_ticks,
         retry_base_seconds=scene.generation_retry_base_seconds,
         retry_max_seconds=scene.generation_retry_max_seconds,
     )
 
 
-def generation_traces(root: Path, backend: SpanBackend | None = None) -> TraceFiles:
-    """一支换代的本地 trace（``<这一支的根>/generation/traces/<日期>.jsonl``）；``backend`` 是 OTel 那一侧。"""
+def span_sink(backend: SpanBackend | None = None) -> SpanSink:
+    """一支换代与模型队列的 span 交给谁：``backend`` 是 OTel 那一侧（不落本地文件）；队列一项调了几次模型由它数。"""
 
-    return TraceFiles(root / "generation" / "traces", artifact_root=root, backend=backend)
+    return SpanSink(backend)
 
 
 def model_tracer(metrics: Observer) -> Observer:
-    """观测后端：调用链上有 span 时（换代），每一次模型调用补一个 ``model.call`` 子 span，按（换代的那一步, 触点）计数进指标。"""
+    """观测后端：调用链上有 span 时（模型队列的一项），每一次模型调用补一个 ``model.call`` 子 span，按（队列的那一类, 触点）计数
+    进指标。"""
 
     return ModelCallTracer(metrics=metrics)
 
@@ -400,7 +400,7 @@ def build_generation_runner(
     generation: Generation,
     *,
     root: Path,
-    traces: TraceFiles,
+    spans: SpanSink,
     observer: Observer | None = None,
 ) -> GenerationRunner:
     """一支换代的那一眼：连续定稿到昨天、没有开头早于今天的未归约空判断，就做今天这一代。这一支的归约循环每一轮调它。
@@ -414,7 +414,7 @@ def build_generation_runner(
             artifact_root=root,
             lane=generation.lane,
         ),
-        traces=traces,
+        spans=spans,
         observer=observer,
     )
 
@@ -428,7 +428,6 @@ __all__ = [
     "build_scene_nightly",
     "generation_marks",
     "generation_settings",
-    "generation_traces",
     "habit_cards",
     "lane_crossings",
     "lane_weights",
@@ -437,4 +436,5 @@ __all__ = [
     "model_tracer",
     "relation_cards",
     "scene_write_lock_key",
+    "span_sink",
 ]

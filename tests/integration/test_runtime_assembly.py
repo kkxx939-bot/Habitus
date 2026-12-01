@@ -500,7 +500,9 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     scene_root = runtime.config.scene_root / "session"
     assert generation.marks.root == scene_root / "generation"
     assert worker.reports is not None and worker.reports.root == scene_root / "generation" / "reports"
-    assert worker.traces is not None and worker.traces.root == scene_root / "generation" / "traces"
+    # span 交给组合根那一份 OTel 一侧（不落本地 trace 文件，裁定 122）；换代与模型队列各拿这一支的那一个 sink
+    assert worker.spans is not None and worker.spans.backend is runtime.components.infrastructure.managed_observability
+    assert pipeline.queue.spans is worker.spans
     # 两把锁都在组合根共用的那一份 SQLite 锁库上；运维数都来自 ``config.scene.generation_*``。换代租约、预测根租约没有了：
     # 语义树写锁沿用它的键，换代与模型队列共用同一个实例
     scene_lock = generation.scene_lock
