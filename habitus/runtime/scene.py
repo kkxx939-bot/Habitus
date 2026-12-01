@@ -5,8 +5,8 @@
 ``config.temporal``。未启用时返回 None。
 
 换代的串法（重读放假数据 → 重试收尾 → 读序列 → 数在用的词 → 语义树 → 算权重表 → 昨天的过线（顺带和白天记的对账）→ 关系卡片 → 习惯卡片 → 完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
-（``runtime.generation_runner.GenerationRunner``：连续定稿到昨天、预测拍水位过了余量后做今天这一代），交给预测 worker
-每槽先调（``runtime.foresight_worker``，同一次预测根租约之内先换代、再做那一拍）。完成标记、每代报告与
+（``runtime.generation_runner.GenerationRunner``：连续定稿到昨天、没有开头早于今天的未归约空判断时做今天这一代），交给这一支的
+归约循环每一轮归约之后调（``runtime.behavior_loop``，裁定 121）。完成标记、每代报告与
 trace 都在这一支的 ``<scene_root>/<lane>/generation`` 下。换代里没有模型调用：调模型的活（出错重试）
 由模型队列做（``runtime.model_queue``，``build_model_queue``
 装好、交给 ``ModelQueueWorker``）；两边共用一份 ``ModelQueueState``——换代读"各类还欠着几项"，
@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Iterable
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 
 from habitus.behavior.kinds.ids import Lane
@@ -34,9 +34,6 @@ from habitus.model_client import StructuredChatClient
 from habitus.runtime.behavior import BehaviorRuntimeComponents, behavior_domain_configs, retry_stage_of
 from habitus.runtime.conditions import SharedCalendar, local_calendar
 from habitus.runtime.daytime_log import daytime_log_of
-from habitus.runtime.foresight import ForesightRuntimeComponents
-from habitus.runtime.foresight_tick import ForesightTick
-from habitus.runtime.foresight_worker import ForesightWorker, SlotBranch
 from habitus.runtime.generation import Generation
 from habitus.runtime.generation_crossings import LaneCrossings
 from habitus.runtime.generation_lease import Lease
@@ -107,7 +104,6 @@ def build_generation(
     scene: SceneNightlyRun,
     kind_store: BehaviorKindStore,
     closed_days: Callable[[], Iterable[date]],
-    foresight: ForesightRuntimeComponents | None,
     marks: GenerationMarks,
     clock: Callable[[], datetime] | None = None,
     dirty_days: DirtyDayLog | None = None,
@@ -118,7 +114,7 @@ def build_generation(
     queue: ModelQueueState | None = None,
 ) -> Generation:
     """一支的换代的串法（``runtime.generation``；没有模型调用）：读这一支的树、脏日、词表在用状态，与这一支的队列共用一面
-    （``queue``）；预测层接着时触发还要看这一支那一拍的水位过了余量（``foresight.generation_margin_slots`` 槽）。"""
+    （``queue``）；触发还要看这一支没有开头早于今天、还没归约的空判断（``unreduced_gaps``）。"""
 
     return Generation(
         behavior_tree=behavior_tree,
@@ -138,8 +134,6 @@ def build_generation(
         clock=clock,
         retry=retry,
         queue_owed=None if queue is None else queue.owed_now,
-        watermark=None if foresight is None else foresight.watermark.read,
-        margin=timedelta(minutes=config.foresight.generation_margin_slots * config.temporal.slot_minutes),
         scene_lock=scene_lock,
         generating=None if queue is None else queue.set_generating,
         closed_at=closed_at,
@@ -214,16 +208,13 @@ def assemble_branch(
     branch: BehaviorRuntimeComponents,
     calendar: DayTypeCalendar | None,
     structured_chat: StructuredChatClient,
-    foresight: ForesightRuntimeComponents | None,
     marks: GenerationMarks,
     traces: TraceFiles,
-    ledger_lease: Lease,
     lock_store: LockStore,
     observer: Observer,
-    tick: ForesightTick | None = None,
 ) -> ScenePipeline | None:
-    """组合根的那一段，一支一份（裁定 102：两条独立管线）：这一支的语义树 + 换代 + 模型队列，与预测 worker 替这一支做的那一槽（换代的
-    那一眼、预测拍 ``tick``、预测根租约）。根、锁、租约、完成标记、重试账、队列状态都是这一支的，重试的堆只编排这一支的。"""
+    """组合根的那一段，一支一份（裁定 102：两条独立管线）：这一支的语义树 + 换代（那一眼由这一支的归约循环带动）+ 模型队列。
+    根、锁、租约、完成标记、重试账、队列状态都是这一支的，重试的堆只编排这一支的。"""
 
     lane = branch.lane.value
     root = scene_branch_root(config, lane)
@@ -242,7 +233,6 @@ def assemble_branch(
         scene=scene,
         kind_store=branch.kind_store,
         closed_days=runner.closed_days,
-        foresight=foresight,
         marks=marks,
         dirty_days=runner.dirty_days,
         retry=retry,
@@ -258,40 +248,19 @@ def assemble_branch(
         config, root=root, scene=scene, generation=generation, branch=branch, state=state, retry=retry,
         traces=traces, lock_store=lock_store, observer=observer, scene_lock=scene_lock,
     )  # fmt: skip
-    return ScenePipeline(
-        behavior=branch, scene=scene, generation=look, queue=queue, foresight=foresight, tick=tick,
-        lease=ledger_lease,
-    )  # fmt: skip
+    return ScenePipeline(behavior=branch, scene=scene, generation=look, queue=queue)
 
 
-def build_workers(
+def build_model_queue_worker(
     config: HabitusConfig, pipelines: tuple[ScenePipeline, ...], *, observer: Observer | None = None
-) -> tuple[ForesightWorker, ModelQueueWorker]:
-    """两支共用的两个常驻 worker（worker 不翻倍）：预测 worker 每个槽边界按支依次（会话在前）持这一支的预测根租约先看一眼换代、
-    再做这一支的预测拍；模型队列 worker 每一轮按支依次做各支的队列。一支的失败、锁忙、退避只算这一支的。"""
+) -> ModelQueueWorker:
+    """两支共用的模型队列 worker（worker 不翻倍）：每一轮按支依次（会话在前）做各支的队列。一支的失败、锁忙、退避只算这一支的。"""
 
-    slots = ForesightWorker(
-        tuple(
-            SlotBranch(
-                item.lane,
-                generation=item.generation,
-                tick=item.tick,
-                # 拍点对齐槽边界（``foresight.tick_interval_seconds`` 已由配置根校验等于槽宽）；没有预测拍时那一槽自己持租约
-                lease=None if item.tick is not None else item.lease,
-            )
-            for item in pipelines
-        ),
-        interval_seconds=config.temporal.slot_minutes * 60.0,
-        shutdown_timeout_seconds=config.foresight.worker_shutdown_timeout_seconds,
-        zone=config.locale.zone(),
-        observer=observer,
-    )
-    queues = ModelQueueWorker(
+    return ModelQueueWorker(
         tuple(item.queue for item in pipelines),
         shutdown_timeout_seconds=config.scene.model_queue_shutdown_timeout_seconds,
         observer=observer,
     )
-    return slots, queues
 
 
 def build_model_queue(
@@ -378,7 +347,7 @@ def generation_marks(root: Path) -> GenerationMarks:
 
 def scene_write_lock(config: HabitusConfig, root: Path, lock_store: LockStore) -> SceneWriteLock:
     """一支的语义树写锁：这一支换代的语义树一步整步持有，这一支的模型队列写语义树的每一项在它里面、调模型的那几段除外。
-    同一支的换代与队列共用这一个实例；租期与续租间隔是三把锁共用的那两个数。"""
+    同一支的换代与队列共用这一个实例；租期与续租间隔是两把锁共用的那两个数。"""
 
     return SceneWriteLock(
         Lease(
@@ -415,13 +384,13 @@ def generation_settings(config: HabitusConfig) -> GenerationSettings:
 
 
 def generation_traces(root: Path, backend: SpanBackend | None = None) -> TraceFiles:
-    """一支换代与预测拍的本地 trace（``<这一支的根>/generation/traces/<日期>.jsonl``）；``backend`` 是 OTel 那一侧。"""
+    """一支换代的本地 trace（``<这一支的根>/generation/traces/<日期>.jsonl``）；``backend`` 是 OTel 那一侧。"""
 
     return TraceFiles(root / "generation" / "traces", artifact_root=root, backend=backend)
 
 
 def model_tracer(metrics: Observer) -> Observer:
-    """观测后端：调用链上有 span 时（换代、预测拍），每一次模型调用补一个 ``model.call`` 子 span，按（换代的那一步, 触点）计数进指标。"""
+    """观测后端：调用链上有 span 时（换代），每一次模型调用补一个 ``model.call`` 子 span，按（换代的那一步, 触点）计数进指标。"""
 
     return ModelCallTracer(metrics=metrics)
 
@@ -434,7 +403,7 @@ def build_generation_runner(
     traces: TraceFiles,
     observer: Observer | None = None,
 ) -> GenerationRunner:
-    """一支换代的那一眼：连续定稿到昨天、预测拍水位过了余量，就做今天这一代。预测 worker 每槽调它。
+    """一支换代的那一眼：连续定稿到昨天、没有开头早于今天的未归约空判断，就做今天这一代。这一支的归约循环每一轮调它。
     报告写在这一支的根下。"""
 
     return GenerationRunner(
@@ -455,8 +424,8 @@ __all__ = [
     "build_generation",
     "build_generation_runner",
     "build_model_queue",
+    "build_model_queue_worker",
     "build_scene_nightly",
-    "build_workers",
     "generation_marks",
     "generation_settings",
     "generation_traces",

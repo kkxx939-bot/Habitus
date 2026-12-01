@@ -41,7 +41,7 @@ def test_s2_no_physical_record_the_session_branch_generates_and_the_physical_one
             assert [call.kind for call in world.router.calls[calls:] if call.kind == "pick"] == []
         assert world.marks("session") == ["2026-04-14", "2026-04-15", "2026-04-16"]
         assert world.router.physical_calls() == []
-        assert not [report for report in world.slots if isinstance(report, BaseException)]
+        assert not [errors for errors in world.slots if any(error is not None for error in errors.values())]
         assert world.tokens("session") and all(token == WEEKLY for token in world.tokens("session").values())
         health = asyncio.run(world.runtime.health())
         flagged = [

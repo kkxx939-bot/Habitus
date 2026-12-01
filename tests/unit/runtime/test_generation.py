@@ -1,6 +1,6 @@
 """换代（实时化方案第 3 节，阶段 1）：取代夜线的五段 Job。迁自 ``test_nightly.py`` / ``test_nightly_line.py`` 里仍须成立的不变式
 （先后、只读一次序列、本地日、同一棵树），加上换代自己的：触发要连续定稿到
-昨天与预测拍水位过了余量、必须成 / 尽力而为、各个退路的计数、完成标记的三值。
+昨天与没有开头早于今天的未归约空判断（裁定 121，取代原来"预测拍水位过了余量"）、必须成 / 尽力而为、各个退路的计数、完成标记的三值。
 
 实时化阶段 2（A1）起换代里没有模型调用：探模型、词表的每晚新增与定期拆改、语义树里调模型的那几段归模型队列
 （``test_model_queue.py``），重试收尾只丢弃不试。这里原来守着"换代里调模型"的那几条按新行为改了（各条的文档串里写了改了
@@ -39,7 +39,6 @@ from habitus.runtime.generation_result import (
     GenerationResult,
 )
 from habitus.runtime.generation_vocabulary import Counted
-from habitus.runtime.generation_watermark import TickWatermark
 from habitus.scene.concepts.catalog import ClassCatalog
 from tests.unit.runtime.test_scene_night import NOW, nightly, publish_tonight
 from tests.unit.scene.fixtures import Site
@@ -235,30 +234,27 @@ def test_a_generation_waits_for_contiguous_closed_days_through_yesterday(tmp_pat
     assert run.ready().day is None  # 完成标记在：同一代不再做
 
 
-def test_a_generation_waits_until_the_tick_watermark_passes_the_margin(tmp_path) -> None:
-    """用户 11-10「按槽留余量」：预测拍水位过了 max(今天零点, 最后一段跨过零点的「未观测」结尾) + 余量才换代；今天白天合盖
-    写的空白（不跨零点）不让等待重来（用户 2026-11-16）。"""
+def test_a_generation_waits_while_a_gap_starting_before_today_is_unreduced(tmp_path) -> None:
+    """裁定 121：换代读序列时「未观测」必须已经在树上——还有开头早于今天、没归约的空判断就不换；这一条只在 ``ready`` 里、前几条
+    都过了以后才查，``sealed_day`` 不查它（模型队列据它认欠账，不等空白落树）。"""
 
-    mark = [TickWatermark()]
-    _site, run = assembled(tmp_path, watermark=lambda: mark[0], margin=timedelta(minutes=45))
-    midnight = datetime.combine(TODAY, datetime.min.time(), tzinfo=SHANGHAI)
-    assert run.ready().day is None  # 还没有水位
-    mark[0] = TickWatermark(ticked_at=midnight + timedelta(minutes=30))
-    assert run.ready().day is None
-    mark[0] = TickWatermark(ticked_at=midnight + timedelta(minutes=45))
+    held = [1]
+    asked: list[date] = []
+
+    def unreduced(cutoff: date) -> int:
+        asked.append(cutoff)
+        return held[0]
+
+    _site, run = assembled(tmp_path, unreduced_gaps=unreduced)
+    ready = run.ready()
+    assert ready.day is None and "未观测" in ready.reason
+    assert asked == [TODAY]  # 截止日就是今天：开头早于今天的
+    assert run.sealed_day() == TODAY
+    held[0] = 0
     assert run.ready().day == TODAY
-    woke = midnight + timedelta(hours=1, minutes=30)
-    mark[0] = TickWatermark(ticked_at=midnight + timedelta(hours=2), unwatched_until=woke, overnight_until=woke)
-    assert run.ready().day is None  # 跨夜的空白刚写下：再等余量
-    mark[0] = TickWatermark(
-        ticked_at=midnight + timedelta(hours=2, minutes=15), unwatched_until=woke, overnight_until=woke
-    )
-    assert run.ready().day == TODAY
-    daytime = midnight + timedelta(hours=2, minutes=10)
-    mark[0] = TickWatermark(
-        ticked_at=midnight + timedelta(hours=2, minutes=15), unwatched_until=daytime, overnight_until=woke
-    )
-    assert run.ready().day == TODAY  # 白天合盖的空白不跨零点：不再等
+    asked.clear()
+    _site, early = assembled(tmp_path / "b", unreduced_gaps=unreduced, closed_days=lambda: ())
+    assert early.ready().day is None and asked == []  # 前几条没过：不扫没归约的判断
 
 
 def test_the_calendar_is_refreshed_first_and_a_failing_refresh_is_a_fallback(tmp_path) -> None:

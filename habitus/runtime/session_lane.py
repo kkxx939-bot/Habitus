@@ -7,6 +7,8 @@
 2. 一轮一轮交给会话 lane（描述 + 写判断）；
 3. 给这份源留一份回执（``conversation/behavior_session``），供会话源的交付契约判定"处理完了"。
 
+另有会话一支的量空当（``UnwatchedGauge``，裁定 121）：会话一支的归约循环每一轮开头调一次，把系统没在跑的那一段写成「未观测」。
+
 失败怎么办：某一轮的模型调用失败就让异常抛出去，这份源不落终态，由会话源的恢复按重试账之后重做；重做时已经写过判断的
 轮会被认出来，不重复写。重试账放弃了（怎么失败的都一样）就走 ``abandon``：还没写进树的轮写成没读懂空白、落终态
 （缺失必须记录，否则下游把"看了没读懂"读成"没做"）。
@@ -16,9 +18,12 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from collections.abc import Callable
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
+from pathlib import Path
 
 from habitus.behavior.fusion.lanes.session import (
     CONTENTS_PROMPT_VERSION,
@@ -31,6 +36,7 @@ from habitus.behavior.fusion.lanes.session import (
     SessionUnwatchedRecorder,
     TurnDisposition,
     TurnOutcome,
+    judge_unwatched,
     split_turns,
 )
 from habitus.conversation.behavior_session import (
@@ -46,7 +52,15 @@ from habitus.conversation.source import (
     ConversationSourceConsumer,
     ConversationSourceEnvelope,
 )
+from habitus.foundation.decoding import text_field
 from habitus.foundation.integrity import canonical_digest, canonical_json
+from habitus.foundation.observability import NullObserver, ObservationStatus, Observer, record_observation
+from habitus.infrastructure.store.filesystem import (
+    DurablePathIntegrityError,
+    atomic_replace_bytes,
+    ensure_real_directory,
+    read_regular_bytes,
+)
 from habitus.pre.conversation import parse_question_replies
 from habitus.pre.conversation.adapters import ConversationAdapterRegistry
 from habitus.pre.conversation.messages import (
@@ -76,14 +90,121 @@ def answered_question_tools(registry: ConversationAdapterRegistry) -> Callable[[
 _BUILTIN_QUESTION_TOOLS = answered_question_tools(ConversationAdapterRegistry.with_builtins())
 
 
-def unwatched_writer(lane: SessionLane | None) -> Callable[[datetime, datetime], object] | None:
-    """预测拍写"没在看的时段"的口：用会话一支同一套判断、回执与覆盖存储写一条「未观测」空判断，由会话一支的
-    归约落树。行为侧没开就没有。"""
+#: 会话一支「确知在看到哪一刻」的记号文件（在这一支树外的根下，和这一支别的存储同一个根）。
+MARK_FILENAME = "unwatched_mark.json"
+_MARK_MAX_BYTES = 4 * 1024
+_MARK_FIELD = "watched_until"
+#: 记号里的时刻比此刻晚这么多以上，当成读不出来（钟被往回拨过、或文件被改坏）。
+_MARK_FUTURE_SLACK = timedelta(seconds=60)
 
-    if lane is None:
-        return None
+logger = logging.getLogger("habitus.behavior.unwatched")
+
+
+class UnwatchedMarkError(ValueError):
+    """记号文件读不出来：截断、不是 JSON、缺栏、多栏、时刻不带时区。"""
+
+
+class UnwatchedMark:
+    """记号文件 ``<这一支的根>/unwatched_mark.json``：只有一栏 ``watched_until``（确知在看到哪一刻），原子替换。"""
+
+    def __init__(self, root: str | Path) -> None:
+        self.root = Path(root).expanduser().resolve(strict=False)
+        self.path = self.root / MARK_FILENAME
+
+    def read(self) -> datetime | None:
+        """盘上的时刻；还没有文件是 None，读不出来抛 ``UnwatchedMarkError``。"""
+
+        try:
+            raw = read_regular_bytes(self.path, artifact_root=self.root, max_bytes=_MARK_MAX_BYTES)
+        except FileNotFoundError:
+            return None
+        except (OSError, DurablePathIntegrityError) as exc:
+            raise UnwatchedMarkError(f"{self.path} is unreadable: {type(exc).__name__}") from exc
+        try:
+            data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys)
+            text = text_field(data[_MARK_FIELD], f"{_MARK_FIELD} must be a timestamp")
+            if set(data) != {_MARK_FIELD}:
+                raise ValueError(f"only {_MARK_FIELD} is expected")
+            value = datetime.fromisoformat(text)
+        except (UnicodeDecodeError, ValueError, TypeError, KeyError) as exc:
+            raise UnwatchedMarkError(f"{self.path} is corrupt: {exc}") from exc
+        if value.utcoffset() is None:
+            raise UnwatchedMarkError(f"{self.path} holds a time without an offset")
+        return value
+
+    def write(self, moment: datetime) -> None:
+        payload = json.dumps({_MARK_FIELD: moment.isoformat()}).encode("utf-8")
+        ensure_real_directory(self.root, artifact_root=self.root)
+        atomic_replace_bytes(self.path, payload, artifact_root=self.root)
+
+
+class UnwatchedGauge:
+    """会话一支的量空当（归约循环每一轮第 ① 步，裁定 121）：补完写到一半的 → 原样重写欠着的那一段 → 读记号 → 判法
+    （``judge_unwatched``）→ 超过容差就写「未观测」→ 推记号。记号坏了、在一分钟以后：报出（WARNING 日志与一条观测事件）、
+    当没有，不抛。写空判断或写记号没成就抛（这一轮不看换代）；写空判断没成的那一段记成欠着的，下一轮原样再写。
+
+    "欠着的那一段"只在这个进程里；进程死了，写到一半的由补完认回来。全是同步的文件读写，循环放到线程里调。"""
+
+    def __init__(
+        self,
+        recorder: SessionUnwatchedRecorder,
+        mark: UnwatchedMark,
+        *,
+        tolerance: timedelta,
+        observer: Observer | None = None,
+    ) -> None:
+        if tolerance <= timedelta(0):
+            raise ValueError("the unwatched tolerance must be positive")
+        self.recorder = recorder
+        self.mark = mark
+        self.tolerance = tolerance
+        self.observer: Observer = observer if observer is not None else NullObserver()
+        self._owed: tuple[datetime, datetime] | None = None
+
+    def measure(self, finished: datetime | None) -> None:
+        """量一次。``finished`` 是这个进程上一轮跑完的时刻（进程刚起来是 None）。"""
+
+        now = self.recorder.clock().astimezone(self.recorder.zone)
+        completed = [end for _start, end in self.recorder.complete()]
+        if self._owed is not None:
+            self.recorder.record(*self._owed)
+            completed.append(self._owed[1])
+            self._owed = None
+        verdict = judge_unwatched(
+            now, filed=self._filed(now), finished=finished, completed=completed, tolerance=self.tolerance
+        )
+        if verdict.span is not None:
+            try:
+                self.recorder.record(*verdict.span)
+            except Exception:
+                self._owed = verdict.span
+                raise
+        self.mark.write(verdict.mark)
+
+    def _filed(self, now: datetime) -> datetime | None:
+        try:
+            filed = self.mark.read()
+        except UnwatchedMarkError as exc:
+            self._report("unreadable", str(exc))
+            return None
+        if filed is not None and filed - now > _MARK_FUTURE_SLACK:
+            self._report("future", f"{self.mark.path} says {filed.isoformat()}, now is {now.isoformat()}")
+            return None
+        return filed
+
+    def _report(self, reason: str, detail: str) -> None:
+        logger.warning("unwatched mark %s: %s; measured as if there were no mark", reason, detail)
+        record_observation(
+            self.observer, "behavior", "unwatched_mark", ObservationStatus.DEGRADED, attributes={"reason": reason}
+        )
+
+
+def unwatched_gauge(lane: SessionLane, *, tolerance_seconds: float, observer: Observer | None = None) -> UnwatchedGauge:
+    """会话一支的量空当：用这一支同一套判断、回执与覆盖存储写「未观测」空判断（由这一支的归约落树），记号在这一支的根下，
+    钟是这一支记判断那一个。"""
+
     recorder = lane.recorder
-    return SessionUnwatchedRecorder(
+    writer = SessionUnwatchedRecorder(
         observations=recorder.observations,
         judgements=recorder.judgements,
         receipts=recorder.receipts,
@@ -91,7 +212,22 @@ def unwatched_writer(lane: SessionLane | None) -> Callable[[datetime, datetime],
         primary_subject=recorder.primary_subject,
         zone=recorder.zone,
         clock=recorder.clock,
-    ).record
+    )
+    return UnwatchedGauge(
+        writer,
+        UnwatchedMark(recorder.observations.root),
+        tolerance=timedelta(seconds=tolerance_seconds),
+        observer=observer,
+    )
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    found: dict[str, object] = {}
+    for key, value in pairs:
+        if key in found:
+            raise ValueError(f"the key {key!r} is repeated")
+        found[key] = value
+    return found
 
 
 def session_turns(
@@ -262,11 +398,15 @@ def _skipped(reason: str) -> ConversationConsumerRunResult:
 
 
 __all__ = [
-    "unwatched_writer",
+    "MARK_FILENAME",
     "SKIP_BEHAVIOR_DISABLED",
     "SKIP_NO_TURNS",
     "SKIP_SUBAGENT",
     "BehaviorSessionConsumer",
+    "UnwatchedGauge",
+    "UnwatchedMark",
+    "UnwatchedMarkError",
     "session_salvager",
     "session_turns",
+    "unwatched_gauge",
 ]

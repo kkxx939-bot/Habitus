@@ -151,15 +151,13 @@ def _domain_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, ...]:
         return _behavior_metric_updates(event)
     if event.category == "generation":
         return _by_lane(event, _generation_metric_updates(event))
-    if event.category == "foresight" and event.operation == "tick":
-        return _by_lane(event, _tick_metric_updates(event))
     if event.category == "model_queue":
         return _by_lane(event, _model_queue_metric_updates(event))
     return ()
 
 
 def _by_lane(event: ObservationEvent, updates: tuple[MetricUpdate, ...]) -> tuple[MetricUpdate, ...]:
-    """换代、模型队列、预测拍两支各一条管线（裁定 42、102）：事件带着是哪一支时，指标多一个 ``lane`` 标签（两个取值，基数恒定）。"""
+    """换代、模型队列两支各一条管线（裁定 42、102）：事件带着是哪一支时，指标多一个 ``lane`` 标签（两个取值，基数恒定）。"""
 
     lane = event.attributes.get("lane")
     if not isinstance(lane, str) or not lane:
@@ -260,24 +258,6 @@ def _generation_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, .
         touch = (("step", _label_value(attributes.get("step"))), ("touch", _label_value(attributes.get("touch"))))
         return (MetricUpdate("generation_model_calls_total", "counter", 1.0, touch),)
     return ()
-
-
-def _tick_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, ...]:
-    """那一拍：离槽边界晚了多少、一拍用时（通用的操作直方图）、没在看记了几段、共多少分钟。"""
-
-    attributes = event.attributes
-    updates: list[MetricUpdate] = []
-    lateness = _non_negative_number(attributes.get("lateness_seconds"))
-    if lateness is not None:
-        updates.append(MetricUpdate("foresight_tick_lateness_seconds", "histogram", lateness))
-    for attribute, metric_name in (
-        ("unwatched_spans", "foresight_unwatched_spans_total"),
-        ("unwatched_minutes", "foresight_unwatched_minutes_total"),
-    ):
-        number = _non_negative_number(attributes.get(attribute))
-        if number:
-            updates.append(MetricUpdate(metric_name, "counter", number))
-    return tuple(updates)
 
 
 def _behavior_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, ...]:

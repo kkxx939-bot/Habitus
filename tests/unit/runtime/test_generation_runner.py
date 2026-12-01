@@ -1,5 +1,5 @@
-"""换代的那一眼（实时化方案第 3、9、10 节；阶段 2 第二小步起不是常驻 worker，由预测 worker 每槽在预测根租约之内调）：同一把
-预测根租约下同一天只做一次、进程起来第一眼撤回剩下的重试项、定稿日不连续连着几眼就报卡住的那一天、每代一份报告、trace 里各步子 span 按先后挂在 ``generation.run`` 下、指标有每步耗时与各个退路的计数。"""
+"""换代的那一眼（实时化方案第 3、9、10 节；不是常驻 worker，裁定 121 起由各支的归约循环每一轮调）：完成标记在就
+同一天只做一次、进程起来第一眼撤回剩下的重试项、定稿日不连续连着几眼就报卡住的那一天、每代一份报告、trace 里各步子 span 按先后挂在 ``generation.run`` 下、指标有每步耗时与各个退路的计数。"""
 
 from __future__ import annotations
 
@@ -8,12 +8,10 @@ from datetime import timedelta
 
 from habitus.foundation.observability import ObservationEvent
 from habitus.infrastructure.observability import MetricRegistry
-from habitus.runtime.generation_lease import Lease
 from habitus.runtime.generation_report import GenerationReports
 from habitus.runtime.generation_result import FALLBACKS, STEPS
 from habitus.runtime.generation_runner import GenerationRunner, GenerationSettings
 from habitus.runtime.generation_trace import GENERATION_SPAN, TraceFiles
-from tests.lock_store import ProcessLocalLockStore
 from tests.unit.runtime.test_generation import TODAY, StubRetry, wired
 
 
@@ -36,30 +34,21 @@ def worker_for(run, tmp_path, *, observer=None, stuck_ticks=3):  # type: ignore[
     )
 
 
-def test_two_workers_on_one_root_generate_the_day_once_and_clean_leftovers_once(tmp_path) -> None:
-    """E10：两个进程挂同一个根（各一把预测根租约、共用租约库，像预测 worker 那样在租约之内看一眼）：同一天只做一次；
-    进程起来第一眼撤回剩下的重试项，只撤一次。"""
+def test_a_day_done_by_one_look_is_not_done_again_and_leftovers_are_cleaned_once_per_process(tmp_path) -> None:
+    """E10（裁定 121 起没有预测根租约，"同一天只换一次"由完成标记加 HTTP 服务的实例锁保证）：先后两眼（同一个进程、或前一个
+    进程做完以后另一个进程起来）同一天只做一次；每个进程起来第一眼撤回剩下的重试项，只撤一次。"""
 
     order: list[str] = []
     run = wired(tmp_path, order)
-    locks = ProcessLocalLockStore()
     first, second = worker_for(run, tmp_path), worker_for(run, tmp_path)
-
-    async def under_lease(runner):  # type: ignore[no-untyped-def]
-        async with Lease(locks, "foresight:root:test", ttl_seconds=30.0, heartbeat_seconds=5.0, poll_seconds=0.05).held():
-            return await runner.look()
-
-    async def both():  # type: ignore[no-untyped-def]
-        return await asyncio.gather(under_lease(first), under_lease(second))
-
-    results = asyncio.run(both())
-    assert sum(result is not None for result in results) == 1 and order.count("语义树") == 1
-    assert asyncio.run(first.look()) is None  # 完成标记在：不再做
+    assert asyncio.run(first.look()) is not None and order.count("语义树") == 1
+    assert asyncio.run(second.look()) is None and order.count("语义树") == 1  # 完成标记在：不再做
+    assert asyncio.run(first.look()) is None
     retry = run.retry
-    assert isinstance(retry, StubRetry) and retry.cleaned >= 1
-    cleaned = retry.cleaned
+    assert isinstance(retry, StubRetry) and retry.cleaned == 2  # 两个进程各撤一次
     asyncio.run(first.look())
-    assert retry.cleaned == cleaned
+    asyncio.run(second.look())
+    assert retry.cleaned == 2
 
 
 def test_a_stuck_day_is_reported_after_the_configured_looks(tmp_path) -> None:

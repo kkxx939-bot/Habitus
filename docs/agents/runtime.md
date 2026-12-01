@@ -1,14 +1,14 @@
-适用：改 `habitus/runtime/**` 时读。换代的步骤、那一拍的水位与「未观测」见 `behavior-scene-foresight.md`。
+适用：改 `habitus/runtime/**` 时读。换代的步骤、归约循环与「未观测」见 `behavior-scene-foresight.md`。
 
 # runtime
 
 ## 组合根
 
-- `habitus/runtime/` 是唯一组合根：消费已校验的配置，构造并共享 `ModelClient`、Conversation、Agent SearchService、Memory Editor、语义刷新、MemoryJob Runner；组装行为侧两支（会话、物理）、语义树换代与预测层；管理 MemoryWorker、LifecycleWorker、行为归约、模型队列 Worker 与预测 Worker（换代在它里面）的初始化、启动、停止和关闭。
+- `habitus/runtime/` 是唯一组合根：消费已校验的配置，构造并共享 `ModelClient`、Conversation、Agent SearchService、Memory Editor、语义刷新、MemoryJob Runner；组装行为侧两支（会话、物理）、语义树换代与预测层；管理 MemoryWorker、LifecycleWorker、各支的归约循环（量空当、归约、换代都在里面）与模型队列 Worker 的初始化、启动、停止和关闭。
 - runtime 里另外只住三类东西：
-  - 跨包的桥：会话源 ↔ 会话 lane、没落树判断的只读读法（`runtime/unsealed.py`：白天实时记过线读带着词的判断的 `WordedFromJudgements`、换代报告数没落树空白的 `unreduced_gaps`）、提醒出口、那一拍写会话一支「未观测」的口、会话 lane "这一轮记下来了"的口的实现（`runtime/daytime_crossings.py`，行为侧装会话一支时造、随 lane 的构造器交进去；记录文件在 `runtime/daytime_log.py`，对账的纯函数在 `scene/weights/daytime.py`，裁定 119）、闲置封存与它对会话源的释放。
-  - 预测层的落盘与编排：`foresight` 包不碰 infrastructure、不读 `series.reader`；那一拍、水位与出口传输状态的读写在 `runtime/foresight_*`。
-  - 语义树各步的编排（`runtime/scene_*`），换代的触发、先后、完成标记、那一拍的水位、三把锁和观测（`runtime/generation*`、`runtime/scene_lock.py`），模型队列（`runtime/model_queue*`）。
+  - 跨包的桥：会话源 ↔ 会话 lane、没落树判断的只读读法（`runtime/unsealed.py`：白天实时记过线读带着词的判断的 `WordedFromJudgements`、换代报告数没落树空白的 `unreduced_gaps`）、提醒出口、会话一支量空当写「未观测」的那一块（`runtime/session_lane.py` 的 `UnwatchedGauge`）、会话 lane "这一轮记下来了"的口的实现（`runtime/daytime_crossings.py`，行为侧装会话一支时造、随 lane 的构造器交进去；记录文件在 `runtime/daytime_log.py`，对账的纯函数在 `scene/weights/daytime.py`，裁定 119）、闲置封存与它对会话源的释放。
+  - 预测层的落盘与编排：`foresight` 包不碰 infrastructure、不读 `series.reader`；出口传输状态的读写在 `runtime/foresight_*`。
+  - 语义树各步的编排（`runtime/scene_*`），换代的触发、先后、完成标记、两把锁和观测（`runtime/generation*`、`runtime/scene_lock.py`），各支的归约循环（`runtime/behavior_loop.py`），模型队列（`runtime/model_queue*`）。
 - 判法、规则、算法一律放在各自领域包的纯函数里，runtime 只取材料、调用、落盘。`model_client/`、`pre/`、`memory/`、`infrastructure/`、`foundation/` 不得反向导入 `runtime`（架构测试 `test_domain_packages_never_import_top_level_runtime` 守着）。
 
 ## 构造、启动与关闭
@@ -17,7 +17,7 @@
 - 启动 Worker 前必须完成本地锁与 habitus 树初始化：卡片目录总是建；两支事件与空白目录只在行为侧开着时建。存储根下还有旧的 `vector/` 目录、合并前的记忆根或行为树时，在这一步明确报错。
 - 初始化遇到旧盘面（`workflow/transactions/`、`workflow/receipts/`、旧格式任务文件）明确报错，不迁移（裁定 111）。
 - 关闭时必须关闭模型客户端。
-- 启动顺序：行为归约 → 模型队列 Worker → 预测 Worker；停止反过来。LifecycleWorker 在 MemoryWorker 之后启动、在它之前停止。
+- 启动顺序：各支的归约循环 → 模型队列 Worker；停止反过来。各支的归约循环在组合根下游装配之后建（它带动换代），从构造器拿全部依赖。LifecycleWorker 在 MemoryWorker 之后启动、在它之前停止。
 
 ## MemoryWorker
 
@@ -34,15 +34,15 @@
 ## 换代与模型队列的进程结构（裁定 96、97、102）
 
 - 取代了原来的夜线 Job Worker 与它的 Job 账。换代与模型队列复用领域无关的锁、原子文件与退避原语，不复用 MemoryJob 本体。
-- 语义树与预测层按 lane 各装一份：`<scene_root>/<lane>/`、`<foresight_root>/<lane>/`；锁、租约、完成标记、模型队列状态各支一份。预测 Worker 与模型队列 Worker 各一个，每一槽依次做两支（会话在前），一支的失败只算这一支的。提醒的出口共用一个，传输状态按支存。
-- 换代没有自己的 Worker，也没有换代租约。预测 Worker 每个槽边界持预测根派生的 SQLite 租约（进程内另加一把锁），先看要不要换代、要就先做这一代，再做这一槽的那一拍。"同一根同一天只换一次"由这把租约加完成标记保证。
+- 语义树与预测层按 lane 各装一份：`<scene_root>/<lane>/`、`<foresight_root>/<lane>/`；锁、租约、完成标记、模型队列状态各支一份。每支一个归约循环；模型队列 Worker 一个，每一轮依次做两支（会话在前），一支的失败只算这一支的。提醒的出口共用一个，传输状态按支存。
+- 换代没有自己的 Worker，也没有换代租约：这一支的归约循环每一轮归约之后看一眼（裁定 121）。"同一根同一天只换一次"由完成标记加 HTTP 服务的实例锁保证；当库用、不经 `habitus serve`、自己在同一个根上起两个进程时没有这层保护。
 - 租约在独立线程续：一次续不上不取消，到期前仍续不上才取消这一段。进程起来第一次看换代时，先撤回上一次中途被杀剩下的重试项。
 - 调模型的活（出错重试就近试）在模型队列 Worker 里一项一项做；物理一支没带词的判断只在归约封口时选词，不提前选（裁定 120）；记下同步到的词表版本那一类不调模型，在今天这一代完成之后才算欠着。"还欠什么"每一轮从盘上现算，不记账。
 - 模型调用失败按模型层统一的三条规则处理（裁定 108）：重试只在模型客户端一层；"等一等可能好"有界重试后交回，这一项留到下一轮再试；"要人处理"直接打开熔断、降到试探节奏；"这一条输入有问题"同一份输入不重发。队列不另做"连着几项失败就退避"，统一读对话熔断（`models.call_failures`），队列、换代、记忆任务与健康面都读它。
 
 ## 锁的先后
 
-- 拿锁先后固定为：模型队列租约 → 预测根租约 → sweep 锁 → 语义树写锁。
+- 拿锁先后固定为：模型队列租约 → sweep 锁 → 语义树写锁。
 - 语义树写锁由语义树根派生：换代的语义树一步整步持有；模型队列写语义树的那一类每一项持有；换代在做时，队列在两项之间停下。
 
 ## 观测

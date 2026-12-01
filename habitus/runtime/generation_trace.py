@@ -1,4 +1,4 @@
-"""换代与预测拍的 trace：span 落本地 ``<scene_root>/generation/traces/<日期>.jsonl``（一行一个 span：名字、父子、起止、属性、
+"""换代的 trace：span 落本地 ``<scene_root>/generation/traces/<日期>.jsonl``（一行一个 span：名字、父子、起止、属性、
 结局），开了 OTLP 时同时进 OTel（``ManagedObservability``）——不开 collector 也能看全。
 
 - ``TraceFiles.sink(day)`` 给 ``foundation.tracing.open_trace`` 用：活的 span 开始时进 OTel 的当前 span（子 span、模型调用都

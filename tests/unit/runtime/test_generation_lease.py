@@ -1,10 +1,9 @@
-"""换代、预测拍与模型队列的跨进程租约（``runtime.generation_lease.Lease``；实时化方案第 9 节，阶段 2 第二小步「三把锁」）。
+"""语义树写锁与模型队列的跨进程租约（``runtime.generation_lease.Lease``；实时化方案第 9 节）。
 
 - ``Lease`` 本身：进程内两段互斥；另一个持有者（另一份锁库连接，等同另一个进程）拿着时拿不到；持有者崩了（不放、不续）
   要等租约过期才能接管，接管拿到的是更大的 fencing 序号；续不上、租约要过期时取消持有它的那一段并抛 ``LeaseLostError``，
   一次续不上而租约还没到期不取消。
-- 预测根租约的持有范围：预测 worker 的一槽（先换代、再预测拍）整槽持有它——整代每一步都在它里面，语义树写锁只有语义树
-  那一步持有；别人拿着时这一拍不写账本、不推进水位（报 ``LEDGER_BUSY``），放开后下一拍照常建。
+- 语义树写锁的持有范围：换代里只有语义树那一步持有它。预测根租约与那一拍已删（裁定 121），原来测它们的几条随之删掉。
 
 用真实的 ``SQLiteLockStore``（两个实例连同一个文件，等同两个进程）。
 """
@@ -13,23 +12,17 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pytest
 
 from habitus.infrastructure.store.contracts.lock import LockLostError, LockToken
 from habitus.infrastructure.store.sqlite import SQLiteLockStore
-from habitus.runtime.foresight_tick import LEDGER_BUSY, ForesightTick
 from habitus.runtime.generation_lease import Lease, LeaseBusyError, LeaseLostError
-from habitus.runtime.generation_watermark import TickTrack, TickWatermarkStore
 from habitus.runtime.scene_lock import SceneWriteLock
-from tests.unit.runtime.test_foresight_tick import TODAY as TICK_DAY
 from tests.unit.runtime.test_generation import wired
-from tests.unit.scene.fixtures import at
 
-KEY = "foresight:root:test"
+KEY = "lease:test"
 SCENE_KEY = "scene:generation:test"
 
 
@@ -156,15 +149,12 @@ def test_one_missed_renewal_before_expiry_does_not_cancel(tmp_path) -> None:
     assert flaky.renewals >= 2
 
 
-# ── 预测根租约的持有范围 ────────────────────────────────────────────────
+# ── 语义树写锁的持有范围 ────────────────────────────────────────────────
 
 
-def test_the_whole_generation_runs_inside_the_slots_ledger_lease_and_only_the_scene_step_holds_the_scene_lock(
-    tmp_path,
-) -> None:
-    """阶段 2 第二小步（三把锁）：换代并进预测 worker 的那一槽——拿到预测根租约之后先做换代、再做那一拍，整代每一步都在这一次
-    持有之内；语义树写锁只有语义树那一步持有，别的步都不持。换代里的步自己再去拿预测根
-    租约（进程内那把锁不可重入）、或语义树一步不拿写锁，这里都会变红。"""
+def test_only_the_scene_step_of_a_generation_holds_the_scene_lock(tmp_path) -> None:
+    """语义树写锁只有语义树那一步持有，别的步（这里看完成标记那一步）都不持；做完放开。语义树一步不拿写锁、或别的步也拿着，
+    这里都会变红。"""
 
     order: list[str] = []
     (tmp_path / "gen").mkdir()
@@ -173,78 +163,22 @@ def test_the_whole_generation_runs_inside_the_slots_ledger_lease_and_only_the_sc
     run.scene_lock = SceneWriteLock(
         Lease(locks(tmp_path), SCENE_KEY, ttl_seconds=5.0, heartbeat_seconds=1.0, poll_seconds=0.05)
     )
-    seen: dict[str, tuple[bool, bool]] = {}
-
-    def both() -> tuple[bool, bool]:
-        return held_elsewhere(probe), held_elsewhere(probe, SCENE_KEY)
-
+    seen: dict[str, bool] = {}
     write = run.marks.write
 
     def mark_probe(mark):  # type: ignore[no-untyped-def]
-        seen["完成标记"] = both()
+        seen["完成标记"] = held_elsewhere(probe, SCENE_KEY)
         return write(mark)
 
     run.marks.write = mark_probe  # type: ignore[method-assign]
-    scene = run.scene.generate  # A1：换代调的是不调模型的 ``generate``；词表那一步归模型队列，不在换代里
+    scene = run.scene.generate
 
     async def scene_probe(**kwargs):  # type: ignore[no-untyped-def]
-        seen["语义树"] = await asyncio.to_thread(both)
+        seen["语义树"] = await asyncio.to_thread(held_elsewhere, probe, SCENE_KEY)
         return await scene(**kwargs)
 
     run.scene.generate = scene_probe  # type: ignore[method-assign]
-
-    tick, _ledger = _tick(tmp_path, lease(locks(tmp_path)))
-    results = []
-
-    async def generation() -> None:
-        results.append(await run.run(run.today()))
-
-    report = asyncio.run(tick.run_once(before=generation))
-    assert results[0].complete and report.skipped is None  # 换代做完、同一次持有之内这一拍也做了
-    assert seen == {"语义树": (True, True), "完成标记": (True, False)}
-    assert both() == (False, False)  # 做完都放开
-
-
-def _tick(tmp_path: Path, held: Lease) -> tuple[ForesightTick, TickWatermarkStore]:
-    watermark = TickWatermarkStore(tmp_path / "foresight" / "session")
-    tick = ForesightTick(
-        zone=ZoneInfo("Asia/Shanghai"),
-        clock=lambda: at(TICK_DAY, 10, 15),
-        track=TickTrack(watermark, slot=timedelta(minutes=15), tolerance_slots=2),
-        lease=held,
-    )
-    return tick, watermark
-
-
-def test_a_tick_writes_its_watermark_only_while_holding_the_root_lease(tmp_path) -> None:
-    probe = locks(tmp_path)
-    tick, watermark = _tick(tmp_path, lease(locks(tmp_path)))
-    seen: list[bool] = []
-    write = watermark.write
-
-    def write_probe(mark):  # type: ignore[no-untyped-def]
-        seen.append(held_elsewhere(probe))
-        return write(mark)
-
-    watermark.write = write_probe  # type: ignore[method-assign]
-    report = asyncio.run(tick.run_once())
-    assert report.skipped is None and seen and all(seen)
-    assert held_elsewhere(probe) is False
-
-
-def test_a_tick_while_another_holder_has_the_root_writes_nothing_and_comes_back_next_slot(tmp_path) -> None:
-    """另一个进程（换代、另一个那一拍）拿着预测根租约：这一拍等满一个租期也拿不到，就不做、不写水位，报 ``LEDGER_BUSY``；
-    对方放开后下一拍照常做。不持租约直接写水位时这里会变红。"""
-
-    tick, watermark = _tick(tmp_path, lease(locks(tmp_path), ttl=2.0, heartbeat=0.5))
-    other = lease(locks(tmp_path), ttl=5.0, heartbeat=1.0)
-
-    async def while_held():  # type: ignore[no-untyped-def]
-        async with other.held(wait_seconds=0.0):
-            return await tick.run_once()
-
-    report = asyncio.run(while_held())
-    assert report.skipped == LEDGER_BUSY
-    assert watermark.read().ticked_at is None
-    again = asyncio.run(tick.run_once())
-    assert again.skipped is None and watermark.read().ticked_at == at(TICK_DAY, 10, 15)
+    result = asyncio.run(run.run(run.today()))
+    assert result.complete
+    assert seen == {"语义树": True, "完成标记": False}
+    assert held_elsewhere(probe, SCENE_KEY) is False

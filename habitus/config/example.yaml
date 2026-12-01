@@ -329,7 +329,8 @@ workflow:
 # behavior:
 #   primary_subject: "家庭成员A"
 #   context_lookback_seconds: 3600     # 归约的封口视界：证据齐备之后过这么久才封口落树
-#   reduction_sweep_interval_seconds: 300
+#   reduction_sweep_interval_seconds: 300   # 每支归约循环一轮的间隔（一轮：会话一支量空当 → 归约 → 看一眼换代）
+#   unwatched_tolerance_seconds: 1800  # 会话一支离确知在看到的那一刻超过这么久（秒），那一段记成「未观测」空白（关机、合盖、进程没跑）；须大于上一项
 #   reduction_sweep_lock_ttl_seconds: 600   # 归约 sweep 的租约时长；周尺度回填可调大（默认 600）
 #   worker_shutdown_timeout_seconds: 30
 #   coverage_window_days: 7            # 重做去重的判据；覆盖记录/回执/账本的过期期限（覆盖记录在其凭据释放前不过期）
@@ -387,11 +388,11 @@ workflow:
 # scene:
 #   enabled: true
 #   generation_kept_days: 366            # 完成标记、每代报告、trace 文件留几天（scene/generation/{<日>.json,reports,traces}）
-#   generation_lease_ttl_seconds: 120    # 预测根租约、语义树写锁、模型队列租约多久过期（换代由预测 worker 每个槽边界看一眼，在预测根租约之内做；两个进程挂同一个 storage root 时同一天只换代一次）
+#   generation_lease_ttl_seconds: 120    # 语义树写锁、模型队列租约多久过期（换代由这一支的归约循环每一轮看一眼；"同一天只换代一次"由完成标记加 habitus serve 的实例锁保证）
 #   generation_heartbeat_seconds: 30     # 多久续一次租约（必须小于 generation_lease_ttl_seconds）
-#   generation_stuck_ticks: 3            # 连续几槽看到定稿日不连续（较早一天没定稿、较晚一天已定稿）就在健康面报出卡住的那一天
+#   generation_stuck_ticks: 3            # 连续几眼看到定稿日不连续（较早一天没定稿、较晚一天已定稿）就在健康面报出卡住的那一天（一眼是归约循环的一轮，默认 5 分钟）
 #   generation_retry_base_seconds: 300   # 必须成的那一步没成（读序列、完成标记）：同一天按退避一直重试，首次等多久
-#   generation_retry_max_seconds: 3600   #   ……逐次加倍，最多等这么久（锁被占不算失败、不退避，下一槽从头做）
+#   generation_retry_max_seconds: 3600   #   ……逐次加倍，最多等这么久（锁被占不算失败、不退避，下一轮从头做）
 #   model_queue_poll_seconds: 60             # 模型队列没活时隔多久从盘上看一眼有没有新欠账（原来换代里调模型的活都在它那里做）
 #   model_queue_shutdown_timeout_seconds: 30 # 停机时等模型队列当前这一项多久，超时取消（下次从盘上重新认出来）
 #   model_queue_backlog_warning_items: 50    # 欠账到这么多项，健康面报降级（non-critical；清完自动消掉）
@@ -426,14 +427,10 @@ workflow:
 #                                    #   SG 2025、2026，照新加坡人力部公布的公共假期原文）；
 #                                    #   哪年没有数据，那年日型是未知（不当普通工作日），周几、几号照常答。
 
-# 预测层。缺省未启用；置 enabled: true 即启用（语义树必须已启用——那一拍随语义树的下游管线一起装）。
-# 现在只有那一拍（推水位、写没在看的时段、给还没封口的判断选词）与提醒出口的传输；不建预期、不提醒，宿主来取是空的。
+# 预测层。缺省未启用；置 enabled: true 即启用（语义树必须已启用）。
+# 现在只有提醒出口的传输与白天实时记过线的口；不建预期、不提醒，宿主来取是空的。
 # foresight:
 #   enabled: true
-#   tick_interval_seconds: 900       # 多久一拍；一拍一槽、对齐槽边界，必须等于 temporal.slot_minutes × 60
-#   worker_shutdown_timeout_seconds: 30
-#   unwatched_tolerance_slots: 2     # 两拍之间隔了超过这么多槽，那一段记成会话一支的「未观测」空白（关机、合盖、进程没跑）
-#   generation_margin_slots: 2       # 换代要等那一拍的水位过了 max(今天零点, 最后一段跨过零点的「未观测」结尾) 再这么多槽（给归约留时间把空白落树）
 #   outlet_lease_minutes: 30         # 提醒出口：一条请求被一个会话取走后多久内别的会话取不到（不超过最晚时限）
 #   outlet_claim_limit: 3            # 宿主一次最多取几条
 #   store:                           # 落盘的容量闸（运维边界）

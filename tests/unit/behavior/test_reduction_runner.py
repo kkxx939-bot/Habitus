@@ -1167,9 +1167,9 @@ def test_the_pinned_seal_horizon_reaches_the_health_surface(tmp_path) -> None:
     harness.deliver(OBS_B, OBS_C, seed="later")
     asyncio.run(harness.runner.run_once())
     service = object.__new__(RuntimeHealthService)
-    worker = SimpleNamespace(last_error=None, running=True)
+    loop = SimpleNamespace(lane=Lane.SESSION.value, last_error=None, running=True)
     service.components = SimpleNamespace(  # type: ignore[assignment]
-        behavior=[SimpleNamespace(lane=Lane.SESSION, reduction_worker=worker, reduction_runner=harness.runner)]
+        behavior=[SimpleNamespace(lane=Lane.SESSION, reduction_runner=harness.runner)], behavior_loops=[loop]
     )
     checks = service._behavior_checks("running")
     (pinned,) = [check for check in checks if check.name == "behavior_seal_horizon_session"]

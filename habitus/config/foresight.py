@@ -1,6 +1,6 @@
-"""预测层的运行配置：开关、那一拍的节奏、提醒出口的取法与落盘的保护闸。
+"""预测层的运行配置：开关、提醒出口的取法与落盘的保护闸。
 
-时间尺子在 ``config.temporal``。
+时间尺子在 ``config.temporal``；「未观测」的容差在 ``config.behavior.unwatched_tolerance_seconds``（裁定 121）。
 """
 
 from __future__ import annotations
@@ -10,16 +10,8 @@ from typing import Any
 
 from habitus.config.loader import construct_config, group_fields
 
-_INT_BOUNDS = (
-    ("outlet_claim_limit", 1, 20),
-    ("unwatched_tolerance_slots", 1, 96),
-    ("generation_margin_slots", 0, 96),
-)
-_FLOAT_BOUNDS = (
-    ("tick_interval_seconds", 60.0, 86_400.0),
-    ("worker_shutdown_timeout_seconds", 1.0, 3_600.0),
-    ("outlet_lease_minutes", 1.0, 1_440.0),
-)
+_INT_BOUNDS = (("outlet_claim_limit", 1, 20),)
+_FLOAT_BOUNDS = (("outlet_lease_minutes", 1.0, 1_440.0),)
 _STORE_BOUNDS = (
     ("record_max_bytes", 1_024, 64 * 1024 * 1024),
     ("unreadable_max_paths", 1, 1_000_000),
@@ -51,17 +43,9 @@ class ForesightStoreConfig:
 
 @dataclass(frozen=True)
 class ForesightConfig:
-    """预测层是否启用、那一拍的节奏、提醒出口与几道保护闸。"""
+    """预测层是否启用、提醒出口与几道保护闸。开着时还接白天实时记过线的口（裁定 119）。"""
 
     enabled: bool = False
-    # 预测 worker 一拍的间隔与停机时限。一拍一槽、对齐槽边界，必须等于 ``temporal.slot_minutes`` × 60（配置根交叉校验）。
-    tick_interval_seconds: float = 900.0
-    worker_shutdown_timeout_seconds: float = 30.0
-    # 两拍之间隔了超过这么多槽，那一段就记成会话一支的「未观测」空白（关机、合盖、进程没跑）。
-    unwatched_tolerance_slots: int = 2
-    # 换代要等那一拍的水位过了 max(今天零点, 最后一段跨过零点的「未观测」的结尾) 再这么多槽，给归约留时间把昨天的空白
-    # 落树，读序列才看得到它（裁定 99）。
-    generation_margin_slots: int = 2
     # ── 提醒出口（裁定 64）──
     # 一条请求被一个会话取走后多久内别的会话取不到（不超过这条的最晚时限）。
     outlet_lease_minutes: float = 30.0

@@ -493,7 +493,7 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     assert branches is not None and pipeline is not None
     worker = pipeline.generation
     # 两支各一条下游管线（裁定 42，丙二）；这里看会话那一支，物理一支的另见 ``tests/unit/physical_downstream``。预测树删了（裁定 59）。
-    # 换代不是常驻 worker（阶段 2 第二小步）：预测 worker 每槽按支先调它。
+    # 换代不是常驻 worker：这一支的归约循环每一轮归约之后调它（裁定 121）。
     assert [item.lane for item in runtime.components.pipelines] == ["session", "physical"]
     behavior = branches.session
     generation = worker.generation
@@ -501,7 +501,7 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     assert generation.marks.root == scene_root / "generation"
     assert worker.reports is not None and worker.reports.root == scene_root / "generation" / "reports"
     assert worker.traces is not None and worker.traces.root == scene_root / "generation" / "traces"
-    # 三把锁都在组合根共用的那一份 SQLite 锁库上；运维数都来自 ``config.scene.generation_*``。换代租约没有了：
+    # 两把锁都在组合根共用的那一份 SQLite 锁库上；运维数都来自 ``config.scene.generation_*``。换代租约、预测根租约没有了：
     # 语义树写锁沿用它的键，换代与模型队列共用同一个实例
     scene_lock = generation.scene_lock
     queue_worker = runtime.components.model_queue
@@ -510,17 +510,13 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     assert scene_lock.lease.key.startswith("scene:generation:")
     assert pipeline.queue.lease.key.startswith("scene:model-queue:")
     assert worker.settings.kept_days == runtime.config.scene.generation_kept_days
-    # 预测根租约（另一个键）在预测拍手里：预测 worker 每槽按支持一次，先调这一支换代的那一眼、再做这一支的一拍
-    slots = runtime.components.slot_worker
-    assert slots is not None and pipeline.tick is not None
-    slot = slots.branches[0]
-    assert slot.generation is worker and slot.tick is pipeline.tick
-    ledger_lease = pipeline.tick.lease
-    assert ledger_lease is not None and slot.lease is None
-    assert ledger_lease.key.startswith("foresight:root:") and ledger_lease.key != scene_lock.lease.key
+    # 各支的归约循环（裁定 121）：会话在前；会话一支带量空当、物理一支不带；各带这一支换代的那一眼
+    session_loop, physical_loop = runtime.components.behavior_loops
+    assert session_loop.lane == "session" and session_loop.runner is branches.session.reduction_runner
+    assert session_loop.generation is worker and session_loop.gauge is not None
+    assert physical_loop.gauge is None and physical_loop.generation is runtime.components.pipelines[1].generation
+    assert session_loop.interval_seconds == runtime.config.behavior.reduction_sweep_interval_seconds
     assert generation.generating == pipeline.queue.state.set_generating  # 换代在做的标志立在队列读的那一份状态上
-    # 预测拍的 ``foresight.tick`` span 落换代同一份本地 trace
-    assert pipeline.tick.trace == worker.traces.sink
     # 换代开头的重试收尾接着两支各自的重试堆（裁定 67）；会话一支连同它的会话 lane
     retry = generation.retry
     assert retry is not None
@@ -544,21 +540,15 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     assert session_handlers[RetryKind.CHAIN].failed is branches.session.reduction_runner.failed_chains
     assert branches.session.fusion.tree is branches.session.tree  # 补救时认"已经落树"（裁定 68 第 5 条）
     assert runtime.reminders_enabled()
-    foresight = pipeline.foresight
-    assert foresight is not None and foresight.lane == "session"
-    from habitus.runtime.foresight_worker import ForesightWorker
-
-    assert isinstance(slots, ForesightWorker)
-    tick = pipeline.tick
     # 提醒出口（裁定 64）只剩传输：两支共用一个（丙二 D4），传输状态按支存；会话源的行为侧消费者不再包着它
     from habitus.conversation import ConversationSourceConsumer
     from habitus.runtime.foresight_outlet import ReminderOutlet
     from habitus.runtime.session_lane import BehaviorSessionConsumer
 
-    assert isinstance(foresight.outlet, ReminderOutlet) and foresight.outlet is runtime.components.outlet
-    assert physical.foresight is not None and physical.foresight.outlet is foresight.outlet
-    assert foresight.outlet.store.of("session").root == runtime.config.foresight_root / "session" / "outlet"
-    assert foresight.outlet.store.of("physical").root == runtime.config.foresight_root / "physical" / "outlet"
+    outlet = runtime.components.outlet
+    assert isinstance(outlet, ReminderOutlet)
+    assert outlet.store.of("session").root == runtime.config.foresight_root / "session" / "outlet"
+    assert outlet.store.of("physical").root == runtime.config.foresight_root / "physical" / "outlet"
     consumer = runtime.components.conversation.behavior_session_consumer
     assert isinstance(consumer, BehaviorSessionConsumer) and consumer.lane is branches.session_lane
     assert (
@@ -590,78 +580,69 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     assert queue.sealed.reader.tree is behavior.tree and queue.sealed.reader.name == "model_queue"
     assert generation.vocabulary.store is branches.session.kind_store
     assert worker.settings.retry_base_seconds == runtime.config.scene.generation_retry_base_seconds
-    # 那一拍的水位落在这一支的预测根下；触发换代也读它；没在看的时段写进会话一支
-    assert tick.track is not None and tick.track.store is foresight.watermark
-    assert tick.track.store.root == runtime.config.foresight_root / "session" and tick.track.unwatched is not None
-    assert tick.track.slot.total_seconds() == runtime.config.foresight.tick_interval_seconds
-    assert generation.watermark is not None and generation.margin.total_seconds() == 30 * 60
+    # 量空当的记号在会话一支的根下，「未观测」写进会话一支同一套存储；触发换代看没归约的空判断（裁定 121）
+    gauge = session_loop.gauge
+    assert gauge.mark.path == runtime.config.behavior_root / "session" / "unwatched_mark.json"  # type: ignore[attr-defined]
+    assert gauge.recorder.judgements is branches.session.judgements  # type: ignore[attr-defined]
+    assert gauge.tolerance.total_seconds() == runtime.config.behavior.unwatched_tolerance_seconds  # type: ignore[attr-defined]
+    assert generation.unreduced_gaps is not None and not hasattr(generation, "watermark")
     # 序列读者按名字记脏日水位（实时化缺陷 5）
     assert generation.series.name == "generation" and generation.series.logs == (behavior.reduction_runner.dirty_days,)
-    # 那一拍与模型队列都不再给还没封口的判断提前选词（裁定 120）：哪儿都没有那座桥
-    assert not hasattr(tick, "unsealed") and not hasattr(queue.daily, "bridge") and not hasattr(pipeline, "unsealed")
-    assert tick.zone == runtime.config.locale.zone()
-    assert slots.interval_seconds == runtime.config.foresight.tick_interval_seconds
+    # 模型队列不再给还没封口的判断提前选词（裁定 120）：哪儿都没有那座桥
+    assert not hasattr(queue.daily, "bridge") and not hasattr(pipeline, "unsealed")
 
 
-def test_the_runtime_starts_and_stops_the_foresight_worker(tmp_path: Path) -> None:
-    """Runtime 起停带着预测层的常驻循环：起了在跑（第一拍没有机会表、只报原因，不算失败），停了就停。"""
-
-    import asyncio
-
-    runtime = _fully_enabled_runtime(tmp_path)
-    slots = runtime.components.slot_worker
-    assert runtime.components.foresights and slots is not None
-
-    async def scenario() -> None:
-        await runtime.start()
-        await asyncio.sleep(0.05)
-        assert slots.running and slots.last_error is None
-        await runtime.stop()
-        assert not slots.running
-
-    asyncio.run(scenario())
-
-
-def test_with_the_scene_on_and_foresight_off_the_slot_worker_drives_the_generation_without_a_tick(
-    tmp_path: Path,
-) -> None:
-    """只开语义树、不开预测层（配置校验允许）：换代没有自己的循环，仍由预测 worker 的位置驱动——同一个对齐槽边界的 worker，
-    每槽按支持这一支的预测根租约看一眼这一支的换代，没有预测拍。它在 ``slot_worker``（健康面叫 ``generation_slots``），Runtime 起停它，健康面看它活着。漏装的话进程照常、
-    健康全绿，一代都不会做。"""
+def test_with_the_scene_on_and_foresight_off_the_behavior_loops_drive_the_generation(tmp_path: Path) -> None:
+    """只开语义树、不开预测层（配置校验允许）：换代没有自己的循环，由各支的归约循环每一轮看一眼（裁定 121）。漏接的话进程照常、
+    健康全绿，一代都不会做——组件校验拒掉；Runtime 起停各支的循环，健康面看它们活着。"""
 
     import asyncio
-
-    from habitus.runtime.foresight_worker import NO_TICK, ForesightWorker
 
     runtime = _fully_enabled_runtime(tmp_path, foresight=False)
     components = runtime.components
-    slots = components.slot_worker
-    assert not components.foresights and len(components.pipelines) == 2
-    assert isinstance(slots, ForesightWorker)
-    for pipeline, slot in zip(components.pipelines, slots.branches, strict=True):
-        assert slot.tick is None and slot.generation is pipeline.generation
-        assert slot.lease is not None and slot.lease.key.startswith("foresight:root:")
-    assert slots.branches[0].lease.key != slots.branches[1].lease.key  # type: ignore[union-attr]
-    assert slots.interval_seconds == runtime.config.temporal.slot_minutes * 60
-    with pytest.raises(ValueError, match="the slot worker must drive every pipeline"):
-        replace(components, slot_worker=None)
+    assert components.outlet is None and len(components.pipelines) == 2
+    for pipeline, loop in zip(components.pipelines, components.behavior_loops, strict=True):
+        assert loop.lane == pipeline.lane and loop.generation is pipeline.generation
+    with pytest.raises(ValueError, match="each behaviour branch has one loop"):
+        replace(components, behavior_loops=())
+    session_loop, physical_loop = components.behavior_loops
+    with pytest.raises(ValueError, match="must drive the physical generation"):
+        replace(components, behavior_loops=(session_loop, replace_loop(physical_loop, generation=None)))
+    with pytest.raises(ValueError, match="only the session loop measures"):
+        replace(components, behavior_loops=(replace_loop(session_loop, gauge=None), physical_loop))
+    with pytest.raises(ValueError, match="must reduce the session branch"):
+        replace(components, behavior_loops=(replace_loop(session_loop, runner=physical_loop.runner), physical_loop))
 
     async def scenario() -> None:
-        reports, failures = await slots.slot()  # 一槽：两支都只看换代（一天都还没定稿，不做）
-        assert not failures and {lane: item.skipped for lane, item in reports.items()} == {
-            "session": NO_TICK,
-            "physical": NO_TICK,
-        }
         await runtime.start()
         await asyncio.sleep(0.05)
-        assert slots.running
+        assert all(loop.running for loop in components.behavior_loops)
         report = await runtime.health()
         names = {item.name: item.status.value for item in report.checks}
-        assert names["generation_slots"] == "healthy" and "generation_worker" not in names
+        assert names["behavior_reduction_worker_session"] == "healthy"
+        assert "generation_slots" not in names and "foresight_worker" not in names and "foresight" not in names
         await runtime.stop()
-        assert not slots.running
+        assert not any(loop.running for loop in components.behavior_loops)
 
     asyncio.run(scenario())
+
+
+def replace_loop(loop, **changes):  # type: ignore[no-untyped-def]
+    """同一个循环换掉一样部件（构造器参数），别的照旧。"""
+
+    from habitus.runtime.behavior_loop import BehaviorLoop
+
+    values = dict(
+        runner=loop.runner,
+        lane=loop.lane,
+        gauge=loop.gauge,
+        generation=loop.generation,
+        interval_seconds=loop.interval_seconds,
+        shutdown_timeout_seconds=loop.shutdown_timeout_seconds,
+    )
+    values.update(changes)
+    runner = values.pop("runner")
+    return BehaviorLoop(runner, **values)
 
 
 def test_a_pipeline_whose_parts_are_not_wired_together_is_refused(tmp_path: Path) -> None:
@@ -670,39 +651,39 @@ def test_a_pipeline_whose_parts_are_not_wired_together_is_refused(tmp_path: Path
     runtime = _fully_enabled_runtime(tmp_path)
     components = runtime.components
     pipeline = components.pipeline("physical")
-    assert pipeline is not None and pipeline.foresight is not None
+    assert pipeline is not None
     generation = pipeline.generation.generation
     # A1：模型队列随换代一起有、一起没有
     with pytest.raises(ValueError, match="come with the pipelines"):
         replace(components, pipelines=())
     with pytest.raises(ValueError, match="model queue worker must drive every pipeline"):
         replace(components, model_queue=None)
-    # A2：换代没有自己的循环，驱动它的必须是那个每槽的 worker；语义树写锁换代与队列必须是同一把
-    with pytest.raises(ValueError, match="the slot worker must drive every pipeline"):
-        replace(components, slot_worker=None)
+    # 换代没有自己的循环，驱动它的必须是这一支的归约循环（裁定 121）；语义树写锁换代与队列必须是同一把
+    with pytest.raises(ValueError, match="each behaviour branch has one loop"):
+        replace(components, behavior_loops=components.behavior_loops[:1])
     generation.scene_lock = None
     with pytest.raises(ValueError, match="share one scene write lock"):
         replace(pipeline)
-    # 一支的管线的部件必须读那一支（接反了：物理的换代读会话的树）；两个 worker 按支的先后驱动各支的管线
+    # 一支的管线的部件必须读那一支（接反了：物理的换代读会话的树）；模型队列 worker 按支的先后驱动各支的队列
     session = components.pipeline("session")
     assert session is not None
     with pytest.raises(ValueError, match="the physical generation must read the physical behaviour tree"):
         replace(session, behavior=pipeline.behavior)
-    with pytest.raises(ValueError, match="drive every pipeline in order"):
+    with pytest.raises(ValueError, match="drive every pipeline.s queue in order"):
         replace(components, pipelines=(pipeline, session))
 
 
 def test_the_runtime_starts_and_stops_the_generation_worker(tmp_path: Path) -> None:
-    """换代没有自己的循环（阶段 2 第二小步）：Runtime 起停的是预测 worker（每槽先看一眼换代）与模型队列；健康面上没有
-    ``generation_worker`` 一项（A2-12），循环存活看 ``foresight_worker``。"""
+    """换代没有自己的循环：Runtime 起停的是各支的归约循环（每一轮看一眼换代，裁定 121）与模型队列；健康面上没有
+    ``generation_worker`` 一项（A2-12），循环存活看 ``behavior_reduction_worker_<支>``。"""
 
     import asyncio
     runtime = _fully_enabled_runtime(tmp_path)
     pipeline = runtime.components.pipeline("session")
     assert pipeline is not None
-    worker, foresight = pipeline.generation, pipeline.foresight
-    queue_worker, slots = runtime.components.model_queue, runtime.components.slot_worker
-    assert foresight is not None and queue_worker is not None and slots is not None
+    worker = pipeline.generation
+    queue_worker, loops = runtime.components.model_queue, runtime.components.behavior_loops
+    assert queue_worker is not None and loops
 
     def check(report, name):  # type: ignore[no-untyped-def]
         return next(item for item in report.checks if item.name == name)
@@ -710,13 +691,13 @@ def test_the_runtime_starts_and_stops_the_generation_worker(tmp_path: Path) -> N
     async def scenario() -> None:
         await runtime.start()
         await asyncio.sleep(0.05)
-        assert slots.running and queue_worker.running  # A1：模型队列的 worker 也由 Runtime 起停
+        assert all(loop.running for loop in loops) and queue_worker.running  # A1：模型队列的 worker 也由 Runtime 起停
         report = await runtime.health()
         assert not [item for item in report.checks if item.name == "generation_worker"]
-        assert check(report, "foresight_worker").status.value == "healthy"
+        assert check(report, "behavior_reduction_worker_session").status.value == "healthy"
         assert check(report, "model_queue_worker").status.value == "healthy"
         await runtime.stop()
-        assert not slots.running and not queue_worker.running
+        assert not any(loop.running for loop in loops) and not queue_worker.running
 
     asyncio.run(scenario())
     # 放假数据有年份读不了：健康面报出来（非关键），进程照常

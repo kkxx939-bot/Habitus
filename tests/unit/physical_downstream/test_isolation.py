@@ -1,63 +1,65 @@
-"""第二步丙二阶段 C 补的几条（撤回即失败时没有测试变红的那几处）：两个常驻 worker 一支抛了不挡另一支、一支退避不拖另一支，
-一支的预测根租约被占只停这一支，物理一支同一个行为同一刻只放一条请求（S5 的物理那一面）。
+"""第二步丙二阶段 C 补的几条（撤回即失败时没有测试变红的那几处）：一支的归约循环抛了不挡另一支（裁定 121 起两支各一个循环，
+原来"两支共用一个预测 worker"那条改成这样；预测根租约那条随租约删掉）、模型队列一支抛了不挡另一支、一支退避不拖另一支，
+物理一支同一个行为同一刻只放一条请求（S5 的物理那一面）。
 
-worker 的两条用替身支（只认 ``lane`` 与 ``run_once`` / ``drain``、``wait_seconds``），其余用 ``World``。
+循环与队列用替身（只认 ``run_once`` / ``drain``、``wait_seconds``）；经真实组合根的"两支互不连累"在 ``test_unwatched_rounds.py``。
 """
 
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, timedelta
+from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import pytest
 
-from habitus.runtime.foresight import foresight_lease_key
-from habitus.runtime.foresight_tick import TickReport
-from habitus.runtime.foresight_worker import ForesightWorker, SlotBranch, SlotFailed
+from habitus.runtime.behavior_loop import BehaviorLoop
 from habitus.runtime.model_queue_worker import DrainFailed, ModelQueueWorker
-from tests.unit.physical_downstream.site import MEDICINE, Named, World, at, day_delivery
-
-D13 = date(2026, 4, 13)
-ZONE = ZoneInfo("Asia/Shanghai")
+from tests.unit.physical_downstream.site import MEDICINE
 
 
-class _Tick:
-    """预测拍替身：记下跑了几次；``broken`` 时每次都抛。"""
+@dataclass
+class _Report:
+    bugs: tuple[str, ...] = ()
+
+
+class _Runner:
+    """归约替身：记下跑了几次；``broken`` 时每次都抛。"""
 
     def __init__(self, lane: str, *, broken: bool = False) -> None:
         self.lane = lane
         self.broken = broken
         self.runs = 0
 
-    async def run_once(self, *, scheduled: datetime | None = None, before: Any = None) -> TickReport:
+    async def run_once(self) -> _Report:
         self.runs += 1
         if self.broken:
-            raise RuntimeError(f"{self.lane} tick broke")
-        return TickReport(datetime(2026, 4, 14, 9, tzinfo=ZONE), 0, 0)
-
-
-def _slot_worker(*ticks: _Tick) -> ForesightWorker:
-    return ForesightWorker(
-        tuple(SlotBranch(tick.lane, tick=tick) for tick in ticks),  # type: ignore[arg-type]
-        interval_seconds=900.0,
-        shutdown_timeout_seconds=1.0,
-        zone=ZONE,
-    )
+            raise RuntimeError(f"{self.lane} reduction broke")
+        return _Report()
 
 
 @pytest.mark.parametrize("broken", ["session", "physical"])
-def test_a_branch_whose_slot_raises_does_not_stop_the_other_branch_in_the_same_slot(broken: str) -> None:
-    ticks = {lane: _Tick(lane, broken=lane == broken) for lane in ("session", "physical")}
-    worker = _slot_worker(ticks["session"], ticks["physical"])
-    with pytest.raises(SlotFailed) as caught:
-        asyncio.run(worker.run_once())
+def test_a_branch_whose_loop_raises_does_not_stop_the_other_branch(broken: str) -> None:
+    runners = {lane: _Runner(lane, broken=lane == broken) for lane in ("session", "physical")}
+    loops = [
+        BehaviorLoop(
+            runners[lane],  # type: ignore[arg-type]
+            lane=lane,
+            gauge=None,
+            generation=None,
+            interval_seconds=300.0,
+            shutdown_timeout_seconds=1.0,
+        )
+        for lane in ("session", "physical")
+    ]
+    for loop in loops:
+        asyncio.run(loop.run_once())  # 一支抛了只记在它自己身上，不往外抛
     healthy = "physical" if broken == "session" else "session"
-    assert set(caught.value.failures) == {broken}
-    assert set(caught.value.reports) == {healthy}
-    assert ticks["session"].runs == ticks["physical"].runs == 1
+    errors = {loop.lane: loop.last_error for loop in loops}
+    assert errors[healthy] is None and isinstance(errors[broken], RuntimeError)
+    assert runners["session"].runs == runners["physical"].runs == 1
 
 
 class _Queue:
@@ -102,31 +104,6 @@ def test_a_branch_backing_off_does_not_make_the_queue_worker_wait_for_the_other_
         shutdown_timeout_seconds=1.0,
     )
     assert worker.wait_seconds() == 30.0
-
-
-def _hold_lease(raw: dict[str, Any]) -> None:
-    raw["scene"] = {"enabled": True, "generation_lease_ttl_seconds": 5, "generation_heartbeat_seconds": 2}
-
-
-def test_c3b_the_session_foresight_root_lease_held_elsewhere_stops_only_the_session_slot(tmp_path: Path) -> None:
-    """C3 的预测根租约那一半：会话一支的预测根租约被别的进程占着，会话这一槽到此为止，物理一支照常换代。"""
-
-    world = World(tmp_path, start=at(D13, 0), edit=_hold_lease)
-    try:
-        world.router.pick_default = Named("写周报")
-        world.set_clock(at(D13, 9, 2))
-        world.turn("conv", at(D13, 9), "帮我写本周周报")
-        world.deliver(day_delivery(D13, [("吃药", 8, 0, 10)]), now=at(D13 + timedelta(days=1), 0, 5))
-        lock_store = world.runtime.components.infrastructure.path_lock.lock_store
-        token = lock_store.acquire(foresight_lease_key(world.config, "session"), ttl_seconds=3600)
-        try:
-            world.night(D13 + timedelta(days=1))
-        finally:
-            lock_store.release(token)
-        assert world.marks("session") == []
-        assert world.marks("physical") == ["2026-04-14"]
-    finally:
-        world.close()
 
 
 # ── 出口两支：可取清单与取走记录都按请求所属那一支存 ─────────────────────────────

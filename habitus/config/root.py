@@ -55,6 +55,14 @@ _REMOVED_BEHAVIOR_OVERVIEW_FIELDS = (
 )
 
 
+_REMOVED_FORESIGHT_FIELDS = (
+    "tick_interval_seconds",
+    "unwatched_tolerance_slots",
+    "generation_margin_slots",
+    "worker_shutdown_timeout_seconds",
+)
+
+
 _REMOVED_WRITE_FIELDS = (
     ("memory", "transaction_journal"),
     ("workflow", "receipts"),
@@ -96,6 +104,23 @@ def _reject_removed_sections(value: object) -> None:
         raise ConfigError(
             "行为每天的模型概览已经移除（裁定 112），这些配置项随之移除，请从配置文件里删掉后重启："
             + "、".join(overview_fields)
+        )
+    foresight = value.get("foresight")
+    tick_fields = [
+        f"config.foresight.{name}"
+        for name in _REMOVED_FORESIGHT_FIELDS
+        if isinstance(foresight, Mapping) and name in foresight
+    ]
+    if tick_fields:
+        moved = (
+            "；「未观测」的容差改成 config.behavior.unwatched_tolerance_seconds（秒，默认 1800）"
+            if "config.foresight.unwatched_tolerance_slots" in tick_fields
+            else ""
+        )
+        raise ConfigError(
+            "每 15 分钟一拍的预测循环已经移除（裁定 121），这些配置项随之移除，请从配置文件里删掉后重启："
+            + "、".join(tick_fields)
+            + moved
         )
 
 
@@ -249,18 +274,12 @@ def _require_layer_dependencies(config: HabitusConfig) -> None:
             "config.scene is enabled but config.behavior.primary_subject is empty; "
             "the semantic layer reads sealed days of the behaviour tree and has no input without it"
         )
-    # 预测层那一拍随语义树的下游管线一起装（预测 worker 每槽先看一眼换代、再做那一拍）。
-    # 语义树没开就没有这条管线——同一类配置自相矛盾，硬拒。
+    # 预测层（提醒出口、白天实时记过线的口）读语义树那一支的权重表与换代的产物。
+    # 语义树没开就没有这些——同一类配置自相矛盾，硬拒。
     if config.foresight.enabled and not config.scene.enabled:
         raise ConfigError(
             "config.foresight is enabled but config.scene is not; "
-            "the foresight tick runs in the semantic layer's downstream pipeline and has nowhere to run without it"
-        )
-    # 那一拍一拍一槽、对齐槽边界：两个数各配一份迟早对不上，对不上就硬拒。
-    if config.foresight.enabled and config.foresight.tick_interval_seconds != config.temporal.slot_minutes * 60:
-        raise ConfigError(
-            f"config.foresight.tick_interval_seconds ({config.foresight.tick_interval_seconds:g}) must equal "
-            f"config.temporal.slot_minutes × 60 ({config.temporal.slot_minutes * 60}): a tick is one slot"
+            "the foresight layer reads what the semantic layer's generations write and has nothing to read without it"
         )
 
 

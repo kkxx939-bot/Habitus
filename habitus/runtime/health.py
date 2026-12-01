@@ -60,7 +60,6 @@ class RuntimeHealthService:
         ]
         checks.extend(self._behavior_checks(runtime_state))
         checks.extend(self._generation_checks(runtime_state))
-        checks.extend(self._foresight_checks(runtime_state))
         checks.append(await self._queue_check())
         checks.extend(await asyncio.to_thread(model_checks, self.components))
         if deep:
@@ -88,7 +87,7 @@ class RuntimeHealthService:
     def _behavior_checks(self, runtime_state: str) -> list[RuntimeHealthCheck]:
         """行为管线的健康面；non-critical：行为失败不阻断记忆主链。
 
-        未启用时如实报 disabled（healthy）；启用后暴露两条循环的存活与最近错误——否则
+        未启用时如实报 disabled（healthy）；启用后暴露两支归约循环（量空当、归约、带动换代）的存活与最近错误——否则
         "启动失败不阻断"+"循环异常只进 last_error"的组合等于死活无人知。
         """
 
@@ -97,7 +96,7 @@ class RuntimeHealthService:
             return [RuntimeHealthCheck("behavior", RuntimeHealthStatus.HEALTHY, "disabled", critical=False)]
         checks = self._worker_checks(
             runtime_state,
-            tuple((f"behavior_reduction_worker_{branch.lane.value}", branch.reduction_worker) for branch in behavior),
+            tuple((f"behavior_reduction_worker_{loop.lane}", loop) for loop in self.components.behavior_loops),
         )
         for branch in behavior:
             pinned = branch.reduction_runner.pinned
@@ -119,13 +118,13 @@ class RuntimeHealthService:
     def _generation_checks(self, runtime_state: str) -> list[RuntimeHealthCheck]:
         """换代的健康面；同样 non-critical。换代不做不会让任何请求出错——它只是让语义树停在昨天，而这恰恰是最难自己发现的故障。
         两支各一条管线（裁定 42）：下面每一项按支各报一份、名字带支（``generation_physical``……）。
-        换代没有自己的循环（预测 worker 每槽按支先看一眼，循环存活在 ``foresight_worker``、没开预测层时在 ``generation_slots``）；
+        换代没有自己的循环（这一支的归约循环每一轮看一眼，循环存活在 ``behavior_reduction_worker_<支>``）；
         这里报：那一眼出了错、今天没有这一代、走了退路的步、卡住的那一天、日期回退、完成标记读不了、这一支模型队列要人看的。"""
 
         pipelines = self.components.pipelines
         if not pipelines:
             return [RuntimeHealthCheck("generation", RuntimeHealthStatus.HEALTHY, "disabled", critical=False)]
-        checks = self._worker_checks(runtime_state, _slot_loops(self.components))
+        checks = self._worker_checks(runtime_state, _queue_loop(self.components))
         for item in pipelines:
             found = [*_generation_state_checks(item.generation), *_model_queue_checks(item.queue)]
             checks.extend(_branch_named(found, item.lane))
@@ -137,13 +136,6 @@ class RuntimeHealthService:
                 RuntimeHealthCheck("calendar", RuntimeHealthStatus.DEGRADED, "; ".join(problems)[:500], critical=False)
             )
         return checks
-
-    def _foresight_checks(self, runtime_state: str) -> list[RuntimeHealthCheck]:
-        """预测层每槽一拍的循环（两支共用一个）；同样 non-critical。它死掉不会让任何请求出错——只是不再推水位、写没在看的时段。"""
-
-        if not self.components.foresights or self.components.slot_worker is None:
-            return [RuntimeHealthCheck("foresight", RuntimeHealthStatus.HEALTHY, "disabled", critical=False)]
-        return self._worker_checks(runtime_state, (("foresight_worker", self.components.slot_worker),))
 
     @staticmethod
     def _worker_checks(runtime_state: str, workers: tuple[tuple[str, ResidentWorker], ...]) -> list[RuntimeHealthCheck]:
@@ -404,15 +396,12 @@ def _generation_state_checks(worker: GenerationRunner) -> list[RuntimeHealthChec
     return [*_look_checks(worker), *checks, *_rewound_checks(worker)]
 
 
-def _slot_loops(components: RuntimeComponents) -> tuple[tuple[str, ResidentWorker], ...]:
-    """随换代一起有的两个循环（两支共用）：没开预测层时每槽看一眼换代的那个 worker（开了预测层时它是 ``foresight_worker`` 那一项）、
-    模型队列。模型队列停住不会让任何请求出错——只是出错重试、记同步到的版本一直欠着。所以循环存活要上健康面。"""
+def _queue_loop(components: RuntimeComponents) -> tuple[tuple[str, ResidentWorker], ...]:
+    """随换代一起有的模型队列循环（两支共用）。它停住不会让任何请求出错——只是出错重试、记同步到的版本一直欠着。所以循环存活
+    要上健康面。"""
 
-    slots, queues = components.slot_worker, components.model_queue
-    return (
-        *((("generation_slots", slots),) if slots is not None and not components.foresights else ()),
-        *((("model_queue_worker", queues),) if queues is not None else ()),
-    )
+    queues = components.model_queue
+    return (("model_queue_worker", queues),) if queues is not None else ()
 
 
 def _model_queue_checks(queue: ModelQueue) -> list[RuntimeHealthCheck]:
@@ -432,7 +421,7 @@ def _branch_named(checks: list[RuntimeHealthCheck], lane: str) -> list[RuntimeHe
 
 
 def _look_checks(worker: GenerationRunner) -> list[RuntimeHealthCheck]:
-    """``generation_look``：看要不要换代的那一眼抛了；下一槽那一眼顺利，这一项自己消掉。"""
+    """``generation_look``：看要不要换代的那一眼抛了；下一轮那一眼顺利，这一项自己消掉。"""
 
     if worker.look_error is None:
         return []

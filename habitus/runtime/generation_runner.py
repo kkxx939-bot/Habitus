@@ -1,16 +1,15 @@
-"""换代的那一眼：不是常驻 worker——预测 worker 每个槽边界、在预测根租约之内
-先调它看一眼，再做预测拍（``runtime.foresight_worker``）。没有自己的循环、没有自己的租约："同一个根同一天只换一次"由预测根租约
-加完成标记保证。
+"""换代的那一眼：不是常驻 worker——这一支的归约循环每一轮归约之后调它看一眼（``runtime.behavior_loop`` 第 ③ 步，裁定 121）。
+没有自己的循环、没有自己的租约："同一个根同一天只换一次"由完成标记加 HTTP 服务的实例锁保证。
 
 一眼（``look``）：
 
 1. 进程起来后第一眼：上一次中途被杀剩下的重试项撤回（裁定 96 第 4 条，``clean_leftovers``；等锁的状态只在进程里）；
-2. 看能不能换代（``Generation.ready``）：连续定稿到昨天、预测拍水位过了余量、今天的完成标记还没有。定稿日不连续的那一天连着
-   ``generation_stuck_ticks`` 眼都没好，``stuck`` 记下它（健康面报出）；
-3. 能就做一代（``Generation.run``）。必须成的那一步没成：按退避（``scene.generation_retry_*``）在之后的槽再试；还没准备好（锁被
-   占）不算失败、不退避，下一槽再看。
+2. 看能不能换代（``Generation.ready``）：连续定稿到昨天、没有开头早于今天的未归约空判断、今天的完成标记还没有。定稿日不连续的
+   那一天连着 ``generation_stuck_ticks`` 眼都没好，``stuck`` 记下它（健康面报出；一眼是归约循环的一轮）；
+3. 能就做一代（``Generation.run``）。必须成的那一步没成：按退避（``scene.generation_retry_*``）在之后的轮再试；还没准备好（锁被
+   占）不算失败、不退避，下一轮再看。
 
-``slot`` 是预测 worker 调的口：一眼抛了只记 ``last_error`` 与观测，不挡这一槽的预测拍。
+``attempt`` 是归约循环调的口：一眼抛了只记 ``last_error`` 与观测，不往外抛。
 
 可查的痕迹：这一代一个 ``generation.run`` span、每步一个子 span（落本地 trace 文件，一天一份）；每步一条指标事件（耗时、结局）、
 每代一条（写成没有、多久、从昨天定稿到写出隔多久）、每个退路一条计数；开始 / 结束各一行 INFO 日志；每代一份报告（没写成的
@@ -126,13 +125,13 @@ class GenerationRunner:
 
         return self.generation.marks.finished(day)
 
-    async def slot(self) -> None:
-        """预测 worker 每槽调的口（已在预测根租约之内）：看一眼；抛了只记下、报出，不挡这一槽的预测拍。取消原样抛。"""
+    async def attempt(self) -> None:
+        """归约循环每一轮调的口：看一眼；抛了只记下、报出，不往外抛。取消原样抛。"""
 
         started = time.monotonic()
         try:
             result = await self.look()
-        except Exception as exc:  # noqa: BLE001 - 换代这一眼出错不挡预测拍；下一槽从头看
+        except Exception as exc:  # noqa: BLE001 - 换代这一眼出错不连累归约循环；下一轮从头看
             self.last_error, self._look_failed = exc, True
             self._observe("look", ObservationStatus.FAILURE, {"error_type": type(exc).__name__}, started=started)
             return
@@ -142,7 +141,7 @@ class GenerationRunner:
                 self.last_error = None  # 上一眼抛的错过去了（这一眼做了一代的话 ``_after`` 已按结果重写）
 
     async def look(self) -> GenerationResult | None:
-        """看一眼：能换代就做今天这一代并返回结果；不能换代、还在退避是 None。调用方持预测根租约。"""
+        """看一眼：能换代就做今天这一代并返回结果；不能换代、还在退避是 None。"""
 
         if not self._cleaned:
             self._cleaned = True

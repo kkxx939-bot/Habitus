@@ -5,8 +5,10 @@
 - 时钟：Runtime 不收时钟，各处取 ``datetime.now``。现场把 ``habitus`` 下各模块里的 ``datetime`` 换成一个 ``now`` 可拨的子类
   （``isinstance`` 照认真的 ``datetime``），收尾时换回。只为能把十几天的日子按槽走一遍；仓库里没有 time-machine / freezegun。
 - 物理交付走 ``runtime.deliver_physical``；会话的轮交给组合根装好的会话 lane（``branches.session.fusion.consume``，同第二步甲）；
-  归约走各支的 ``reduction_runner.run_once``；换代与那一拍走 ``components.slot_worker.run_once``（每槽一次：先看一眼换代、再做
-  那一拍）；模型队列走 ``components.model_queue.drain``；提醒出口走 ``runtime.claim_reminders``。
+  归约、量空当与换代走各支的归约循环 ``components.behavior_loops[*].run_once``（裁定 121：一轮 = 会话一支量空当 → 归约 → 看一眼
+  换代）；单独归约一次（模型队列那条路）走各支的 ``reduction_runner.run_once``；模型队列走 ``components.model_queue.drain``；
+  提醒出口走 ``runtime.claim_reminders``。
+- ``ticking=True`` 时钟每被读一次往前走 1 微秒（量空当与归约先后取钟，落树要求严格小于）。
 - 模型一律是确定性替身 ``PhysRouter``：会话那一面同第二步乙的 ``GrowRouter``；物理选词默认"按名字对词表"——【这一段】的名字
   在这一次的词表里有同名的词就答它，没有答 ``missing``；也可以排好答复（``Grow`` 写新节点、``Pick`` 原样答、异常）。
 
@@ -75,10 +77,22 @@ class FrozenDatetime(_REAL, metaclass=_Meta):
         return cls.moment.astimezone(tz)
 
 
-class Clock:
-    """把 ``habitus`` 各模块的 ``datetime`` 换成 ``FrozenDatetime``；``close`` 换回。"""
+class TickingDatetime(FrozenDatetime):
+    """每读一次 ``now`` 钟往前走 1 微秒：同一轮里先后两处取钟（量空当、归约）拿到的是有先后的两个时刻。"""
 
-    def __init__(self, moment: datetime) -> None:
+    @classmethod
+    def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
+        value = super().now(tz)
+        FrozenDatetime.moment = FrozenDatetime.moment + timedelta(microseconds=1)
+        return value
+
+
+class Clock:
+    """把 ``habitus`` 各模块的 ``datetime`` 换成 ``FrozenDatetime``（``ticking`` 时换成每读一次走 1 微秒的那一个）；
+    ``close`` 换回。"""
+
+    def __init__(self, moment: datetime, *, ticking: bool = False) -> None:
+        self.kind: type[FrozenDatetime] = TickingDatetime if ticking else FrozenDatetime
         self.patched: dict[str, Any] = {}
         self.set(moment)
 
@@ -88,7 +102,7 @@ class Clock:
             if not name.startswith("habitus") or module is None or name in self.patched:
                 continue
             if getattr(module, "datetime", None) is _REAL:
-                module.datetime = FrozenDatetime  # type: ignore[attr-defined]
+                module.datetime = self.kind  # type: ignore[attr-defined]
                 self.patched[name] = module
 
     def close(self) -> None:
@@ -216,8 +230,8 @@ def day_delivery(
 class World:
     """装好的 Runtime（行为侧两支 + 语义树 + 预测层）、可拨的钟、模型替身。"""
 
-    def __init__(self, tmp_path: Path, *, start: datetime, edit: Any = None) -> None:
-        self.clock = Clock(start)
+    def __init__(self, tmp_path: Path, *, start: datetime, edit: Any = None, ticking: bool = False) -> None:
+        self.clock = Clock(start, ticking=ticking)
 
         def options(raw: dict[str, Any]) -> None:
             raw["foresight"] = {"enabled": True}
@@ -233,7 +247,7 @@ class World:
         assert branches is not None
         self.session, self.physical = branches.session, branches.physical
         self._sequences: dict[str, int] = {}
-        #: 每一槽 ``run_once`` 的结果或它抛出的异常（一支失败时整槽抛不抛，是实现的事；测试只看盘）。
+        #: 每一刻各支归约循环这一轮结束时的 ``last_error``（测试主要看盘）。
         self.slots: list[Any] = []
 
     # ── 盘 ──
@@ -291,26 +305,51 @@ class World:
         for branch in (self.session, self.physical):
             asyncio.run(branch.reduction_runner.run_once())
 
-    def slot(self, moment: datetime, *, reduce: bool = True) -> Any:
-        """``moment`` 这一槽：两支归约一次，再一槽（先看一眼换代、再做预测拍）。"""
+    def slot(self, moment: datetime) -> Any:
+        """``moment`` 这一刻：两支的归约循环各跑一轮（会话在前）；记下各支这一轮结束时的 ``last_error``。"""
+
+        errors = self.round(moment)
+        self.slots.append(errors)
+        return errors
+
+    def loop(self, lane: str) -> Any:
+        """这一支的归约循环（组合根装好的那一个）。"""
+
+        return next(item for item in self.runtime.components.behavior_loops if item.lane == lane)
+
+    def round(self, moment: datetime, *, lanes: Sequence[str] = ("session", "physical")) -> dict[str, Any]:
+        """``moment`` 这一刻：各支的归约循环各跑一轮（会话在前），返回每一支这一轮结束时的 ``last_error``。"""
 
         self.set_clock(moment)
-        if reduce:
-            self.reduce()
-        worker = self.runtime.components.slot_worker
-        assert worker is not None
-        try:
-            report: Any = asyncio.run(worker.run_once())
-        except Exception as exc:  # noqa: BLE001 - 记下，测试看盘
-            report = exc
-        self.slots.append(report)
-        return report
+        errors = {}
+        for lane in lanes:
+            loop = self.loop(lane)
+            asyncio.run(loop.run_once())
+            errors[lane] = loop.last_error
+        return errors
 
-    def slots_between(self, start: datetime, end: datetime, *, reduce: bool = True) -> list[Any]:
+    def rounds(self, start: datetime, end: datetime, *, every: timedelta = timedelta(minutes=5)) -> None:
+        moment = start
+        while moment <= end:
+            self.round(moment)
+            moment += every
+
+    @property
+    def mark_path(self) -> Path:
+        """会话一支「确知在看到哪一刻」的记号文件。"""
+
+        return self.config.behavior_root / "session" / "unwatched_mark.json"
+
+    def watched_until(self) -> datetime | None:
+        if not self.mark_path.is_file():
+            return None
+        return datetime.fromisoformat(json.loads(self.mark_path.read_text(encoding="utf-8"))["watched_until"])
+
+    def slots_between(self, start: datetime, end: datetime) -> list[Any]:
         found = []
         moment = start
         while moment <= end:
-            found.append(self.slot(moment, reduce=reduce))
+            found.append(self.slot(moment))
             moment += timedelta(minutes=15)
         return found
 

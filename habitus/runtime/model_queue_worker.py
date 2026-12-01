@@ -3,8 +3,8 @@
 正确性全在 ``ModelQueue`` 里（欠账每一轮从盘上现算），这里只管节奏与"循环别死、停得下来"。
 
 一支这一趟抛了只记这一支的（``last_error`` 带是哪一支），另一支照做。停的时候在两项之间停下；当前这一项等有界的时间
-（``scene.model_queue_shutdown_timeout_seconds``），超时取消——取消掉的那一项下次从盘上重新认出来。它在归约 worker 之后、预测
-worker（每槽先看一眼换代）之前启动，停机时在预测 worker 之后、归约 worker 之前停。
+（``scene.model_queue_shutdown_timeout_seconds``），超时取消——取消掉的那一项下次从盘上重新认出来。它在各支的归约循环（每一轮看一眼换代）
+之后启动，停机时在它们之前停。
 """
 
 from __future__ import annotations

@@ -5,10 +5,9 @@
 - 当地今天不早于最晚完成标记的日子：往西改时区、当地日期回到已换代的日子之前时不换代、不算失败、不退避（那一天的表不能早于
   盘上最晚一代，做了也写不成），报出 ``rewound``，日期追上后自然消掉；
 - 定稿日从最早一天起连续到昨天（只看"最后定稿日 + 1"会越过还没定稿的日子）；不连续正常只持续一轮归约，
-  一直不连续就是有判断封不了口——``ready`` 把卡住的那一天交给 worker 去报健康面；
-- 预测拍水位过了 max(今天零点, 最后一段跨过零点的「未观测」的结尾) 再 ``margin`` 那么久（裁定 99）：没在看的
-  空白先写成判断、再给归约留几槽把它落树，读序列才看得到它（必须边"没在看的空白写进树 → 读那天的记录"）。这一代只读
-  到昨天，所以只等伸进昨天的那一段；今天合盖写的空白不让等待重来。
+  一直不连续就是有判断封不了口——``ready`` 把卡住的那一天交给换代那一眼去报健康面；
+- 没有开头早于今天、还没归约的空判断（裁定 121）：没在看的空白先写成判断、再由归约落树，读序列才看得到它（必须边
+  "没在看的空白写进树 → 读那天的记录"）。这一条要扫一遍没归约的判断，只在 ``ready`` 里、前几条都过了以后才查。
 
 换代里没有模型调用：出错重试、未封口判断的选词都归模型队列
 （``runtime.model_queue``），模型多慢、调不通都不影响这里写出今天这一代。换代不等队列。
@@ -36,13 +35,14 @@
 只有必须成的那几步失败才算"今天没有这一代"（不写完成标记，下一眼从头再做：各步本来可重做）；其余失败大声报出（step 的结局、
 健康面）、走退路、计数（``fallbacks``）、接着做。同一代不重写：完成标记存在就不再做。
 
-``sealed_day`` 是"已封口的日子的活现在可以做了"的那一天：触发条件里除了"今天的完成标记还没有"之外的那几条都满足时是今天。
+``sealed_day`` 是"已封口的日子的活现在可以做了"的那一天：日期没有回退、连续定稿到昨天时是今天（不看今天的完成标记，也不查没
+归约的空判断）。
 模型队列据它认已封口的日子的欠账（早于这一刻读序列，「未观测」的空白可能还没落树）；完成标记有没有不影响欠账。
 
-锁：整代在预测 worker 那一槽的预测根租约之内做（``runtime.foresight_worker``：先看一眼换代、再做那一拍），
-各步不各自拿它。语义树一步整步持语义树写锁（``runtime.scene_lock``）：模型队列的落盘等它做完，读到的语义树是
-一份停住的样子；等一个租期还拿不到（另一个进程的队列正写着）是还没准备好，这一代到此为止、下一槽再看，不算失败、不退避。
-换代在做时立一个标志（``generating``），同一进程的模型队列在两项之间看到就先不取下一项。
+锁：换代在这一支归约循环的第 ③ 步里做（``runtime.behavior_loop``），同一支的循环一轮一轮串行；"同一个根同一天只换一次"由
+完成标记加 HTTP 服务的实例锁保证（裁定 121）。语义树一步整步持语义树写锁（``runtime.scene_lock``）：模型队列的落盘等它做完，
+读到的语义树是一份停住的样子；等一个租期还拿不到（另一个进程的队列正写着）是还没准备好，这一代到此为止、下一轮再看，不算
+失败、不退避。换代在做时立一个标志（``generating``），同一进程的模型队列在两项之间看到就先不取下一项。
 
 这里只有"做一代"本身；什么时候做、报告、指标与健康面在 ``runtime.generation_runner``。
 """
@@ -54,7 +54,6 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import UTC, date, datetime, timedelta
-from datetime import time as clock_time
 from zoneinfo import ZoneInfo
 
 from habitus.behavior.retry import RetryStage
@@ -97,7 +96,6 @@ from habitus.runtime.generation_result import (
 from habitus.runtime.generation_summary import flatten, reason_code
 from habitus.runtime.generation_trace import GENERATION_SPAN, STEP_SPAN_PREFIX
 from habitus.runtime.generation_vocabulary import Counted, VocabularyCounter
-from habitus.runtime.generation_watermark import TickWatermark
 from habitus.runtime.generation_weights import LaneWeights
 from habitus.runtime.habit_cards import HabitCards
 from habitus.runtime.relation_cards import RelationCards
@@ -123,8 +121,6 @@ class Generation:
         series: SeriesReader | None = None,
         retry: RetryStage | None = None,
         queue_owed: Callable[[], Mapping[str, int]] | None = None,
-        watermark: Callable[[], TickWatermark] | None = None,
-        margin: timedelta = timedelta(0),
         scene_lock: SceneWriteLock | None = None,
         generating: Callable[[bool], None] | None = None,
         closed_at: Callable[[date], datetime | None] | None = None,
@@ -136,8 +132,6 @@ class Generation:
         lane: str = "",
     ) -> None:
         _require_wired(behavior_tree, scene, series)
-        if margin < timedelta(0):
-            raise ValueError("margin must not be negative")
         self.behavior_tree = behavior_tree
         #: 这一代是哪一支的（span、报告、健康面读；两支各一个 ``Generation``，裁定 42）。
         self.lane = lane
@@ -152,11 +146,10 @@ class Generation:
         self.refresh_calendar = refresh_calendar
         #: 同一进程的模型队列各类此刻还欠着几项。没接是 None。
         self.queue_owed = queue_owed
-        #: 预测拍的水位（没接预测层就没有：触发不看它）与要过的余量。
-        self.watermark, self.margin = watermark, margin
         #: 语义树写锁（语义树一步整步持有）、换代开始 / 做完时立撤的标志（模型队列看它）；没接都是 None。
         self.scene_lock, self.generating = scene_lock, generating
-        #: 某一天什么时候定的稿（归约的定稿日账：量"从昨天定稿到今天这一代写出"）；截止日之前还没归约的空判断条数。
+        #: 某一天什么时候定的稿（归约的定稿日账：量"从昨天定稿到今天这一代写出"）；截止日之前还没归约的空判断条数（触发的
+        #: 第四条与报告都读它）。
         self.closed_at, self.unreduced_gaps = closed_at, unreduced_gaps
         self.habits = habits  # 这一支的习惯卡片（只做记录，裁定 113）；没接是 None
         #: 这一支的权重表、关系卡片（只做记录）；没接是 None。
@@ -178,15 +171,21 @@ class Generation:
                 return Readiness(None, ALREADY_DONE)
         except GenerationMarkError:
             pass  # 今天的标记坏了：不当已做（重做时整份重写），健康面另报读不了
-        return self._sealed(today)
+        readiness = self._sealed(today)
+        if readiness.day is not None and self.unreduced_gaps is not None:
+            held = self.unreduced_gaps(today)
+            if held:
+                # 昨天及以前还有「未观测」空判断没落树：读序列会漏掉它（裁定 121）
+                return Readiness(None, f"还有 {held} 条开头早于今天的「未观测」空判断没归约")
+        return readiness
 
     def sealed_day(self) -> date | None:
-        """已封口的日子的活现在可以做了的那一天（今天）：触发条件里除"今天的完成标记还没有"之外的那几条都满足；否则 None。"""
+        """已封口的日子的活现在可以做了的那一天（今天）：日期没有回退、连续定稿到昨天；否则 None。"""
 
         return self._sealed(self.today()).day
 
     def _sealed(self, today: date) -> Readiness:
-        """触发条件里不看今天完成标记的那几条：日期没有回退、连续定稿到昨天、预测拍水位过了余量。"""
+        """触发条件里不看今天完成标记、也不扫没归约的判断的那几条：日期没有回退、连续定稿到昨天。"""
 
         try:
             latest = max(self.marks.days(), default=None)
@@ -206,12 +205,6 @@ class Generation:
         stuck = day if day < yesterday and any(item > day for item in closed) else None
         if day <= yesterday:
             return Readiness(None, f"{day} 还没定稿", stuck)
-        if self.watermark is not None:
-            mark = self.watermark()
-            midnight = datetime.combine(today, clock_time(0), tzinfo=self.zone)
-            floor = max(midnight, mark.overnight_until or midnight) + self.margin
-            if mark.ticked_at is None or mark.ticked_at < floor:
-                return Readiness(None, f"预测拍水位还没过 {floor.isoformat()}")
         return Readiness(today, "")
 
     def clean_leftovers(self) -> int:

@@ -83,7 +83,7 @@ async def series_step(
     if gen.unreduced_gaps is not None:
         result.unreduced_gaps = await asyncio.to_thread(gen.unreduced_gaps, day)
         report["unreduced_gaps"] = result.unreduced_gaps
-    # 全量扫行为树是同步 IO：下沉到线程，不卡预测拍与同一个循环上的在线请求
+    # 全量扫行为树是同步 IO：下沉到线程，不卡归约循环与同一个事件循环上的在线请求
     series = await asyncio.to_thread(gen.series.read, cutoff=day)
     holder.append(series)
     result.series_cutoff = series.cutoff
@@ -163,7 +163,7 @@ async def scene_step(
         async with gen.scene_writes():
             night = await gen.scene.generate(series=series, words=words, now=gen.clock(), failures=failures)
     except LeaseBusyError as exc:
-        raise NotReady(LOCK_BUSY) from exc  # 另一个进程的队列正写着、等了一个租期还没放：下一槽再看
+        raise NotReady(LOCK_BUSY) from exc  # 另一个进程的队列正写着、等了一个租期还没放：下一轮再看
     holder.append(night)
     report.update(scene_summary(night))
     if failures:
@@ -278,7 +278,7 @@ async def habits_step(
     gen: Generation, report: dict[str, object], series: EventSeries, scene: list[NightReport], result: GenerationResult
 ) -> None:
     """习惯卡片（裁定 113，只做记录、预测不读）尽力而为：按词表此刻的状态对一遍这一支的卡片，数取这一代语义树一步算出的复现
-    （没有就只对停用与删除、不清数）。写的是 habitus 树，不在语义树写锁里；整代在这一支的预测根租约里，同一支不会有两个在写。"""
+    （没有就只对停用与删除、不清数）。写的是 habitus 树，不在语义树写锁里；同一支的换代在这一支的归约循环里一轮一轮串行，同一支不会有两个在写。"""
 
     if gen.habits is None:
         raise Skip("没接习惯卡片")

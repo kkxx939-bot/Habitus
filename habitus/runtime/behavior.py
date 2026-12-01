@@ -1,4 +1,4 @@
-"""行为管线在组合根的组装与常驻的归约 Worker。
+"""行为管线在组合根的组装。
 
 行为侧是可选启用的：``config.behavior.primary_subject`` 留空时组合根完全跳过本模块，Runtime 与既有
 行为零差异。启用后按 lane 各接一整条、互不相通的链（两条 lane 是 habitus 树里事件与空白的两支 ``occurrences/<lane>``、
@@ -9,19 +9,17 @@
     每一支各自：判断 / 回执存储 → 归约 sweep（封口 → 落 kind_token（物理一支在这里选词）→ 这一支的事件与空白 → 定稿日记账）
     → 换代、语义树、预测层（两支各一条管线；见 runtime/pipeline.py）
 
-两支不共用任何存储、词表、归约或 Worker：一支上的记录、空白、词表的词，另一支看不到（裁定 35）；树是同一棵，每一支一个
+两支不共用任何存储、词表、归约或归约循环：一支上的记录、空白、词表的词，另一支看不到（裁定 35）；树是同一棵，每一支一个
 只看得到自己那支的视图（裁定 112）。
 
 模型路由与 memory 共用同一个 structured chat client。锁沿组合根现状共享
 （SQLite 锁库；取舍与观测盲区记录在 ``behavior/reduction/runner.py`` 的 sweep 锁 docstring）。
-归约是无队列的定拍 sweep，Worker 只保留循环存活与可观测事件。
+归约是无队列的定拍 sweep，每支一个常驻循环带动（``runtime.behavior_loop``，在组合根下游装配之后建）。
 """
 
 from __future__ import annotations
 
-import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
@@ -68,19 +66,11 @@ from habitus.behavior.tree.dirty_days import DirtyDayLog
 from habitus.conditions import DayTypeCalendar
 from habitus.config import BehaviorConfig, HabitusConfig
 from habitus.config.loader import construct_overrides
-from habitus.foundation.observability import (
-    NullObserver,
-    ObservationEvent,
-    ObservationStatus,
-    Observer,
-    SpanController,
-    observe_operation,
-)
+from habitus.foundation.observability import NullObserver, ObservationEvent, Observer, observe_operation
 from habitus.infrastructure.store.contracts.lock import LockStore
 from habitus.model_client import MODEL_UNAVAILABLE, ModelUnreachable, StructuredChatClient
 from habitus.runtime.behavior_kinds import vocabulary_parts
 from habitus.runtime.daytime_crossings import build_daytime_crossings
-from habitus.runtime.resident import ResidentWorker
 from habitus.runtime.unsealed import WordedFromJudgements
 
 
@@ -89,7 +79,7 @@ class BehaviorRuntimeComponents:
     """一条 lane 这一支的全部已组装部件：它自己的存储、融合、归约、树视图与词表。
 
     ``fusion`` 是这条 lane 的融合前端（会话 lane 或物理 lane），与 ``lane`` 对得上。
-    ``__post_init__`` 按仓库既有纪律做实例同一性校验：融合、归约、Worker 引用的存储必须
+    ``__post_init__`` 按仓库既有纪律做实例同一性校验：融合、归约引用的存储必须
     就是组件字段那一份——这些是"自己产物自洽"类约束，违反只可能是接线错误。
     """
 
@@ -101,11 +91,10 @@ class BehaviorRuntimeComponents:
     coverage: BehaviorCoverageIndex
     tree: BehaviorTree
     kind_store: BehaviorKindStore
-    #: 这一支的选词器（会话一支注入会话 lane；物理一支给归约与未封口那座桥）。
+    #: 这一支的选词器（会话一支注入会话 lane；物理一支给归约）。
     picker: WordPicker
     reduction_runner: BehaviorReductionRunner
     fusion: SessionLane | PhysicalLane
-    reduction_worker: BehaviorReductionWorker
     #: 这一支重试的堆（裁定 67）：会话 lane 放写成「没读懂」的轮，归约放失败的链。没开语义树就没有换代、没人来试，
     #: 不建堆（读不懂的只落「没读懂」）。
     retry_backlog: RetryBacklogStore | None = None
@@ -126,7 +115,6 @@ class BehaviorRuntimeComponents:
             (self.fusion.recorder.judgements, self.judgements, "fusion judgements"),
             (self.fusion.recorder.receipts, self.receipts, "fusion receipts"),
             (self.fusion.recorder.coverage, self.coverage, "coverage index (fusion)"),
-            (self.reduction_worker.runner, self.reduction_runner, "reduction worker runner"),
             # 回执按 receipt_id 加的路径锁要与树写入、归约同一个锁存储，不然两个写者各拿各的锁、互不相见。
             (self.receipts.lock_store, self.reduction_runner.lock_store, "lock store (receipts)"),
         )
@@ -215,55 +203,6 @@ class BehaviorBranches:
         return lane
 
 
-class BehaviorReductionWorker(ResidentWorker):
-    """归约 sweep 的常驻节拍；正确性全在 runner，这里只管节奏。
-
-    sweep 内部的同步 IO 会短暂占用事件循环；原料随消费释放、读法按天缓存，量级不随历史涨。
-    """
-
-    _task_name = "habitus-behavior-reduction"
-    _observation_category = "behavior"
-
-    def __init__(
-        self,
-        runner: BehaviorReductionRunner,
-        *,
-        interval_seconds: float,
-        shutdown_timeout_seconds: float,
-        observer: Observer | None = None,
-        span_controller: SpanController | None = None,
-    ) -> None:
-        super().__init__(shutdown_timeout_seconds=shutdown_timeout_seconds, observer=observer)
-        self.runner = runner
-        self.interval_seconds = float(interval_seconds)
-        self.span_controller = span_controller
-
-    async def _run_loop(self) -> None:
-        while not self._stop_requested.is_set():
-            started = time.monotonic()
-            try:
-                # 一轮 sweep 一条 trace：成链、封口、定类型（含模型调用）、发布都挂在下面。
-                with _span(self.span_controller, "reduction_sweep"):
-                    report = await self.runner.run_once()
-            except BehaviorReductionBusyError:
-                # sweep 锁被另一持有者占用：多实例场景的正常让路，跳过本拍即可。
-                self._observe("reduction_sweep", ObservationStatus.SUCCESS, {"skipped": "lock_busy"})
-            except Exception as exc:  # noqa: BLE001 - 常驻循环必须活过基础设施抖动
-                self.last_error = exc
-                self._observe(
-                    "reduction_sweep",
-                    ObservationStatus.FAILURE,
-                    {"error_type": type(exc).__name__},
-                    started=started,
-                )
-            else:
-                self._succeeded()
-                if report.bugs:
-                    # 归约拦住了我们自己的 bug（这批链已换成「错误」、那天照常定稿）：当场挂到健康面（裁定 94）
-                    self.last_error = RuntimeError("; ".join(report.bugs)[:1_000])
-            await self._wait(self.interval_seconds)
-
-
 class LaneObserver:
     """给一支发出的观测事件都标上 lane（行为侧一支、下游一条管线各包一层：两支的事件、指标同名，不带就分不出、还会互相盖掉）。"""
 
@@ -316,7 +255,6 @@ def build_behavior_components(
     structured_chat: StructuredChatClient,
     lock_store: LockStore,
     observer: Observer | None = None,
-    span_controller: SpanController | None = None,
     clock: Callable[[], datetime] | None = None,
     source_settled: Callable[[str], bool] | None = None,
     calendar: DayTypeCalendar | None,
@@ -338,7 +276,6 @@ def build_behavior_components(
             structured_chat=structured_chat,
             lock_store=lock_store,
             observer=observer,
-            span_controller=span_controller,
             clock=clock,
             source_settled=source_settled,
             calendar=calendar,
@@ -354,7 +291,6 @@ def _build_branch(
     structured_chat: StructuredChatClient,
     lock_store: LockStore,
     observer: Observer | None,
-    span_controller: SpanController | None,
     clock: Callable[[], datetime] | None,
     source_settled: Callable[[str], bool] | None = None,
     calendar: DayTypeCalendar | None,
@@ -457,13 +393,6 @@ def _build_branch(
         reduction_runner=reduction_runner,
         fusion=fusion,
         retry_backlog=backlog,
-        reduction_worker=BehaviorReductionWorker(
-            reduction_runner,
-            interval_seconds=behavior_config.reduction_sweep_interval_seconds,
-            shutdown_timeout_seconds=behavior_config.worker_shutdown_timeout_seconds,
-            observer=observer,
-            span_controller=span_controller,
-        ),
     )
 
 
@@ -531,14 +460,6 @@ def deliver_physical(
     return outcomes
 
 
-def _span(controller: SpanController | None, operation: str) -> AbstractContextManager[object]:
-    """行为 Worker 的根 span；未配置追踪时是空上下文。作业身份等属性由 runner 的事件带上同一个 span。"""
-
-    if controller is None:
-        return nullcontext()
-    return controller.start_span("behavior", operation)
-
-
 def _session_lane(
     structured_chat: StructuredChatClient,
     recorder: SessionTurnRecorder,
@@ -588,7 +509,6 @@ def _utc_now() -> datetime:
 
 
 __all__ = [
-    "BehaviorReductionWorker",
     "BehaviorBranches",
     "BehaviorDomainConfigs",
     "BehaviorRuntimeComponents",

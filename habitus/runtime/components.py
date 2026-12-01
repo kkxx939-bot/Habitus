@@ -51,9 +51,8 @@ from habitus.model_client import (
     StructuredChatClient,
 )
 from habitus.runtime.behavior import BehaviorBranches
-from habitus.runtime.foresight import ForesightRuntimeComponents
+from habitus.runtime.behavior_loop import BehaviorLoop
 from habitus.runtime.foresight_outlet import ReminderOutlet
-from habitus.runtime.foresight_worker import ForesightWorker
 from habitus.runtime.lifecycle import LifecycleWorker
 from habitus.runtime.lifecycle_memory import ConversationChainParticipant
 from habitus.runtime.model_queue_worker import ModelQueueWorker
@@ -244,10 +243,11 @@ class RuntimeComponents:
     workflow: RuntimeWorkflow
     # 行为管线的两支（会话、物理各一整套：融合→归约→行为树）；primary_subject 未配置时为 None（行为侧未启用）。
     behavior: BehaviorBranches | None = None
-    # 两支各一条下游管线（裁定 42、102）：这一支的语义树、换代的那一眼、模型队列、预测层；按做的先后（会话在前）。语义树没启用时为空。
+    # 两支各一条下游管线（裁定 42、102）：这一支的语义树、换代的那一眼、模型队列；按做的先后（会话在前）。语义树没启用时为空。
     pipelines: tuple[ScenePipeline, ...] = ()
-    # 每个槽边界按支依次先看一眼这一支的换代、再做这一支的预测拍的那个常驻 worker（两支共用一个）；随管线一起有、一起没有。
-    slot_worker: ForesightWorker | None = None
+    # 各支的归约循环（裁定 121，会话在前）：① 量空当（只有会话一支）→ ② 归约 → ③ 看一眼这一支的换代（有管线的那一支）。
+    # 随行为侧一起有、一起没有。
+    behavior_loops: tuple[BehaviorLoop, ...] = ()
     # 模型队列（出错重试、记同步到的版本）的常驻 worker（两支共用一个，每一轮按支依次做）。
     model_queue: ModelQueueWorker | None = None
     # 提醒出口（两支共用一个：出口只有宿主里的会话，传输状态按支存）；没开预测层是 None。
@@ -255,6 +255,7 @@ class RuntimeComponents:
 
     def __post_init__(self) -> None:
         self._check_pipelines()
+        self._check_loops()
         if self.workflow.enqueuer.conversations is not self.conversation.journal:
             raise ValueError("workflow enqueuer must use the shared conversation journal")
         if (
@@ -280,19 +281,13 @@ class RuntimeComponents:
 
         return next((item for item in self.pipelines if item.lane == lane), None)
 
-    @property
-    def foresights(self) -> tuple[ForesightRuntimeComponents, ...]:
-        """各支的预测层（按支的先后）；没开预测层是空的。"""
-
-        return tuple(item.foresight for item in self.pipelines if item.foresight is not None)
-
     def _check_pipelines(self) -> None:
-        """各支的管线读这个 Runtime 的那一支（实例同一性，``ScenePipeline`` 自己再核内部接线）；两个常驻 worker 驱动的正是这
-        几条管线——换代没有自己的循环，漏接的话进程照常、健康全绿，一代都不会做。"""
+        """各支的管线读这个 Runtime 的那一支（实例同一性，``ScenePipeline`` 自己再核内部接线）；模型队列 worker 驱动的正是这
+        几条管线的队列；提醒出口随管线一起有。"""
 
         if not self.pipelines:
-            if self.slot_worker is not None or self.model_queue is not None or self.outlet is not None:
-                raise ValueError("the slot worker, the model queue and the outlet come with the pipelines")
+            if self.model_queue is not None or self.outlet is not None:
+                raise ValueError("the model queue and the outlet come with the pipelines")
             return
         if self.behavior is None:
             raise ValueError("the generation reads the behaviour tree; behaviour must be enabled")
@@ -302,23 +297,30 @@ class RuntimeComponents:
         for item in self.pipelines:
             if item.behavior is not self.behavior.of(item.lane):
                 raise ValueError(f"the {item.lane} pipeline must read this runtime's {item.lane} behaviour branch")
-        slots, queues = self.slot_worker, self.model_queue
-        if slots is None or [branch.lane for branch in slots.branches] != lanes:
-            raise ValueError("the slot worker must drive every pipeline in order")
-        for item, branch in zip(self.pipelines, slots.branches, strict=True):
-            if branch.generation is not item.generation or branch.tick is not item.tick:
-                raise ValueError(f"the slot worker must drive the {item.lane} generation and tick")
+        queues = self.model_queue
         if queues is None or [queue.lane for queue in queues.queues] != lanes:
             raise ValueError("the model queue worker must drive every pipeline's queue in order")
         if any(queue is not item.queue for queue, item in zip(queues.queues, self.pipelines, strict=True)):
             raise ValueError("the model queue worker must drive the pipelines' own queues")
-        foresights = self.foresights
-        if not foresights:
-            if self.outlet is not None:
-                raise ValueError("the reminder outlet comes with the foresight layer")
+
+    def _check_loops(self) -> None:
+        """各支的归约循环（实例同一性）：每支一个、会话在前；循环归约的就是这一支的 runner；会话一支带量空当、物理一支不带；
+        带的换代那一眼就是这一支管线的那一个，没有管线的支不带——换代没有自己的循环，漏接的话进程照常、健康全绿，一代都不会做。"""
+
+        if self.behavior is None:
+            if self.behavior_loops:
+                raise ValueError("behavior loops come with the behaviour side")
             return
-        if len(foresights) != len(self.pipelines) or any(item.outlet is not self.outlet for item in foresights):
-            raise ValueError("every branch's foresight layer must use the one shared reminder outlet")
+        if [loop.lane for loop in self.behavior_loops] != [branch.lane.value for branch in self.behavior]:
+            raise ValueError("each behaviour branch has one loop, the session branch first")
+        for loop, branch in zip(self.behavior_loops, self.behavior, strict=True):
+            if loop.runner is not branch.reduction_runner:
+                raise ValueError(f"the {loop.lane} loop must reduce the {loop.lane} branch")
+            if (loop.gauge is not None) is not (branch is self.behavior.session):
+                raise ValueError("only the session loop measures unwatched stretches")
+            pipeline = self.pipeline(loop.lane)
+            if loop.generation is not (None if pipeline is None else pipeline.generation):
+                raise ValueError(f"the {loop.lane} loop must drive the {loop.lane} generation")
 
 
 __all__ = [

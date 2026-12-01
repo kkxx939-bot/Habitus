@@ -34,7 +34,7 @@ from habitus.behavior.fusion.lanes.session.reminders import (
     ReminderResponse,
 )
 from habitus.behavior.fusion.lanes.session.service import DescribedTurn, SessionTurnDescriber
-from habitus.behavior.fusion.lanes.session.unwatched import SessionUnwatchedRecorder
+from habitus.behavior.fusion.lanes.session.unwatched import SessionUnwatchedRecorder, UnwatchedVerdict, judge_unwatched
 
 __all__ = [
     "CONTENTS_PROMPT_VERSION",
@@ -62,10 +62,12 @@ __all__ = [
     "TurnHandler",
     "TurnOutcome",
     "TurnPicker",
+    "UnwatchedVerdict",
     "assemble_description",
     "redact",
     "render_turn",
     "session_json_schema",
+    "judge_unwatched",
     "session_observer",
     "split_turns",
 ]

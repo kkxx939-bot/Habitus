@@ -154,22 +154,14 @@ class RuntimeLifecycle:
             finally:
                 await self.components.workflow.worker.stop()
             raise
-        # 行为管线（可选启用）：启动失败不阻断 Runtime：失败经观测记录，行为侧下次启动自愈（存储都是耐久幂等的）。
-        if self.components.behavior is not None:
-            # 两支各起各的：一支起不来不连累另一支。
-            for branch in self.components.behavior:
-                await self._start_optional(
-                    "behavior_start", branch.reduction_worker.start, started, {"lane": branch.lane.value}
-                )
-        # 模型队列排在归约之后（它读归约落的树、用归约的词表）、预测 worker 之前；同一哲学：起不来不影响任何在线路径。
+        # 各支的归约循环（可选启用，量空当、归约、看一眼换代都在里面）：启动失败不阻断 Runtime：失败经观测记录，行为侧下次
+        # 启动自愈（存储都是耐久幂等的）。两支各起各的：一支起不来不连累另一支。
+        for loop in self.components.behavior_loops:
+            await self._start_optional("behavior_start", loop.start, started, {"lane": loop.lane})
+        # 模型队列排在归约循环之后（它读归约落的树、用归约的词表）；同一哲学：起不来不影响任何在线路径。
         model_queue = self.components.model_queue
         if model_queue is not None:
             await self._start_optional("model_queue_start", model_queue.start, started)
-        # 预测 worker 每槽先看一眼换代（要就做今天这一代）、再做一拍：只读两棵派生树与判断存储、只写派生的存储，同一哲学。
-        # 换代没有自己的循环；没开预测层时这个 worker 只看换代。
-        slots = self.components.slot_worker
-        if slots is not None:
-            await self._start_optional("foresight_start", slots.start, started)
 
     async def _start_optional(
         self,
@@ -178,11 +170,11 @@ class RuntimeLifecycle:
         started: float,
         attributes: dict[str, str | int | float | bool] | None = None,
     ) -> None:
-        """起一个可选的后台循环（行为侧、模型队列、预测 worker）：失败只记一条观测，不阻断记忆主链。"""
+        """起一个可选的后台循环（各支的归约循环、模型队列）：失败只记一条观测，不阻断记忆主链。"""
 
         try:
             await start()
-        except Exception as exc:  # noqa: BLE001 - 行为侧、模型队列、预测 worker 失败不阻断记忆主链
+        except Exception as exc:  # noqa: BLE001 - 归约循环、模型队列失败不阻断记忆主链
             self._observe(
                 "runtime",
                 operation,
@@ -217,26 +209,13 @@ class RuntimeLifecycle:
             await self.components.workflow.worker.stop()
 
     async def stop_background_workers(self) -> None:
-        """停行为侧两个循环、模型队列与预测 worker（换代在它里面）；失败不阻断记忆主链的停机（与启动侧同一哲学）。
+        """停模型队列与各支的归约循环（换代在循环里）；失败不阻断记忆主链的停机（与启动侧同一哲学）。
 
-        名字不叫 behavior：启动侧是分开的两块，停机侧合成一个函数是为了保证顺序（预测先停，
-        它读的行为树才停），但既然管着两个域，就不该顶着一个域的名字。
+        名字不叫 behavior：管着模型队列与行为侧两个域，合成一个函数是为了保证顺序。
         """
 
-        # 与启动反过来：预测 worker 最先停（当前这一槽——换代与预测拍——等有界的时间、超时取消，换代没写完成标记就下次从头
-        # 做）；然后模型队列（当前这一项同样等、超时取消，下次从盘上重新认）；最后行为侧。
-        slots = self.components.slot_worker
-        if slots is not None:
-            try:
-                await slots.stop()
-            except Exception as exc:  # noqa: BLE001 - 预测 worker 停机失败不阻断主链
-                self._observe(
-                    "runtime",
-                    "foresight_stop",
-                    ObservationStatus.FAILURE,
-                    time.monotonic(),
-                    {"error_type": type(exc).__name__},
-                )
+        # 与启动反过来：模型队列先停（当前这一项等有界的时间、超时取消，下次从盘上重新认）；然后各支的归约循环（这一轮——量空当、
+        # 归约、换代——等有界的时间、超时取消：换代没写完成标记就下次从头做，空判断写到一半由下次的补完认回来）。
         if self.components.model_queue is not None:
             try:
                 await self.components.model_queue.stop()
@@ -248,19 +227,16 @@ class RuntimeLifecycle:
                     time.monotonic(),
                     {"error_type": type(exc).__name__},
                 )
-        behavior = self.components.behavior
-        if behavior is None:
-            return
-        for branch in behavior:
+        for loop in self.components.behavior_loops:
             try:
-                await branch.reduction_worker.stop()
+                await loop.stop()
             except Exception as exc:  # noqa: BLE001 - 行为侧停机失败不阻断主链，也不连累另一支
                 self._observe(
                     "runtime",
                     "behavior_stop",
                     ObservationStatus.FAILURE,
                     time.monotonic(),
-                    {"error_type": type(exc).__name__, "lane": branch.lane.value},
+                    {"error_type": type(exc).__name__, "lane": loop.lane},
                 )
 
     async def close_resources(self) -> None:

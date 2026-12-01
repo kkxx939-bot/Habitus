@@ -15,9 +15,11 @@ from habitus.model_client import ChatClient, ProviderFactory, StructuredChatClie
 from habitus.pre.conversation import ConversationAdapterRegistry
 from habitus.runtime.assembly_shared import AssemblyShared
 from habitus.runtime.behavior import (
+    LaneObserver,
     behavior_domain_configs,
     build_behavior_components,
 )
+from habitus.runtime.behavior_loop import build_behavior_loops
 from habitus.runtime.components import RuntimeComponents, RuntimeInfrastructure, RuntimeModels
 from habitus.runtime.conditions import local_calendar
 from habitus.runtime.conversation_assembly import (
@@ -31,6 +33,7 @@ from habitus.runtime.memory_assembly import build_memory, build_memory_search
 from habitus.runtime.pipeline_assembly import assemble_downstream
 from habitus.runtime.runtime import Runtime
 from habitus.runtime.scene import model_tracer
+from habitus.runtime.session_lane import unwatched_gauge
 from habitus.runtime.workflow_assembly import build_lifecycle, build_memory_workflow
 
 
@@ -53,7 +56,7 @@ def build_runtime(
     observer: Observer | None = None,
 ) -> Runtime:
     """无存储写入、无模型请求地完成一次显式依赖组装。各段按依赖先后组装：基础 → 长期记忆、会话 → 记忆任务 → 会话源 →
-    行为侧 → 检索、下游 → 会话源交付 → 生命周期。"""
+    行为侧 → 检索、下游 → 各支的归约循环（带动换代，所以在下游之后）→ 会话源交付 → 生命周期。"""
 
     validate_domain_configs(config)
     infrastructure, models, shared = _foundation(config, providers, conversation_adapters, path_lock, observer)
@@ -70,12 +73,21 @@ def build_runtime(
         structured_chat=shared.structured_chat,
         lock_store=shared.path_lock.lock_store,
         observer=shared.observer,
-        span_controller=shared.managed_observability,
         source_settled=source_settled(stores),
         calendar=calendar,
     )
     search = build_memory_search(config, memory, conversation, behavior, shared.structured_chat, shared.observer)
     downstream = assemble_downstream(config, behavior, shared, calendar=calendar)
+    # 会话一支的量空当（只收普通值的口交给循环）；各支的归约循环带动换代，所以在下游之后建
+    gauge = None
+    if behavior is not None:
+        watched = LaneObserver(shared.observer, behavior.session.lane)
+        tolerance = config.behavior.unwatched_tolerance_seconds
+        gauge = unwatched_gauge(behavior.session_lane, tolerance_seconds=tolerance, observer=watched)
+    loops = build_behavior_loops(
+        config, behavior, downstream.pipelines, gauge=gauge, observer=shared.observer,
+        span_controller=shared.managed_observability,
+    )  # fmt: skip
     delivery = build_source_delivery(config, stores, conversation.journal, behavior, shared)
     components = RuntimeComponents(
         infrastructure=infrastructure,
@@ -85,7 +97,7 @@ def build_runtime(
         workflow=build_lifecycle(config, memory, workflow, stores, delivery, downstream, behavior, shared),
         behavior=behavior,
         pipelines=downstream.pipelines,
-        slot_worker=downstream.slot_worker,
+        behavior_loops=loops,
         model_queue=downstream.model_queue,
         outlet=downstream.outlet,
     )

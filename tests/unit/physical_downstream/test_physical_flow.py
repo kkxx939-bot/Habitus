@@ -66,7 +66,7 @@ def _unsealed_today(world: World) -> date:
 
 
 def _unsealed_before_generation(world: World) -> date:
-    """今天这一代还没做、触发条件里除完成标记之外都满足的那一刻（今天 01:00 归约刚把昨天定了稿、预测 worker 还没跑这一槽），
+    """今天这一代还没做、触发条件里除完成标记之外都满足的那一刻（今天 01:00 归约刚把昨天定了稿、换代那一眼还没看），
     一条今天 00:40–00:50 还没封口的物理判断（01:00 送到）。返回今天。原来模型队列在这一刻替它提前选词（裁定 120 删了）。"""
 
     world.physical_days(D13, [MORNING])
@@ -88,7 +88,7 @@ def _unsealed_before_generation(world: World) -> date:
 
 
 def _until_sealed(world: World, start: datetime, end: datetime) -> None:
-    """从 ``start`` 到 ``end`` 每一槽：两支归约、换代那一眼与那一拍、模型队列各一次（生产里三样都在跑）。"""
+    """从 ``start`` 到 ``end`` 每 15 分钟：两支的归约循环各一轮（归约、换代那一眼）、模型队列一次（生产里两样都在跑）。"""
 
     moment = start
     while moment <= end:
@@ -102,7 +102,7 @@ def test_c15_after_todays_generation_an_unsealed_physical_judgement_is_asked_onc
 ) -> None:
     """裁定 120：今天这一代之后送到的物理判断，那一拍不再提前问模型选词；只在归约封口时问一次，落树的词照旧。
 
-    撤回即失败：那一拍放回提前选词（``ForesightTick`` 每拍调桥的 ``prepare``），封口之前这几拍就问了一次、总共两次。"""
+    撤回即失败（片 5a 时）：那一拍放回提前选词，封口之前这几拍就问了一次、总共两次。那一拍裁定 121 删了。"""
 
     world = World(tmp_path, start=at(D13, 0))
     try:
@@ -133,7 +133,7 @@ def test_c16_before_todays_generation_the_queue_does_not_ask_for_an_unsealed_phy
         before = len(world.router.physical_calls())
         report = world.drain(at(today, 1))
         assert report["physical"].done == () and set(report["physical"].owed) == {"retry", "sync"}, report
-        world.slot(at(today, 1), reduce=False)  # 换代 + 那一拍
+        world.slot(at(today, 1))  # 一整轮：归约（这一刻封不了它）+ 换代（裁定 121 起没有"只看换代不归约"的走法）
         assert today.isoformat() in world.marks("physical")
         assert len(world.router.physical_calls()) == before  # 封口之前一次都不问
         _until_sealed(world, at(today, 1, 15), at(today, 3))

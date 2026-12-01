@@ -408,10 +408,11 @@ def test_locale_is_one_group_shared_by_the_scene_and_foresight_layers(tmp_path) 
         LocaleConfig.from_mapping({"zone": "UTC"})
 
 
-def test_foresight_carries_the_tick_the_outlet_and_its_limits_and_needs_the_semantic_layer(tmp_path) -> None:
-    """预测层这一组只剩开关、那一拍的节奏、提醒出口的取法与落盘的保护闸（关系行退休借的半衰期预测重做片 2b 删了）。
+def test_foresight_carries_the_outlet_and_its_limits_and_needs_the_semantic_layer(tmp_path) -> None:
+    """预测层这一组只剩开关、提醒出口的取法与落盘的保护闸（关系行退休借的半衰期预测重做片 2b 删了；那一拍的四个键裁定 121
+    删了，旧键的专门报错在 ``test_unwatched_tolerance.py``）。
 
-    启用它却没启用语义树是**配置自相矛盾**：那一拍随语义树的下游管线一起装。
+    启用它却没启用语义树是**配置自相矛盾**：白天记过线的口读语义树那一支换代写的表。
     """
 
     from habitus.config.foresight import ForesightConfig
@@ -420,19 +421,13 @@ def test_foresight_carries_the_tick_the_outlet_and_its_limits_and_needs_the_sema
     assert config.foresight.enabled is False
     assert [field.name for field in dataclasses.fields(ForesightConfig)] == [
         "enabled",
-        "tick_interval_seconds",
-        "worker_shutdown_timeout_seconds",
-        "unwatched_tolerance_slots",
-        "generation_margin_slots",
         "outlet_lease_minutes",
         "outlet_claim_limit",
         "store",
     ]
     for field_name, bad in (
-        ("worker_shutdown_timeout_seconds", 0),
         ("outlet_lease_minutes", 0),
         ("outlet_claim_limit", 21),
-        ("unwatched_tolerance_slots", 0),
     ):
         with pytest.raises(ConfigError, match=f"foresight.{field_name}"):
             ForesightConfig.from_mapping({field_name: bad})
@@ -455,9 +450,9 @@ def test_foresight_carries_the_tick_the_outlet_and_its_limits_and_needs_the_sema
 
 
 def test_the_generation_has_no_clock_time_only_operating_numbers() -> None:
-    """换代在连续定稿到昨天、预测拍水位过了余量后做，不挂固定时刻（实时化方案第 3 节）：语义树那一段只留换代的运维数
-    （留几天、三把锁共用的租期与续租、卡住几槽报出、必须成那一步的退避），越界硬拒；夜线的 ``nightly_*`` 与更早的
-    ``nightly_at`` 都是未知字段。换代并进预测 worker 之后没有独立的循环（阶段 2 第二小步，A2-11）：
+    """换代在连续定稿到昨天、没有开头早于今天的未归约空判断时做，不挂固定时刻（实时化方案第 3 节、裁定 121）：语义树那一段
+    只留换代的运维数（留几天、两把锁共用的租期与续租、卡住几眼报出、必须成那一步的退避），越界硬拒；夜线的 ``nightly_*`` 与更早的
+    ``nightly_at`` 都是未知字段。换代没有独立的循环（阶段 2 第二小步，A2-11；裁定 121 起由各支的归约循环带动）：
     ``generation_poll_seconds``、``generation_shutdown_timeout_seconds`` 也是未知字段，不留别名。"""
 
     from habitus.config.scene import SceneConfig
@@ -520,22 +515,6 @@ def test_the_model_queue_operating_numbers_are_validated_and_listed_in_the_examp
     for retired in ("model_queue_backoff_base_seconds", "model_queue_unreachable_after_failures"):
         with pytest.raises(ConfigError, match=retired):
             SceneConfig.from_mapping({retired: 60})  # 未知字段
-
-
-def test_a_tick_is_one_slot(tmp_path) -> None:
-    """实时化方案第 5 节：预测拍一拍一槽、对齐槽边界——预测层开着时 ``tick_interval_seconds`` 必须等于槽宽 × 60。"""
-
-    mapping = valid_mapping(tmp_path)
-    mapping["behavior"] = {"primary_subject": "家庭成员A"}
-    mapping["scene"] = {"enabled": True}
-    mapping["foresight"] = {"enabled": True, "tick_interval_seconds": 600}
-    with pytest.raises(ConfigError, match="tick_interval_seconds"):
-        HabitusConfig.from_mapping(mapping)
-    mapping["temporal"] = {"slot_minutes": 10, "merge_window_minutes": 40}
-    assert HabitusConfig.from_mapping(mapping).foresight.tick_interval_seconds == 600
-    mapping["foresight"] = {"enabled": True, "unwatched_tolerance_slots": 0}
-    with pytest.raises(ConfigError, match="unwatched_tolerance_slots"):
-        HabitusConfig.from_mapping(mapping)
 
 
 def startup_yaml(tmp_path: Path, *, behavior: dict[str, object], scene: dict[str, object]) -> Path:

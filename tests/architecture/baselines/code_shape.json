@@ -19,7 +19,7 @@
     "habitus/model_client/adapters/openai_compatible_chat.py::OpenAICompatibleChatProvider": 270,
     "habitus/model_client/client.py::ChatClient": 358,
     "habitus/pre/conversation/messages/model.py::ConversationMessage": 268,
-    "habitus/runtime/health.py::RuntimeHealthService": 281,
+    "habitus/runtime/health.py::RuntimeHealthService": 273,
     "habitus/runtime/lifecycle.py::LifecycleWorker": 271,
     "habitus/runtime/runtime.py::Runtime": 530,
     "habitus/runtime/worker.py::MemoryWorker": 300
@@ -85,6 +85,6 @@
     "habitus/pre/conversation/adapters.py::CodexRolloutConversationAdapter.adapt": 108,
     "habitus/pre/conversation/adapters.py::_add_anthropic_content": 76,
     "habitus/pre/conversation/messages/model.py::ConversationMessage.__post_init__": 67,
-    "habitus/runtime/behavior.py::_build_branch": 118
+    "habitus/runtime/behavior.py::_build_branch": 110
   }
 }

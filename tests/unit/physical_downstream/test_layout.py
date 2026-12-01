@@ -28,7 +28,8 @@ def test_d1_each_branch_has_its_own_scene_and_foresight_directory(tmp_path: Path
         _run(world)
         for lane in ("session", "physical"):
             assert (world.scene(lane) / "generation").is_dir(), f"{lane}: no {world.scene(lane)}/generation"
-            assert world.foresight(lane).is_dir(), f"{lane}: no {world.foresight(lane)}"
+        # 预测层这一支的目录只在有东西要写时才建（出口的传输状态、白天记的过线）；那一拍的水位文件裁定 121 删了
+        assert files_under(world.foresight("physical")) == []
         left = sorted(name for name in OLD_LAYOUT if (world.scene_root / name).exists())
         assert left == [], f"the scene tree still writes directly under <scene_root>/: {left}"
     finally:
@@ -65,7 +66,7 @@ def test_d2_the_physical_branch_has_its_own_generation_concepts_and_watermark(
         assert (scene / "concepts").is_dir()
         assert not (scene / "relations").exists()  # 关系表随关系检验删了（预测重做片 2b）
         found = files_under(foresight)
-        assert found == ["tick_watermark.json"], found  # 不建预期、不写账、不写机会表与单元历史
+        assert found == [], found  # 不建预期、不写账、不写机会表与单元历史；水位文件随那一拍删了（裁定 121）
         # 模型队列：今天这一代之后物理一支又来一条还没封口的判断，两支的队列各做各的
         today = D13 + timedelta(days=4)
         world.deliver(
@@ -139,6 +140,6 @@ def test_c6_removing_the_physical_scene_directory_leaves_the_session_branch_unto
         world.turn("conv", at(day, 9), "帮我写本周周报")
         world.night(day + timedelta(days=1))
         assert "2026-04-17" in world.marks("session")
-        assert not [report for report in world.slots[-7:] if isinstance(report, BaseException)]
+        assert not [errors for errors in world.slots[-7:] if any(error is not None for error in errors.values())]
     finally:
         world.close()

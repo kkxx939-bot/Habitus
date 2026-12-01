@@ -185,10 +185,12 @@ def test_each_lane_gets_its_own_whole_pipeline_and_they_share_only_the_chat_clie
         assert behavior.reduction_runner.kinds.picker is expected
         # sweep 锁 TTL 走 Config 边界（周尺度回填要调大它，不该改代码）；留空取领域默认
         assert behavior.reduction_runner.sweep_lock_ttl_seconds == DEFAULT_SWEEP_LOCK_TTL_SECONDS
-    # 两支不共用任何一样东西：存储、词表、归约、Worker 都各是各的
+    # 两支不共用任何一样东西：存储、词表、归约、归约循环都各是各的
     for name in ("observations", "judgements", "receipts", "coverage", "tree", "kind_store", "reduction_runner"):
         assert getattr(branches.session, name) is not getattr(branches.physical, name)
-    assert branches.session.reduction_worker is not branches.physical.reduction_worker
+    session_loop, physical_loop = runtime.components.behavior_loops
+    assert session_loop.runner is branches.session.reduction_runner
+    assert physical_loop.runner is branches.physical.reduction_runner
     # 配置层不复制窗口默认值：BehaviorConfig 缺省为 None，由组合根从唯一出处解析
     from habitus.config.behavior import BehaviorConfig
 
@@ -290,11 +292,10 @@ def test_runtime_start_and_stop_manage_behavior_workers(tmp_path: Path) -> None:
 
     async def scenario() -> None:
         await runtime.start()
-        branches = runtime.components.behavior
-        assert branches is not None
-        assert all(branch.reduction_worker.running for branch in branches)
+        loops = runtime.components.behavior_loops
+        assert len(loops) == 2 and all(loop.running for loop in loops)
         await runtime.stop()
-        assert not any(branch.reduction_worker.running for branch in branches)
+        assert not any(loop.running for loop in loops)
 
     asyncio.run(scenario())
 
@@ -310,18 +311,17 @@ def test_a_behavior_branch_that_cannot_start_does_not_block_the_runtime_or_the_o
         providers=providers,
         path_lock=PathLock(ProcessLocalLockStore()),
     )
-    branches = runtime.components.behavior
-    assert branches is not None
+    session_loop, physical_loop = runtime.components.behavior_loops
 
     async def broken() -> None:
         raise RuntimeError("physical branch cannot start")
 
-    branches.physical.reduction_worker.start = broken  # type: ignore[method-assign]
+    physical_loop.start = broken  # type: ignore[method-assign]
 
     async def scenario() -> None:
         await runtime.start()
         assert runtime.state is RuntimeState.RUNNING
-        assert branches.session.reduction_worker.running and not branches.physical.reduction_worker.running
+        assert session_loop.running and not physical_loop.running
         await runtime.stop()
 
     asyncio.run(scenario())
@@ -367,11 +367,10 @@ def test_close_stops_behavior_workers_like_stop_does(tmp_path: Path) -> None:
 
     async def scenario() -> None:
         await runtime.start()
-        branches = runtime.components.behavior
-        assert branches is not None
-        assert all(branch.reduction_worker.running for branch in branches)
+        loops = runtime.components.behavior_loops
+        assert len(loops) == 2 and all(loop.running for loop in loops)
         await runtime.close()
-        assert not any(branch.reduction_worker.running for branch in branches)
+        assert not any(loop.running for loop in loops)
 
     asyncio.run(scenario())
 
@@ -401,7 +400,7 @@ def test_component_group_rejects_foreign_instances(tmp_path: Path) -> None:
 
 def test_reduction_worker_treats_lock_busy_as_a_skip_not_a_failure() -> None:
     from habitus.behavior.reduction import BehaviorReductionBusyError
-    from habitus.runtime.behavior import BehaviorReductionWorker
+    from habitus.runtime.behavior_loop import BehaviorLoop
 
     class _BusyRunner:
         def __init__(self) -> None:
@@ -411,8 +410,11 @@ def test_reduction_worker_treats_lock_busy_as_a_skip_not_a_failure() -> None:
             self.calls += 1
             raise BehaviorReductionBusyError("lock busy")
 
-    worker = BehaviorReductionWorker(
+    worker = BehaviorLoop(
         _BusyRunner(),  # type: ignore[arg-type]
+        lane="session",
+        gauge=None,
+        generation=None,
         interval_seconds=1.0,
         shutdown_timeout_seconds=5.0,
     )
@@ -471,7 +473,7 @@ def test_the_reduction_worker_skips_a_tick_when_a_real_runner_finds_the_sweep_lo
     真正取锁时抛的裸 ``TimeoutError`` 被记成故障）。"""
 
     from habitus.foundation.observability import ObservationEvent
-    from habitus.runtime.behavior import BehaviorReductionWorker
+    from habitus.runtime.behavior_loop import BehaviorLoop
     from tests.unit.behavior.test_reduction_runner import Harness
 
     class _Events:
@@ -483,8 +485,14 @@ def test_the_reduction_worker_skips_a_tick_when_a_real_runner_finds_the_sweep_lo
 
     harness = Harness(tmp_path)
     events = _Events()
-    worker = BehaviorReductionWorker(
-        harness.runner, interval_seconds=60.0, shutdown_timeout_seconds=5.0, observer=events
+    worker = BehaviorLoop(
+        harness.runner,
+        lane="session",
+        gauge=None,
+        generation=None,
+        interval_seconds=60.0,
+        shutdown_timeout_seconds=5.0,
+        observer=events,
     )
 
     async def scenario() -> None:
