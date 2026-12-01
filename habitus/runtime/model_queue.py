@@ -7,14 +7,12 @@
  类          欠着的判据（全部现读盘）                      一项是什么
 ==========  ==========================================  ====================================================
  retry       重试堆里属于还没封口的日子、能重试的项        就近试一遍（``RetryStage.run_once``；会话轮、链各归各的处理器）
- unsealed    今天这一代还没做、有没选过词的未封口判断      选词一次（换代里的日子预期只读它的缓存；会话 lane 的判断
-             （判断上没带选词结果的，即物理 lane）          都带着选词结果，不欠）
  sync        同步到的版本没记、又没有要写的概念            记下同步到的版本（``SyncStage.run``；不调模型）
 ==========  ==========================================  ====================================================
 
 retry 之外都是已封口的日子的活：只在"换代的触发条件里除今天的完成标记之外都满足"时才算欠着（``sealed_day``：
-早于这一刻读序列，「未观测」的空白可能还没落树）。sync 排在今天这一代完成之后。
-换代不等队列，换代先做完、队列后做是允许的；只有 unsealed 是专为今天这一代的日子预期备的，这一代做完之后归预测拍自己选。
+早于这一刻读序列，「未观测」的空白可能还没落树）。sync 排在今天这一代完成之后。换代不等队列，换代先做完、队列后做是允许的。
+物理一支没带选词结果的判断不在这里提前选词，只在归约封口时选一次（裁定 120）。
 
 一项没做成分两种。
 
@@ -66,7 +64,6 @@ from habitus.runtime.model_queue_state import (
     SYNC,
     UNFINISHED,
     UNREACHABLE,
-    UNSEALED,
     WAITING,
     DrainReport,
     Item,
@@ -79,7 +76,6 @@ from habitus.runtime.model_queue_state import (
 from habitus.runtime.model_queue_work import DayWork, SceneWork, owed
 from habitus.runtime.scene_lock import SceneWriteLock
 from habitus.runtime.scene_night import SceneNightlyRun
-from habitus.runtime.unsealed import UnsealedFromJudgements
 from habitus.series.reader import SeriesReader
 
 #: 一趟 ``drain`` 最多几轮（保护闸：正常两三轮就没有可做的了）。
@@ -106,7 +102,6 @@ class ModelQueue:
         scene_lock: SceneWriteLock | None = None,
         marks: GenerationMarks | None = None,
         retry: RetryStage | None = None,
-        unsealed: UnsealedFromJudgements | None = None,
         settings: QueueSettings | None = None,
         traces: TraceFiles | None = None,
         journal: QueueJournal | None = None,
@@ -140,13 +135,7 @@ class ModelQueue:
         #: 这一趟里认欠账时第一个读盘的错（做完这一趟再抛）。
         self._scan_error: Exception | None = None
         #: 各类的欠账怎么从盘上认、一项怎么做（``runtime.model_queue_work``）。
-        self.daily = DayWork(
-            state=self.state,
-            clock=self.clock,
-            retry=retry,
-            unsealed=unsealed,
-            marks=marks,
-        )
+        self.daily = DayWork(state=self.state, retry=retry)
         self.sealed = SceneWork(state=self.state, scene=scene, reader=series, marks=marks)
 
     # ── 做到没有欠账 ─────────────────────────────────────────────────────────
@@ -304,7 +293,6 @@ __all__ = [
     "SYNC",
     "UNFINISHED",
     "UNREACHABLE",
-    "UNSEALED",
     "WAITING",
     "DrainReport",
     "ItemResult",

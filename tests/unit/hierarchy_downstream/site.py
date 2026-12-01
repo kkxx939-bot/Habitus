@@ -20,7 +20,8 @@ from habitus.behavior.kinds.store import BehaviorKindStore
 from habitus.conditions import LocalCalendar
 from habitus.config import HabitusConfig
 from habitus.infrastructure.store.sqlite import SQLiteLockStore
-from habitus.runtime.scene import build_scene_nightly, scene_branch_root
+from habitus.runtime.generation_weights import scene_branch_root
+from habitus.runtime.scene import build_scene_nightly
 from habitus.runtime.scene_night import NightReport, SceneNightlyRun
 from tests.series_helpers import read_series
 from tests.unit.runtime.concept_layer_site import SUBJECT, example_mapping

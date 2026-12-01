@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from habitus.behavior.fusion.lanes.session import SessionMessage, SessionMessageRole, split_turns
-from habitus.runtime.scene import scene_branch_root
+from habitus.runtime.generation_weights import scene_branch_root
 from habitus.scene.weights import WeightTable, WordEntry
 from habitus.scene.weights.store import WeightStore
 from tests.unit.word_pick.site import CST, MISSING, NONE, Router, Site, Word, description

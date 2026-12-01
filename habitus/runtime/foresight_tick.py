@@ -1,10 +1,8 @@
-"""那一拍（每槽一拍，对齐槽边界）：推水位、写没在看的时段、给还没封口的判断选词。
+"""那一拍（每槽一拍，对齐槽边界）：推水位、写没在看的时段。
 
 没在看的时段：每拍开头读水位，离系统确知在看的那一刻（``ticked_at`` 与最后一段空白的结尾里晚的那个）超过容差
 （``unwatched_tolerance_slots`` 槽），就把这一段交会话一支写成一条「未观测」空判断（由归约落树，这里不碰行为树）；写不成这一拍
 报出、水位不推（下一拍再写，不会漏）。第一次启动、盘上没有水位时不写（不知道之前在不在跑）。
-
-选词：还没封口、判断上没带选词结果的（物理一支）交未封口的桥选词（``UnsealedReader.prepare``，模型此刻用不了就留到下一拍）。
 
 整拍持预测根租约。常驻 worker 把换代的那一眼交进来（``run_once`` 的 ``before``）：拿到租约之后先做它、再做这一拍，同一次持有之内
 串行——换代那一槽的这一拍顺延到换代做完，``lateness_seconds`` 里含换代用时；换代占用的那一段系统是在看的，不算进没在看的时段
@@ -20,7 +18,6 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
-from habitus.foresight import UnsealedReader
 from habitus.foundation.observability import NullObserver, ObservationEvent, ObservationStatus, Observer
 from habitus.foundation.tracing import TraceSink, open_trace, set_attributes, span
 from habitus.runtime.generation_lease import Lease, LeaseBusyError
@@ -45,7 +42,6 @@ class TickReport:
 class ForesightTick:
     def __init__(
         self,
-        unsealed: UnsealedReader,
         *,
         zone: ZoneInfo,
         lane: str = "session",
@@ -57,7 +53,6 @@ class ForesightTick:
     ) -> None:
         if not lane:
             raise ValueError("lane must be non-empty text")
-        self.unsealed = unsealed
         self.zone = zone
         self.lane = lane
         self.observer: Observer = observer if observer is not None else NullObserver()
@@ -117,7 +112,6 @@ class ForesightTick:
         mark, gap = await self.track.begin(now, entered) if self.track is not None else (TickWatermark(), None)
         previous = gap[0] if gap is not None else mark.watched_until  # 刚写了「未观测」：``begin`` 已把水位推到此刻
         ticks = None if previous is None or self.track is None else round((now - previous) / self.track.slot)
-        await self.unsealed.prepare(until=now)
         if self.track is not None:
             await self.track.write(mark.ticked(now))
         return TickReport(now, unwatched=gap, ticks_since_previous=ticks)

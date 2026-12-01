@@ -16,7 +16,6 @@ from habitus.runtime.generation_lease import Lease
 from habitus.runtime.generation_runner import GenerationRunner
 from habitus.runtime.model_queue import ModelQueue
 from habitus.runtime.scene_night import SceneNightlyRun
-from habitus.runtime.unsealed import UnsealedFromJudgements
 
 
 @dataclass(frozen=True)
@@ -32,8 +31,6 @@ class ScenePipeline:
     tick: ForesightTick | None
     #: 这一支的预测根租约（有那一拍时在那一拍手里，没有时那一槽自己持）。
     lease: Lease
-    #: 这一支未封口的那座桥（那一拍与模型队列共用，带选词缓存；没开预测层是 None）。
-    unsealed: UnsealedFromJudgements | None = None
 
     def __post_init__(self) -> None:
         """实例同一性：这一支的换代、队列读的都是这一支的行为树与写锁。接错了进程照常、健康全绿，一处都不报错。"""

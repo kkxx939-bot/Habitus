@@ -7,7 +7,7 @@
 换代的串法（重读放假数据 → 重试收尾 → 读序列 → 数在用的词 → 语义树 → 算权重表 → 昨天的过线（顺带和白天记的对账）→ 关系卡片 → 习惯卡片 → 完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
 （``runtime.generation_runner.GenerationRunner``：连续定稿到昨天、预测拍水位过了余量后做今天这一代），交给预测 worker
 每槽先调（``runtime.foresight_worker``，同一次预测根租约之内先换代、再做那一拍）。完成标记、每代报告与
-trace 都在这一支的 ``<scene_root>/<lane>/generation`` 下。换代里没有模型调用：调模型的活（出错重试、物理 lane 未封口判断的选词）
+trace 都在这一支的 ``<scene_root>/<lane>/generation`` 下。换代里没有模型调用：调模型的活（出错重试）
 由模型队列做（``runtime.model_queue``，``build_model_queue``
 装好、交给 ``ModelQueueWorker``）；两边共用一份 ``ModelQueueState``——换代读"各类还欠着几项"，
 队列读"换代是不是在做"——与一把语义树写锁（``runtime.scene_lock``）。这几样都是一支一份：两支的换代、队列、锁、租约、
@@ -45,7 +45,7 @@ from habitus.runtime.generation_report import GenerationReports
 from habitus.runtime.generation_runner import GenerationRunner, GenerationSettings
 from habitus.runtime.generation_trace import ModelCallTracer, SpanBackend, TraceFiles
 from habitus.runtime.generation_vocabulary import VocabularyCounter
-from habitus.runtime.generation_weights import LaneWeights
+from habitus.runtime.generation_weights import LaneWeights, scene_branch_root, weights_config
 from habitus.runtime.habit_cards import HabitCards
 from habitus.runtime.lifecycle_retry import retry_ledger
 from habitus.runtime.model_queue import ModelQueue, ModelQueueState, QueueJournal, QueueSettings
@@ -55,21 +55,13 @@ from habitus.runtime.relation_cards import RelationCards
 from habitus.runtime.scene_lock import SceneWriteLock
 from habitus.runtime.scene_night import SceneNightlyRun
 from habitus.runtime.scene_vocabulary import VocabularyCatalog, kind_resolution
-from habitus.runtime.unsealed import UnsealedFromJudgements, unreduced_gaps
+from habitus.runtime.unsealed import unreduced_gaps
 from habitus.scene.concepts.store import ConceptStore
-from habitus.scene.weights import WeightsConfig
 from habitus.scene.weights.crossing_store import CrossingStore
 from habitus.scene.weights.crossings import CrossingRule
 from habitus.scene.weights.store import WeightStore
 from habitus.series.reader import SeriesReader
 from habitus.temporal import Rulers
-
-
-def scene_branch_root(config: HabitusConfig, lane: str) -> Path:
-    """一支的语义树根 ``<scene_root>/<lane>``（裁定 42）：这一支的概念集、完成标记、换代报告、trace、模型队列流水与重试账
-    都在它下面，锁与租约的键也由它派生。"""
-
-    return config.scene_root / lane
 
 
 def build_scene_nightly(
@@ -160,18 +152,6 @@ def build_generation(
     )
 
 
-def weights_config(config: HabitusConfig) -> WeightsConfig:
-    """算权重表的数：步子、遍数、分档从 ``scene.weights`` 抄，并成一次的窗口从 ``temporal`` 抄（和复现同一把尺子）。"""
-
-    weights = config.scene.weights
-    return WeightsConfig(
-        step=float(weights.step),
-        passes=weights.passes,
-        merge_window_seconds=config.temporal.merge_window_seconds,
-        gap_bands=weights.gap_bands,
-    )
-
-
 def lane_weights(config: HabitusConfig, lane: str) -> LaneWeights:
     """一支的权重表：存在这一支的语义树根下（``<scene_root>/<lane>/weights/<lane>/``），最晚一代之外留
     ``lifecycle.fallback_generations`` 代。"""
@@ -240,7 +220,6 @@ def assemble_branch(
     ledger_lease: Lease,
     lock_store: LockStore,
     observer: Observer,
-    unsealed: UnsealedFromJudgements | None = None,
     tick: ForesightTick | None = None,
 ) -> ScenePipeline | None:
     """组合根的那一段，一支一份（裁定 102：两条独立管线）：这一支的语义树 + 换代 + 模型队列，与预测 worker 替这一支做的那一槽（换代的
@@ -277,11 +256,11 @@ def assemble_branch(
     look = build_generation_runner(config, generation, root=root, traces=traces, observer=observer)
     queue = build_model_queue(
         config, root=root, scene=scene, generation=generation, branch=branch, state=state, retry=retry,
-        unsealed=unsealed, traces=traces, lock_store=lock_store, observer=observer, scene_lock=scene_lock,
+        traces=traces, lock_store=lock_store, observer=observer, scene_lock=scene_lock,
     )  # fmt: skip
     return ScenePipeline(
         behavior=branch, scene=scene, generation=look, queue=queue, foresight=foresight, tick=tick,
-        lease=ledger_lease, unsealed=unsealed,
+        lease=ledger_lease,
     )  # fmt: skip
 
 
@@ -324,7 +303,6 @@ def build_model_queue(
     branch: BehaviorRuntimeComponents,
     state: ModelQueueState,
     retry: RetryStage | None,
-    unsealed: UnsealedFromJudgements | None,
     traces: TraceFiles | None,
     lock_store: LockStore,
     observer: Observer | None = None,
@@ -361,7 +339,6 @@ def build_model_queue(
         scene_lock=scene_lock,
         marks=generation.marks,
         retry=retry,
-        unsealed=unsealed,
         settings=model_queue_settings(config),
         traces=traces,
         journal=QueueJournal(root / "model_queue", artifact_root=root, zone=config.locale.zone()),
@@ -490,7 +467,5 @@ __all__ = [
     "model_queue_settings",
     "model_tracer",
     "relation_cards",
-    "scene_branch_root",
     "scene_write_lock_key",
-    "weights_config",
 ]

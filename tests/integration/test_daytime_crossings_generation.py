@@ -9,7 +9,7 @@ import json
 from datetime import datetime, time, timedelta
 from pathlib import Path
 
-from habitus.runtime.scene import scene_branch_root
+from habitus.runtime.generation_weights import scene_branch_root
 from habitus.scene.weights.crossing_store import CrossingStore
 from tests.unit.runtime.daytime_site import DAY, TODAY_DID, A, B, DaytimeSite, V, W, at, entry
 from tests.unit.word_pick.site import CST

@@ -87,7 +87,6 @@ def main(root: Path, mode: str, worker_id: str, looks: int, scene_seconds: float
         from datetime import timedelta
         from zoneinfo import ZoneInfo
 
-        from habitus.foresight import NoUnsealed
         from habitus.infrastructure.store.sqlite import SQLiteLockStore
         from habitus.runtime.foresight_tick import ForesightTick
         from habitus.runtime.generation_lease import Lease
@@ -113,7 +112,6 @@ def main(root: Path, mode: str, worker_id: str, looks: int, scene_seconds: float
             poll_seconds=0.05,
         )
         run = ForesightTick(
-            NoUnsealed(),
             zone=ZoneInfo("Asia/Shanghai"),
             clock=lambda: at(TODAY, 10, 15),
             track=TickTrack(watermark, slot=timedelta(minutes=15), tolerance_slots=2),

@@ -13,7 +13,7 @@ from habitus.foundation.observability import ObservationEvent, ObservationStatus
 from habitus.runtime.foresight_tick import ForesightTick
 from habitus.runtime.foresight_worker import ForesightWorker, SlotBranch
 from habitus.runtime.generation_watermark import TickTrack, TickWatermarkStore
-from tests.unit.runtime.test_foresight_tick import TODAY, Picking
+from tests.unit.runtime.test_foresight_tick import TODAY
 from tests.unit.scene.fixtures import at
 
 
@@ -26,15 +26,14 @@ class Recorder:
 
 
 def worker(tmp_path, *, broken: bool = False, recorder: Recorder | None = None) -> ForesightWorker:  # type: ignore[no-untyped-def]
-    picking = Picking()
     track = TickTrack(TickWatermarkStore(tmp_path / "foresight"), slot=timedelta(minutes=15), tolerance_slots=2)
-    tick = ForesightTick(picking, zone=ZoneInfo("Asia/Shanghai"), clock=lambda: at(TODAY, 10, 15), track=track)
-    if broken:  # 那一拍抛了（选词那一步的存储读不了）
+    tick = ForesightTick(zone=ZoneInfo("Asia/Shanghai"), clock=lambda: at(TODAY, 10, 15), track=track)
+    if broken:  # 那一拍抛了（水位写不进去）
 
-        async def unreadable(*, until: object) -> None:
-            raise ForesightError("judgement store cannot be read")
+        async def unwritable(mark: object) -> None:
+            raise ForesightError("watermark cannot be written")
 
-        picking.prepare = unreadable  # type: ignore[method-assign,assignment]
+        track.write = unwritable  # type: ignore[method-assign,assignment]
     # 时钟停在 10:15，正好是一个槽边界：起来这一拍就跑，下一拍等 10:30
     return ForesightWorker(
         (SlotBranch("session", tick=tick),),

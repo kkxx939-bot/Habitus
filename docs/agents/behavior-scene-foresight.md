@@ -76,25 +76,26 @@
 - 完成标记的形状是 `generation_mark_v3`（没有 `stamped_days`）；旧版本的标记读到时报错并点名文件，不迁移。旧的夜线 Job 账与 `last_run.json` 不读、不迁移。
 - 换代复用领域无关的锁、原子文件与退避原语，不复用 MemoryJob 本体。
 
-## 模型队列（裁定 97、108）
+## 模型队列（裁定 97、108、120）
 
-- 调模型的活（出错重试就近试、物理一支未封口判断的选词）都在模型队列 Worker 里一项一项做；另有不调模型的一类：同步到的
-  词表版本没记、又没有要写的概念时记下版本，在今天这一代完成之后才算欠着。
+- 调模型的活（出错重试就近试）在模型队列 Worker 里一项一项做；另有不调模型的一类：同步到的词表版本没记、又没有要写的概念时
+  记下版本，在今天这一代完成之后才算欠着。只有这两类（`CATEGORIES == ("retry", "sync")`）。
+- 物理一支没带选词结果的判断只在归约封口时选一次词；队列和那一拍都不提前替它选（裁定 120）。
 - "还欠什么"每一轮从盘上现算，不记账。
 - 换代在做时队列在两项之间停下。
 
-## 那一拍（裁定 96、99）
+## 那一拍（裁定 96、99、120）
 
-- 一拍一槽、对齐槽边界，整拍持预测根租约（`runtime/foresight_tick.py`），只做四件事：
+- 一拍一槽、对齐槽边界，整拍持预测根租约（`runtime/foresight_tick.py`），只做三件事：
   - 带动换代：预测 Worker 每槽先看一眼这一支的换代，再做这一拍。
   - 两拍之间隔了超过 `foresight.unwatched_tolerance_slots` 槽，把中间那段交会话一支写成「未观测」空判断，由归约落树；写不成这一拍报出、水位不推。
   - 推水位 `ticked_at`。
-  - 给物理一支还没落树、还没选上词的判断选词（`UnsealedReader.prepare`）。
+- 不给还没封口的判断提前选词（裁定 120）。
 - 水位文件是 `tick_watermark_v2`：`formed_through`、`formed_generation` 两键照旧在，写成 null，不读。
 
 ## 预测层与提醒出口
 
-- `foresight` 包只有那一拍选词的读口（`UnsealedReader`）与错误类：不碰 infrastructure、不读 `series.reader`、不触达 behavior（架构测试守着）。水位与出口传输状态的读写在 `runtime/foresight_*`。
+- `foresight` 包只有错误类（`ForesightError`）：不碰 infrastructure、不读 `series.reader`、不触达 behavior（架构测试守着）。水位与出口传输状态的读写在 `runtime/foresight_*`。
 - 提醒出口只管传输：可取清单（`OpenRequest`，`publish` 整份重写这一支的清单）、清扫、带租约交给宿主（`POST /api/v1/reminders/claim`、特性名 `reminders_v1`、`Runtime.claim_reminders`）；租约与一次取几条是 `foresight.outlet_lease_minutes`、`outlet_claim_limit`。现在没有代码往出口里写，宿主来取得到空清单。
 - 归约封口的 `reminded` 恒为假（`behavior/reduction/runner.py` 的 `_never_reminded`）；会话 lane 的提醒反馈用自带的 `NoReminders`。这两个口留在 behavior/ 里。
 

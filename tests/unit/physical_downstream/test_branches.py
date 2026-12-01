@@ -152,17 +152,19 @@ def test_c3_the_session_scene_lock_held_elsewhere_stops_only_the_session_slot(tm
         world.close()
 
 
-def _fail_fast(raw: dict[str, Any]) -> None:
+def _fail_on_the_second(raw: dict[str, Any]) -> None:
     raw["scene"] = {"enabled": True}
-    raw["models"]["call_failures"] = {"breaker_failure_threshold": 1}
+    raw["models"]["call_failures"] = {"breaker_failure_threshold": 2}
 
 
 def test_c4_a_model_outage_pauses_both_branch_queues_through_the_one_chat_breaker(tmp_path: Path) -> None:
-    """阶段 C 的造法（物理那条没选词的判断放在今天这一代之前，``unsealed`` 才认欠账）。裁定 108 起"整体退避"并进了对话熔断：
-    两支共用一个对话模型、一个熔断——物理一支的选词把模型调不通，熔断打开，两支的队列都停在试探之前、不再问模型；健康检查
-    只有一项 ``model_chat`` 写着原因，模型队列那几项不报退避。"""
+    """裁定 108 起"整体退避"并进了对话熔断：两支共用一个对话模型、一个熔断——物理一支的模型活把模型调不通，熔断打开，两支的
+    队列都停在试探之前、不再问模型；健康检查只有一项 ``model_chat`` 写着原因，模型队列那几项不报退避。
 
-    world = World(tmp_path, start=at(D13, 0), edit=_fail_fast)
+    物理一支在队列里调模型的活现在只有出错重试（提前选词裁定 120 删了）：一条物理判断封口时选词模型调不通（第一次失败，
+    熔断配成两次才开），这一条进重试堆；队列就近重试它时再调不通，熔断打开。"""
+
+    world = World(tmp_path, start=at(D13, 0), edit=_fail_on_the_second)
     try:
         _session(world)
         _day(world, D13)
@@ -177,19 +179,25 @@ def test_c4_a_model_outage_pauses_both_branch_queues_through_the_one_chat_breake
             delivery("late", [("吃药", at(today, 0, 40), at(today, 0, 50))],
                      [(at(today, 0), at(today, 1), "observing")], sent_at=at(today, 1)),
         )  # fmt: skip
-        world.reduce()
         world.router.physical.extend([ModelTransportError("down")] * 20)
+        backlog = world.physical.retry_backlog
+        moment = at(today, 1)
+        while backlog.count() == 0 and moment <= at(today, 3):
+            world.set_clock(moment)
+            world.reduce()  # 封口时选词：模型调不通，这一条进重试堆
+            moment += timedelta(minutes=15)
+        assert backlog.count() == 1, "the physical judgement was never set aside for a retry"
         before = len(world.router.physical_calls())
-        reports = world.drain(at(today, 1))
+        reports = world.drain(moment)
         asked = len(world.router.physical_calls())
-        assert asked > before, "the physical queue never asked for the judgement"
+        assert asked > before, "the physical queue never retried the judgement"
         assert reports["physical"].backing_off_until is not None, reports
         health = asyncio.run(world.runtime.health())
         chat = next(check for check in health.checks if check.name == "model_chat")
         assert chat.status is RuntimeHealthStatus.DEGRADED and "network_error" in chat.detail, chat
         assert not any("backoff" in check.name for check in health.checks)
         # 熔断开着、没到试探的时候：两支都不再问模型
-        reports = world.drain(at(today, 1) + timedelta(seconds=30))
+        reports = world.drain(moment + timedelta(seconds=30))
         assert len(world.router.physical_calls()) == asked
         assert all(report.backing_off_until is not None for report in reports.values()), reports
     finally:

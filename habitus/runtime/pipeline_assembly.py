@@ -1,5 +1,5 @@
 """一支的下游管线在组合根的组装（裁定 102，裁定 42 两条独立管线）：``assemble_downstream`` 对行为侧的每一支调一次
-``assemble_pipeline``——这一支的完成标记、trace、预测根租约、预测层、未封口的桥、那一拍，再交 ``runtime.scene.assemble_branch``
+``assemble_pipeline``——这一支的完成标记、trace、预测根租约、预测层、那一拍，再交 ``runtime.scene.assemble_branch``
 装语义树、换代与模型队列。代码一套，按支各装一份、各用各的根；这一支发出的观测事件都带上 lane。"""
 
 from __future__ import annotations
@@ -22,18 +22,17 @@ from habitus.runtime.foresight import (
     build_foresight_tick,
     build_outlet,
     foresight_root_lease,
-    unsealed_bridge,
 )
 from habitus.runtime.foresight_outlet import ReminderOutlet
 from habitus.runtime.foresight_tick import ForesightTick
 from habitus.runtime.foresight_worker import ForesightWorker
 from habitus.runtime.generation_lease import Lease
 from habitus.runtime.generation_trace import SpanBackend
+from habitus.runtime.generation_weights import scene_branch_root
 from habitus.runtime.model_queue_worker import ModelQueueWorker
 from habitus.runtime.pipeline import ScenePipeline
-from habitus.runtime.scene import assemble_branch, build_workers, generation_marks, generation_traces, scene_branch_root
+from habitus.runtime.scene import assemble_branch, build_workers, generation_marks, generation_traces
 from habitus.runtime.session_lane import unwatched_writer
-from habitus.runtime.unsealed import UnsealedFromJudgements
 
 
 def assemble_pipeline(
@@ -60,8 +59,8 @@ def assemble_pipeline(
     marks, traces = generation_marks(root), generation_traces(root, span_backend)
     # 这一支的预测根租约：预测 worker 每槽替这一支持一次，在它里面先看一眼换代、再做那一拍（没开预测层时只看换代）
     lease = foresight_root_lease(config, lock_store, lane)
-    foresight, unsealed, tick = (
-        (None, None, None)
+    foresight, tick = (
+        (None, None)
         if not config.foresight.enabled
         else branch_foresight(
             config, branch, outlet=outlet, observer=observer, trace=traces.sink, unwatched=unwatched, lease=lease
@@ -78,7 +77,6 @@ def assemble_pipeline(
         ledger_lease=lease,
         lock_store=lock_store,
         observer=observer,
-        unsealed=unsealed,
         tick=tick,
     )
 
@@ -92,17 +90,13 @@ def branch_foresight(
     trace: Callable[[date], TraceSink],
     unwatched: Callable[[datetime, datetime], object] | None,
     lease: Lease,
-) -> tuple[ForesightRuntimeComponents, UnsealedFromJudgements, ForesightTick]:
-    """一支的预测层、未封口的桥与那一拍。"""
+) -> tuple[ForesightRuntimeComponents, ForesightTick]:
+    """一支的预测层与那一拍。"""
 
     built = build_foresight_components(config, lane=branch.lane.value, outlet=outlet)
     assert built is not None  # 调用方只在开了预测层时调
-    # 未封口的判断经那座桥（判断存储 + 消费账本 + 归约的选词器）选词：那一拍与模型队列共用这一座
-    unsealed = unsealed_bridge(branch)
-    tick = build_foresight_tick(
-        built, config=config, unsealed=unsealed, observer=observer, trace=trace, unwatched=unwatched, lease=lease
-    )
-    return built, unsealed, tick
+    tick = build_foresight_tick(built, config=config, observer=observer, trace=trace, unwatched=unwatched, lease=lease)
+    return built, tick
 
 
 @dataclass(frozen=True)

@@ -11,9 +11,9 @@ from habitus.foundation.observability import ObservationStatus
 from habitus.model_client.breaker import CircuitBreaker
 from habitus.series import EventSeries
 
-RETRY, UNSEALED, SYNC = "retry", "unsealed", "sync"
+RETRY, SYNC = "retry", "sync"
 #: 各类活，按一轮里的先后。
-CATEGORIES = (RETRY, UNSEALED, SYNC)
+CATEGORIES = (RETRY, SYNC)
 
 #: 一项的结局：做成了；做完了但判据还说欠着（模型没答成）；抛了；还没准备好（锁被另一进程拿着）；模型此刻用不了。
 DONE, UNFINISHED, FAILED, WAITING, UNREACHABLE = "done", "unfinished", "failed", "waiting", "unreachable"
@@ -163,7 +163,6 @@ __all__ = [
     "SYNC",
     "UNFINISHED",
     "UNREACHABLE",
-    "UNSEALED",
     "WAITING",
     "DrainReport",
     "Item",

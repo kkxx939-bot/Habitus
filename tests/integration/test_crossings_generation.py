@@ -22,8 +22,7 @@ from habitus.infrastructure.store.contracts import PathLock
 from habitus.runtime import build_runtime
 from habitus.runtime.generation_result import STEPS
 from habitus.runtime.generation_summary import flatten
-from habitus.runtime.generation_weights import parents_of
-from habitus.runtime.scene import weights_config
+from habitus.runtime.generation_weights import parents_of, weights_config
 from habitus.scene.concepts.store import ConceptStore
 from habitus.scene.weights import day_calendar, events_of, unseen_of
 from habitus.scene.weights.crossing_store import CrossingStore

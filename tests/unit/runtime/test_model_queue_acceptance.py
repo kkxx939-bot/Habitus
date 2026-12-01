@@ -561,27 +561,40 @@ def test_g4_what_is_owed_keeps_its_age_and_its_generations_across_midnight(tmp_p
 
 
 def test_g5_a_category_whose_backlog_cannot_be_read_does_not_stop_the_ones_after_it(tmp_path) -> None:
-    """G5（"一条卡住不挡后面的"对读盘出错同样成立；出错不能静默）：未封口那一类认欠账时读盘抛了——这一类记失败，后面的
-    同步词表这一趟照做完；健康面报出哪一类、原因码；这一趟做完后 ``drain()`` 仍把那个读盘的错抛出来。坏的地方修好后，下一趟
-    自己恢复、健康面那一项消掉。
+    """G5（"一条卡住不挡后面的"对读盘出错同样成立；出错不能静默）：排在前面的出错重试那一类认欠账时读盘抛了——这一类记失败，
+    后面的同步词表这一趟照做完；健康面报出哪一类、原因码；这一趟做完后 ``drain()`` 仍把那个读盘的错抛出来。坏的地方修好后，
+    下一趟自己恢复、健康面那一项消掉。（原来借未封口那一类，裁定 120 删了它，改借出错重试；测的通用行为不变。）
 
     撤回即失败：认欠账抛了就中断这一趟，后面的同步词表没做。"""
 
     site, scene = synced(tmp_path)
     broken = [True]
-    queue = queue_on(tmp_path, scene, site, unsealed=FakeBridge(broken=broken))
+    queue = queue_on(tmp_path, scene, site, retry=UnreadableStage(tmp_path, broken))
     worker = ModelQueueWorker((queue,), shutdown_timeout_seconds=1.0)
-    with pytest.raises(ValueError, match="judgement store is corrupt"):
+    with pytest.raises(ValueError, match="retry backlog is corrupt"):
         asyncio.run(queue.drain())
     assert scene.concepts.synced_version() == scene.syncing.catalog.current().version  # 后面的类做完了
-    assert queue.state.errors == {"unsealed": "ValueError"}
+    assert queue.state.errors == {RETRY: "ValueError"}
     checks = {check.name: check for check in health_module._model_queue_checks(worker.queues[0])}
-    assert "unsealed: ValueError" in checks["model_queue_scan"].detail
+    assert "retry: ValueError" in checks["model_queue_scan"].detail
     assert checks["model_queue_scan"].status.value == "degraded" and checks["model_queue_scan"].critical is False
 
     broken[0] = False
     assert asyncio.run(queue.drain()).clear and queue.state.errors == {}
     assert health_module._model_queue_checks(worker.queues[0]) == []
+
+
+class UnreadableStage(RetryStage):
+    """重试堆读不出的重试编排：``broken`` 为真时认欠账（``due``）读盘抛错；修好后是一个空堆。"""
+
+    def __init__(self, root: Path, broken: list[bool]) -> None:
+        super().__init__(retry_stage(root, CountingChains()).branches)
+        self.broken = broken
+
+    def due(self, *, through: date) -> tuple[RetryItem, ...]:
+        if self.broken[0]:
+            raise ValueError("retry backlog is corrupt")
+        return super().due(through=through)
 
 
 class SlowReduce:
@@ -707,45 +720,33 @@ def test_g7_items_left_by_a_kill_are_tried_again_after_a_restart_not_dropped_as_
 
 
 def test_h2_a_round_cut_short_by_the_backoff_still_records_what_every_category_owes(tmp_path) -> None:
-    """H2：熔断打开让一轮中途到此为止（这里第一项模型调用失败、熔断配成 1 次就开，裁定 108）——排在后面的各类"还欠几项"
-    仍从盘上认一遍再记：健康面与换代报告读到的不是上一次的旧数。"""
+    """H2：熔断打开让一轮中途到此为止（这里出错重试那一项的模型调用失败、熔断配成 1 次就开，裁定 108）——排在后面的各类
+    "还欠几项"仍从盘上认一遍再记：健康面与换代报告读到的不是上一次的旧数。（原来借未封口那一类，裁定 120 删了它，改借
+    出错重试；测的通用行为不变。）"""
 
     site, scene = synced(tmp_path)
     breaker = chat_breaker([NOW])
-    bridge = FakeBridge(failure=ModelTransportError("connection refused"), breaker=breaker)
-    queue = queue_on(tmp_path, scene, site, unsealed=bridge, state=ModelQueueState(breaker))
+    chains = BreakingChains(breaker, ModelTransportError("connection refused"))
+    stage = retry_stage(tmp_path, chains)
+    stage.branches[0].backlog.put(chain_item("模型调不通的链", TODAY))
+    queue = queue_on(tmp_path, scene, site, retry=stage, state=ModelQueueState(breaker))
     report = asyncio.run(queue.drain())
-    assert done(report) == [("unsealed", UNREACHABLE)] and queue.state.down()
+    assert done(report) == [(RETRY, UNREACHABLE)] and queue.state.down()
     # 排在后面的同步词表这一轮没做，"还欠几项"照样从盘上认过、记下了
     assert report.owed[SYNC] == 1
 
 
-class FakeBridge:
-    """未封口那座桥的替身：``broken`` 为真时认欠账读盘抛错；``failure`` 给了就一项欠着、做的时候模型调用失败。"""
+class BreakingChains(CountingChains):
+    """链处理器的替身：试的时候模型调不通（像归约里的选词那样把这次失败记进同一个对话熔断），这一项"模型用不了"。"""
 
-    unavailable = None
-
-    def __init__(
-        self,
-        *,
-        broken: list[bool] | None = None,
-        failure: BaseException | None = None,
-        breaker: CircuitBreaker | None = None,
-    ) -> None:
-        self.broken = broken if broken is not None else [False]
+    def __init__(self, breaker: CircuitBreaker, failure: ModelTransportError) -> None:
+        super().__init__(Attempt.UNAVAILABLE)
+        self.breaker = breaker
         self.failure = failure
-        self.breaker = breaker  # 给了就像选词的客户端那样，把这次失败记进同一个对话熔断
 
-    def unclassified(self) -> int:
-        if self.broken[0]:
-            raise ValueError("judgement store is corrupt")
-        return 0 if self.failure is None else 1
-
-    async def prepare(self, *, until):  # type: ignore[no-untyped-def]
-        assert self.failure is not None
-        if self.breaker is not None and isinstance(self.failure, ModelTransportError):
-            self.breaker.record_failure(self.failure)
-        raise self.failure
+    async def attempt(self, item: RetryItem) -> Attempt:
+        self.breaker.record_failure(self.failure)
+        return await super().attempt(item)
 
 
 class PerItemChains(CountingChains):

@@ -31,7 +31,7 @@ from habitus.behavior.tree import BehaviorTree
 from habitus.conditions import DayTypeCalendar
 from habitus.config import HabitusConfig
 from habitus.runtime.daytime_log import DaytimeLog, daytime_log_of
-from habitus.runtime.generation_weights import parents_of
+from habitus.runtime.generation_weights import parents_of, scene_branch_root, weights_config
 from habitus.runtime.scene_vocabulary import kind_resolution
 from habitus.scene.concepts.store import ConceptStore
 from habitus.scene.weights import Event, WeightsConfig, WeightTable, day_calendar, events_of, open_segments
@@ -194,9 +194,6 @@ def build_daytime_crossings(
 
     if calendar is None or not (config.scene.enabled and config.foresight.enabled):
         return None
-    # 调用时才 import：语义树一侧的装配（``runtime.scene``）import 行为侧的装配，行为侧装会话一支时又要调这里
-    from habitus.runtime.scene import scene_branch_root, weights_config
-
     lane = kinds.lane.value
     root = scene_branch_root(config, lane)
     weights = config.scene.weights

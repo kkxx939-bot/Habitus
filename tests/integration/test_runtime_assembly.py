@@ -547,7 +547,6 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     foresight = pipeline.foresight
     assert foresight is not None and foresight.lane == "session"
     from habitus.runtime.foresight_worker import ForesightWorker
-    from habitus.runtime.unsealed import UnsealedFromJudgements
 
     assert isinstance(slots, ForesightWorker)
     tick = pipeline.tick
@@ -576,14 +575,14 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     assert nightly.scene.behavior_tree is behavior.tree and nightly.scene.concepts.directory.parent == scene_root
     assert nightly.closed_days == behavior.reduction_runner.closed_days
     # 模型队列（A1）：做的是换代那棵语义树的活，换代读它的状态认"各类还欠着几项"；与换代共用重试堆的编排、
-    # 未封口的桥、完成标记；租约与语义树写锁不同键
+    # 完成标记；租约与语义树写锁不同键
     queue_worker = runtime.components.model_queue
     assert queue_worker is not None
     queue = pipeline.queue
     assert queue_worker.queues == (queue, physical.queue)
     assert queue.scene is nightly.scene and queue.sealed_day == nightly.sealed_day
     assert nightly.queue_owed == queue.state.owed_now
-    assert queue.daily.retry is nightly.retry and queue.daily.bridge is tick.unsealed
+    assert queue.daily.retry is nightly.retry
     assert queue.marks is nightly.marks
     assert queue.lease.key.startswith("scene:model-queue:") and queue.lease.key != scene_lock.lease.key
     assert queue.settings.poll_seconds == runtime.config.scene.model_queue_poll_seconds
@@ -598,9 +597,8 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     assert generation.watermark is not None and generation.margin.total_seconds() == 30 * 60
     # 序列读者按名字记脏日水位（实时化缺陷 5）
     assert generation.series.name == "generation" and generation.series.logs == (behavior.reduction_runner.dirty_days,)
-    # 那一拍给还没封口的判断选词用的是这一支那座桥
-    unsealed = tick.unsealed
-    assert isinstance(unsealed, UnsealedFromJudgements) and unsealed.judgements is behavior.judgements
+    # 那一拍与模型队列都不再给还没封口的判断提前选词（裁定 120）：哪儿都没有那座桥
+    assert not hasattr(tick, "unsealed") and not hasattr(queue.daily, "bridge") and not hasattr(pipeline, "unsealed")
     assert tick.zone == runtime.config.locale.zone()
     assert slots.interval_seconds == runtime.config.foresight.tick_interval_seconds
 

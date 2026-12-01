@@ -2,7 +2,7 @@
 
 - 口在行为侧装会话一支时随构造器交给会话 lane：预测层和语义树都开着才是真的口，只开语义树是什么都不做的默认实现；物理一支没有口。
 - 口用的当地日历和两支语义树、换代用的是同一个对象（换代开头重读放假数据换的就是它）。
-- 口读没落树的判断用自己的读法（判断存储 + 消费账本），不借下游那拍和模型队列用的那座桥。
+- 口读没落树的判断用自己的读法（判断存储 + 消费账本）；下游那拍和模型队列原来用的那座选词的桥裁定 120 删了。
 - 那一天口第一次真的去看（有表、表的截止日早于那一天、这一轮选上了真的词）就把记录文件建出来，一条都没记也有一个空文件；
   没有表、表太新、这一轮是「表外」时不建。
 """
@@ -17,6 +17,7 @@ import pytest
 from habitus.behavior.fusion.lanes.session.lane import NoTurnRecorded
 from habitus.runtime import pipeline_assembly
 from habitus.runtime.daytime_crossings import DaytimeCrossings
+from habitus.runtime.unsealed import WordedFromJudgements
 from tests.unit.runtime.daytime_site import DAY, MISSING, A, DaytimeSite, W, at, entry
 from tests.unit.word_pick.site import Site
 
@@ -48,7 +49,8 @@ def test_the_hook_reads_unsealed_judgements_without_the_downstream_bridge(site: 
     session = site.runtime.components.pipeline("session")
     assert session is not None
 
-    assert site.hook.unsealed is not session.unsealed
+    # 下游那座选词的桥裁定 120 删了；口用的是自己那一份只读的读法
+    assert isinstance(site.hook.unsealed, WordedFromJudgements) and not hasattr(session, "unsealed")
     assert site.hook.unsealed.judgements is site.session.judgements
     assert site.hook.unsealed.ledger is site.session.reduction_runner.ledger
 

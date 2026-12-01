@@ -1,8 +1,8 @@
 """预测层在组合根的组装。
 
-组装的部件：那一拍（``ForesightTick``，由 ``build_foresight_tick`` 装：落盘的水位、没在看的时段、给还没封口的判断选词、预测根
-租约）；常驻 worker（``ForesightWorker``，``runtime.scene.build_workers`` 装：两支共用一个，拍点对齐槽边界，每槽按支依次先看一眼
-这一支的换代、再做这一支的一拍；Runtime 起停它）；提醒出口（``build_outlet``：两支共用一个，宿主来取）。
+组装的部件：那一拍（``ForesightTick``，由 ``build_foresight_tick`` 装：落盘的水位、没在看的时段、预测根租约）；常驻 worker
+（``ForesightWorker``，``runtime.scene.build_workers`` 装：两支共用一个，拍点对齐槽边界，每槽按支依次先看一眼这一支的换代、
+再做这一支的一拍；Runtime 起停它）；提醒出口（``build_outlet``：两支共用一个，宿主来取）。
 
 两支各一份（裁定 102）：水位与出口的传输状态在 ``storage.root/foresight/<lane>``，预测根租约由它派生。
 """
@@ -16,12 +16,10 @@ from datetime import date, datetime, timedelta
 
 from habitus.behavior.kinds.store import BehaviorKindStore
 from habitus.config import HabitusConfig
-from habitus.foresight import UnsealedReader
 from habitus.foundation.observability import Observer
 from habitus.foundation.tracing import TraceSink
 from habitus.infrastructure.store.contracts import LockStore
 from habitus.pre.conversation import QuestionTool
-from habitus.runtime.behavior import BehaviorRuntimeComponents
 from habitus.runtime.foresight_outlet import ReminderOutlet
 from habitus.runtime.foresight_outlet_ledgers import OUTLET_DIRECTORY
 from habitus.runtime.foresight_outlet_store import OutletStore
@@ -29,7 +27,6 @@ from habitus.runtime.foresight_tick import ForesightTick
 from habitus.runtime.generation_lease import Lease
 from habitus.runtime.generation_watermark import TickTrack, TickWatermarkStore
 from habitus.runtime.scene_vocabulary import kind_label
-from habitus.runtime.unsealed import UnsealedFromJudgements
 
 
 @dataclass(frozen=True)
@@ -79,7 +76,6 @@ def build_foresight_tick(
     components: ForesightRuntimeComponents,
     *,
     config: HabitusConfig,
-    unsealed: UnsealedReader,
     observer: Observer | None = None,
     clock: Callable[[], datetime] | None = None,
     trace: Callable[[date], TraceSink] | None = None,
@@ -87,12 +83,10 @@ def build_foresight_tick(
     lease: Lease | None = None,
 ) -> ForesightTick:
     """那一拍：读这一支的水位，没在看的那一段交 ``unwatched`` 写成「未观测」（只有会话一支给；物理一支在没在看是上游的逻辑，
-    裁定 43，只推水位）；给还没封口的判断选词（``unsealed``）。``trace`` 给了每拍一个 ``foresight.tick`` span；整拍持这一支的
-    预测根租约（``lease``）。"""
+    裁定 43，只推水位）。``trace`` 给了每拍一个 ``foresight.tick`` span；整拍持这一支的预测根租约（``lease``）。"""
 
     foresight = config.foresight
     return ForesightTick(
-        unsealed,
         zone=config.locale.zone(),
         lane=components.lane,
         observer=observer,
@@ -127,13 +121,6 @@ def foresight_root_lease(config: HabitusConfig, lock_store: LockStore, lane: str
     )
 
 
-def unsealed_bridge(branch: BehaviorRuntimeComponents) -> UnsealedFromJudgements:
-    """那一拍与模型队列共用的未封口的桥，取自这一支：判断存储 + 消费账本 + 归约的选词器。"""
-
-    runner = branch.reduction_runner
-    return UnsealedFromJudgements(branch.judgements, runner.ledger, runner.kinds)
-
-
 __all__ = [
     "ForesightRuntimeComponents",
     "build_foresight_components",
@@ -141,5 +128,4 @@ __all__ = [
     "build_outlet",
     "foresight_lease_key",
     "foresight_root_lease",
-    "unsealed_bridge",
 ]

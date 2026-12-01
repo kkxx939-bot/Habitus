@@ -19,7 +19,6 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from habitus.foresight import NoUnsealed
 from habitus.infrastructure.store.contracts.lock import LockLostError, LockToken
 from habitus.infrastructure.store.sqlite import SQLiteLockStore
 from habitus.runtime.foresight_tick import LEDGER_BUSY, ForesightTick
@@ -209,7 +208,6 @@ def test_the_whole_generation_runs_inside_the_slots_ledger_lease_and_only_the_sc
 def _tick(tmp_path: Path, held: Lease) -> tuple[ForesightTick, TickWatermarkStore]:
     watermark = TickWatermarkStore(tmp_path / "foresight" / "session")
     tick = ForesightTick(
-        NoUnsealed(),
         zone=ZoneInfo("Asia/Shanghai"),
         clock=lambda: at(TICK_DAY, 10, 15),
         track=TickTrack(watermark, slot=timedelta(minutes=15), tolerance_slots=2),

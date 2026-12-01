@@ -17,7 +17,6 @@ import asyncio
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from habitus.foresight import NoUnsealed
 from habitus.runtime.foresight_tick import LEDGER_BUSY, ForesightTick
 from habitus.runtime.foresight_worker import NO_TICK, ForesightWorker, SlotBranch
 from habitus.runtime.generation_lease import Lease
@@ -61,7 +60,7 @@ def tick_for(tmp_path, clock: list[datetime], **options):  # type: ignore[no-unt
         lease=lease(),
     )
     values.update(options)
-    return ForesightTick(NoUnsealed(), **values), watermark  # type: ignore[arg-type]
+    return ForesightTick(**values), watermark  # type: ignore[arg-type]
 
 
 def slot_worker(tick, runner, clock: list[datetime], lease=None) -> ForesightWorker:  # type: ignore[no-untyped-def]

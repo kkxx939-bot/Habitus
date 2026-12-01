@@ -1,8 +1,9 @@
-"""那一拍：推水位、两拍之间隔久了写「未观测」、给还没封口的判断选词；每拍一个 span。"""
+"""那一拍：推水位、两拍之间隔久了写「未观测」；每拍一个 span。给还没封口的判断提前选词裁定 120 删了。"""
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -17,18 +18,8 @@ TODAY = DAY1 + timedelta(days=3)  # 2026-08-18
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
-class Picking:
-    """未封口的桥的替身：记下每次选词问到哪一刻。"""
-
-    def __init__(self) -> None:
-        self.until: list[datetime] = []
-
-    async def prepare(self, *, until: datetime) -> None:
-        self.until.append(until)
-
-
-def tick(clock: list[datetime], *, track: TickTrack | None = None, unsealed: Picking | None = None) -> ForesightTick:
-    return ForesightTick(unsealed or Picking(), zone=SHANGHAI, clock=lambda: clock[0], track=track)
+def tick(clock: list[datetime], *, track: TickTrack | None = None) -> ForesightTick:
+    return ForesightTick(zone=SHANGHAI, clock=lambda: clock[0], track=track)
 
 
 def test_each_tick_is_a_span_with_the_gate_and_how_late_it_started(tmp_path) -> None:
@@ -50,19 +41,16 @@ def test_each_tick_is_a_span_with_the_gate_and_how_late_it_started(tmp_path) -> 
 
 def test_the_tick_checks_its_lane() -> None:
     with pytest.raises(ValueError):
-        ForesightTick(Picking(), zone=SHANGHAI, lane="")
+        ForesightTick(zone=SHANGHAI, lane="")
 
 
-def test_each_tick_picks_words_for_the_unsealed_judgements_up_to_now() -> None:
-    """物理一支还没落树、没带选词结果的判断，每拍交未封口的桥选词（选到此刻）。"""
+def test_the_tick_no_longer_picks_words_for_unsealed_judgements() -> None:
+    """裁定 120：那一拍不再给物理一支还没封口的判断提前问模型选词——构造时没有那座桥，那一拍上也没有它。
 
-    picking = Picking()
-    clock = [at(TODAY, 10, 0)]
-    run = tick(clock, unsealed=picking)
-    asyncio.run(run.run_once())
-    clock[0] = at(TODAY, 10, 15)
-    asyncio.run(run.run_once())
-    assert picking.until == [at(TODAY, 10, 0), at(TODAY, 10, 15)]
+    撤回即失败：``ForesightTick`` 放回 ``unsealed`` 参数（每拍调它的 ``prepare``）。"""
+
+    assert "unsealed" not in inspect.signature(ForesightTick.__init__).parameters
+    assert not hasattr(tick([at(TODAY, 10, 0)]), "unsealed")
 
 
 def test_a_gap_between_ticks_is_written_as_unwatched_and_the_watermark_advances(tmp_path) -> None:

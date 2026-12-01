@@ -86,7 +86,7 @@ def test_d2_the_physical_branch_has_its_own_generation_concepts_and_watermark(
             now=at(today, 10, 15),
         )  # fmt: skip
         world.drain(at(today, 10, 20))
-        # 物理一支的流水原来只记着先验补问那一项（今天这一代之后未封口的选词归那一拍，不进队列）；先验删了（预测重做片 2b），
+        # 物理一支的流水原来只记着先验补问那一项；先验删了（预测重做片 2b），未封口的提前选词也删了（裁定 120），
         # 这里只守物理一支的东西不进会话一支的流水
         assert not files_under(world.scene("session") / "model_queue") or "p-k" not in texts_under(
             world.scene("session") / "model_queue"

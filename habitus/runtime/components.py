@@ -248,7 +248,7 @@ class RuntimeComponents:
     pipelines: tuple[ScenePipeline, ...] = ()
     # 每个槽边界按支依次先看一眼这一支的换代、再做这一支的预测拍的那个常驻 worker（两支共用一个）；随管线一起有、一起没有。
     slot_worker: ForesightWorker | None = None
-    # 模型队列（出错重试、未封口判断的归类、先验的补问、记同步到的版本）的常驻 worker（两支共用一个，每一轮按支依次做）。
+    # 模型队列（出错重试、记同步到的版本）的常驻 worker（两支共用一个，每一轮按支依次做）。
     model_queue: ModelQueueWorker | None = None
     # 提醒出口（两支共用一个：出口只有宿主里的会话，传输状态按支存）；没开预测层是 None。
     outlet: ReminderOutlet | None = None

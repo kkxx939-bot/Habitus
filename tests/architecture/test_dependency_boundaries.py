@@ -763,8 +763,8 @@ def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
 def test_foresight_only_reads_the_derived_trees() -> None:
     """预测层不写任何树，也不认识组合根、记忆与配置。
 
-    ``foresight`` 现在只有那一拍给还没封口的判断选词的读口与错误类：**不得**触达 behavior（行为树只有观测→融合→归约那一个
-    写入口）、memory、runtime / config / conversation / integrations / pre / infrastructure，也不碰语义树与模型客户端。反向依赖
+    ``foresight`` 现在只有错误类（那一拍给还没封口的判断选词的读口裁定 120 删了）：**不得**触达 behavior（行为树只有
+    观测→融合→归约那一个写入口）、memory、runtime / config / conversation / integrations / pre / infrastructure，也不碰语义树与模型客户端。反向依赖
     同样禁止：下层永远不知道预测层存在。
     """
 
@@ -795,9 +795,9 @@ def test_foresight_only_reads_the_derived_trees() -> None:
         if "foresight" in imported_roots(path)
     ]
     assert upstream == []
-    # 组合根伸进行为侧写侧内部（融合存储、归约）的只有三处：行为管线的组装、会话 lane 的口、未封口那座桥。桥只许拿
-    # "哪些判断还没归约"这一个事实（``reduction.pending``）与账本、归约的选词器，不许自己并链、解析记录——那是在组合根里
-    # 重抄归约的算法。
+    # 组合根伸进行为侧写侧内部（融合存储、归约）的只有三处：行为管线的组装、会话 lane 的口、没落树判断的只读读法
+    # （``runtime/unsealed.py``：白天实时记过线读带着词的判断、换代报告数没落树的空白）。它只许拿"哪些判断还没归约"这一个
+    # 事实（``reduction.pending``）与账本，不许自己并链、解析记录——那是在组合根里重抄归约的算法。
     runtime_root = SRC / "runtime"
     inside_behavior = sorted(
         path.relative_to(SRC).as_posix()
@@ -811,16 +811,48 @@ def test_foresight_only_reads_the_derived_trees() -> None:
     bridge_imports = {
         module for module in imported_modules(runtime_root / "unsealed.py") if module.startswith("habitus.behavior")
     }
-    # 选词用归约自己的选词器与材料（``KindStamping`` 的选词器 + ``record_material``），不另起一套口径；选词失败的错误类型取
-    # 词表自己的（``kinds.calls``），判断的形状取归约的只读视图（``reduction.record``）。
     assert bridge_imports <= {
         "habitus.behavior.fusion.store",
-        "habitus.behavior.kinds.calls",
-        "habitus.behavior.reduction.kinds_step",
         "habitus.behavior.reduction.ledger",
-        "habitus.behavior.reduction.record",
         "habitus.behavior.reduction.pending",
     }
+
+
+def _runtime_imports(path: Path) -> tuple[set[str], set[str]]:
+    """一个 runtime 文件 import 的 runtime 模块：（模块顶层的, 缩进在函数或类里的）。"""
+
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    top = {id(node) for node in tree.body}
+    found: tuple[set[str], set[str]] = (set(), set())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("habitus.runtime."):
+            found[0 if id(node) in top else 1].add(".".join(node.module.split(".")[:3]))
+    return found
+
+
+def test_the_daytime_hook_and_the_scene_assembly_do_not_reach_each_other_in_a_cycle() -> None:
+    """白天实时记过线的口（``runtime/daytime_crossings.py``）由行为侧的装配在顶层 import；它要的语义树根与权重表的数在叶子模块
+    ``runtime/generation_weights.py`` 里，不经语义树的装配（``runtime.scene`` 又 import 行为侧的装配）。所以口的文件里没有
+    函数里的 import，runtime 的 import 图（顶层与函数里的都算）里没有经过它的环。
+
+    撤回即失败：口改回在函数里 ``from habitus.runtime.scene import …``。"""
+
+    runtime_root = SRC / "runtime"
+    graph: dict[str, set[str]] = {}
+    for path in runtime_root.glob("*.py"):
+        top, nested = _runtime_imports(path)
+        graph[f"habitus.runtime.{path.stem}"] = top | nested
+    hook = "habitus.runtime.daytime_crossings"
+    assert _runtime_imports(runtime_root / "daytime_crossings.py")[1] == set()
+    reaching = {hook}
+    frontier = [hook]
+    while frontier:
+        for target in graph.get(frontier.pop(), ()):
+            if target not in reaching:
+                reaching.add(target)
+                frontier.append(target)
+    back = sorted(module for module in reaching if hook in graph.get(module, ()))
+    assert back == []  # 从口出发走得到的模块里，没有一个回头 import 它
 
 
 def test_the_facts_door_only_knows_about_time() -> None:

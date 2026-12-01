@@ -6,7 +6,7 @@
 
 - `habitus/runtime/` 是唯一组合根：消费已校验的配置，构造并共享 `ModelClient`、Conversation、Agent SearchService、Memory Editor、语义刷新、MemoryJob Runner；组装行为侧两支（会话、物理）、语义树换代与预测层；管理 MemoryWorker、LifecycleWorker、行为归约、模型队列 Worker 与预测 Worker（换代在它里面）的初始化、启动、停止和关闭。
 - runtime 里另外只住三类东西：
-  - 跨包的桥：会话源 ↔ 会话 lane、未封口判断（含白天实时记过线读没落树判断的 `WordedFromJudgements`）、提醒出口、那一拍写会话一支「未观测」的口、会话 lane "这一轮记下来了"的口的实现（`runtime/daytime_crossings.py`，行为侧装会话一支时造、随 lane 的构造器交进去；记录文件在 `runtime/daytime_log.py`，对账的纯函数在 `scene/weights/daytime.py`，裁定 119）、闲置封存与它对会话源的释放。
+  - 跨包的桥：会话源 ↔ 会话 lane、没落树判断的只读读法（`runtime/unsealed.py`：白天实时记过线读带着词的判断的 `WordedFromJudgements`、换代报告数没落树空白的 `unreduced_gaps`）、提醒出口、那一拍写会话一支「未观测」的口、会话 lane "这一轮记下来了"的口的实现（`runtime/daytime_crossings.py`，行为侧装会话一支时造、随 lane 的构造器交进去；记录文件在 `runtime/daytime_log.py`，对账的纯函数在 `scene/weights/daytime.py`，裁定 119）、闲置封存与它对会话源的释放。
   - 预测层的落盘与编排：`foresight` 包不碰 infrastructure、不读 `series.reader`；那一拍、水位与出口传输状态的读写在 `runtime/foresight_*`。
   - 语义树各步的编排（`runtime/scene_*`），换代的触发、先后、完成标记、那一拍的水位、三把锁和观测（`runtime/generation*`、`runtime/scene_lock.py`），模型队列（`runtime/model_queue*`）。
 - 判法、规则、算法一律放在各自领域包的纯函数里，runtime 只取材料、调用、落盘。`model_client/`、`pre/`、`memory/`、`infrastructure/`、`foundation/` 不得反向导入 `runtime`（架构测试 `test_domain_packages_never_import_top_level_runtime` 守着）。
@@ -37,7 +37,7 @@
 - 语义树与预测层按 lane 各装一份：`<scene_root>/<lane>/`、`<foresight_root>/<lane>/`；锁、租约、完成标记、模型队列状态各支一份。预测 Worker 与模型队列 Worker 各一个，每一槽依次做两支（会话在前），一支的失败只算这一支的。提醒的出口共用一个，传输状态按支存。
 - 换代没有自己的 Worker，也没有换代租约。预测 Worker 每个槽边界持预测根派生的 SQLite 租约（进程内另加一把锁），先看要不要换代、要就先做这一代，再做这一槽的那一拍。"同一根同一天只换一次"由这把租约加完成标记保证。
 - 租约在独立线程续：一次续不上不取消，到期前仍续不上才取消这一段。进程起来第一次看换代时，先撤回上一次中途被杀剩下的重试项。
-- 调模型的活（出错重试就近试、物理一支未封口判断的选词）都在模型队列 Worker 里一项一项做；记下同步到的词表版本那一类不调模型，在今天这一代完成之后才算欠着。"还欠什么"每一轮从盘上现算，不记账。
+- 调模型的活（出错重试就近试）在模型队列 Worker 里一项一项做；物理一支没带词的判断只在归约封口时选词，不提前选（裁定 120）；记下同步到的词表版本那一类不调模型，在今天这一代完成之后才算欠着。"还欠什么"每一轮从盘上现算，不记账。
 - 模型调用失败按模型层统一的三条规则处理（裁定 108）：重试只在模型客户端一层；"等一等可能好"有界重试后交回，这一项留到下一轮再试；"要人处理"直接打开熔断、降到试探节奏；"这一条输入有问题"同一份输入不重发。队列不另做"连着几项失败就退避"，统一读对话熔断（`models.call_failures`），队列、换代、记忆任务与健康面都读它。
 
 ## 锁的先后

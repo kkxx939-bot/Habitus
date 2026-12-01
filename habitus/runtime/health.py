@@ -406,7 +406,7 @@ def _generation_state_checks(worker: GenerationRunner) -> list[RuntimeHealthChec
 
 def _slot_loops(components: RuntimeComponents) -> tuple[tuple[str, ResidentWorker], ...]:
     """随换代一起有的两个循环（两支共用）：没开预测层时每槽看一眼换代的那个 worker（开了预测层时它是 ``foresight_worker`` 那一项）、
-    模型队列。模型队列停住不会让任何请求出错——只是出错重试、物理一支的选词一直欠着。所以循环存活要上健康面。"""
+    模型队列。模型队列停住不会让任何请求出错——只是出错重试、记同步到的版本一直欠着。所以循环存活要上健康面。"""
 
     slots, queues = components.slot_worker, components.model_queue
     return (

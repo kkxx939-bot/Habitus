@@ -22,7 +22,8 @@ from habitus.config import HabitusConfig
 from habitus.infrastructure.store.sqlite import SQLiteLockStore
 from habitus.model_client import ChatClient
 from habitus.model_client.structured import StructuredChatClient
-from habitus.runtime.scene import build_scene_nightly, scene_branch_root
+from habitus.runtime.generation_weights import scene_branch_root
+from habitus.runtime.scene import build_scene_nightly
 from habitus.runtime.scene_night import NightReport, SceneNightlyRun
 from tests.series_helpers import read_series
 from tests.unit.foresight.scripted_model import ScriptedProvider, model_config

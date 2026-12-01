@@ -6,7 +6,7 @@
 - 完成标记是 ``generation_mark_v3``、没有 ``stamped_days``；盘上 v2 的标记读的时候报错、点名文件；
 - 语义树那一步只同步词表、算复现：这一支的根下没有关系表、命中记录、先验缓存，``concepts/`` 下只有行为概念，
   概念文件里没有 ``situation`` 键；带这个键的旧概念文件读的时候报错、说出多了哪个字段；
-- 模型队列只剩重试、未封口的选词、同步词表三类；
+- 模型队列只剩重试、同步词表两类（未封口的选词裁定 120 删了）；
 - 配置里写了被删掉的键（``scene.relations``、``foresight.half_life_opportunities``）按未知字段拒掉。
 """
 
@@ -157,8 +157,8 @@ def test_an_old_concept_file_with_a_situation_key_is_refused_and_names_the_field
         asyncio.run(runtime.close())
 
 
-def test_the_model_queue_has_only_retry_unsealed_and_sync() -> None:
-    assert CATEGORIES == ("retry", "unsealed", "sync")
+def test_the_model_queue_has_only_retry_and_sync() -> None:
+    assert CATEGORIES == ("retry", "sync")
 
 
 @pytest.mark.parametrize(

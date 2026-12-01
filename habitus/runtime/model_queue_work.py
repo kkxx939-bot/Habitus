@@ -1,13 +1,12 @@
 """模型队列各类活的欠账（``runtime.model_queue``）：每一类从盘上现读"还欠不欠"，给出这一轮能做的项，顺带把还欠几项记到
-``ModelQueueState``。``DayWork`` 是不读序列的两类（出错重试、未封口判断的选词），``SceneWork`` 是语义树的一类（记下同步到的
-词表版本），读序列、概念集从盘上现取。
+``ModelQueueState``。``DayWork`` 是不读序列的那一类（出错重试），``SceneWork`` 是语义树的一类（记下同步到的词表版本），
+读序列、概念集从盘上现取。
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date
 
 from habitus.behavior.retry import RetryStage
 from habitus.runtime.generation_marks import GenerationMarkError, GenerationMarks
@@ -18,33 +17,20 @@ from habitus.runtime.model_queue_state import (
     SYNC,
     UNFINISHED,
     UNREACHABLE,
-    UNSEALED,
     WAITING,
     Item,
     ModelQueueState,
     Round,
 )
 from habitus.runtime.scene_night import SceneNightlyRun
-from habitus.runtime.unsealed import UnsealedFromJudgements
 from habitus.series import EventSeries
 from habitus.series.reader import SeriesReader
 
 
 class DayWork:
-    def __init__(
-        self,
-        *,
-        state: ModelQueueState,
-        clock: Callable[[], datetime],
-        retry: RetryStage | None,
-        unsealed: UnsealedFromJudgements | None,
-        marks: GenerationMarks | None,
-    ) -> None:
+    def __init__(self, *, state: ModelQueueState, retry: RetryStage | None) -> None:
         self.state = state
-        self.clock = clock
         self.retry = retry
-        self.bridge = unsealed  # 预测层那座未封口的桥
-        self.marks = marks
 
     async def retries(self, current: Round) -> list[Item]:
         retry = self.retry
@@ -65,35 +51,6 @@ class DayWork:
             return DONE if report.ready and report.recovered + report.invalid + report.deterministic else WAITING
 
         return [Item(RETRY, None, run)]
-
-    async def unsealed(self, current: Round, night: date) -> list[Item]:
-        unsealed = self.bridge
-        count = 0
-        if unsealed is not None and not self._generated(night):
-            count = await asyncio.to_thread(unsealed.unclassified)
-        self.state.record(UNSEALED, count, current.now)
-        if unsealed is None or not count:
-            return []
-
-        async def run(detail: dict[str, object], signals: list[str]) -> str:
-            await unsealed.prepare(until=self.clock())
-            if unsealed.unavailable is not None:
-                raise unsealed.unavailable  # 桥把"模型此刻用不了"吞了：交给队列（这一项留着，熔断开着时等试探）
-            left = await asyncio.to_thread(unsealed.unclassified)
-            detail.update({"judgements": count, "unclassified": left})
-            return UNFINISHED if left else DONE
-
-        return [Item(UNSEALED, f"unsealed:{night.isoformat()}", run, night)]
-
-    def _generated(self, night: date) -> bool:
-        """今天这一代做完了没有（完成标记读不了当没做：多归一次类不要紧）。"""
-
-        if self.marks is None:
-            return False
-        try:
-            return self.marks.finished(night) is True
-        except GenerationMarkError:
-            return False
 
 
 class SceneWork:
@@ -160,8 +117,6 @@ async def owed(daily: DayWork, sealed: SceneWork, category: str, current: Round)
     if category == RETRY:
         return await daily.retries(current)
     assert night is not None
-    if category == UNSEALED:
-        return await daily.unsealed(current, night)
     assert category == SYNC
     # 记同步到的版本是今天这一代完成之后的活：这一代还没做完就不看，原来的数留着
     if not sealed.generated(current):
