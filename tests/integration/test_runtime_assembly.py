@@ -939,22 +939,8 @@ def test_refreshing_observability_publishes_worker_and_source_gauges_and_a_snaps
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("old_directory", ["transactions", "receipts"])
-def test_initialize_refuses_an_old_transaction_or_receipt_directory(tmp_path: Path, old_directory: str) -> None:
-    """阶段 3 去掉多文件事务日志与变更回执，不迁移：工作目录里还有旧目录，启动时就明确报错、点出目录。"""
-
-    from habitus.runtime.runtime_lifecycle import WriteLayoutError
-
-    config = runtime_config(tmp_path)
-    runtime = build_runtime(config, providers=runtime_dependencies(), path_lock=PathLock(ProcessLocalLockStore()))
-    (config.workflow_root / old_directory).mkdir(parents=True)
-
-    with pytest.raises(WriteLayoutError, match=old_directory):
-        runtime.initialize()
-
-
 def test_initialize_refuses_an_old_format_job_file(tmp_path: Path) -> None:
-    """旧格式任务文件（memory_job_v4）在启动时就报出看得懂的错。"""
+    """版本不对的任务文件（memory_job_v4）在启动时就报出看得懂的错。"""
 
     import json
 
@@ -964,5 +950,5 @@ def test_initialize_refuses_an_old_format_job_file(tmp_path: Path) -> None:
     jobs_root.mkdir(parents=True)
     (jobs_root / f"{'a' * 64}.json").write_text(json.dumps({"schema": "memory_job_v4"}), encoding="utf-8")
 
-    with pytest.raises(Exception, match="memory_job_v4.*not migrated"):
+    with pytest.raises(Exception, match="memory_job_v4.*only reads"):
         runtime.initialize()

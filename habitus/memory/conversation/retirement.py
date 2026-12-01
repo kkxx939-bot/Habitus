@@ -131,10 +131,7 @@ class ConversationSummaryRetirementManifest:
         if not isinstance(value, Mapping) or set(value) != expected:
             raise ValueError("retirement manifest fields are invalid")
         if value["schema"] != "conversation_summary_retirement_v2":
-            raise ValueError(
-                "retirement manifest schema is unsupported: 旧版清单（v1，带已删掉的 index_removed 相位）不迁移；"
-                "删掉 workflow/lifecycle/summary_retirements/ 下的旧清单后重启"
-            )
+            raise ValueError("retirement manifest schema is unsupported")
         start_sequence, end_sequence = value["start_sequence"], value["end_sequence"]
         if not is_int(start_sequence):
             raise ValueError("retirement manifest start_sequence must be non-negative")

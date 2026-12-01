@@ -339,11 +339,6 @@ class MemoryConversationOutput:
         }
         if not isinstance(value, Mapping) or set(value) != expected:
             raise ConversationSourceError("memory output schema is invalid")
-        if value.get("schema_version") == "memory_conversation_output_v1":
-            raise ConversationSourceError(
-                "memory output schema version is invalid: 这是旧版输出文件（v1，切段计划里带已删掉的向量指纹 "
-                "embedding_fingerprint），新版本不迁移；换一个新的存储根，或清掉 conversation 根下的旧会话源与输出后重启"
-            )
         if value.get("schema_version") != MEMORY_CONVERSATION_OUTPUT_SCHEMA_VERSION:
             raise ConversationSourceError("memory output schema version is invalid")
         try:

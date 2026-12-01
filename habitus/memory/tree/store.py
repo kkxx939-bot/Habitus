@@ -69,8 +69,7 @@ class MemoryTree:
     def initialize(self) -> Path:
         """先检查树根只含一棵 habitus 树该有的条目，再创建卡片的静态目录；没有真实内容时不创建空的 profile.md。
 
-        旧记忆树（含已退出记忆类型的目录）不兼容也不迁移，启动时在这里就明确报错，
-        不等到第一条记忆任务刷新目录概览时才失败。
+        树根下有别的条目，启动时在这里就明确报错，不等到第一条记忆任务刷新目录概览时才失败。
         """
 
         self._ensure_directory(self.root)
@@ -348,10 +347,7 @@ class MemoryTree:
         for child in self._content_children(self.root):
             if (child.name in ROOT_FILES and child.is_file()) or (child.name in ROOT_DIRECTORIES and child.is_dir()):
                 continue
-            raise MemoryTreeIntegrityError(
-                f"habitus tree root contains an unsupported entry {child.name!r}; "
-                "old tree layouts are not supported, start from an empty habitus tree"
-            )
+            raise MemoryTreeIntegrityError(f"habitus tree root contains an unsupported entry {child.name!r}")
 
     def _markdown_names(self, directory: Path) -> tuple[str, ...]:
         return self._files.markdown_names(directory)

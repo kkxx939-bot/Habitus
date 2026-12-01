@@ -34,80 +34,6 @@ _FIXED_RETRIEVAL_DOCUMENTS = 1
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-_REMOVED_SECTIONS = (
-    ("models", "embedding"),
-    ("models", "rerank"),
-    ("memory", "vector_store"),
-    ("memory", "vector_index"),
-    ("memory", "semantic_search"),
-    ("conversation", "summary_vector_store"),
-    ("conversation", "summary_vector_index"),
-)
-
-
-_REMOVED_BEHAVIOR_OVERVIEW_FIELDS = (
-    "semantic_max_direct_entries",
-    "semantic_max_prompt_chars",
-    "semantic_max_narrative_chars",
-    "semantic_max_entry_summary_chars",
-    "semantic_max_overview_chars",
-    "semantic_max_abstract_chars",
-)
-
-
-_REMOVED_WRITE_FIELDS = (
-    ("memory", "transaction_journal"),
-    ("workflow", "receipts"),
-    ("workflow", "lifecycle", "committed_receipt_retention_days"),
-    ("memory", "search_service", "catalog_retries"),
-    ("memory", "search_service", "catalog_retry_delay_seconds"),
-)
-
-
-def _reject_removed_sections(value: object) -> None:
-    """向量与重排、多文件写入事务与回执已从 Habitus 移除：旧配置里还留着这些段时，指明是哪一段、该怎么改，
-    不当作拼写错误。"""
-
-    if not isinstance(value, Mapping):
-        return
-    found = [
-        f"config.{group}.{name}"
-        for group, name in _REMOVED_SECTIONS
-        if isinstance(value.get(group), Mapping) and name in value[group]
-    ]
-    if found:
-        raise ConfigError(
-            "这些配置段对应的向量检索与重排已经从 Habitus 移除，请从配置文件里删掉它们（连同 credentials 里只给它们用的"
-            "凭据）后重启：" + "、".join(found)
-        )
-    write_fields = [".".join(("config", *path)) for path in _REMOVED_WRITE_FIELDS if _has_path(value, path)]
-    if write_fields:
-        raise ConfigError(
-            "记忆写入已经不用多文件事务日志和变更回执（裁定 111），这些配置项随之移除，请从配置文件里删掉后重启："
-            + "、".join(write_fields)
-        )
-    behavior = value.get("behavior")
-    overview_fields = [
-        f"config.behavior.{name}"
-        for name in _REMOVED_BEHAVIOR_OVERVIEW_FIELDS
-        if isinstance(behavior, Mapping) and name in behavior
-    ]
-    if overview_fields:
-        raise ConfigError(
-            "行为每天的模型概览已经移除（裁定 112），这些配置项随之移除，请从配置文件里删掉后重启："
-            + "、".join(overview_fields)
-        )
-
-
-def _has_path(value: Mapping[str, object], path: tuple[str, ...]) -> bool:
-    current: object = value
-    for name in path:
-        if not isinstance(current, Mapping) or name not in current:
-            return False
-        current = current[name]
-    return True
-
-
 @dataclass(frozen=True)
 class HabitusConfig:
     """以一棵严格分组配置树描述完整 Habitus 记忆主链。"""
@@ -179,7 +105,6 @@ class HabitusConfig:
     def from_mapping(cls, value: object) -> HabitusConfig:
         """从一个严格对象创建全部配置；未知字段立即失败。"""
 
-        _reject_removed_sections(value)
         data = group_fields(cls, value, "config")
         return cls(
             storage=StorageConfig.from_mapping(required_field(data, "storage", path="config")),

@@ -309,7 +309,7 @@ def test_job_file_with_wrongly_typed_written_stage_is_rejected_by_the_decoder(
 
 
 def test_old_memory_job_v4_file_is_rejected_with_a_readable_schema_message(tmp_path: Path) -> None:
-    """（9）旧格式任务文件不迁移：报错点出文件用的 schema 与这一版只认的 schema。"""
+    """（9）版本不对的任务文件：报错点出文件用的 schema 与这一版只认的 schema。"""
 
     jobs = store(tmp_path, Clock())
     jobs.stage(ConversationAddress("conversation-a", date(2026, 7, 1)), source("conversation-a", 0))
@@ -324,7 +324,6 @@ def test_old_memory_job_v4_file_is_rejected_with_a_readable_schema_message(tmp_p
     with pytest.raises(MemoryJobError, match="memory_job_v4") as caught:
         jobs.initialize()
     assert "memory_job_v5" in str(caught.value)
-    assert "not migrated" in str(caught.value)
 
 
 def test_exhausted_failure_no_longer_holds_later_jobs_but_automatic_retry_still_does(tmp_path: Path) -> None:

@@ -95,7 +95,7 @@ class MemoryJobAbandonmentFiles:
             if isinstance(value, Mapping) and value.get("schema") != MemoryJobAbandonment.SCHEMA_VERSION:
                 raise MemoryJobError(
                     f"memory job abandonment uses schema {value.get('schema')!r}, this Habitus only reads "
-                    f"{MemoryJobAbandonment.SCHEMA_VERSION!r}; old workflow state is not migrated"
+                    f"{MemoryJobAbandonment.SCHEMA_VERSION!r}"
                 )
             expected = {"schema", *(field.name for field in fields(MemoryJobAbandonment))}
             if not isinstance(value, Mapping) or set(value) != expected:

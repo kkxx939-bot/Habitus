@@ -390,3 +390,22 @@ def test_outcome_with_wrong_field_types_is_corrupt_on_read(
         outcomes.read(source_value.source_id, ConversationSourceConsumer.MEMORY)
     assert isinstance(caught.value.__cause__, ConversationSourceError)
     assert message in str(caught.value.__cause__)
+
+
+@pytest.mark.parametrize("version", ["memory_conversation_output_v1", "memory_conversation_output_v9"])
+def test_an_output_file_with_another_schema_version_is_refused_by_the_plain_version_check(version: str) -> None:
+    with pytest.raises(ConversationSourceError) as raised:
+        MemoryConversationOutput.from_dict(
+            {
+                "schema_version": version,
+                "output_id": "0" * 64,
+                "source_id": "0" * 64,
+                "source_payload_digest": "0" * 64,
+                "consumer": "memory",
+                "processor_fingerprint": "0" * 64,
+                "ingest_result_snapshot": {},
+                "recorded_at": "2026-01-01T00:00:00Z",
+                "output_record_digest": "0" * 64,
+            }
+        )
+    assert str(raised.value) == "memory output schema version is invalid"

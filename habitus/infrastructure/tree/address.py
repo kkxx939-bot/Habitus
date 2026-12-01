@@ -28,10 +28,7 @@ def split_uri(uri: str) -> tuple[str, ...]:
     if not uri or uri != uri.strip():
         raise TreeAddressError("habitus URI must be non-empty without surrounding whitespace")
     if not uri.startswith(PREFIX):
-        raise TreeAddressError(
-            f"habitus URI must start with '{PREFIX}' (addresses written by an older storage layout are not migrated; "
-            "start from an empty storage root)"
-        )
+        raise TreeAddressError(f"habitus URI must start with '{PREFIX}'")
     raw_path = uri[len(PREFIX) :]
     if raw_path.endswith("/"):
         raise TreeAddressError("habitus URI must not contain a trailing slash")

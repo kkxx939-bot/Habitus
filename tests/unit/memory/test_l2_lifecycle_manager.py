@@ -1106,21 +1106,27 @@ def test_compaction_keep_ledger_matches_exact_version_and_stays_bounded(tmp_path
     assert [store.compaction_kept(item) for item in versions] == [False, True, True]
 
 
-def test_stale_v1_scan_state_fails_with_the_file_to_delete_and_is_left_untouched(tmp_path) -> None:
+@pytest.mark.parametrize(
+    "content",
+    [
+        b'{"after_uri":null,"failures":[],"schema":"memory_lifecycle_scan_v1"}\n',
+        b'{"after_uri":null,"compaction_keeps":[],"failures":[],"schema":"memory_lifecycle_scan_v1"}\n',
+    ],
+)
+def test_scan_state_of_another_schema_fails_the_plain_read_check_and_is_left_untouched(
+    tmp_path, content: bytes
+) -> None:
     tree = MemoryTree(tmp_path / "memory", document_codec=codec())
     state_path = tmp_path / "workflow" / "lifecycle" / "l2_scan_state.json"
     state_path.parent.mkdir(parents=True)
-    stale = b'{"after_uri":null,"failures":[],"schema":"memory_lifecycle_scan_v1"}\n'
-    state_path.write_bytes(stale)
+    state_path.write_bytes(content)
     store = MemoryLifecycleScanStore(tree, PathLock(ProcessLocalLockStore()), tmp_path / "workflow")
 
     with pytest.raises(MemoryLifecycleScanStateError) as raised:
         store.initialize()
 
-    assert str(raised.value) == (
-        f"这是旧格式扫描账（memory_lifecycle_scan_v1），删除 {state_path.resolve()} 后重启即可（只存游标与退避）"
-    )
-    assert state_path.read_bytes() == stale
+    assert str(raised.value) == "failed to read L2 lifecycle scan state"
+    assert state_path.read_bytes() == content
 
 
 def _operation_dict() -> dict[str, object]:

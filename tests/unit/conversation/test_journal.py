@@ -248,7 +248,7 @@ def test_history_release_rejects_changed_digest(tmp_path: Path) -> None:
 
 
 def test_journal_state_from_before_per_segment_release_is_rejected_with_a_clear_error(tmp_path: Path) -> None:
-    # 旧盘面（带 released_through_sequence 的 v1 状态文件）不迁移：报出看得懂的错
+    # 版本不对的状态文件（v1，带 released_through_sequence）：报出看得懂的错
     store = journal(tmp_path)
     store.append(address(), ConversationBatch("conversation-1", closed_turn()))
     store.seal(address(), through_sequence=1)
@@ -258,7 +258,7 @@ def test_journal_state_from_before_per_segment_release_is_rejected_with_a_clear_
     value["released_through_sequence"] = None
     path.write_text(json.dumps(value), encoding="utf-8")
 
-    with pytest.raises(ConversationJournalError, match="conversation_journal_state_v1.*not migrated"):
+    with pytest.raises(ConversationJournalError, match="conversation_journal_state_v1.*only reads"):
         store.read_state(address())
 
 

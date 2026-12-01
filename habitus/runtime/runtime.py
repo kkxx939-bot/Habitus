@@ -251,7 +251,7 @@ class Runtime:
         return self._state in {RuntimeState.READY, RuntimeState.RUNNING}
 
     def initialize(self) -> RuntimeInitialization:
-        """初始化树与各存储；旧盘面（事务日志、回执、旧格式任务文件）在这里就报错。"""
+        """初始化树与各存储；各存储读到格式不对的文件在这里就报错。"""
 
         started = time.monotonic()
         if self._state in {RuntimeState.CLOSING, RuntimeState.CLOSED}:

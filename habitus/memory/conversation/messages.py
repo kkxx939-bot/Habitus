@@ -959,7 +959,7 @@ class ConversationMessageJournal:
         if isinstance(raw, Mapping) and raw.get("schema") != _JOURNAL_STATE_SCHEMA:
             raise ConversationJournalError(
                 f"conversation journal state uses schema {raw.get('schema')!r}, this Habitus only reads "
-                f"{_JOURNAL_STATE_SCHEMA!r}; old conversation state is not migrated"
+                f"{_JOURNAL_STATE_SCHEMA!r}"
             )
         expected_fields = {"schema", *(field.name for field in fields(ConversationJournalState))}
         if not isinstance(raw, Mapping) or set(raw) != expected_fields:

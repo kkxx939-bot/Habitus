@@ -239,52 +239,51 @@ def test_cross_domain_capacity_mismatches_fail_before_runtime_assembly(tmp_path,
         HabitusConfig.from_mapping(payload)
 
 
-@pytest.mark.parametrize(
-    ("group", "name"),
-    [
-        ("models", "embedding"),
-        ("models", "rerank"),
-        ("memory", "vector_store"),
-        ("memory", "vector_index"),
-        ("memory", "semantic_search"),
-        ("conversation", "summary_vector_store"),
-        ("conversation", "summary_vector_index"),
-    ],
-)
-def test_removed_vector_and_rerank_sections_are_named_instead_of_reported_as_typos(
-    tmp_path, group: str, name: str
-) -> None:
-    """向量检索与重排已经移除：旧配置里还留着这些段时明确指出是哪一段、该删掉，不当成拼写错误给"did you mean"。"""
-
-    payload = valid_mapping(tmp_path)
-    payload[group][name] = {}
-    with pytest.raises(ConfigError, match="已经从 Habitus 移除") as error:
-        HabitusConfig.from_mapping(payload)
-    assert f"config.{group}.{name}" in str(error.value)
-    assert "did you mean" not in str(error.value)
-
-
-@pytest.mark.parametrize(
-    ("path", "value"),
-    [
-        (("memory", "transaction_journal"), {}),
-        (("workflow", "receipts"), {}),
-        (("workflow", "lifecycle", "committed_receipt_retention_days"), 365),
-        (("memory", "search_service", "catalog_retries"), 3),
-    ],
-)
-def test_removed_write_transaction_and_receipt_settings_are_named(tmp_path, path: tuple[str, ...], value) -> None:
-    """去掉多文件事务日志与回执之后：旧配置里还留着这些项时明确指出是哪一项、该删掉，不当成拼写错误。"""
-
+def _load_with(tmp_path: Path, path: tuple[str, ...], value: object) -> ConfigError:
     payload = valid_mapping(tmp_path)
     target = payload
     for name in path[:-1]:
         target = target.setdefault(name, {})
     target[path[-1]] = value
-    with pytest.raises(ConfigError, match="多文件事务日志和变更回执") as error:
+    with pytest.raises(ConfigError) as error:
         HabitusConfig.from_mapping(payload)
-    assert "config." + ".".join(path) in str(error.value)
-    assert "did you mean" not in str(error.value)
+    return error.value
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("models", "embedding"), {}),
+        (("models", "rerank"), {}),
+        (("memory", "vector_store"), {}),
+        (("memory", "vector_index"), {}),
+        (("memory", "semantic_search"), {}),
+        (("conversation", "summary_vector_store"), {}),
+        (("conversation", "summary_vector_index"), {}),
+        (("behavior", "semantic_max_direct_entries"), 100),
+        (("behavior", "semantic_max_prompt_chars"), 64000),
+        (("behavior", "semantic_max_narrative_chars"), 64000),
+        (("behavior", "semantic_max_entry_summary_chars"), 64000),
+        (("behavior", "semantic_max_overview_chars"), 64000),
+        (("behavior", "semantic_max_abstract_chars"), 64000),
+        (("memory", "transaction_journal"), {}),
+        (("workflow", "receipts"), {}),
+        (("workflow", "lifecycle", "committed_receipt_retention_days"), 365),
+        (("memory", "search_service", "catalog_retries"), 3),
+        (("memory", "search_service", "catalog_retry_delay_seconds"), 1.0),
+    ],
+)
+def test_keys_that_are_not_part_of_the_config_are_rejected_like_any_misspelled_key(
+    tmp_path, path: tuple[str, ...], value: object
+) -> None:
+    """配置里没有的键走普通的未知字段校验：和随手写错一个键名同一个错误类、同一种报错。"""
+
+    error = _load_with(tmp_path, path, value)
+    typo = _load_with(tmp_path, (*path[:-1], "no_such_setting"), value)
+    assert type(error) is type(typo) is ConfigError
+    dotted = ".".join(("config", *path))
+    assert str(error).startswith(f"unknown config field '{dotted}'")
+    assert str(typo).startswith(f"unknown config field '{'.'.join(('config', *path[:-1]))}.no_such_setting'")
 
 
 def test_history_retention_defaults_to_ten_days_and_job_retention_to_thirty() -> None:

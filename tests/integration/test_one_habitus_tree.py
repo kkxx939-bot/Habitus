@@ -1,9 +1,8 @@
-"""一棵 habitus 树（裁定 112）：两支互相看不见、地址只差前缀和支、卡片这半边不受事件目录影响、旧盘面与旧配置在启动时报错。"""
+"""一棵 habitus 树（裁定 112）：两支互相看不见、地址只差前缀和支、卡片这半边不受事件目录影响。"""
 
 from __future__ import annotations
 
 import asyncio
-import re
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
@@ -13,7 +12,6 @@ from habitus.behavior.model import BehaviorAddress, BehaviorKind
 from habitus.behavior.tree import BehaviorTree
 from habitus.behavior.tree.writer import BehaviorDocumentWriter, BehaviorPublishConflictError
 from habitus.behavior.uri import BehaviorURI
-from habitus.config.loader import ConfigError
 from habitus.infrastructure.store.contracts import PathLock
 from habitus.infrastructure.tree.overview import Overview, OverviewChild
 from habitus.memory.editor.retrieval.retriever import memory_directory_listing
@@ -21,7 +19,6 @@ from habitus.memory.editor.retrieval.search import memory_content_search
 from habitus.memory.model import MemoryAddress, MemoryDirectory, MemoryKind, MemoryLevel
 from habitus.memory.uri import MemoryURI
 from habitus.runtime import build_runtime
-from habitus.runtime.runtime_lifecycle import TwoTreeLayoutError
 from habitus.runtime.scene import habit_cards
 from habitus.scene.habits import HabitNumbers
 from tests.helpers import document
@@ -228,18 +225,17 @@ def test_turning_the_behavior_side_off_keeps_its_directories_untouched_and_unrea
     assert sorted(path.relative_to(off.tree_root) for path in (off.tree_root / "occurrences").rglob("*.md")) == written
 
 
-@pytest.mark.parametrize("old", ["memory", "behavior/session/tree", "behavior/physical/tree"])
-def test_an_old_two_tree_layout_refuses_the_start_before_anything_runs(tmp_path, old: str) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize(
+    "planted", ["vector", "workflow/transactions", "workflow/receipts", "memory", "behavior/session/tree"]
+)
+def test_an_empty_directory_the_storage_root_does_not_use_is_left_alone_at_startup(tmp_path, planted: str) -> None:  # type: ignore[no-untyped-def]
+    """存储根下多一个现在的代码不用的空目录：启动照常，那个目录原样留着。"""
+
     config = behavior_enabled_config(tmp_path)
-    (config.storage_root / old).mkdir(parents=True)
+    (config.storage_root / planted).mkdir(parents=True)
     runtime = build_runtime(config, providers=scripted_dependencies([PICK_BODY]), path_lock=PathLock(ProcessLocalLockStore()))
-    with pytest.raises(TwoTreeLayoutError, match=re.escape(str(config.storage_root / old))):
-        runtime.initialize()
-    # 报错发生在初始化最前面：树、行为的存储都还没建，归约更没起来
-    assert not config.tree_root.exists()
-    assert not (config.behavior_root / "session" / "reduction").exists()
-
-
-def test_the_removed_behavior_overview_settings_are_named_when_loading(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    with pytest.raises(ConfigError, match="semantic_max_overview_chars"):
-        behavior_enabled_config(tmp_path, semantic_max_overview_chars=64000)
+    runtime.initialize()
+    asyncio.run(runtime.close())
+    assert (config.tree_root / "occurrences" / "session").is_dir()
+    assert (config.storage_root / planted).is_dir()
+    assert not any((config.storage_root / planted).iterdir())

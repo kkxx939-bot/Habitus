@@ -826,8 +826,7 @@ class MemoryJobStore:
     def _parse(value: object) -> MemoryJob:
         if isinstance(value, Mapping) and value.get("schema") != _JOB_SCHEMA:
             raise MemoryJobError(
-                f"memory job file uses schema {value.get('schema')!r}, this Habitus only reads {_JOB_SCHEMA!r}; "
-                "old workflow state is not migrated, start from an empty workflow directory"
+                f"memory job file uses schema {value.get('schema')!r}, this Habitus only reads {_JOB_SCHEMA!r}"
             )
         expected = {"schema", *(field.name for field in fields(MemoryJob))}
         if not isinstance(value, Mapping) or set(value) != expected:

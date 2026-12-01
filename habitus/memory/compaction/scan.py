@@ -20,8 +20,6 @@ from habitus.memory.tree import MemoryTree
 from habitus.memory.uri import MemoryURI, decode_memory_uri
 
 _SCHEMA = "memory_lifecycle_scan_v2"
-# 旧版扫描账的 schema 标记：只用来认出旧文件并明确报错，不迁移、不读其中内容。
-_STALE_SCHEMA = "memory_lifecycle_scan_v1"
 
 
 class MemoryLifecycleScanStateError(RuntimeError):
@@ -230,10 +228,6 @@ class MemoryLifecycleScanStore:
             return _ScanState(None, {}, {})
         try:
             raw = json.loads(encoded)
-            if isinstance(raw, Mapping) and raw.get("schema") == _STALE_SCHEMA:
-                raise MemoryLifecycleScanStateError(
-                    f"这是旧格式扫描账（{_STALE_SCHEMA}），删除 {self.path} 后重启即可（只存游标与退避）"
-                )
             if not isinstance(raw, Mapping) or set(raw) != {"schema", "after_uri", "failures", "compaction_keeps"}:
                 raise ValueError("invalid fields")
             if raw["schema"] != _SCHEMA:
@@ -261,8 +255,6 @@ class MemoryLifecycleScanStore:
             if encoded != self._encode(state):
                 raise ValueError("non-canonical state")
             return state
-        except MemoryLifecycleScanStateError:
-            raise
         except Exception as exc:
             raise MemoryLifecycleScanStateError("failed to read L2 lifecycle scan state") from exc
 

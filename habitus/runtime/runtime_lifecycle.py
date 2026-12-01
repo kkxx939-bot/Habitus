@@ -18,62 +18,6 @@ from habitus.runtime.components import RuntimeComponents
 from habitus.runtime.runtime_jobs import Observe
 
 
-class VectorLayoutError(RuntimeError):
-    """盘上还有已删的向量库目录（向量检索已移除，不迁移、不读）。"""
-
-
-def refuse_vector_layout(config: HabitusConfig) -> None:
-    """存储根下还有旧的 ``vector/`` 向量库目录：明确报错、点出目录。"""
-
-    vector_root = config.storage_root / "vector"
-    if vector_root.exists():
-        raise VectorLayoutError(
-            "vector search has been removed from Habitus and old vector stores are not migrated; "
-            f"remove {vector_root} (it only held derived indexes, memory files are untouched) and restart"
-        )
-
-
-class WriteLayoutError(RuntimeError):
-    """盘上还有已删的多文件事务日志或变更回执目录（不迁移、不读，裁定 111）。"""
-
-
-def refuse_write_layout(config: HabitusConfig) -> None:
-    """工作目录下还有旧的 ``transactions/``（事务日志）或 ``receipts/``（变更回执）目录：明确报错、点出目录。"""
-
-    found = [
-        path for path in (config.workflow_root / "transactions", config.workflow_root / "receipts") if path.exists()
-    ]
-    if found:
-        raise WriteLayoutError(
-            "memory writes no longer keep transaction journals or change receipts and old workflow state is not "
-            "migrated; start from an empty workflow directory (remove "
-            + ", ".join(str(path) for path in found)
-            + " and the old memory_job_v4 job files) and restart"
-        )
-
-
-class TwoTreeLayoutError(RuntimeError):
-    """盘上还有合成一棵树之前的记忆根或行为树（裁定 112，不迁移、不读）。"""
-
-
-def refuse_two_tree_layout(config: HabitusConfig) -> None:
-    """存储根下还有旧的 ``memory/`` 记忆根，或 ``behavior/<支>/tree/`` 行为树（连同它根下的旧词表文件）：明确报错、点出目录。
-
-    归约的检查点与账本里定格着地址字符串，旧盘面上起新代码会拿旧地址去写新树，所以这一条要在任何 Worker 起来之前查。"""
-
-    found = [config.storage_root / "memory"] + [
-        config.behavior_root / lane / "tree" for lane in ("session", "physical")
-    ]
-    present = [path for path in found if path.exists()]
-    if present:
-        raise TwoTreeLayoutError(
-            f"cards, occurrences and gaps now live in one habitus tree ({config.tree_root}); the old memory root and "
-            "behavior trees are not migrated, start from an empty storage root (remove "
-            + ", ".join(str(path) for path in present)
-            + " and the workflow, behavior, scene and foresight state written next to them) and restart"
-        )
-
-
 class RuntimeLifecycle:
     """``observe`` 是 Runtime 的观测出口；本类不持有也不改变 Runtime 状态。"""
 
@@ -83,14 +27,11 @@ class RuntimeLifecycle:
         self._observe = observe
 
     def initialize_stores(self) -> Path:
-        """初始化树与各存储，返回树根。旧的记忆根与行为树、向量库、事务日志、回执目录与旧格式任务文件在这里就报错。
+        """初始化树与各存储，返回树根；各存储读到格式不对的文件在这里就报错。
 
         树的初始化在这一处：卡片的目录总是建；事件与空白的两支目录只在行为侧开着时建（关着时树里没有它们）。"""
 
-        refuse_two_tree_layout(self.config)
         self.components.infrastructure.initialize()
-        refuse_vector_layout(self.config)
-        refuse_write_layout(self.config)
         tree_root = self.components.memory.tree.initialize()
         self.components.workflow.jobs.initialize()
         self.components.memory.lifecycle.initialize()

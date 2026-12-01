@@ -36,8 +36,6 @@ _TABLE_LAYOUT = (
     ("retired_at", "TEXT", 0, None, 0),
     ("version", "INTEGER", 1, None, 0),
 )
-# 旧版建表时带的"退休候选必须先压缩"约束；新版已撤掉它，带着它的旧库只用来认出并明确报错，不迁移。
-_STALE_CONSTRAINT = "retire_candidate_at IS NULL OR compacted_at IS NOT NULL"
 _Targets = tuple[MemoryRecallTarget, ...]
 _Update = Callable[[MemoryRecallState | None, MemoryRecallTarget], MemoryRecallState]
 
@@ -383,16 +381,6 @@ class SQLiteMemoryRecallLifecycleStore:
         return connection
 
     def _require_schema(self, connection: sqlite3.Connection) -> None:
-        created = connection.execute(
-            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
-            (_TABLE,),
-        ).fetchone()
-        if created is not None and _STALE_CONSTRAINT in " ".join(str(created["sql"]).split()):
-            raise MemoryRecallLifecycleError(
-                f"这是旧版 recall 状态库（表上还带已撤掉的约束 {_STALE_CONSTRAINT}），新版本不迁移；"
-                f"删除 {self.path} 后重启即可重建。会丢掉的只有这个库里的状态：记忆的使用计数与最近被用到的时刻、"
-                "压缩标记（含压缩前的活动时刻）、退休候选标记；L2 记忆文件本身不在这个库里"
-            )
         rows = connection.execute(f"PRAGMA table_info({_TABLE})").fetchall()
         layout = tuple(
             (
@@ -405,10 +393,7 @@ class SQLiteMemoryRecallLifecycleStore:
             for row in rows
         )
         if layout != _TABLE_LAYOUT:
-            raise MemoryRecallLifecycleError(
-                f"memory recall lifecycle store schema is incompatible: 这是旧版 recall 状态库（列与当前不同，例如还带已删掉的"
-                f" COLD_2 抽查计数），新版本不迁移；删除 {self.path} 后重启即可重建"
-            )
+            raise MemoryRecallLifecycleError(f"memory recall lifecycle store schema is incompatible: {self.path}")
 
     def _uris(self, values: tuple[MemoryURI, ...]) -> tuple[MemoryURI, ...]:
         if len(values) > self.config.max_batch_size:

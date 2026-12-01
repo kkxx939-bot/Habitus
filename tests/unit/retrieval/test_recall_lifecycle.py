@@ -347,7 +347,7 @@ def test_store_rejects_conflicting_targets_oversized_batches_and_old_schema(tmp_
         SQLiteMemoryRecallLifecycleStore(invalid_path)
 
 
-def test_store_with_stale_compaction_first_constraint_fails_on_open_and_names_the_file(tmp_path: Path) -> None:
+def test_store_whose_table_differs_from_the_current_one_fails_on_open_and_names_the_file(tmp_path: Path) -> None:
     stale_path = tmp_path / "recall.sqlite3"
     with closing(sqlite3.connect(stale_path)) as connection:
         connection.execute(
@@ -378,9 +378,7 @@ def test_store_with_stale_compaction_first_constraint_fails_on_open_and_names_th
     with pytest.raises(MemoryRecallLifecycleError) as raised:
         SQLiteMemoryRecallLifecycleStore(stale_path)
 
-    message = str(raised.value)
-    assert f"删除 {stale_path.absolute()} 后重启" in message
-    assert "使用计数" in message and "压缩标记" in message
+    assert str(raised.value) == f"memory recall lifecycle store schema is incompatible: {stale_path}"
     assert stale_path.read_bytes() == before
 
 

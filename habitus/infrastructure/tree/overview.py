@@ -23,7 +23,7 @@ _FORMAT_NOTE = "<!-- 每行：文件名、创建时间、更新时间、版本�
 
 
 class OverviewFormatError(ValueError):
-    """概览文件不是本模板拼出的格式（被手改或来自旧版的模型概览）。"""
+    """概览文件不是本模板拼出的格式（例如被手改过）。"""
 
 
 @dataclass(frozen=True)
