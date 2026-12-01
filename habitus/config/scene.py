@@ -22,8 +22,10 @@ class SceneWeightsConfig:
     gap_bands: tuple[int, ...] = (1, 8, 17, 33)
     # 关系卡片上"让它更可能 / 更不可能发生的"各列几样。
     card_signals: int = 5
-    # 一样信息出现过的段数少于它就不列在卡片上（和"至少做过几次才说"同一个数，先取 10）。
-    min_occurrences: int = 10
+    # 一个词今天以前自然做过几次才算"够多"（过线记录里的 ``enough``，裁定 123）。
+    min_occurrences: int = 5
+    # 一样信息出现过的段数少于它就不列在关系卡片上（裁定 123）。
+    card_min_segments: int = 10
     # 说出口的线：把握不低于它算过线（换代算昨天的过线用，裁定 118）。
     line: float = 0.67
 
@@ -44,6 +46,8 @@ class SceneWeightsConfig:
             raise ValueError("scene.weights.card_signals must be an integer between 1 and 100")
         if not 1 <= self.min_occurrences <= 100_000:
             raise ValueError("scene.weights.min_occurrences must be an integer between 1 and 100000")
+        if not 1 <= self.card_min_segments <= 100_000:
+            raise ValueError("scene.weights.card_min_segments must be an integer between 1 and 100000")
         if not 0.0 < float(self.line) < 1.0:
             raise ValueError("scene.weights.line must be a number above 0 and below 1")
 

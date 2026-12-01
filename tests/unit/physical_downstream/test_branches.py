@@ -59,16 +59,16 @@ def test_c1_both_branches_each_generate_in_the_same_slot_and_write_their_own_mar
         for offset in range(2):
             day = D13 + timedelta(days=offset)
             _day(world, day)
-            world.night(day + timedelta(days=1))
+            world.generation_hours(day + timedelta(days=1))
         day = D13 + timedelta(days=2)
         _day(world, day)
-        night = day + timedelta(days=1)
+        generation_day = day + timedelta(days=1)
         slots: dict[str, int | None] = {}
-        moment, index = at(night, 0), 0
-        while moment <= at(night, 1, 30):
+        moment, index = at(generation_day, 0), 0
+        while moment <= at(generation_day, 1, 30):
             world.slot(moment)
             for lane in ("session", "physical"):
-                if lane not in slots and night.isoformat() in world.marks(lane):
+                if lane not in slots and generation_day.isoformat() in world.marks(lane):
                     slots[lane] = index
             moment += timedelta(minutes=15)
             index += 1
@@ -95,7 +95,7 @@ def test_c2_a_must_step_failure_in_the_physical_generation_does_not_stop_the_ses
         for offset in range(2):
             day = D13 + timedelta(days=offset)
             _day(world, day)
-            world.night(day + timedelta(days=1))
+            world.generation_hours(day + timedelta(days=1))
         assert world.marks("session") == ["2026-04-14", "2026-04-15"]
         assert world.marks("physical") == []
         reports = texts_under(world.scene("physical") / "generation" / "reports")
@@ -142,7 +142,7 @@ def test_c3_the_session_scene_lock_held_elsewhere_stops_only_the_session_slot(tm
         lock_store = world.runtime.components.infrastructure.path_lock.lock_store
         tokens = [lock_store.acquire(key, ttl_seconds=3600) for key in _lock_keys(world, "session")]
         try:
-            world.night(D13 + timedelta(days=1))
+            world.generation_hours(D13 + timedelta(days=1))
         finally:
             for token in tokens:
                 lock_store.release(token)
@@ -168,7 +168,7 @@ def test_c4_a_model_outage_pauses_both_branch_queues_through_the_one_chat_breake
     try:
         _session(world)
         _day(world, D13)
-        world.night(D13 + timedelta(days=1))
+        world.generation_hours(D13 + timedelta(days=1))
         yesterday = D13 + timedelta(days=1)
         today = yesterday + timedelta(days=1)
         _day(world, yesterday)
@@ -211,7 +211,7 @@ def test_c5_a_physical_word_and_a_session_word_on_the_same_days_never_meet(tmp_p
         for offset in range(3):
             day = D13 + timedelta(days=offset)
             _day(world, day)
-            world.night(day + timedelta(days=1))
+            world.generation_hours(day + timedelta(days=1))
         physical, session = world.scene("physical"), world.session_scene()
         assert (physical / "concepts").is_dir(), "the physical branch has no concepts"
         assert any(path.name.startswith("p-k") for path in (physical / "concepts").iterdir())
@@ -232,7 +232,7 @@ def test_c7_a_gap_in_the_physical_closed_days_stalls_only_the_physical_branch_an
         for offset in range(3):
             day = D13 + timedelta(days=offset)
             _day(world, day)
-            world.night(day + timedelta(days=1))
+            world.generation_hours(day + timedelta(days=1))
         # 物理一支的定稿日账上去掉 04-14：之后归约只往最后定稿日之后推，它一直断着
         ledger = Path(world.physical.kind_store.root) / "reduction" / "day_closure.json"
         body = json.loads(ledger.read_text(encoding="utf-8"))
@@ -240,7 +240,7 @@ def test_c7_a_gap_in_the_physical_closed_days_stalls_only_the_physical_branch_an
         ledger.write_text(json.dumps(body, sort_keys=True), encoding="utf-8")
         day = D13 + timedelta(days=3)
         _day(world, day)
-        world.night(day + timedelta(days=1), until=(2, 30))
+        world.generation_hours(day + timedelta(days=1), until=(2, 30))
         assert "2026-04-17" in world.marks("session")
         assert "2026-04-17" not in world.marks("physical")
         assert "2026-04-16" in world.marks("physical"), "the physical branch never generated before the gap"

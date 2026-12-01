@@ -86,23 +86,23 @@ def test_cutting_a_series_equals_reading_at_that_cutoff(tmp_path) -> None:
         latest.until(day(8))
 
 
-def test_appending_data_from_the_cutoff_on_changes_nothing_on_night_n(tmp_path) -> None:
+def test_appending_data_from_the_cutoff_on_changes_nothing_on_cutoff_day_n(tmp_path) -> None:
     """第 N 晚只用 N 之前的数据：在 N 当天及以后追加任意记录与空白，第 N 晚的序列和从它算出的复现都不变。"""
 
     site = Site(tmp_path, now=NOW)
     a_week(site)
-    tonight = day(5)
+    cutoff_day = day(5)
 
-    def night_n() -> tuple[EventSeries, dict]:  # type: ignore[type-arg]
-        series = read_series(site.behavior_tree, cutoff=tonight)
+    def read_on_day_n() -> tuple[EventSeries, dict]:  # type: ignore[type-arg]
+        series = read_series(site.behavior_tree, cutoff=cutoff_day)
         return series, dict(recurrences_of(series, RULERS, every_kind(series)))
 
-    before = night_n()
-    publish(site.behavior_tree, tonight, "又改代码", 0, 10, kind="修改代码")
-    publish(site.behavior_tree, tonight, "说不清", 9, 0, kind=PENDING)
+    before = read_on_day_n()
+    publish(site.behavior_tree, cutoff_day, "又改代码", 0, 10, kind="修改代码")
+    publish(site.behavior_tree, cutoff_day, "说不清", 9, 0, kind=PENDING)
     publish(site.behavior_tree, day(9), "吃早饭", 8, 0, kind="早餐")
-    publish_gap(site.behavior_tree, tonight, (1, 0), (6, 0), kind="没读懂")
-    after = night_n()
+    publish_gap(site.behavior_tree, cutoff_day, (1, 0), (6, 0), kind="没读懂")
+    after = read_on_day_n()
     assert after[0] == before[0]
     assert after[1] == before[1]
     # 第 N+1 晚就看得到了
@@ -182,11 +182,11 @@ def test_a_cross_midnight_unreadable_gap_reads_the_same_on_every_night(tmp_path,
     offset, hour, minute = record_on
     publish(site.behavior_tree, day(offset), "看手机", hour, minute)
     publish(site.behavior_tree, day(2), "看书", 21, 0)
-    nights = {cutoff: read_series(site.behavior_tree, cutoff=day(cutoff)) for cutoff in (1, 2, 3, 4)}
-    for cutoff, series in nights.items():
+    by_cutoff = {cutoff: read_series(site.behavior_tree, cutoff=day(cutoff)) for cutoff in (1, 2, 3, 4)}
+    for cutoff, series in by_cutoff.items():
         for later in range(cutoff, 5):
-            assert nights[later].until(day(cutoff)) == series
-    (gap,) = nights[4].gaps
+            assert by_cutoff[later].until(day(cutoff)) == series
+    (gap,) = by_cutoff[4].gaps
     (begin_day, begin_hour), (end_day, end_hour) = standing
     assert (gap.started_at, gap.ended_at) == (at(day(begin_day), begin_hour, 0), at(day(end_day), end_hour, 0))
 
@@ -201,7 +201,7 @@ def test_who_prompted_it_is_read_into_the_series_and_old_records_without_it_read
     assert [record.prompted_by for record in series.records] == ["host_agent", None]
 
 
-def test_a_record_backfilled_three_days_late_shows_up_the_next_night(tmp_path) -> None:
+def test_a_record_backfilled_three_days_late_shows_up_in_the_next_generation(tmp_path) -> None:
     """26 号清单 6.7：序列按天缓存、每晚在内存里重新拼；补发进 3 天前的一条，归约把那一天记进脏日日志，下一晚重读那一天。
     没记脏的日子读缓存——同一棵树上改了却不记，下一晚看不见（缓存确实在起作用、靠的就是这份日志）。"""
 

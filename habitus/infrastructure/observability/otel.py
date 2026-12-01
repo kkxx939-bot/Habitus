@@ -203,7 +203,6 @@ _CONTROLLED_TEXT_KEYS = frozenset(
         "segment",
         "skipped",
         "reason",
-        "night",
         "day",
         "failed_step",
         "touch",

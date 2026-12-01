@@ -155,10 +155,34 @@ def test_a_hand_edited_card_is_refused_not_silently_rewritten(tmp_path) -> None:
     path.write_text(path.read_text(encoding="utf-8").replace("一共做过 5 天", "一共做过 50 天"), encoding="utf-8")
     with pytest.raises(RecordFileError):
         store.read("s-k0001")
-    (store.directory / "notes.md").write_text("x", encoding="utf-8")
-    path.unlink()
-    with pytest.raises(RecordFileError, match="named after a word"):
-        store.sync(vocabulary({DRINK: DAY}), None, now=NOW)
+
+
+def test_entries_that_are_not_cards_of_this_lane_are_left_alone_and_a_dropped_word_still_loses_its_card(
+    tmp_path,
+) -> None:
+    """裁定 123：和关系卡片一样，目录里只认这一支的、写法规范的词编号 ``.md``；别的条目不读、不删、不报。"""
+
+    from tests.unit.runtime.test_generation import assembled, generate
+
+    store = cards(tmp_path)
+    store.sync(vocabulary({DRINK: DAY, SIP: DAY}), {"s-k0001": numbers(), "s-k0003": numbers()}, now=NOW)
+    folder = store.directory
+    assert (folder / "s-k0003.md").exists()
+    (folder / "sub").mkdir()
+    (folder / "sub" / "x.md").write_text("x", encoding="utf-8")
+    strangers = {name: f"{name} 原样" for name in ("notes.txt", "notes.md", "p-k0001.md")}
+    for name, text in strangers.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    _site, run = assembled(tmp_path, habits=store)
+    # 小口喝（s-k0003）已经不在词表里了
+    run.vocabulary.store = type("Store", (), {"read": lambda self: vocabulary({DRINK: DAY}, grown_sip=False)})()  # type: ignore[attr-defined]
+    result = generate(run)
+    step = result.step(HABITS)
+    assert step is not None and step.outcome == "done", step
+    assert step.report["deleted"] == 1
+    assert not (folder / "s-k0003.md").exists() and (folder / "s-k0001.md").exists()
+    assert (folder / "sub" / "x.md").read_text(encoding="utf-8") == "x"
+    assert {name: (folder / name).read_text(encoding="utf-8") for name in strangers} == strangers
 
 
 def test_the_habit_step_failing_degrades_the_generation_which_still_writes_its_mark(tmp_path) -> None:

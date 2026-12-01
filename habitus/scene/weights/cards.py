@@ -3,7 +3,7 @@
 - 哪些词出卡片：表里自己做过至少一次（自然做的，``natural_count ≥ 1``）的词。
 - 开头：自然做过几次、平时一天几次、最近一次是哪天；什么信息都没有时的把握（常数项换成的概率）。
 - "让它更可能发生的"（权重为正）和"让它更不可能发生的"（权重为负）各列至多 ``signals`` 样，按权重绝对值从大到小；
-  出现过的段数少于 ``min_occurrences`` 的不列。每样带权重、出现过几段、其中做了几段。
+  出现过的段数少于 ``min_segments`` 的不列。每样带权重、出现过几段、其中做了几段。
 - 末尾：这一代用的步子与遍数。
 """
 
@@ -43,14 +43,14 @@ def carded_words(table: WeightTable) -> tuple[str, ...]:
     return tuple(sorted(word for word, entry in table.words.items() if entry.natural_count >= 1))
 
 
-def word_card(table: WeightTable, word: str, *, signals: int, min_occurrences: int) -> WordCard:
-    if signals < 1 or min_occurrences < 1:
+def word_card(table: WeightTable, word: str, *, signals: int, min_segments: int) -> WordCard:
+    if signals < 1 or min_segments < 1:
         raise WeightsError("a card lists at least one signal and needs at least one occurrence")
     entry = table.words[word]
     listed = [
         CardSignal(signal, weight, *entry.presence[signal])
         for signal, weight in entry.weights.items()
-        if signal in entry.presence and entry.presence[signal][0] >= min_occurrences
+        if signal in entry.presence and entry.presence[signal][0] >= min_segments
     ]
     raising = sorted((item for item in listed if item.weight > 0), key=lambda item: (-item.weight, item.signal))
     lowering = sorted((item for item in listed if item.weight < 0), key=lambda item: (item.weight, item.signal))

@@ -110,7 +110,7 @@ def test_a_crash_after_the_unreadable_judgement_landed_is_finished_on_the_next_r
     assert provider.calls == 1
 
 
-def test_a_given_up_turn_goes_to_the_backlog_and_the_nightly_retry_adds_its_judgement(tmp_path: Path) -> None:
+def test_a_given_up_turn_goes_to_the_backlog_and_the_generation_retry_adds_its_judgement(tmp_path: Path) -> None:
     """重试账放弃了：先落「没读懂」、这一轮进堆（原因"放弃"）；当晚 ``retry`` 不看写没写过，再描述一次、补一条判断，
     原「没读懂」不动（读的时候被它作废）。"""
 
@@ -347,7 +347,7 @@ def test_the_identity_of_an_unreadable_judgement_does_not_depend_on_when_it_is_w
 
 
 @pytest.mark.parametrize("error", MODEL_UNAVAILABLE)
-def test_a_turn_the_model_cannot_take_now_is_unreadable_and_kept_for_the_nightly_retry(
+def test_a_turn_the_model_cannot_take_now_is_unreadable_and_kept_for_the_generation_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
 ) -> None:
     """裁定 80 第 5 条（E6）：模型此刻用不了（额度、鉴权、权限、连不上）不抛给会话源——不然那一天照样到点定稿，结算把没看到

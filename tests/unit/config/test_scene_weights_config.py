@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 from pathlib import Path
 
 import pytest
@@ -23,7 +24,7 @@ def test_without_the_group_the_defaults_apply() -> None:
         10,
         (1, 8, 17, 33),
         5,
-        10,
+        5,
     )
     loaded = SceneConfig.from_mapping({"weights": {"passes": 3, "gap_bands": [1, 6, 7]}}).weights
     assert (loaded.passes, loaded.gap_bands, loaded.step) == (3, (1, 6, 7), 0.1)
@@ -79,6 +80,27 @@ def test_the_example_yaml_lists_every_field_of_the_group(tmp_path: Path) -> None
     payload = yaml.safe_load(text)
     payload["storage"]["root"] = str(tmp_path / "data")
     assert HabitusConfig.from_mapping(payload).scene.weights == SceneWeightsConfig()
+
+
+def test_enough_defaults_to_five_and_the_card_threshold_is_its_own_key_defaulting_to_ten() -> None:
+    """裁定 123：一个词自然做过几次才算"够多"（``min_occurrences``）和关系卡片上一样信息出现过几段才列
+    （``card_min_segments``）是两个键。"""
+
+    weights = SceneConfig.from_mapping({"enabled": True}).weights
+    assert (weights.min_occurrences, weights.card_min_segments) == (5, 10)
+    # 示例里注释掉的那一组原样解开注释、加载出来就是默认值
+    lines = EXAMPLE.read_text(encoding="utf-8").splitlines()
+    start = lines.index(next(line for line in lines if line.startswith("#   weights:")))
+    block = [lines[start]]
+    block += itertools.takewhile(lambda line: line.startswith("#     "), lines[start + 1 :])
+    listed = yaml.safe_load("\n".join(line[2:] for line in block))["weights"]
+    assert (listed["min_occurrences"], listed["card_min_segments"]) == (5, 10)
+    assert SceneConfig.from_mapping({"weights": listed}).weights == SceneWeightsConfig()
+    loaded = SceneConfig.from_mapping({"weights": {"min_occurrences": 3, "card_min_segments": 7}}).weights
+    assert (loaded.min_occurrences, loaded.card_min_segments) == (3, 7)
+    for value in (0, 2.5, "10", True, None):
+        with pytest.raises(ConfigError, match="scene.weights.card_min_segments"):
+            SceneConfig.from_mapping({"weights": {"card_min_segments": value}})
 
 
 def test_the_line_defaults_to_two_thirds_and_takes_a_number_strictly_between_zero_and_one() -> None:

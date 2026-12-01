@@ -34,7 +34,7 @@ from tests.unit.runtime.concept_layer_site import (
 from tests.unit.scene.fixtures import Site, publish
 
 WEDNESDAY = date(2026, 4, 22)
-NIGHT = date(2026, 4, 23)
+GENERATION_DAY = date(2026, 4, 23)
 
 
 def at(day: date, hour: int, minute: int = 0) -> datetime:
@@ -54,7 +54,7 @@ def leave_pending(tmp_path: Path, name: str) -> None:
 
 
 def a_wednesday(tmp_path: Path) -> Site:
-    site = Site(tmp_path, now=at(NIGHT, 1))
+    site = Site(tmp_path, now=at(GENERATION_DAY, 1))
     publish(site.behavior_tree, WEDNESDAY, "晨跑", 6, 10, kind=RUN, lasts_minutes=40)
     publish(site.behavior_tree, WEDNESDAY, "补记一笔支出", 21, 28, kind=EXPENSE)
     return site
@@ -67,7 +67,7 @@ def test_d1_c1_after_a_generation_the_concept_set_is_only_class_concepts(tmp_pat
     site = a_wednesday(tmp_path)
     leave_pending(tmp_path, "居住空间场景")
     run = scene_run(tmp_path, site)
-    generate(run, NIGHT, at(NIGHT, 1))
+    generate(run, GENERATION_DAY, at(GENERATION_DAY, 1))
     concepts = run.concepts.read_all()
     assert {identity for identity in concepts if concepts.base_for(identity) == identity} == set(CLASSES)
     assert set(concepts) == set(CLASSES)
@@ -80,7 +80,7 @@ def test_d9_a_generation_does_not_merge_pending_concepts(tmp_path: Path) -> None
     site = a_wednesday(tmp_path)
     leave_pending(tmp_path, "居住空间场景")
     run = scene_run(tmp_path, site)
-    report = generate(run, NIGHT, at(NIGHT, 1))
+    report = generate(run, GENERATION_DAY, at(GENERATION_DAY, 1))
     assert "居住空间场景" not in run.concepts.read_all()
     assert not any("待生效" in signal for signal in report.signals)
 
@@ -89,7 +89,7 @@ def test_d9_the_generation_report_has_no_merged_concepts(tmp_path: Path) -> None
     site = a_wednesday(tmp_path)
     leave_pending(tmp_path, "居住空间场景")
     run = scene_run(tmp_path, site)
-    report = generate(run, NIGHT, at(NIGHT, 1))
+    report = generate(run, GENERATION_DAY, at(GENERATION_DAY, 1))
     # 换代报告文件里语义树那一段（``generation/reports``）就是这一份
     assert "merged_concepts" not in scene_summary(report)
 
@@ -97,7 +97,7 @@ def test_d9_the_generation_report_has_no_merged_concepts(tmp_path: Path) -> None
 def test_d9_a_generation_does_not_write_rhythms(tmp_path: Path) -> None:
     site = a_wednesday(tmp_path)
     run = scene_run(tmp_path, site)
-    generate(run, NIGHT, at(NIGHT, 1))
+    generate(run, GENERATION_DAY, at(GENERATION_DAY, 1))
     assert not (scene_root(tmp_path) / "generation" / "rhythms").exists()
 
 

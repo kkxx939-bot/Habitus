@@ -7,6 +7,8 @@
 - 词已停用（还活着）：卡片留着，状态写成已停用和停用的日子，数保持最后一次的值；转回在用就改回在用、接着更新。
 - 词不在词表里了（删了，含两次换代之间选词时挤掉的）：删卡片。自己长的叶子词到期是直接删，不经过停用，卡片跟着删。
 
+目录里只认"文件名是这一支写法规范的词编号"的 ``.md`` 文件；别的条目（子目录、别的文件、另一支的编号）不读、不删、不报。
+
 文件名用词的编号（永不改、不重用），名字写在卡片里；初始词换版本改了名就改写一次。卡片里只有日期、整数与状态，不放
 这一代的日子与写入时刻：字段没变就不写（版本不动），这一步被重跑时什么都不改。
 """
@@ -22,7 +24,7 @@ from typing import Any
 from habitus.behavior.kinds.ids import ClassId, KindIdError
 from habitus.behavior.kinds.model import Vocabulary
 from habitus.infrastructure.tree.layout import HABITS_DIRECTORY
-from habitus.runtime.record_files import RecordFileError, RecordFiles, StoredRecord
+from habitus.runtime.record_files import RecordFiles, StoredRecord
 from habitus.scene.habits import HabitNumbers
 
 HABIT_TYPE = "habit"
@@ -99,11 +101,7 @@ class HabitCards:
         written = deleted = waiting = 0
         alive = {str(word.id) for word in vocabulary.words}
         if self.files.files.directory_exists(self.directory):
-            for name in self.files.files.markdown_names(self.directory):
-                try:
-                    ClassId.parse(name)
-                except KindIdError as exc:
-                    raise RecordFileError(f"habit card {name}.md is not named after a word of this lane") from exc
+            for name in self._stored():
                 if name not in alive:
                     deleted += self.files.files.unlink(self.files.path(HABITS_DIRECTORY, self.lane, f"{name}.md"))
         for word in vocabulary.words:
@@ -131,6 +129,24 @@ class HabitCards:
             fields.update(counts)
             written += self.files.write(path, fields, old=old, now=now)
         return HabitSync(written, deleted, waiting)
+
+    def _stored(self) -> tuple[str, ...]:
+        """目录里的卡片名（去掉 ``.md``）：只认是文件、后缀是 ``.md``、文件名是这一支写法规范的词编号的条目，别的条目不管。"""
+
+        return tuple(
+            sorted(
+                Path(child.name).stem
+                for child in self.files.files.content_children(self.directory)
+                if child.is_file() and Path(child.name).suffix == ".md" and self._is_card_name(Path(child.name).stem)
+            )
+        )
+
+    def _is_card_name(self, stem: str) -> bool:
+        try:
+            word = ClassId.parse(stem)
+        except KindIdError:
+            return False
+        return word.lane.value == self.lane and str(word) == stem
 
 
 def _numbers(found: HabitNumbers) -> dict[str, Any]:

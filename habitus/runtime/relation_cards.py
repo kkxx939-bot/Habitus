@@ -34,7 +34,7 @@ _KEYS = frozenset(
         "usual_per_day",
         "last_day",
         "baseline_percent",
-        "min_occurrences",
+        "min_segments",
         "raising",
         "lowering",
         "step",
@@ -66,7 +66,7 @@ def render_relation(fields: Mapping[str, Any]) -> str:
         lines += ["", f"## {title}", ""]
         items = fields[side]
         if not items:
-            lines.append(f"- 没有（只列出现过至少 {fields['min_occurrences']} 段的信息）")
+            lines.append(f"- 没有（只列出现过至少 {fields['min_segments']} 段的信息）")
         for item in items:
             share = round(100 * item["done"] / item["segments"])
             lines.append(
@@ -77,7 +77,7 @@ def render_relation(fields: Mapping[str, Any]) -> str:
 
 
 class RelationCards:
-    """一支的关系卡片目录。``tree_root`` 是整棵 habitus 树的根；``signals``、``min_occurrences`` 是两边各列几样、出现过几段才列。"""
+    """一支的关系卡片目录。``tree_root`` 是整棵 habitus 树的根；``signals``、``min_segments`` 是两边各列几样、出现过几段才列。"""
 
     def __init__(
         self,
@@ -87,7 +87,7 @@ class RelationCards:
         max_children: int,
         max_bytes: int,
         signals: int,
-        min_occurrences: int,
+        min_segments: int,
     ) -> None:
         self.files = RecordFiles(
             tree_root,
@@ -97,7 +97,7 @@ class RelationCards:
             max_children=max_children,
             max_bytes=max_bytes,
         )
-        self.lane, self.signals, self.min_occurrences = lane, signals, min_occurrences
+        self.lane, self.signals, self.min_segments = lane, signals, min_segments
 
     @property
     def directory(self) -> Path:
@@ -113,7 +113,7 @@ class RelationCards:
         names = {str(word.id): word.name for word in vocabulary.words}
         planned = []
         for word in chosen:
-            card = word_card(table, word, signals=self.signals, min_occurrences=self.min_occurrences)
+            card = word_card(table, word, signals=self.signals, min_segments=self.min_segments)
             path = self._path(word)
             planned.append((path, self._fields(card, names), self.files.read(path)))
         deleted = sum(tree.unlink(self._path(name)) for name in stored if name not in chosen)
@@ -149,7 +149,7 @@ class RelationCards:
             "usual_per_day": card.usual_per_day,
             "last_day": None if card.last_day is None else card.last_day.isoformat(),
             "baseline_percent": round(100 * card.baseline, 1),
-            "min_occurrences": self.min_occurrences,
+            "min_segments": self.min_segments,
             "raising": [_signal(item, names) for item in card.raising],
             "lowering": [_signal(item, names) for item in card.lowering],
             "step": card.step,

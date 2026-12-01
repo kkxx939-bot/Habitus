@@ -36,7 +36,7 @@ def test_s2_no_physical_record_the_session_branch_generates_and_the_physical_one
             world.set_clock(at(day, 9, 2))
             world.turn("conv", at(day, 9), "帮我写本周周报")
             calls = len(world.router.calls)
-            world.night(day + timedelta(days=1))
+            world.generation_hours(day + timedelta(days=1))
             # 夜里那几槽：两支的选词 0 次（会话一支的判断带着词；物理一支一条判断都没有）
             assert [call.kind for call in world.router.calls[calls:] if call.kind == "pick"] == []
         assert world.marks("session") == ["2026-04-14", "2026-04-15", "2026-04-16"]

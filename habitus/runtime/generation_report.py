@@ -3,7 +3,7 @@
 - 每一步：结局（走了退路的那一步是 ``degraded``）、原因、耗时、起止、这一步原有的报告；
 - 换代时模型队列各类还欠着几项（``queue_owed``：出错重试、同步词表；没接队列是 null）；
 - 这一代读到的输入是哪一代（序列截止日、词表版本），截止日之前还没归约的空判断条数；
-- 昨天没在看的时段（「未观测」空白，从这一代读到的序列里取）。
+- 没在看的时段（「未观测」空白，从这一代读到的序列里取开头落在上一份完成标记的那一天到昨天的，裁定 123）。
 
 一代一份，没写成的那一代也写（看得见停在哪一步）；与完成标记同一保留期。写报告失败只记观测，不挡换代。
 """
@@ -18,7 +18,7 @@ from habitus.infrastructure.store.filesystem import atomic_replace_bytes, read_r
 from habitus.runtime.dated_files import prune_dated
 from habitus.runtime.generation_result import GenerationResult
 
-_SCHEMA = "generation_report_v1"
+_SCHEMA = "generation_report_v2"
 _MAX_BYTES = 64 * 1024 * 1024
 
 

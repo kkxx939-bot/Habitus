@@ -36,7 +36,7 @@ def parts(tmp_path: Path) -> dict[str, object]:
     return {
         "weights": LaneWeights(WeightStore(tmp_path / "scene", lane="session", fallback_generations=2), CONFIG),
         "relation_cards": RelationCards(
-            tmp_path / "habitus", lane="session", max_children=100, max_bytes=64_000, signals=5, min_occurrences=1
+            tmp_path / "habitus", lane="session", max_children=100, max_bytes=64_000, signals=5, min_segments=1
         ),
     }
 

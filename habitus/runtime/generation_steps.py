@@ -8,7 +8,7 @@ import asyncio
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
-from habitus.runtime.generation_marks import GenerationMark
+from habitus.runtime.generation_marks import GenerationMark, GenerationMarkError
 from habitus.runtime.generation_result import (
     LOCK_BUSY,
     MODEL_UNREACHABLE,
@@ -77,10 +77,11 @@ async def series_step(
     holder.append(series)
     result.series_cutoff = series.cutoff
     yesterday = day - timedelta(days=1)
+    first = await asyncio.to_thread(_unreported_from, gen, day)
     result.unwatched = [
         (gap.started_at, gap.ended_at)
         for gap in series.gaps
-        if gap.kind is GapKind.UNOBSERVED and gap.started_at.date() == yesterday
+        if gap.kind is GapKind.UNOBSERVED and first <= gap.started_at.date() <= yesterday
     ]
     report.update(
         {
@@ -94,6 +95,18 @@ async def series_step(
         # 只有观测空白、一条记录都没有（上游刚接入）：没有可量的东西，这一代照样算做完
         result.nothing = NO_RECORDS
         report["skipped"] = NO_RECORDS
+
+
+def _unreported_from(gen: Generation, day: date) -> date:
+    """``unwatched`` 从哪一天收起（裁定 123）：上一份完成标记的那一天（那一代收到它的前一天为止）；没有上一份、或标记读不了
+    （和触发同一口径）只收昨天。同一天重做时今天的标记不算上一份。"""
+
+    yesterday = day - timedelta(days=1)
+    try:
+        latest = max((item for item in gen.marks.days() if item < day), default=None)
+    except GenerationMarkError:
+        latest = None
+    return yesterday if latest is None else min(latest, yesterday)
 
 
 # ── 4：数词表 ─────────────────────────────────────────────────────

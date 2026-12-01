@@ -75,6 +75,7 @@ class LaneCrossings:
         self, series: EventSeries, concepts: ConceptSet, calendar: DayTypeCalendar, *, yesterday: date
     ) -> CrossingRun:
         history = lane_history(series, lane=self.store.lane, parents=parents_of(concepts), calendar=calendar)
+        # TODO(BHV-PHYSICAL-LATE-001): 某一天的过线算完以后才送到的物理数据不会让那一天的过线记录重算。
         latest = self.store.latest_day()
         day = yesterday if latest is None else min(latest + timedelta(days=1), yesterday)
         crossed: list[CrossedDay] = []

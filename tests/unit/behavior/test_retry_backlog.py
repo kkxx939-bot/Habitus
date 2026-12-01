@@ -44,7 +44,7 @@ def test_the_same_item_goes_in_once_and_a_full_backlog_refuses_new_ones(tmp_path
     assert [item.payload["key"] for item in store.snapshot().items] == ["a", "b"]
 
 
-def test_only_the_batch_taken_at_the_start_of_the_night_is_discarded(tmp_path) -> None:
+def test_only_the_batch_taken_at_the_start_of_the_step_is_discarded(tmp_path) -> None:
     store = RetryBacklogStore(tmp_path, max_items=10)
     store.put(_item("b", minutes=1))
     store.put(_item("a"))
@@ -100,7 +100,7 @@ def test_a_session_turn_round_trips_through_its_encoding() -> None:
     assert decode_turn(encode_turn(turn)) == turn
 
 
-def test_items_are_kept_by_day_and_a_day_whose_night_ran_takes_no_more(tmp_path) -> None:
+def test_items_are_kept_by_day_and_a_day_whose_generation_ran_takes_no_more(tmp_path) -> None:
     """裁定 68 第 3 条：当天重试、当天废弃——那一天的夜批跑过之后（``advance``），属于它的再来一律不收；``snapshot`` 只取
     属于截止日及以前的。"""
 

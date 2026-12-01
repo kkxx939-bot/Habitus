@@ -21,7 +21,7 @@ from habitus.scene.concepts.store import ConceptStoreError
 from tests.unit.hierarchy_downstream.site import QUERY, WEEKLY, WRITE_DOC, World, at
 
 DAY = date(2026, 4, 13)
-NIGHT = date(2026, 4, 14)
+GENERATION_DAY = date(2026, 4, 14)
 
 
 def _concept_world(tmp_path: Path) -> World:
@@ -29,7 +29,7 @@ def _concept_world(tmp_path: Path) -> World:
     world.use(WRITE_DOC, WEEKLY, QUERY)
     world.record(WEEKLY, at(DAY, 10))
     world.record(QUERY, at(DAY, 11))
-    world.generate(NIGHT)
+    world.generate(GENERATION_DAY)
     return world
 
 

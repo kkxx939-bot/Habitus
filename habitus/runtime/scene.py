@@ -185,7 +185,7 @@ def relation_cards(config: HabitusConfig, lane: str) -> RelationCards:
         max_children=domain.tree.max_children_per_directory,
         max_bytes=domain.document.max_encoded_bytes,
         signals=weights.card_signals,
-        min_occurrences=weights.min_occurrences,
+        min_segments=weights.card_min_segments,
     )
 
 

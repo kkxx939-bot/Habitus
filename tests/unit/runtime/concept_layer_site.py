@@ -26,7 +26,7 @@ from habitus.runtime.generation_weights import scene_branch_root
 from habitus.runtime.scene import build_scene_step
 from habitus.runtime.scene_step import SceneStep, SceneStepReport
 from tests.series_helpers import read_series
-from tests.unit.foresight.scripted_model import ScriptedProvider, model_config
+from tests.unit.runtime.scripted_model import ScriptedProvider, model_config
 from tests.unit.scene.fixtures import Site
 
 CST = timezone(timedelta(hours=8))

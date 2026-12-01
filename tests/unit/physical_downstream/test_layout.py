@@ -117,7 +117,7 @@ def test_c6_removing_the_physical_scene_directory_leaves_the_session_branch_unto
         day = D13 + timedelta(days=3)
         world.set_clock(at(day, 9, 2))
         world.turn("conv", at(day, 9), "帮我写本周周报")
-        world.night(day + timedelta(days=1))
+        world.generation_hours(day + timedelta(days=1))
         assert "2026-04-17" in world.marks("session")
         assert not [errors for errors in world.slots[-7:] if any(error is not None for error in errors.values())]
     finally:

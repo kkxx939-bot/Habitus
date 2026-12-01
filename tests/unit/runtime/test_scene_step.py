@@ -80,7 +80,7 @@ def publish_step_day(site: Site, day=STEP_DAY) -> tuple[str, str]:
     return bed, meal
 
 
-def test_the_first_night_generates_a_base_concept_per_class_and_records_the_synced_version(tmp_path) -> None:
+def test_the_first_generation_makes_a_base_concept_per_class_and_records_the_synced_version(tmp_path) -> None:
     """同步词表：每个在用的词一个行为概念（身份 = 词编号，显示名 = 词名）；同步到的版本（在用状态的修订号）记下。"""
 
     site = Site(tmp_path, now=NOW)
@@ -162,7 +162,7 @@ def test_the_heavy_steps_run_off_the_event_loop(tmp_path, monkeypatch) -> None:
     assert on_loop == [] and longest < 0.5
 
 
-def test_the_coverage_is_computed_once_a_night(tmp_path, monkeypatch) -> None:
+def test_the_coverage_is_computed_once_a_generation(tmp_path, monkeypatch) -> None:
     """各 lane 的观测覆盖只取决于序列：换代一次算一次，复现用这一份。"""
 
     import habitus.runtime.scene_step_run as run_module

@@ -353,7 +353,7 @@ class World:
             moment += timedelta(minutes=15)
         return found
 
-    def night(self, day: date, *, until: tuple[int, int] = (1, 30)) -> list[Any]:
+    def generation_hours(self, day: date, *, until: tuple[int, int] = (1, 30)) -> list[Any]:
         """``day`` 当天零点起到 ``until`` 每一槽（这一段里够条件就换这一天的代）。"""
 
         return self.slots_between(at(day, 0), at(day, *until))
@@ -369,7 +369,7 @@ class World:
                 self.set_clock(at(day, 9, 2))
                 self.turn("conv", at(day, 9), session)
             self.deliver(day_delivery(day, behaviors), now=at(day + timedelta(days=1), 0, 5))
-            self.night(day + timedelta(days=1))
+            self.generation_hours(day + timedelta(days=1))
 
     def drain(self, moment: datetime | None = None) -> Any:
         if moment is not None:

@@ -117,7 +117,7 @@ def test_a_turn_is_recovered_and_its_day_is_closed_to_new_items(tmp_path: Path) 
     assert stores.backlog.refused() == {"full": 0, "late": 1}
 
 
-def test_items_of_today_wait_for_todays_night(tmp_path: Path) -> None:
+def test_items_of_today_wait_for_todays_generation(tmp_path: Path) -> None:
     stores = Stores(tmp_path)
     session, provider = lane(stores, [])
     today = _turn_item(_turn("零点之后的一轮", 0), day=DAY + timedelta(days=1))
@@ -129,7 +129,7 @@ def test_items_of_today_wait_for_todays_night(tmp_path: Path) -> None:
     assert [item.item_id for item in stores.backlog.snapshot().items] == [today.item_id]
 
 
-def test_the_first_unavailable_turn_stops_the_night(tmp_path: Path) -> None:
+def test_the_first_unavailable_turn_stops_the_step(tmp_path: Path) -> None:
     """模型整个调不通不重试（裁定 94 第 4 条）：第一条会话轮就额度满——记一项 ``unavailable``（模型队列据它整体退避），剩下的
     不逐条等、链也不再放回；堆里的都留着（A1：模型用不了的那一次不算试过，日子也没推），恢复后再试。"""
 
@@ -152,7 +152,7 @@ def test_the_first_unavailable_turn_stops_the_night(tmp_path: Path) -> None:
     assert stores.backlog.through() is None
 
 
-def test_a_night_killed_midway_leaves_no_item_to_be_tried_twice(tmp_path: Path) -> None:
+def test_a_step_killed_midway_leaves_no_item_to_be_tried_twice(tmp_path: Path) -> None:
     """被杀在第二项上：第一项写回了、还没归约（等归约之后才删），第二项没试——那一天封口时（A1：换代的重试收尾，不试）两项
     都丢弃、撤回（第一项写回的判断也撤回，不让它之后在白天落进已经结算的日子），计成到封口还没补回；重启时就清
     （裁定 68 第 3 条）。"""
@@ -213,7 +213,7 @@ def test_a_restored_chain_counts_as_recovered_only_if_the_reduction_consumed_it(
         ("ModelConfigurationError", RetryReport(taken=3, unavailable=1)),
     ],
 )
-def test_other_model_errors_on_a_turn_are_counted_or_stop_the_night(
+def test_other_model_errors_on_a_turn_are_counted_or_stop_the_step(
     tmp_path: Path, error: str, expected: RetryReport
 ) -> None:
     """E2：第一项让模型抛 ``ModelClientError`` 的其他子类——格式不合按"内容不合格"计数、堆清空；模型用不了 / 没配好不重试，
@@ -306,7 +306,7 @@ def test_a_deterministic_failure_on_retry_is_counted_as_deterministic(tmp_path: 
     assert report == RetryReport(taken=1, deterministic=1)
 
 
-def test_cleaning_last_nights_leftovers_withdraws_what_they_half_wrote_first(tmp_path: Path) -> None:
+def test_cleaning_the_last_generations_leftovers_withdraws_what_they_half_wrote_first(tmp_path: Path) -> None:
     """R43：重启时清上一晚剩下的项，先撤回它写到一半的东西再删（不留没归约的判断钉住封口）。"""
 
     stores = Stores(tmp_path)
@@ -348,7 +348,7 @@ def test_errors_we_cannot_process_or_refused_by_content_safety_are_not_tried_aga
     assert chains.attempted == ["归类调不通"] and provider.calls == 0 and stores.backlog.count() == 0
 
 
-def test_a_bug_on_one_item_is_held_to_that_item_and_the_written_ones_are_reduced_tonight(tmp_path: Path) -> None:
+def test_a_bug_on_one_item_is_held_to_that_item_and_the_written_ones_are_reduced_in_this_step(tmp_path: Path) -> None:
     """裁定 94 第 8 条：重试堆里一项的处理器抛了（代码 bug）——只拦这一项、记成我们自己处理不了的，后面的项照试，这一支已经
     放回的照常在这一晚归约（不留到白天落进已经结算的日子）。"""
 
@@ -427,7 +427,7 @@ def test_a_busy_reduction_keeps_the_written_items_and_resumes_without_asking_the
     assert provider.calls == 1 and reduce.runs == 2 and stores.backlog.count() == 0
 
 
-def test_a_reduction_that_finds_the_model_unusable_stops_the_night_and_keeps_tonights_counts(tmp_path: Path) -> None:
+def test_a_reduction_that_finds_the_model_unusable_stops_the_step_and_keeps_this_steps_counts(tmp_path: Path) -> None:
     """review-94b 低 7：重试段里这一支的归约碰到模型整个用不了——报告照样带着这一趟的计数（取出几项、哪几项没补回），并标
     ``unreachable``（模型队列据它整体退避）；不是抛出去丢掉整份计数。A1：模型用不了的那一次不算试过，没补回的项留在堆里。"""
 
@@ -442,7 +442,7 @@ def test_a_reduction_that_finds_the_model_unusable_stops_the_night_and_keeps_ton
     assert stores.backlog.count() == 2
 
 
-def test_a_reduction_bug_stops_the_night_and_the_written_items_are_reduced_first_next_time(tmp_path: Path) -> None:
+def test_a_reduction_bug_stops_the_step_and_the_written_items_are_reduced_first_next_time(tmp_path: Path) -> None:
     """裁定 94 第 9 条：重试段里归约抛了是 bug——原样抛给线（停下这一晚、报出），不吞成一句没人读的原因；写回的那一项留在堆里，
     下一次先归约它（不当上一晚剩下的撤回，也不再问一次模型）。"""
 

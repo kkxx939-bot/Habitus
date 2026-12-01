@@ -14,7 +14,7 @@ from habitus.runtime.scene_step import SceneMaterials, SceneStepReport
 from tests.unit.hierarchy_downstream.site import WEEKLY, WRITE_DOC, World, at
 
 DAY = date(2026, 4, 13)
-NIGHT = DAY + timedelta(days=1)
+GENERATION_DAY = DAY + timedelta(days=1)
 
 
 def _materials(report: SceneStepReport) -> SceneMaterials:
@@ -31,7 +31,7 @@ def test_d1_a_concept_in_use_manages_itself_and_every_live_descendant_itself_fir
     world.use(WRITE_DOC, WEEKLY)
     grown = world.grow(WEEKLY, "写需求书")  # 第 3 层候选：写文档的下级的下级
     world.record(WRITE_DOC, at(DAY, 9))
-    world.generate(NIGHT)
+    world.generate(GENERATION_DAY)
     concepts = world.scene.concepts.read_all()
     doc = concepts[WRITE_DOC]
     assert doc.classes[0] == WRITE_DOC
@@ -68,10 +68,10 @@ def test_c9_a_new_candidate_under_the_child_adds_one_id_to_both_concepts_on_the_
     world = World(tmp_path)
     world.use(WRITE_DOC, WEEKLY)
     world.record(WEEKLY, at(DAY, 10))
-    world.generate(NIGHT)
+    world.generate(GENERATION_DAY)
     before = world.scene.concepts.read_all()
     grown = world.grow(WEEKLY, "写需求书")
-    world.generate(NIGHT + timedelta(days=1))
+    world.generate(GENERATION_DAY + timedelta(days=1))
     after = world.scene.concepts.read_all()
     for identity in (WRITE_DOC, WEEKLY):
         assert after[identity].name == before[identity].name

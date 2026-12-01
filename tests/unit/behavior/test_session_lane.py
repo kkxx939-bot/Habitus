@@ -598,7 +598,7 @@ def test_redoing_a_turn_does_not_write_it_twice(tmp_path: Path) -> None:
     assert len(stores.judgements.list()) == 1
 
 
-def test_an_answer_of_the_wrong_shape_is_set_aside_as_an_error_for_the_night(tmp_path: Path) -> None:
+def test_an_answer_of_the_wrong_shape_is_set_aside_as_an_error_for_the_generation(tmp_path: Path) -> None:
     """裁定 94 错误分类：模型答了但格式不合（结构化校验用尽）——白天放一边：这一轮当场落「错误」、进夜里待处理的堆（原因
     ``INVALID``，夜里前置处理再试一次），不抛给会话源反复重做。"""
 

@@ -3,7 +3,8 @@
 - 第二天那一代正好 10 步、按这个顺序、每步 ``done``，完成标记是 ``generation_mark_v4``；
 - 盘上有第一天那一天的过线记录 ``<scene_root>/session/crossings/session/<那一天>.json``，读回来和"拿同一份序列、同一张表
   （截止日是那一天的前一天）、同一份上下级直接调纯函数"得到的逐项相同；
-- 这一步报告里的数和这份文件数出来的一致，报告里没有词的编号和信息的文字。
+- 这一步报告里的数和这份文件数出来的一致，报告里没有词的编号和信息的文字；
+- 默认配置下（裁定 123）一个词今天以前自然做过 5 次算够多、4 次不算，记录顶层的 ``min_occurrences`` 是 5。
 """
 
 from __future__ import annotations
@@ -51,13 +52,13 @@ TEN = [
 ]
 
 
-def _runtime(tmp_path: Path):  # type: ignore[no-untyped-def]
+def _runtime(tmp_path: Path, scene: dict[str, Any] | None = None):  # type: ignore[no-untyped-def]
     payload = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     payload["storage"]["root"] = str(tmp_path / "data")
     payload["observability"]["tracing"]["enabled"] = False
     payload["models"]["chat"]["route"].update(provider="fake", adapter="fake_chat", credential_ref="")
     payload["behavior"] = {"primary_subject": "家庭成员A"}
-    payload["scene"] = {"enabled": True, "weights": {"min_occurrences": 4, "line": 0.6}}
+    payload["scene"] = scene if scene is not None else {"enabled": True, "weights": {"min_occurrences": 4, "line": 0.6}}
     payload["foresight"] = {"enabled": True}
     config = HabitusConfig.from_mapping(payload)
     runtime = build_runtime(config, providers=runtime_dependencies(), path_lock=PathLock(ProcessLocalLockStore()))
@@ -136,5 +137,46 @@ def test_two_generations_write_yesterdays_crossings_equal_to_the_pure_function(t
         assert report["days"] == {"count": 1, "first": day.isoformat(), "last": day.isoformat()}
         text = json.dumps(flatten(report), ensure_ascii=False)
         assert not any(token in text for token in (*NAMES, WRITING, "今天做过", "看邮件"))
+    finally:
+        asyncio.run(runtime.close())
+
+
+def test_with_the_default_config_five_natural_occurrences_are_enough_and_four_are_not(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path, {"enabled": True})
+    try:
+        branch = runtime.components.behavior.session
+        branch.kind_store.update(
+            lambda current: current.with_active(
+                {**current.active, **{ClassId.parse(token): START for token in (*NAMES, WRITING)}}
+            )
+        )
+
+        def seed(day: date, offset: int) -> None:
+            """每天看邮件、回邮件；写周报最后 6 天、写方案最后 5 天（记录那一天之前各 5 次、4 次）。"""
+
+            rows = [(MAIL, 9, 0), (REPLY, 9, 30)]
+            rows += [(WEEKLY, 9, 40)] if offset >= DAYS - 6 else []
+            rows += [(PLAN, 9, 50)] if offset >= DAYS - 5 else []
+            for token, hour, minute in rows:
+                publish(branch.tree, day, NAMES[token], hour, minute, kind=token)
+
+        for offset in range(DAYS - 1):
+            seed(START + timedelta(days=offset), offset)
+        generation = runtime.components.pipeline("session").generation.generation
+        day = START + timedelta(days=DAYS - 1)
+        for today in (day, day + timedelta(days=1)):
+            moment = datetime.combine(today, time(1), tzinfo=CST)
+            generation.clock = lambda moment=moment: moment
+            asyncio.run(generation.run(today))
+            if today == day:
+                seed(day, DAYS - 1)
+        branch_root = runtime.config.scene_root / "session"
+        record = CrossingStore(branch_root, lane="session").read(day)
+        table = WeightStore(branch_root, lane="session", fallback_generations=2).read(record.table_through)
+        assert (table.words[WEEKLY].natural_count, table.words[PLAN].natural_count) == (5, 4)
+        assert record.min_occurrences == 5
+        crossed = {item.word: item.crossing for item in record.segments if item.crossing is not None}
+        assert crossed[WEEKLY].enough is True  # type: ignore[union-attr]
+        assert crossed[PLAN].enough is False  # type: ignore[union-attr]
     finally:
         asyncio.run(runtime.close())

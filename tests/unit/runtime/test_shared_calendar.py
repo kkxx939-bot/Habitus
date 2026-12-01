@@ -25,7 +25,7 @@ def _year(year: int) -> dict[str, object]:
     }
 
 
-def test_a_year_added_later_is_picked_up_by_the_nightly_refresh(tmp_path: Path) -> None:
+def test_a_year_added_later_is_picked_up_by_the_generation_refresh(tmp_path: Path) -> None:
     calendar = SharedCalendar("CN", str(tmp_path))
     assert isinstance(calendar, DayTypeCalendar)
     new_year = date(2099, 1, 1)

@@ -152,7 +152,7 @@ def test_c17_an_upstream_not_watching_day_is_unobserved(
         day = D13 + timedelta(days=1)
         world.use("physical", MEDICINE)
         world.deliver(day_delivery(day, [], state="not_worn"), now=at(day + timedelta(days=1), 0, 5))
-        world.night(day + timedelta(days=1))
+        world.generation_hours(day + timedelta(days=1))
         world.physical_days(day + timedelta(days=1), [MORNING])
         assert any(day.isoformat() in str(gap.get("started_at")) for gap in world.gaps("physical"))
     finally:

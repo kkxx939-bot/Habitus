@@ -81,7 +81,7 @@ def _day(turn):  # type: ignore[no-untyped-def]
     return turn.instructed_at.astimezone(sf.ZONE).date()
 
 
-def test_a_given_up_turn_is_recovered_at_night_and_the_gap_stops_counting(tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_a_given_up_turn_is_recovered_by_the_generation_and_the_gap_stops_counting(tmp_path) -> None:  # type: ignore[no-untyped-def]
     site = Site(tmp_path)
     turn = _turn("统计一下行数", 0)
     day_lane, _ = site.lane([])
@@ -89,9 +89,9 @@ def test_a_given_up_turn_is_recovered_at_night_and_the_gap_stops_counting(tmp_pa
     assert asyncio.run(site.h.runner.run_once()).published_gaps == 1
     assert site.has_gap(turn) and site.backlog.count() == 1
 
-    night_lane, provider = site.lane([sf.description(NAME)])
+    retry_lane, provider = site.lane([sf.description(NAME)])
     site.h.now = sf.at(600)
-    report = asyncio.run(site.stage(night_lane).run_once(through=_day(turn)))
+    report = asyncio.run(site.stage(retry_lane).run_once(through=_day(turn)))
 
     assert (report.recovered, report.taken, report.ready) == (1, 1, True)
     assert provider.calls == 1 and site.occurrences() == [NAME]
@@ -120,10 +120,10 @@ def test_a_failed_retry_does_not_pin_the_seal_once_the_original_coverage_is_gone
         raise OSError("disk full")
 
     site.h.receipts.put = broken  # type: ignore[method-assign]
-    night_lane, _ = site.lane([sf.description(NAME)])
+    retry_lane, _ = site.lane([sf.description(NAME)])
     site.h.now = sf.at(600)
     # 磁盘错误不是"内容不合格"：只拦这一项、记成处理不了（健康面列出，裁定 94 第 8 条）；这一次写下的已经撤回
-    report = asyncio.run(site.stage(night_lane).run_once(through=_day(turn)))
+    report = asyncio.run(site.stage(retry_lane).run_once(through=_day(turn)))
     assert report.deterministic == 1 and report.recovered == 0
     site.h.receipts.put = original  # type: ignore[method-assign]
     assert site.h.observations.list() == () and site.h.judgements.list() == ()
@@ -144,7 +144,7 @@ def test_a_turn_whose_evidence_a_concurrent_sweep_released_mid_retry_is_not_coun
     day_lane, _ = site.lane([])
     asyncio.run(day_lane.abandon([turn], reason="quota"))
     asyncio.run(site.h.runner.run_once())
-    night_lane, provider = site.lane([sf.description(NAME)])
+    retry_lane, provider = site.lane([sf.description(NAME)])
     site.h.now = sf.at(600)
     original = site.h.judgements.put_payload
     raced: list[int] = []
@@ -156,7 +156,7 @@ def test_a_turn_whose_evidence_a_concurrent_sweep_released_mid_retry_is_not_coun
         return original(payload)
 
     site.h.judgements.put_payload = put_after_a_concurrent_sweep  # type: ignore[method-assign]
-    report = asyncio.run(site.stage(night_lane).run_once(through=_day(turn)))
+    report = asyncio.run(site.stage(retry_lane).run_once(through=_day(turn)))
 
     assert raced and provider.calls == 1
     assert site.occurrences() == [] and site.has_gap(turn)

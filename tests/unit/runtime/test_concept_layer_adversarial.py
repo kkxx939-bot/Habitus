@@ -27,7 +27,7 @@ from tests.unit.runtime.concept_layer_site import CST, EXPENSE, LEGACY, RUN, gen
 from tests.unit.scene.fixtures import Site, publish
 
 WEDNESDAY = date(2026, 4, 22)
-NIGHT = date(2026, 4, 23)
+GENERATION_DAY = date(2026, 4, 23)
 CONCEPT_MARKER = "\n<!-- HABITUS_CONCEPT\n"
 FOOTER = "\n-->\n"
 
@@ -39,11 +39,11 @@ def at(day: date, hour: int, minute: int = 0) -> datetime:
 def sealed_wednesday(tmp_path: Path) -> Path:
     """一次换代读到周三（两条记录），返回语义树根：概念是新代码自己写的。"""
 
-    site = Site(tmp_path, now=at(NIGHT, 1))
+    site = Site(tmp_path, now=at(GENERATION_DAY, 1))
     publish(site.behavior_tree, WEDNESDAY, "晨跑", 6, 10, kind=RUN, lasts_minutes=40)
     publish(site.behavior_tree, WEDNESDAY, "补记一笔支出", 21, 28, kind=EXPENSE)
     run = scene_run(tmp_path, site)
-    generate(run, NIGHT, at(NIGHT, 1))
+    generate(run, GENERATION_DAY, at(GENERATION_DAY, 1))
     return tmp_path / "data" / "scene" / "session"
 
 

@@ -3,7 +3,7 @@
 - 写周报、写方案的上级"写作"（``s-k0001``）也在用：上下级从语义树一步交出的概念集来；
 - 权重表落在 ``<scene_root>/session/weights/session/<昨天>.json``，读回来和"拿同一份序列、同一份上下级、同一个日历，直接调
   ``train_table``"得到的表逐项相同；
-- 关系卡片 ``habitus/relations/session/<词的编号>.md``：表里自己做过至少一次的词各一张，出现过不到 ``min_occurrences`` 段的
+- 关系卡片 ``habitus/relations/session/<词的编号>.md``：表里自己做过至少一次的词各一张，出现过不到 ``card_min_segments`` 段的
   信息不在卡片上；
 - ``relations/session/`` 下有子目录、不认识的文件时，关系卡片一步照常做完（``done``），那两样原样留着。
 """
@@ -32,7 +32,7 @@ from tests.unit.scene.fixtures import CST, publish
 
 START = date(2026, 4, 1)
 DAYS = 12
-MIN_OCCURRENCES = 4
+MIN_SEGMENTS = 4
 MAIL, REPLY, WEEKLY, PLAN, WRITING = "s-k0043", "s-k0046", "s-k0002", "s-k0004", "s-k0001"
 NAMES = {MAIL: "看邮件", REPLY: "回邮件", WEEKLY: "写周报", PLAN: "写方案"}
 
@@ -43,7 +43,7 @@ def _runtime(tmp_path: Path):  # type: ignore[no-untyped-def]
     payload["observability"]["tracing"]["enabled"] = False
     payload["models"]["chat"]["route"].update(provider="fake", adapter="fake_chat", credential_ref="")
     payload["behavior"] = {"primary_subject": "家庭成员A"}
-    payload["scene"] = {"enabled": True, "weights": {"min_occurrences": MIN_OCCURRENCES}}
+    payload["scene"] = {"enabled": True, "weights": {"card_min_segments": MIN_SEGMENTS}}
     payload["foresight"] = {"enabled": True}
     config = HabitusConfig.from_mapping(payload)
     runtime = build_runtime(config, providers=runtime_dependencies(), path_lock=PathLock(ProcessLocalLockStore()))
@@ -125,9 +125,9 @@ def test_the_table_on_disk_is_the_table_trained_directly_and_the_cards_follow_it
             entry = stored.words[word]
             for side in ("raising", "lowering"):
                 for item in fields[side]:
-                    assert item["segments"] >= MIN_OCCURRENCES
+                    assert item["segments"] >= MIN_SEGMENTS
                     listed += 1
-            rare = [signal for signal, (seen, _done) in entry.presence.items() if seen < MIN_OCCURRENCES]
+            rare = [signal for signal, (seen, _done) in entry.presence.items() if seen < MIN_SEGMENTS]
             shown = {item["signal"] for side in ("raising", "lowering") for item in fields[side]}
             assert not {" ".join(signal) for signal in rare} & shown
         assert listed > 0
