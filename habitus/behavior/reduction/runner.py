@@ -130,8 +130,8 @@ class BehaviorReductionRunner:
         融合"还能续"与归约"已封口"是同一个窗口的两面，各配一个数会静默分叉。``seal_on_arrival``：这一支的记录一送到就封口
         （会话 lane，裁定 31），落树不等这个窗口；定稿日仍看它（``sealing``）。
 
-        ``reminded(kind_token, started_at)``：这一类在这一刻开始之前有没有被系统提醒过——预测层的账本回答，
-        由组合根注入（本层对预测层零知识）；没接时恒为假。它在物化 payload 时定格（stage 之前），查不出来就整轮失败，
+        ``reminded(kind_token, started_at)``：这一类在这一刻开始之前有没有被系统提醒过，由组合根注入（本层对提醒那一侧
+        零知识）；组合根现在不接，恒为假。它在物化 payload 时定格（stage 之前），查不出来就整轮失败，
         不许静默记成没提醒（被提醒的发生混进自然率事后分不开）。"""
 
         if context_lookback_seconds <= 0:
@@ -176,7 +176,7 @@ class BehaviorReductionRunner:
         self.stager = ReductionStager(tree=self.tree, observations=self.observations, checkpoints=self.checkpoints)
 
     def attach_reminder_lookup(self, lookup: Callable[[str, datetime], bool]) -> None:
-        """组合根在预测层装好之后把账本的查法接进来（归约在预测层之前装配，接不进构造函数）。"""
+        """组合根把"有没有被提醒过"的查法接进来（现在没有调用方）。"""
 
         self.reminded = lookup
 
@@ -228,7 +228,7 @@ class BehaviorReductionRunner:
         # 消费账本这一轮只读一次、在过期之后读：扫描与物化共用。
         # 这之后到物化之前没有任何一步写账本。
         entries = self.ledger.load()
-        # "哪些判断还没归约"只有一种答法（``pending``），此刻场景的未封口读口也用它。
+        # "哪些判断还没归约"只有一种答法（``pending``），白天读还没落树的判断（``runtime/unsealed.py``）也用它。
         with observe_operation(self.observer, OBSERVATION_CATEGORY, "reduction_assemble") as attributes:
             pending = pending_judgements(self.judgements, self.ledger, checkpoint=guard.checkpoint, entries=entries)
             attributes.update(assembly_attributes(pending))
@@ -380,7 +380,7 @@ class BehaviorReductionRunner:
             released, retained = self._release_unreferenced(guard)
             attributes.update(envelopes_released=released, envelopes_retained=retained)
 
-    # ── 定稿日：派生层（语义树、预测层的结算）只处理已定稿的历史 ────────────────────────────
+    # ── 定稿日：派生层（换代）只处理已定稿的历史 ────────────────────────────
 
     def closed_days(self) -> tuple[date, ...]:
         """已定稿的本地日历日（升序）：那一天的链都已落树、且封口视界已过那天的本地结束。"""

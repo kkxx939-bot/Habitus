@@ -16,15 +16,15 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 
-from habitus.runtime.generation_lease import Lease
 from habitus.runtime.health import _generation_state_checks
+from habitus.runtime.lease import Lease
 from habitus.runtime.model_queue import ModelQueueState
 from habitus.runtime.scene_lock import SceneWriteLock
 from tests.lock_store import ProcessLocalLockStore
 from tests.unit.runtime.test_generation import wired
 from tests.unit.runtime.test_generation_runner import worker_for
 from tests.unit.runtime.test_model_queue import queue_for, scene_files, site_and_scene
-from tests.unit.runtime.test_scene_night import NOW
+from tests.unit.runtime.test_scene_step import NOW
 
 
 def lease(store=None, key: str = "lease:test", ttl: float = 5.0) -> Lease:  # type: ignore[no-untyped-def]

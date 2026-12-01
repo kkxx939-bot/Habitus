@@ -49,7 +49,6 @@ def test_s2_sync_writes_one_behaviour_concept_per_class_with_identity_label_crit
         assert concept.lane == item.lane
         assert not concept.retired
         assert concepts.base_for(item.id) == item.id
-    assert concepts.class_label(MINUTES) == "写会议纪要"
 
 
 def test_s2_a_renamed_word_rewrites_its_concept_under_the_same_identity() -> None:

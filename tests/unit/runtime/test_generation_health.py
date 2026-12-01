@@ -15,8 +15,8 @@ import asyncio
 from datetime import timedelta
 
 from habitus.behavior.retry import RetryReport
-from habitus.runtime.generation_lease import LeaseBusyError
 from habitus.runtime.health import RuntimeHealthCheck, RuntimeHealthStatus, _generation_state_checks
+from habitus.runtime.lease import LeaseBusyError
 from tests.unit.runtime.test_generation import NOW, TODAY, StubRetry, wired
 from tests.unit.runtime.test_generation_runner import worker_for
 

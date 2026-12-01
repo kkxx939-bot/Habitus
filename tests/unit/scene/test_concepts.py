@@ -80,9 +80,6 @@ def test_a_concept_set_answers_the_class_questions() -> None:
     assert set(concepts.behaviors()) == {cid("就寝"), cid("早餐"), cid("修改代码"), cid("打球"), cid("跑步")}
     assert concepts.base_for(kind_id("就寝")) == BEDTIME.identity and concepts.base_for(kind_id("吃药")) is None
     assert concepts[cid("打球")].classes == (kind_id("打球"),)
-    assert concepts.class_label(kind_id("就寝")) == "就寝" and concepts.class_label(kind_id("吃药")) == kind_id("吃药")
-    assert concepts.label_of(cid("早餐")) == "早餐"
-    assert concepts.label_of("咖啡") == "咖啡"
     assert concepts[cid("打球")].role is ConceptRole.BEHAVIOR
     # Mapping 契约：查不到是 KeyError，``get`` 照常给默认值——账本按名字查 role 时不该炸。
     assert concepts.get("咖啡") is None and concepts.get("a/b") is None and ".hidden" not in concepts
@@ -106,20 +103,13 @@ def physical_base(title: str) -> ConceptDefinition:
     )
 
 
-def test_lane_of_a_behaviour_is_its_own() -> None:
-    meal = physical_base("吃饭")
-    concepts = ConceptSet([*ALL_CONCEPTS, meal])
-    assert concepts.lane_of(cid("打球")) == "session" and concepts.lane_of(meal.name) == "physical"
-    assert concepts.lane_of("不在集里") is None
-
-
 def test_labels_are_unique_within_a_lane_but_may_repeat_across_lanes() -> None:
     """给模型看的是名字（裁定 21-1）：同一条 lane 的概念不许同名；两条 lane 各有一个「打球」可以。"""
 
     with pytest.raises(ConceptError, match="both show as"):
         ConceptSet([*ALL_CONCEPTS, replace(base("另一个打球"), title="打球")])
     both = ConceptSet([*ALL_CONCEPTS, physical_base("打球")])
-    assert both.label_of(kind_id("打球", Lane.PHYSICAL)) == both.label_of(cid("打球")) == "打球"
+    assert both[kind_id("打球", Lane.PHYSICAL)].label == both[cid("打球")].label == "打球"
 
 
 def test_a_retired_concept_may_share_its_label_with_one_in_use() -> None:
@@ -128,7 +118,7 @@ def test_a_retired_concept_may_share_its_label_with_one_in_use() -> None:
     retired = replace(BALL, retired=True)
     reborn = replace(base("另一个打球"), title="打球")
     both = ConceptSet([*(item for item in ALL_CONCEPTS if item.name != BALL.name), retired, reborn])
-    assert both.label_of(retired.name) == both.label_of(reborn.name) == "打球"
+    assert both[retired.name].label == both[reborn.name].label == "打球"
     with pytest.raises(ConceptError, match="both show as"):
         ConceptSet([*ALL_CONCEPTS, reborn])
 

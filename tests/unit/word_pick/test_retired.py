@@ -5,14 +5,12 @@
 - D7：待定池、每晚新增、拆改、分组、锚点、合并、冷却那批 ``kinds_*`` 键写进配置就加载报错；新增的键
   （在用需要的日子数 2、在用上限 100、选词重问次数 2、最近记录条数 8、同会话条数 3、之前轮数 3、每轮截断 600）
   在 example.yaml 里都列出来了，并且按示例值能加载。
-- D8：词表目录（行为树根）里有旧文件时启动明确报错，点出文件。
 - D9：第 1 节列的名字在 ``habitus/`` 里 grep 不到（同名无关的单独限定范围）。
 旧代码上这些都应当失败。
 """
 
 from __future__ import annotations
 
-import asyncio
 import re
 from collections import Counter
 from pathlib import Path
@@ -22,7 +20,7 @@ import pytest
 
 from habitus.config import HabitusConfig
 from tests.unit.word_pick.config_keys import RETIRED_BEHAVIOR_KEYS, added_keys
-from tests.unit.word_pick.site import EXAMPLE_CONFIG, REPOSITORY_ROOT, config, example_mapping, runtime_of
+from tests.unit.word_pick.site import EXAMPLE_CONFIG, REPOSITORY_ROOT, config, example_mapping
 
 HABITUS = REPOSITORY_ROOT / "habitus"
 
@@ -81,46 +79,6 @@ def test_d7_the_new_keys_load_at_their_example_values(tmp_path: Path) -> None:
             raw.setdefault(section, {})[key] = int(value) if value.isdigit() else value
 
     config(tmp_path, edit=edit)
-
-
-# ── D8 ──────────────────────────────────────────────────────────────────────
-
-LEGACY_FILES = (
-    "kinds.changes.jsonl",
-    "kinds.pending.json",
-    "kinds.snapshot.json",
-    "kinds.jobs.json",
-    "kinds.migration.json",
-    "kinds.revision.json",
-)
-
-
-@pytest.mark.parametrize("lane", ["session", "physical"])
-@pytest.mark.parametrize("name", LEGACY_FILES)
-def test_d8_a_legacy_vocabulary_file_on_disk_refuses_the_start_and_names_the_file(
-    tmp_path: Path, name: str, lane: str
-) -> None:
-    habitus_config = config(tmp_path)
-    directory = habitus_config.behavior_root / lane  # 词表文件在这一支树外的根（裁定 112），旧词表各文件也查这里
-    directory.mkdir(parents=True)
-    (directory / name).write_text("{}\n", encoding="utf-8")
-
-    def boot() -> None:
-        runtime, _router = runtime_of(habitus_config)
-        try:
-            asyncio.run(runtime.start())
-            asyncio.run(runtime.stop())
-        finally:
-            asyncio.run(runtime.close())
-
-    with pytest.raises(Exception) as caught:
-        boot()
-    chain = []
-    error: BaseException | None = caught.value
-    while error is not None:
-        chain.append(str(error))
-        error = error.__cause__ or error.__context__
-    assert any(name in text for text in chain), chain
 
 
 # ── D9 ──────────────────────────────────────────────────────────────────────

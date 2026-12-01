@@ -22,7 +22,7 @@ from habitus.runtime.model_queue_state import (
     ModelQueueState,
     Round,
 )
-from habitus.runtime.scene_night import SceneNightlyRun
+from habitus.runtime.scene_step import SceneStep
 from habitus.series import EventSeries
 from habitus.series.reader import SeriesReader
 
@@ -47,7 +47,7 @@ class DayWork:
             detail.update(retry_summary(report))
             if report.unreachable:
                 return UNREACHABLE  # 模型此刻用不了：项留在堆里、仍算欠着，下一轮再试（熔断开着时等试探）
-            # 一项都没有定论（都被时窗末重读占着、或锁被占）不算进展：下一轮再来
+            # 一项都没有定论（都被别处占着在试、或锁被占）不算进展：下一轮再来
             return DONE if report.ready and report.recovered + report.invalid + report.deterministic else WAITING
 
         return [Item(RETRY, None, run)]
@@ -58,7 +58,7 @@ class SceneWork:
         self,
         *,
         state: ModelQueueState,
-        scene: SceneNightlyRun,
+        scene: SceneStep,
         reader: SeriesReader,
         marks: GenerationMarks | None = None,
     ) -> None:
@@ -69,11 +69,11 @@ class SceneWork:
         #: 队列自己的序列读者（按天缓存行为树文档；读者名与换代的不同，各记各的脏日水位）。
         self.reader = reader
 
-    async def series(self, current: Round, night: date) -> EventSeries:
-        """这一轮的序列（截止到 ``night``），读一次。"""
+    async def series(self, current: Round, through: date) -> EventSeries:
+        """这一轮的序列（截止到 ``through``），读一次。"""
 
         if current.series is None:
-            current.series = await asyncio.to_thread(self.reader.read, cutoff=night)
+            current.series = await asyncio.to_thread(self.reader.read, cutoff=through)
         return current.series
 
     def generated(self, current: Round) -> bool:
@@ -83,7 +83,7 @@ class SceneWork:
             current.generated = self._generated(current.today)
         return current.generated
 
-    async def sync(self, current: Round, night: date, series: EventSeries) -> list[Item]:
+    async def sync(self, current: Round, through: date, series: EventSeries) -> list[Item]:
         """记下同步到的词表版本（这一代之后在用状态的修订号还没记、却没有要写的概念时）。概念不在这里写：在用的词的行为概念
         由换代的同步词表生成，所以要等换代把这一版的概念写完（计划里没有要写的概念）才轮到它。"""
 
@@ -99,7 +99,7 @@ class SceneWork:
             detail.update({"version": synced.version, "concepts": len(synced.concepts)})
             return UNFINISHED if syncing.owed(await syncing.plan(current.now)) else DONE
 
-        return [Item(SYNC, f"sync:{night.isoformat()}", run, night)]
+        return [Item(SYNC, f"sync:{through.isoformat()}", run, through)]
 
     def _generated(self, day: date) -> bool:
         if self.marks is None:
@@ -113,15 +113,15 @@ class SceneWork:
 async def owed(daily: DayWork, sealed: SceneWork, category: str, current: Round) -> list[Item]:
     """这一类此刻欠着的、这一轮能做的项；顺带把"还欠几项"记到状态上。已封口的日子的活在还不能做时不看（队列的一轮里跳过）。"""
 
-    night = current.night
+    through = current.sealed_day
     if category == RETRY:
         return await daily.retries(current)
-    assert night is not None
+    assert through is not None
     assert category == SYNC
     # 记同步到的版本是今天这一代完成之后的活：这一代还没做完就不看，原来的数留着
     if not sealed.generated(current):
         return []
-    return await sealed.sync(current, night, await sealed.series(current, night))
+    return await sealed.sync(current, through, await sealed.series(current, through))
 
 
 __all__ = ["DayWork", "SceneWork", "owed"]

@@ -1,15 +1,15 @@
-"""把行为树读成第 N 晚的事件序列。行为树的读法只写在这里，语义树、``temporal`` 与机会表都不自己读、自己判。
+"""把行为树读成截止到某一天的事件序列。行为树的读法只写在这里，语义树、``temporal`` 与权重表都不自己读、自己判。
 
 只有组合根调用本模块（架构测试钉死）：它 import 行为树与词表的编号规则，读者只 import 纯值的 ``series.model``。
 
 读法：
 
-- 只读不写；只读截止日之前的日子（第 N 晚读 N 之前，已封口）；
+- 只读不写；只读截止日之前的日子（截止日 N 读 N 之前，已封口）；
 - ``original_name`` 非空的 occurrence 是撞车消歧的已知重复，机械跳过——标记在写入时由归约层打好，这里只认标记、
   不做判重（判重只在融合层解决）；
-- ``kind_token`` 先过组合根注入的换算口（``KindResolution``：删掉的节点换成最近的活着的上级，裁定 101），再在这里分流（裁定 18、19）：类编号进序列（``classified``）；「待定」进序列但不是类（只占先后顺序）；
+- ``kind_token`` 先过组合根注入的换算口（``KindResolution``：删掉的节点换成最近的活着的上级，裁定 101），再在这里分流（裁定 18、19）：类编号进序列（``classified``）；「表外」「待定」进序列但不是类（只占先后顺序）；
   「非事件」不进序列，连顺序里也当它不存在；既不是编号也不是占位标记的硬拒；lane 取编号前缀；
-- 观测空白两种都进（``GapKind``），按本地日切开、只留截止日之前那几天的段；空白的类型在这里翻译一次，上游改名时以未知取值硬失败；
+- 观测空白三种都进（``GapKind``），按本地日切开、只留截止日之前那几天的段；空白的类型在这里翻译一次，上游改名时以未知取值硬失败；
 - ``reminded`` 原样带着：被提醒过的发生要不要算进自然率，是消费方的事（``temporal`` 算它做了、但不是自然发生，见 ``temporal.episodes``）。
 
 白天读（裁定 119）：``SeriesReader.read_days`` 按天直接读几天的事件（不走按天缓存、不碰脏日日志和读者水位、不读空白——今天的
@@ -76,7 +76,7 @@ class SeriesReader:
         self._read_through: list[int] | None = None
 
     def read(self, *, cutoff: date) -> EventSeries:
-        """第 ``cutoff`` 晚的序列：截止日之前每一天的 occurrence 与空白。"""
+        """截止到 ``cutoff`` 的序列：截止日之前每一天的 occurrence 与空白。"""
 
         if isinstance(cutoff, datetime):
             raise SeriesError("cutoff must be a date")
@@ -150,7 +150,7 @@ def _assemble(
             skipped.append(SkippedRecord(uri, day, counted))
             continue
         records.append(counted)
-    # 空白在这里消解一次（``standing_parts``：按天切开、每天那段由那一天的记录判）：之后 temporal、关系检验读到的是同一份
+    # 空白在这里消解一次（``standing_parts``：按天切开、每天那段由那一天的记录判）：之后 temporal、权重表读到的是同一份
     starts: dict[date, list[datetime]] = {}
     for record in records:
         starts.setdefault(record.day, []).append(record.started_at)
@@ -209,16 +209,6 @@ def _counted(
     return _record(fields, day, uri, token, _lane(token))
 
 
-def skip_reason(document: BehaviorDocument) -> SkipReason | None:
-    """一条 occurrence 为什么不进序列（不进是 None）：撞车消歧的已知重复、「非事件」、「续话」。
-
-    规则本身在行为层（``behavior.kinds.counted``，语义概览也用它）；这里只把它译成序列的跳过原因。读今天还没封口那段的读侧（预测层的证据卡）也用它——组合根把它注入
-    ``scene.views.DayIndexCache``，不各写一遍。
-    """
-
-    return _skip(document.fields)
-
-
 def _skip(fields: Mapping[str, Any]) -> SkipReason | None:
     if fields.get("original_name") is None:
         _text(fields.get("kind_token"), "kind_token")
@@ -229,15 +219,7 @@ def _skip(fields: Mapping[str, Any]) -> SkipReason | None:
     return None if reason is None else SkipReason(reason)
 
 
-def admitted(document: BehaviorDocument) -> bool:
-    """这条 occurrence 算不算数（``skip_reason`` 为 None）。"""
-
-    return skip_reason(document) is None
-
-
 def _record(fields: Mapping[str, Any], day: date, uri: str, token: str, lane: Lane) -> SeriesRecord:
-    goal, place = fields.get("goal"), fields.get("place")
-    subjects = fields.get("subjects") or ()
     started_at = _local(fields.get("started_at"), "started_at")
     return SeriesRecord(
         uri=uri,
@@ -252,9 +234,6 @@ def _record(fields: Mapping[str, Any], day: date, uri: str, token: str, lane: La
         classified=is_word(token),
         reminded=_flag(fields.get("reminded")),
         summary=_text(fields.get("summary"), "summary"),
-        goal=goal if isinstance(goal, str) and goal else None,
-        place=place if isinstance(place, str) and place else None,
-        subjects=tuple(str(item) for item in subjects if isinstance(item, str) and item),
         prompted_by=_prompter(fields.get("prompted_by")),
     )
 
@@ -315,4 +294,4 @@ def _local(raw: object, field: str) -> datetime:
     return parsed
 
 
-__all__ = ["admitted", "skip_reason", "unsealed_records"]
+__all__ = ["unsealed_records"]

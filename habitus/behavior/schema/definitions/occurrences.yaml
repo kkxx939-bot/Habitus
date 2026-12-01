@@ -1,7 +1,7 @@
 behavior_type: occurrence
 description: >-
   一次被观测到的行为（有目标的事件与无目标的动作段共用一类，靠 goal 空非空区分）。
-  字段按面分角色：numeric 供时间预测树夜批读取，semantic 供语义关联读取（判断存储会释放，
+  字段按面分角色：numeric 供换代读成事件序列，semantic 供语义关联读取（判断存储会释放，
   语义面必须自足），system 是溯源、不渲染进正文。全部时间为本地时间加显式偏移。
 path_template: occurrences/{occurred_on:%Y}/{occurred_on:%m}/{occurred_on:%d}/{name}--{started_at:%Y%m%dT%H%M%S%f%z}.md
 operation_mode: add_only

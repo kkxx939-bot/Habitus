@@ -7,7 +7,7 @@
 判断是原料不是数据，真正的数据只在行为树上。一条判断被归约链发布成 occurrence/gap、消费账本
 写完之后，代码里再没有任何读者（融合上下文只回看封口窗口内的、归约只读未消费的），于是由归约
 在同一轮里 ``discard``。本存储因此只保有尚未封口的最近一个窗口，全量枚举本来就该是这个规模；
-"当日实况"的读者已封口部分读树、未封口部分读这里，不得假设这里有全天。
+白天记过线读还没落树的判断时读这里（已落树的读树），不得假设这里有全天。
 
 ## 不能走 canonical_json
 
@@ -75,7 +75,7 @@ _JUDGEMENT_KEYS = frozenset(
 _CONTENT_KEYS = frozenset({"quote", "text", "raised_by", "words", "deadline"})
 _JUDGEMENT_FILE = re.compile(r"^(?P<judgement_id>[0-9a-f]{64})\.json$")
 
-# 释放门槛不是保留期而是消费：归约发布后 ``discard``；"当日实况"已封口部分读树、未封口部分读这里。观测同理在链
+# 释放门槛不是保留期而是消费：归约发布后 ``discard``；读还没落树的判断的读这里、已落树的读树。观测同理在链
 # 发布后释放（``behavior/reduction/runner.py``），"已释放的观测均有覆盖记录"由融合覆盖索引
 # （``behavior/fusion/coverage.py``，写在回执落盘同一步）保证。
 
@@ -122,7 +122,7 @@ class BehaviorJudgementStore:
         try:
             record = self._decode(encoded)
         except BehaviorFusionError as exc:
-            # 点出是哪个文件：旧版本的判断要人照报错手工处理（裁定 117）
+            # 点出是哪个文件（裁定 117）
             raise BehaviorFusionError(f"judgement file {self._path(judgement_id)}: {exc}") from exc
         if record["judgement_id"] != judgement_id:
             raise BehaviorFusionError("judgement filename does not match its judgement_id")
@@ -178,7 +178,7 @@ class BehaviorJudgementStore:
         if not isinstance(record, dict):
             raise BehaviorFusionError("judgement record schema is invalid")
         if record.get("schema_version") != JUDGEMENT_SCHEMA_VERSION:
-            # 旧版本的判断不迁移、直接拒（裁定 117）：报出盘上是哪一版，人照报错手工处理
+            # 只认这一版（裁定 117）：报出盘上是哪一版
             raise BehaviorFusionError(
                 f"judgement record schema is invalid: {record.get('schema_version')!r} is not {JUDGEMENT_SCHEMA_VERSION}"
             )

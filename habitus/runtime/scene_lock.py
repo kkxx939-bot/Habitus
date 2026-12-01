@@ -3,7 +3,7 @@
 - 换代的语义树一步整步持有（``held``）：同步词表、算复现都在它里面。
 - 模型队列写语义树的那一类活（记下同步到的版本）每一项在它里面做（``writing``）。
 
-拿锁的先后固定（``runtime.generation_lease``）：队列租约 → sweep 锁 → 语义树写锁。它总是最里面的一把：持有它
+拿锁的先后固定（``runtime.lease``）：队列租约 → sweep 锁 → 语义树写锁。它总是最里面的一把：持有它
 的那一段不再去拿别的锁。
 
 同一个实例在同一进程的换代与模型队列之间共用（``Lease`` 自带进程内那把锁）；另一个进程的队列靠跨进程的那一把挡住。
@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
-from habitus.runtime.generation_lease import Lease, LeaseBusyError
+from habitus.runtime.lease import Lease, LeaseBusyError
 
 
 class SceneWriteLock:

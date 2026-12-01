@@ -3,7 +3,7 @@
 - 词表里一个在用的节点原样对应的概念（裁定 20），身份 = 节点编号（``s-k0004``），显示名是节点名，判据是节点判据；同步词表时
   自动生成，不调模型。它管的编号（``classes``）是自己加词表里它全部活着的下级（第一个是自己）。
   一条记录只算给它自己的概念（``base_for``）；对它的每一个在用上级，这条记录是"不知道"（``above``）：不算做了，也不算没做
-  （裁定 105）。上下级关系由 ``related`` 判。
+  （裁定 105）。
 - 显示名不许重：给人看的是名字不是编号（裁定 21），同一条 lane 的在用概念名字不许重。
 - 没有版本。
 - 停用：概念停用时 ``retired`` 置真（不再命中）。来源是词表：词 20 天没被选中退出在用、或自己长的节点被删（裁定 101），
@@ -214,29 +214,6 @@ class ConceptSet(Mapping[str, ConceptDefinition]):
         """一条挂在这个类上的记录对哪些行为概念是"不知道"：每一个管着它的在用上级（按身份排；裁定 105）。它自己的概念不在里面。"""
 
         return self._above.get(class_id, ())
-
-    def related(self, first: str, second: str) -> bool:
-        """两个行为概念一个是另一个的上级（裁定 105）。同一个概念不算。"""
-
-        if first == second or first not in self or second not in self:
-            return False
-        return _nested(self[first], self[second])
-
-    def lane_of(self, name: str) -> str | None:
-        """概念属于哪条 lane；不在集里的给 None。"""
-
-        return self[name].lane if name in self else None
-
-    def label_of(self, name: str) -> str:
-        """概念 → 给人和模型看的名字；不在集里的原样返回（读侧拿它渲染，概念删了的旧记录照样印得出）。"""
-
-        return self[name].label if name in self else name
-
-    def class_label(self, class_id: str) -> str:
-        """类编号 → 给人和模型看的类名（它的行为概念的显示名）；还没同步到的类原样给编号。"""
-
-        base = self._base.get(class_id)
-        return class_id if base is None else self._items[base].label
 
 
 def _nested(first: ConceptDefinition, second: ConceptDefinition) -> bool:

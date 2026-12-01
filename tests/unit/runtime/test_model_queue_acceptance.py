@@ -39,7 +39,6 @@ from habitus.model_client import CallFailureConfig, ModelTransportError
 from habitus.model_client.breaker import CircuitBreaker
 from habitus.runtime import health as health_module
 from habitus.runtime.generation import Generation
-from habitus.runtime.generation_lease import Lease
 from habitus.runtime.generation_marks import GenerationMark, GenerationMarks
 from habitus.runtime.generation_result import (
     DONE as STEP_DONE,
@@ -48,6 +47,7 @@ from habitus.runtime.generation_result import (
     RETRY as RETRY_STEP,
 )
 from habitus.runtime.generation_result import STEPS
+from habitus.runtime.lease import Lease
 from habitus.runtime.model_queue import (
     DONE,
     RETRY,
@@ -63,7 +63,7 @@ from habitus.series.reader import SeriesReader
 from tests.lock_store import ProcessLocalLockStore
 from tests.unit.runtime.test_generation import assembled_with, generate, sealed_through
 from tests.unit.runtime.test_model_queue import site_and_scene
-from tests.unit.runtime.test_scene_night import NOW, nightly, publish_tonight
+from tests.unit.runtime.test_scene_step import NOW, publish_step_day, scene_step
 from tests.unit.scene.fixtures import CST, Site
 
 TODAY = NOW.date()
@@ -76,8 +76,8 @@ def fresh(root: Path):  # type: ignore[no-untyped-def]
     """今晚封口的两条记录；返回（树的现场, 语义树）。"""
 
     site = Site(root, now=NOW)
-    publish_tonight(site)
-    return site, nightly(root, site)
+    publish_step_day(site)
+    return site, scene_step(root, site)
 
 
 def synced(root: Path):  # type: ignore[no-untyped-def]
@@ -270,7 +270,7 @@ def test_a1_6_a_queue_killed_in_the_middle_of_an_item_is_resumed_from_disk(tmp_p
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(queue.drain())
     assert disk(root) != expected  # 真的停在了半路
-    reopened = nightly(root, site, catalog=scene.syncing.catalog)
+    reopened = scene_step(root, site, catalog=scene.syncing.catalog)
     report = asyncio.run(queue_on(root, reopened, site).drain())
     assert report.clear and (SYNC, DONE) in done(report)
     assert disk(root) == expected

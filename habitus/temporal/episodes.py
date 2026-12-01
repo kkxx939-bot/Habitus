@@ -3,7 +3,7 @@
 ``episodes_of``：同一类的记录按开始时刻扎堆合并，一堆就是一次；这一次是不是自然发生，看它的第一条开始之前有没有被提醒
 （裁定 54：被提醒才做的不算他自己的规律；同一次里接着做的几条跟着第一条走）。
 ``occurrence_days``：按本地日期归天——这一天第一次的记录与时刻、当天几次、其中几次自然发生、第一次自然发生的记录与时刻。
-"离上次多久"按全部发生算（他确实做了），命中只数自然发生的那几天，时窗只取自然发生的时刻（提醒的时刻不许漏回"往常几点做"）。
+"离上次多久"按全部发生算（他确实做了）；截尾、日内分布与密度只认自然发生的那几天与时刻（提醒的时刻不许漏回"往常几点做"）。
 """
 
 from __future__ import annotations
@@ -42,11 +42,10 @@ class Episode:
 
 @dataclass(frozen=True)
 class OccurrenceDay:
-    """一类在某一天：第一次的记录与时刻、当天几次、其中几次自然发生、第一次自然发生的记录与时刻（没有自然的是 None）。"""
+    """一类在某一天：第一次的记录、当天几次、其中几次自然发生、第一次自然发生的记录与时刻（没有自然的是 None）。"""
 
     day: date
     first_uri: str
-    first_at: datetime
     count: int
     natural: int
     natural_uri: str | None = None
@@ -90,7 +89,6 @@ def occurrence_days(episodes: Sequence[Episode]) -> tuple[OccurrenceDay, ...]:
             OccurrenceDay(
                 day=day,
                 first_uri=items[0].first_uri,
-                first_at=items[0].started_at,
                 count=len(items),
                 natural=len(natural),
                 natural_uri=natural[0].first_uri if natural else None,

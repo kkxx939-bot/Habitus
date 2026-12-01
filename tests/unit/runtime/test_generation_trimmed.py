@@ -50,7 +50,7 @@ from tests.unit.runtime.test_model_queue_acceptance import (
     queue_on,
     retry_stage,
 )
-from tests.unit.runtime.test_scene_night import publish_tonight
+from tests.unit.runtime.test_scene_step import publish_step_day
 
 YESTERDAY = TODAY - timedelta(days=1)
 
@@ -108,7 +108,7 @@ def runner(run, tmp_path: Path, **options) -> GenerationRunner:  # type: ignore[
 
 def test_a_step_that_falls_back_is_still_visible_but_nothing_counts_fallbacks_any_more(tmp_path: Path) -> None:
     site, run = wired_with_weights(tmp_path)
-    publish_tonight(site)
+    publish_step_day(site)
 
     def broken(*_args, **_kwargs):  # type: ignore[no-untyped-def]
         raise OSError("disk")
@@ -274,7 +274,7 @@ def _with_crossings(tmp_path: Path):  # type: ignore[no-untyped-def]
     daytime = DaytimeLog(tmp_path / "foresight" / "session", lane="session")
     lane = LaneCrossings(weights, crossings, CROSSING_CONFIG, RULE, daytime=daytime)
     site, run = wired_with_weights(tmp_path, crossings=lane)
-    publish_tonight(site)
+    publish_step_day(site)
     return run, crossings, daytime
 
 

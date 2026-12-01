@@ -1,6 +1,6 @@
 """换代各步原有报告的落盘摘要：只有数、日期与固定文案，进完成标记（``runtime.generation_marks``）、每代报告文件与 span 属性。
 
-各段的报告对象（``RetryReport``、``NightReport``）原样摊成 JSON 能存的字典，不另算什么；语义树的材料（复现）不进摘要。
+各段的报告对象（``RetryReport``、``SceneStepReport``）原样摊成 JSON 能存的字典，不另算什么；语义树的材料（复现）不进摘要。
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from datetime import date
 from typing import cast
 
 from habitus.behavior.retry import RetryReport, RetryStage
-from habitus.runtime.scene_night import NightReport
+from habitus.runtime.scene_step import SceneStepReport
 
 #: 只进本地每代报告、不进 span 属性（OTLP）的报告键：信号是给人看的句子，带概念名这类用户派生文字。
 LOCAL_ONLY_KEYS = frozenset({"signals"})
@@ -50,9 +50,9 @@ def retry_summary(report: RetryReport) -> dict[str, object]:
     }
 
 
-def scene_summary(report: NightReport) -> dict[str, object]:
+def scene_summary(report: SceneStepReport) -> dict[str, object]:
     return {
-        "night": report.night.isoformat(),
+        "through": report.through.isoformat(),
         "concepts": report.concepts,
         "signals": list(report.signals[:_SIGNALS_KEPT]),
     }

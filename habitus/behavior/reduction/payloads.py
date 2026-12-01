@@ -61,7 +61,7 @@ def occurrence_payload(
     prompted_by: str | None = None,
 ) -> dict[str, Any]:
     """一条可读判断的 occurrence payload。``name`` 已含可能的消歧后缀；``reminded`` 是调用方在 stage 之前
-    对着预测层账本查好的"开始前有没有被提醒过"（本层对预测层零知识，只收一个布尔）。``prompted_by`` 是谁发起的
+    查好的"开始前有没有被提醒过"（本层只收一个布尔）。``prompted_by`` 是谁发起的
     （裁定 54）；不知道是 None、不写这个字段。系统提醒过的就是 system。"""
 
     if record.behavior is None or record.status is None or record.status_basis is None or record.summary is None:
@@ -79,7 +79,7 @@ def occurrence_payload(
         "status_basis": record.status_basis,
         "last_observed_at": _iso(record.last_observed_at),
         "onset_available_at": _iso(onset),
-        # 开始前窗口内是否提醒过：由 runner 经组合根注入的端口查预测层账本，在 stage 前定格。
+        # 开始前窗口内是否提醒过：由 runner 经组合根注入的端口查，在 stage 前定格。
         "reminded": bool(reminded),
         "goal": record.goal,
         "summary": record.summary,

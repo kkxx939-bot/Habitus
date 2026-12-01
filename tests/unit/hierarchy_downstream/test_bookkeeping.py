@@ -1,7 +1,7 @@
 """丙一"应当变"的记账一段（预期表 D1 与场景 C5、C9；共享说明 3.1、3.2）：一个在用节点的概念管自己与全部活着的下级；复现按直接
 记录算（裁定 105）；下级增减改上级概念管的编号。C1–C4、C6–C8（时间线上的记号与关系键）随关系检验删了（预测重做片 2b）。
 
-走换代的语义树一步（组合根装的 ``build_scene_nightly``，``site.World.generate``：同步词表 → 复现），看它写下的概念集与交出来的
+走换代的语义树一步（组合根装的 ``build_scene_step``，``site.World.generate``：同步词表 → 复现），看它写下的概念集与交出来的
 复现。
 """
 
@@ -10,14 +10,14 @@ from __future__ import annotations
 from datetime import date, timedelta
 from pathlib import Path
 
-from habitus.runtime.scene_night import NightMaterials, NightReport
+from habitus.runtime.scene_step import SceneMaterials, SceneStepReport
 from tests.unit.hierarchy_downstream.site import WEEKLY, WRITE_DOC, World, at
 
 DAY = date(2026, 4, 13)
 NIGHT = DAY + timedelta(days=1)
 
 
-def _materials(report: NightReport) -> NightMaterials:
+def _materials(report: SceneStepReport) -> SceneMaterials:
     materials = report.materials
     assert materials is not None
     return materials

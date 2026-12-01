@@ -3,9 +3,9 @@
 - ``worker``：LifecycleWorker 的周期、全局 lease、心跳与停机等待。各参与者（memory 会话链与 L2、行为侧、
   语义树、预测层、会话源）共用这一个 Worker。
 - ``retry``：重试账的退避与次数上限，全仓一份。
-- 派生物留几代、重试账放弃项留几天（``retry.given_up_days``）、迁移日志轮转份数、容量告警线、物理 lane 上游补发跨度。
+- 派生物留几代、重试账放弃项留几天（``retry.given_up_days``）、容量告警线、物理 lane 上游补发跨度。
 
-"多少次机会算遗忘一半"不在这里：那是预测层读数的尺子，放在 ``foresight``。本模块只有纯标量与校验。
+本模块只有纯标量与校验。
 """
 
 from __future__ import annotations

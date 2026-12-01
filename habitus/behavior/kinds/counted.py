@@ -1,6 +1,6 @@
 """行为树上一条 occurrence 算不算数的唯一规则：撞车消歧的已知重复（``original_name``
 非空）、「非事件」与「续话」不算（裁定 101：续话与非事件同一种待遇，原来那条记录不改）。事件序列
-（``series.reader.skip_reason``）、按天读树（经它注入的 ``admits``）都按这一条（裁定 68）。
+（``series.reader``）按这一条（裁定 68）。
 """
 
 from __future__ import annotations

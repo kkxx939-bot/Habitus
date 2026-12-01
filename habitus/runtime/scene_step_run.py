@@ -1,4 +1,4 @@
-"""``SceneNightlyRun.generate`` 的那一段串法：同步词表 → 材料。
+"""``SceneStep.generate`` 的那一段串法：同步词表 → 材料。
 没有模型调用（调模型的那几段归模型队列）。
 
 ``failures`` 给了的时候一步抛了就记下、走退路接着做。
@@ -10,8 +10,8 @@ import asyncio
 from datetime import datetime
 
 from habitus.foundation.tracing import set_attributes, span
-from habitus.runtime.scene_night import NightReport, SceneNightlyRun
-from habitus.runtime.scene_night_sync import Synced
+from habitus.runtime.scene_step import SceneStep, SceneStepReport
+from habitus.runtime.scene_step_sync import Synced
 from habitus.scene.concepts.catalog import CatalogWords
 from habitus.scene.concepts.model import ConceptSet
 from habitus.scene.concepts.sync import SyncPlan
@@ -28,12 +28,12 @@ def _sync_attributes(plan: SyncPlan, concepts: ConceptSet) -> dict[str, object]:
     }
 
 
-class NightRun:
-    """``SceneNightlyRun.generate`` 的那一段串法：B1 → 材料。``failures`` 给了的时候一步抛了就记下、走退路接着做。"""
+class SceneStepRun:
+    """``SceneStep.generate`` 的那一段串法：同步词表 → 材料。``failures`` 给了的时候一步抛了就记下、走退路接着做。"""
 
     def __init__(
         self,
-        scene: SceneNightlyRun,
+        scene: SceneStep,
         series: EventSeries,
         words: CatalogWords,
         now: datetime,
@@ -47,12 +47,12 @@ class NightRun:
         self.failures = failures
         self.signals: list[str] = []
 
-    async def run(self) -> NightReport:
+    async def run(self) -> SceneStepReport:
         scene, series = self.scene, self.series
         synced = await self._b1()
         concepts = synced.concepts
-        return NightReport(
-            night=series.cutoff,
+        return SceneStepReport(
+            through=series.cutoff,
             concepts=len(concepts),
             signals=tuple(self.signals),
             materials=await asyncio.to_thread(scene._materials, series, concepts, synced.coverage),
@@ -66,9 +66,11 @@ class NightRun:
         self.failures.append((step, exc))
 
     async def _b1(self) -> Synced:
+        """同步词表。失败步名 ``b1`` 会进换代报告与降级原因，名字不改。"""
+
         scene = self.scene
         try:
-            with span("scene.b1") as attributes:
+            with span("scene.sync") as attributes:
                 plan = await scene.syncing.plan(self.now, self.words)
                 synced = await scene.syncing.run(self.series, self.now, self.signals, plan=plan)
                 set_attributes(attributes, _sync_attributes(plan, synced.concepts))
@@ -81,4 +83,4 @@ class NightRun:
         return Synced(scene.concepts.synced_version(), concepts, coverage)
 
 
-__all__ = ["NightRun"]
+__all__ = ["SceneStepRun"]

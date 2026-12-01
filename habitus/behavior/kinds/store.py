@@ -9,7 +9,7 @@
 行为树写入同一套），租约有界地等；写回前再比一次写入序号，是第二道防线（租约中途过期、被别人接手时不盖掉别人的修改）。
 原子替换只保证读不到半个文件。持着这个租约时不拿别的锁、不调模型：``update`` 的修改函数是纯计算（长节点、数词表）。
 
-旧形状 ``behavior_kinds_state_v1`` 与更旧的词表文件不迁移、不兼容：读到就明确报错并点出文件。
+状态文件只认 ``behavior_kinds_state_v2`` 这一种形状，别的读到就明确报错并点出文件。
 """
 
 from __future__ import annotations
@@ -36,15 +36,6 @@ from habitus.infrastructure.store.filesystem import (
 STATE_SCHEMA_VERSION = "behavior_kinds_state_v2"
 STATE_FILENAME = "kinds.state.json"
 CATALOG_FILENAME = "kinds.md"
-#: 旧词表留在盘上的文件：在就报错，不悄悄忽略（不迁移）。
-LEGACY_FILENAMES = (
-    "kinds.changes.jsonl",
-    "kinds.snapshot.json",
-    "kinds.pending.json",
-    "kinds.migration.json",
-    "kinds.jobs.json",
-    "kinds.revision.json",
-)
 _STATE_KEYS = frozenset({"schema_version", "lane", "revision", "sequence", "active", "exited", "grown", "deleted"})
 _ACTIVE_KEYS = frozenset({"id", "since"})
 _EXITED_KEYS = frozenset({"id", "on"})
@@ -84,16 +75,6 @@ class BehaviorKindStore:
         self._path_lock = PathLock(lock_store)
         self._lock_key = "behavior-kinds-state:" + hashlib.sha256(str(self.state_path).encode("utf-8")).hexdigest()[:24]
 
-    def check(self) -> None:
-        """盘上有旧词表的文件就报错（启动时与每次读时都查）。"""
-
-        found = [name for name in LEGACY_FILENAMES if (self.root / name).exists()]
-        if found:
-            raise BehaviorKindStoreError(
-                f"old vocabulary files are not supported (no migration); remove them: "
-                f"{', '.join(str(self.root / name) for name in found)}"
-            )
-
     def read(self) -> Vocabulary:
         """此刻的词表。没有状态文件就是全新的盘面：只有初始词，在用的词 0 个，修订号 0。"""
 
@@ -125,7 +106,6 @@ class BehaviorKindStore:
         return changed
 
     def _load(self) -> tuple[Vocabulary, int]:
-        self.check()
         words = initial_words(self.lane)
         text = self._read_text(self.state_path)
         if text is None:
@@ -167,7 +147,7 @@ class BehaviorKindStore:
         return json.dumps(record, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
 
     def _decode(self, text: str, initial: Vocabulary) -> tuple[Vocabulary, int]:
-        """严格读：截断、未知字段、旧版本、错的 lane、坏编号、重复、上级不在、层数对不上、和活着的节点重名、编号和初始词撞、
+        """严格读：截断、未知字段、别的版本、错的 lane、坏编号、重复、上级不在、层数对不上、和活着的节点重名、编号和初始词撞、
         在用的词已删都明确报错（调用方点出文件）。"""
 
         try:
@@ -298,7 +278,6 @@ def _moment(value: object, label: str) -> datetime:
 
 
 __all__ = [
-    "LEGACY_FILENAMES",
     "STATE_FILENAME",
     "STATE_SCHEMA_VERSION",
     "BehaviorKindConflictError",

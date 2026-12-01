@@ -1,7 +1,7 @@
 """第二步丙一（下游认上下级、停用后不说；上下级分工按裁定 105）测试共用的现场。
 
 一份真实的盘：真实行为树（记录直接发布进去，``kind_token`` 用会话初始词表的编号）、真实词表状态（``BehaviorKindStore``，在用与
-自己长的节点直接写进状态）、组合根装的语义树（``runtime.scene.build_scene_nightly``）。时钟由现场拨。
+自己长的节点直接写进状态）、组合根装的语义树（``runtime.scene.build_scene_step``）。时钟由现场拨。
 
 断言只落在这些口子与盘上：换代的语义树一步写下的概念集与交出的复现。
 """
@@ -21,8 +21,8 @@ from habitus.conditions import LocalCalendar
 from habitus.config import HabitusConfig
 from habitus.infrastructure.store.sqlite import SQLiteLockStore
 from habitus.runtime.generation_weights import scene_branch_root
-from habitus.runtime.scene import build_scene_nightly
-from habitus.runtime.scene_night import NightReport, SceneNightlyRun
+from habitus.runtime.scene import build_scene_step
+from habitus.runtime.scene_step import SceneStep, SceneStepReport
 from tests.series_helpers import read_series
 from tests.unit.runtime.concept_layer_site import SUBJECT, example_mapping
 from tests.unit.scene.fixtures import CST, Site, publish
@@ -85,7 +85,7 @@ class World:
             edit(payload)
         self.config = HabitusConfig.from_mapping(payload)
         self.calendar = LocalCalendar()
-        run = build_scene_nightly(
+        run = build_scene_step(
             self.config,
             root=scene_branch_root(self.config, "session"),
             behavior_tree=self.tree,
@@ -93,7 +93,7 @@ class World:
             calendar=self.calendar,
         )
         assert run is not None
-        self.scene: SceneNightlyRun = run
+        self.scene: SceneStep = run
         self.closed: list[date] = []
 
     # ── 时钟 ──
@@ -180,13 +180,13 @@ class World:
         )
 
     # ── 换代的语义树一步 ──
-    def generate(self, night: date) -> NightReport:
-        """换代的语义树一步，序列截止到 ``night``（``night`` 之前的日子已封口），此刻是 ``night`` 的 01:00。"""
+    def generate(self, through: date) -> SceneStepReport:
+        """换代的语义树一步，序列截止到 ``through``（``through`` 之前的日子已封口），此刻是 ``through`` 的 01:00。"""
 
-        self.set_clock(at(night, 1))
+        self.set_clock(at(through, 1))
         return asyncio.run(
             self.scene.generate(
-                series=read_series(self.tree, cutoff=night),
+                series=read_series(self.tree, cutoff=through),
                 words=self.scene.syncing.catalog.current(),
                 now=self.clock_at,
             )

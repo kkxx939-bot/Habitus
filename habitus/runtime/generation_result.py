@@ -98,7 +98,7 @@ class GenerationResult:
     deleted_words: int | None = None
     exited_words: int | None = None
     candidate_words: int | None = None
-    #: 截止日之前还没归约的空判断条数（按槽留余量的读数：正常为 0）。
+    #: 截止日之前还没归约的空判断条数（正常为 0）。
     unreduced_gaps: int | None = None
     #: 昨天「未观测」的时段（从这一代读到的序列里取）。
     unwatched: list[tuple[datetime, datetime]] = field(default_factory=list)

@@ -65,7 +65,7 @@ class SceneConfig:
     # 只有一个写者、同一时刻只有一个进程在做队列的活）。
     generation_lease_ttl_seconds: float = 120.0
     generation_heartbeat_seconds: float = 30.0
-    # 必须成的那一步（改树、读序列、机会表、日子预期、完成标记）没成之后，同一天按退避一直重试：首次等多久、最多等多久
+    # 必须成的那一步（读序列、完成标记）没成之后，同一天按退避一直重试：首次等多久、最多等多久
     # （逐次加倍）。退避只在进程里，重启后从头。
     generation_retry_base_seconds: float = 300.0
     generation_retry_max_seconds: float = 3_600.0

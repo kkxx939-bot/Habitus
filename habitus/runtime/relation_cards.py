@@ -4,7 +4,7 @@
 至少一次的词各写一张（内容挑法在 ``scene.weights.cards``，字段没变不写），不在这个集合里的卡片删掉。文件名用词的编号，名字
 写在卡片里；"今天做过 X"的 X 也写成名字，词表里查不到的写编号。
 
-目录里有子目录是旧写法（一对词一张、``<前因>/<后果>--<段>.md``）留下的：不读、不删、不迁移，这一步报错并点名那些目录。
+目录里只认"文件名是这一支的词的编号"的 ``.md`` 文件；别的条目（子目录、别的文件）不读、不删、不报。
 要改写的旧卡片先全部读一遍再动手：有一张读不出（手改过、写坏了）这一步就报错，一张都不改。
 """
 
@@ -18,8 +18,9 @@ from typing import Any
 
 from habitus.behavior.kinds.ids import ClassId, KindIdError
 from habitus.behavior.kinds.model import Vocabulary
+from habitus.infrastructure.tree.files import TreeFiles
 from habitus.infrastructure.tree.layout import RELATION_CARDS_DIRECTORY
-from habitus.runtime.record_files import RecordFileError, RecordFiles
+from habitus.runtime.record_files import RecordFiles
 from habitus.scene.weights.cards import CardSignal, WordCard, carded_words, word_card
 from habitus.scene.weights.model import WeightTable
 from habitus.scene.weights.moments import TODAY_DID
@@ -40,14 +41,6 @@ _KEYS = frozenset(
         "passes",
     }
 )
-
-
-class LeftoverCardDirectories(RecordFileError):
-    """关系卡片目录里有旧写法留下的子目录。"""
-
-    def __init__(self, directories: tuple[str, ...]) -> None:
-        super().__init__(f"old relation card directories: {', '.join(directories)}")
-        self.directories = directories
 
 
 @dataclass(frozen=True)
@@ -114,22 +107,8 @@ class RelationCards:
         if table.lane != self.lane or vocabulary.lane.value != self.lane:
             raise ValueError("the relation cards, the weight table and the vocabulary belong to different lanes")
         tree = self.files.files
-        exists = tree.directory_exists(self.directory)
-        if exists:
-            leftovers = tuple(
-                f"{RELATION_CARDS_DIRECTORY}/{self.lane}/{child.name}"
-                for child in tree.content_children(self.directory)
-                if child.is_dir()
-            )
-            if leftovers:
-                raise LeftoverCardDirectories(leftovers)
         chosen = carded_words(table)
-        stored = tree.markdown_names(self.directory) if exists else ()
-        for name in stored:
-            try:
-                ClassId.parse(name)
-            except KindIdError as exc:
-                raise RecordFileError(f"relation card {name}.md is not named after a word of this lane") from exc
+        stored = self._stored(tree) if tree.directory_exists(self.directory) else ()
         # 先把要改写的旧卡片都读一遍、新内容都算好，再删、再写：哪一张读不出就一张都不动，不留下一半新一半旧
         names = {str(word.id): word.name for word in vocabulary.words}
         planned = []
@@ -140,6 +119,24 @@ class RelationCards:
         deleted = sum(tree.unlink(self._path(name)) for name in stored if name not in chosen)
         written = sum(self.files.write(path, fields, old=old, now=now) for path, fields, old in planned)
         return RelationSync(written, deleted)
+
+    def _stored(self, tree: TreeFiles) -> tuple[str, ...]:
+        """目录里的卡片名（去掉 ``.md``）：只认是文件、后缀是 ``.md``、文件名是这一支的词的编号的条目，别的条目不管。"""
+
+        return tuple(
+            sorted(
+                Path(child.name).stem
+                for child in tree.content_children(self.directory)
+                if child.is_file() and Path(child.name).suffix == ".md" and self._is_card_name(Path(child.name).stem)
+            )
+        )
+
+    def _is_card_name(self, stem: str) -> bool:
+        try:
+            word = ClassId.parse(stem)
+        except KindIdError:
+            return False
+        return word.lane.value == self.lane and str(word) == stem
 
     def _path(self, word: str) -> Path:
         return self.files.path(RELATION_CARDS_DIRECTORY, self.lane, f"{word}.md")
@@ -172,4 +169,4 @@ def _signal(item: CardSignal, names: Mapping[str, str]) -> dict[str, Any]:
     }
 
 
-__all__ = ["RELATION_TYPE", "LeftoverCardDirectories", "RelationCards", "RelationSync", "render_relation"]
+__all__ = ["RELATION_TYPE", "RelationCards", "RelationSync", "render_relation"]

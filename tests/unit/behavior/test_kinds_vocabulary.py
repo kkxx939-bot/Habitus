@@ -24,7 +24,6 @@ from habitus.behavior.kinds.ids import (
 )
 from habitus.behavior.kinds.model import BehaviorKindError, Vocabulary, Word, reminder_sentence
 from habitus.behavior.kinds.store import (
-    LEGACY_FILENAMES,
     BehaviorKindConflictError,
     BehaviorKindStore,
     BehaviorKindStoreError,
@@ -160,12 +159,3 @@ def test_the_state_store_is_strict_and_writes_under_one_lease(tmp_path: Path) ->
     state.write_text(state.read_text(encoding="utf-8")[:20], encoding="utf-8")
     with pytest.raises(BehaviorKindStoreError, match="kinds.state.json"):
         store.read()
-
-
-@pytest.mark.parametrize("name", LEGACY_FILENAMES)
-def test_an_old_vocabulary_file_on_disk_is_refused_by_name(tmp_path: Path, name: str) -> None:
-    (tmp_path / name).write_text("{}", encoding="utf-8")
-    with pytest.raises(BehaviorKindStoreError, match=name):
-        BehaviorKindStore(
-            tmp_path, lane=Lane.SESSION, lock_store=SQLiteLockStore(tmp_path / "locks.sqlite3"), lock_ttl_seconds=30
-        ).check()

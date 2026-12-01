@@ -8,8 +8,6 @@ from __future__ import annotations
 from datetime import date, timedelta
 from pathlib import Path
 
-import pytest
-
 from tests.unit.physical_downstream.site import REPOSITORY_ROOT, Named, World, at, files_under, texts_under
 
 D13 = date(2026, 4, 13)
@@ -34,25 +32,6 @@ def test_d1_each_branch_has_its_own_scene_and_foresight_directory(tmp_path: Path
         assert left == [], f"the scene tree still writes directly under <scene_root>/: {left}"
     finally:
         world.close()
-
-
-@pytest.mark.parametrize("folder", OLD_LAYOUT)
-def test_d1_an_old_layout_directory_under_the_scene_root_is_refused_at_start_up_naming_it(
-    tmp_path: Path, folder: str
-) -> None:
-    from tests.unit.word_pick.site import config, runtime_of
-
-    def options(raw: dict[str, object]) -> None:
-        raw["foresight"] = {"enabled": True}
-
-    habitus_config = config(tmp_path, edit=options)
-    (habitus_config.scene_root / folder).mkdir(parents=True)
-    with pytest.raises(Exception) as caught:  # noqa: PT011 - 报什么错由实现定，只要明确报错、点出目录
-        runtime, _ = runtime_of(habitus_config)
-        import asyncio
-
-        asyncio.run(runtime.close())
-    assert folder in str(caught.value)
 
 
 def test_d2_the_physical_branch_has_its_own_generation_concepts_and_watermark(

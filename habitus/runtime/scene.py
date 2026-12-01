@@ -1,6 +1,6 @@
 """语义树与换代在组合根的组装。
 
-一支一份 ``SceneNightlyRun``：词表口是行为树那一支的词表（``VocabularyCatalog``），概念集住这一支的语义树根
+一支一份 ``SceneStep``：词表口是行为树那一支的词表（``VocabularyCatalog``），概念集住这一支的语义树根
 ``<scene_root>/<lane>``（裁定 42：``scene/<lane>/``，两支各一整套，不共用任何东西）；算复现的时间尺子只认
 ``config.temporal``。未启用时返回 None。
 
@@ -36,7 +36,6 @@ from habitus.runtime.conditions import SharedCalendar, local_calendar
 from habitus.runtime.daytime_log import daytime_log_of
 from habitus.runtime.generation import Generation
 from habitus.runtime.generation_crossings import LaneCrossings
-from habitus.runtime.generation_lease import Lease
 from habitus.runtime.generation_marks import GenerationMarks
 from habitus.runtime.generation_report import GenerationReports
 from habitus.runtime.generation_runner import GenerationRunner, GenerationSettings
@@ -44,13 +43,14 @@ from habitus.runtime.generation_trace import ModelCallTracer, SpanBackend, SpanS
 from habitus.runtime.generation_vocabulary import VocabularyCounter
 from habitus.runtime.generation_weights import LaneWeights, scene_branch_root, weights_config
 from habitus.runtime.habit_cards import HabitCards
+from habitus.runtime.lease import Lease
 from habitus.runtime.lifecycle_retry import retry_ledger
 from habitus.runtime.model_queue import ModelQueue, ModelQueueState, QueueJournal, QueueSettings
 from habitus.runtime.model_queue_worker import ModelQueueWorker
 from habitus.runtime.pipeline import ScenePipeline
 from habitus.runtime.relation_cards import RelationCards
 from habitus.runtime.scene_lock import SceneWriteLock
-from habitus.runtime.scene_night import SceneNightlyRun
+from habitus.runtime.scene_step import SceneStep
 from habitus.runtime.scene_vocabulary import VocabularyCatalog, kind_resolution
 from habitus.runtime.unsealed import unreduced_gaps
 from habitus.scene.concepts.store import ConceptStore
@@ -61,20 +61,20 @@ from habitus.series.reader import SeriesReader
 from habitus.temporal import Rulers
 
 
-def build_scene_nightly(
+def build_scene_step(
     config: HabitusConfig,
     *,
     root: Path,
     behavior_tree: BehaviorTree,
     kind_store: BehaviorKindStore,
     calendar: DayTypeCalendar | None = None,
-) -> SceneNightlyRun | None:
+) -> SceneStep | None:
     """一支的语义树（换代里语义树那一段），住 ``root``（``scene_branch_root``）；``config.scene.enabled`` 关着就是 None。
     ``calendar`` 是组合根建好、两支与预测层共用的那一份（不给就自己建）。语义树的时刻由换代交进来，这里不收时钟。"""
 
     if not config.scene.enabled:
         return None
-    return SceneNightlyRun(
+    return SceneStep(
         behavior_tree=behavior_tree,
         catalog=VocabularyCatalog(kind_store),
         concepts=ConceptStore(root),
@@ -101,7 +101,7 @@ def build_generation(
     config: HabitusConfig,
     *,
     behavior_tree: BehaviorTree,
-    scene: SceneNightlyRun,
+    scene: SceneStep,
     kind_store: BehaviorKindStore,
     closed_days: Callable[[], Iterable[date]],
     marks: GenerationMarks,
@@ -219,7 +219,7 @@ def assemble_branch(
     lane = branch.lane.value
     root = scene_branch_root(config, lane)
     scene_lock = scene_write_lock(config, root, lock_store)
-    scene = build_scene_nightly(
+    scene = build_scene_step(
         config, root=root, behavior_tree=branch.tree, calendar=calendar, kind_store=branch.kind_store
     )
     if scene is None:
@@ -267,7 +267,7 @@ def build_model_queue(
     config: HabitusConfig,
     *,
     root: Path,
-    scene: SceneNightlyRun,
+    scene: SceneStep,
     generation: Generation,
     branch: BehaviorRuntimeComponents,
     state: ModelQueueState,
@@ -425,7 +425,7 @@ __all__ = [
     "build_generation_runner",
     "build_model_queue",
     "build_model_queue_worker",
-    "build_scene_nightly",
+    "build_scene_step",
     "generation_marks",
     "generation_settings",
     "habit_cards",

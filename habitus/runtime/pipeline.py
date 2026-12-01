@@ -12,13 +12,13 @@ from dataclasses import dataclass
 from habitus.runtime.behavior import BehaviorRuntimeComponents
 from habitus.runtime.generation_runner import GenerationRunner
 from habitus.runtime.model_queue import ModelQueue
-from habitus.runtime.scene_night import SceneNightlyRun
+from habitus.runtime.scene_step import SceneStep
 
 
 @dataclass(frozen=True)
 class ScenePipeline:
     behavior: BehaviorRuntimeComponents
-    scene: SceneNightlyRun
+    scene: SceneStep
     #: 这一支换代的那一眼（这一支的归约循环每一轮归约之后调它）。
     generation: GenerationRunner
     queue: ModelQueue

@@ -113,7 +113,7 @@ class RuntimeConversation:
     source_outcomes: ConversationConsumerOutcomeStore
     memory_outputs: MemoryConversationOutputStore
     behavior_session_outputs: BehaviorSessionOutputStore
-    #: 会话 lane 消费者；预测层开着时外面包着提醒出口那一层（同一份会话先过出口再进 lane）。
+    #: 会话 lane 消费者。
     behavior_session_consumer: BehaviorSessionConsumer
     source_inspector: ConversationConsumerStateInspector
     source_fence: ConversationConsumerExecutionFence

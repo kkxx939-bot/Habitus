@@ -63,9 +63,9 @@ def test_the_reading_rules_live_in_one_place(tmp_path) -> None:
     skipped = [(item.day, item.reason) for item in series.skipped]
     assert skipped.count((day(1), SkipReason.NOT_EVENT)) == 1 and skipped.count((day(2), SkipReason.DUPLICATE)) == 1
     assert all(record.kind_token != NOT_EVENT for record in series.records)
-    # 被提醒过的原样带着，目标、概要也在
+    # 被提醒过的原样带着，概要也在
     (reminded,) = [record for record in series.records if record.uri == meal]
-    assert reminded.reminded and reminded.goal == "吃饱" and reminded.summary
+    assert reminded.reminded and reminded.summary
     # 两种空白；按本地日切开，只留截止日之前那几天的段（第 4 天 23:55 起的未观测本来到第 5 天 00:05）
     kinds = {(gap.started_at.date(), gap.kind) for gap in series.gaps}
     assert kinds == {(day(3), GapKind.UNREADABLE), (day(4), GapKind.UNOBSERVED)}

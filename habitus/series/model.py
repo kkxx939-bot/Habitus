@@ -1,4 +1,4 @@
-"""事件序列：行为树每代被读成的那一份输入，语义树、``temporal`` 与预测层的机会表共用。
+"""事件序列：行为树每代被读成的那一份输入，语义树、``temporal`` 与权重表共用。
 
 读它的几处互不引用（架构测试钉死），可它们读的必须是同一份记录、同一套读法（「待定」「非事件」、撞车重复、
 观测空白、被提醒过的记录），两处各写一遍就会写反，所以读法收在这里一次，读者都只认这里的值。
@@ -6,7 +6,7 @@
 本模块是纯值、零依赖：读者 import 它不会连带 import 行为树或词表。读行为树的那一半在 ``series.reader``，
 只有组合根用。
 
-截止日是类型的一部分：第 N 晚的序列 ``cutoff = N``，只含已封口、早于第 N 天的记录。行为树的日期是每条记录
+截止日是类型的一部分：截止日为第 N 天的序列（``cutoff = N``）只含已封口、早于第 N 天的记录。行为树的日期是每条记录
 自己的本地日期（``occurred_on == started_at`` 的本地日），所以"第 N 天开始"那一刻也按每条记录自己的偏移算
 （``boundary_for``）。跨过这一刻的窗口没看全，消费方记删失；观测空白按本地日切开，只留截止日之前那几天的段。
 
@@ -44,7 +44,7 @@ class GapKind(str, Enum):
 
 def standing_parts(gap: SeriesGap, starts_on: Callable[[date], Sequence[datetime]]) -> tuple[SeriesGap, ...]:
     """一段观测空白读进序列的样子：按本地日切开，「没读懂」的每一天那段被那一天读出的行为起点证伪就作废
-    （规则与理由在 ``foundation.intervals.standing_pieces``，按天读树的视图、行为层的当日叙述用的是同一条）。
+    （规则与理由在 ``foundation.intervals.standing_pieces``）。
 
     - 在看（「没读懂」）：它断言的正是"这段读不出行为"。那一天那段里若真读出了一条行为的起点（叫不出名的「待定」也算：
       那一刻确实看懂了在做一件事），这句断言就被证伪了，那一段作废。代价：作废之后那段里可能还有没读出来的行为，会被当成
@@ -99,17 +99,10 @@ class SeriesRecord:
     classified: bool
     reminded: bool
     summary: str
-    goal: str | None = None
-    #: 地点与同在的人（调节条件的结构字段要看；上游没给时为空）。
-    place: str | None = None
-    subjects: tuple[str, ...] = ()
     #: 谁发起的（行为树 ``prompted_by``，裁定 54）：system / host_agent / self；不知道是 None。
     prompted_by: str | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "subjects", tuple(self.subjects))
-        if any(not item for item in self.subjects):
-            raise SeriesError("subjects must be non-empty names")
         for label in ("started_at", "last_observed_at"):
             value = getattr(self, label)
             if value.utcoffset() is None:
@@ -148,7 +141,7 @@ class SeriesGap:
 
 @dataclass(frozen=True)
 class EventSeries:
-    """第 ``cutoff`` 晚的事件序列。
+    """截止到 ``cutoff`` 的事件序列（只含 ``cutoff`` 之前的日子）。
 
     - ``records`` 按（开始时刻, uri）升序，全部早于截止日；
     - ``gaps`` 按（开始时刻, uri）升序，每段落在一个本地日里（跨午夜的空白按天切成几段、同一个 uri），只有截止日之前的日子；
@@ -186,7 +179,7 @@ class EventSeries:
 
     @property
     def last_day(self) -> date:
-        """最后一个已封口的日子（截止日前一天）：衰减与"从最早到今天每一天都算机会"的基准日。"""
+        """最后一个已封口的日子（截止日前一天）：观测覆盖算到这一天为止。"""
 
         return self.cutoff - timedelta(days=1)
 
@@ -199,9 +192,6 @@ class EventSeries:
         """几类合起来的时间线：编号在 ``kind_tokens`` 里（词的编号）的记录按开始时刻排好。「表外」「待定」不在任何一类里（裁定 101）。"""
 
         return tuple(record for record in self.records if record.classified and record.kind_token in kind_tokens)
-
-    def on(self, day: date) -> tuple[SeriesRecord, ...]:
-        return tuple(record for record in self.records if record.day == day)
 
     def active_days(self) -> frozenset[date]:
         """有记录的日子：进了序列的、没进的（「非事件」、撞车重复）都算。不在里面的日子一整天一条记录都没有，算那天没在看
@@ -229,7 +219,7 @@ def _order(item: SeriesRecord | SeriesGap) -> tuple[datetime, str]:
 
 #: 读行为树上 ``kind_token`` 的换算口（裁定 101）：调一次给出"此刻"的一份 编号 → 编号 的函数——删掉的节点的编号换成它
 #: 最近的活着的上级，别的原样。行为树上的记录不改写，读的时候换；口只有一个，由组合根用词表状态装出来，交给每一个读者
-#: （序列、预测层按天读树的索引、未封口那座桥）。读者在一次读开头取一份，整次读用同一份。不给就是"没有删掉的节点"。
+#: （序列读者、白天读还没落树的判断）。读者在一次读开头取一份，整次读用同一份。不给就是"没有删掉的节点"。
 KindResolution = Callable[[], Callable[[str], str]]
 
 

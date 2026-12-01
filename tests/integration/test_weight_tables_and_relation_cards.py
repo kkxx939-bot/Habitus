@@ -5,7 +5,7 @@
   ``train_table``"得到的表逐项相同；
 - 关系卡片 ``habitus/relations/session/<词的编号>.md``：表里自己做过至少一次的词各一张，出现过不到 ``min_occurrences`` 段的
   信息不在卡片上；
-- ``relations/session/`` 下留着旧写法的子目录时，关系卡片一步降级、原因点名那个目录，权重表和完成标记照写。
+- ``relations/session/`` 下有子目录、不认识的文件时，关系卡片一步照常做完（``done``），那两样原样留着。
 """
 
 from __future__ import annotations
@@ -137,21 +137,24 @@ def test_the_table_on_disk_is_the_table_trained_directly_and_the_cards_follow_it
         asyncio.run(runtime.close())
 
 
-def test_an_old_relation_card_directory_degrades_only_the_card_step(tmp_path: Path) -> None:
+def test_entries_that_are_not_cards_are_left_alone_by_the_card_step(tmp_path: Path) -> None:
     runtime = _runtime(tmp_path)
     try:
         leftover = runtime.config.tree_root / "relations" / "session" / MAIL
         leftover.mkdir(parents=True)
-        (leftover / f"{REPLY}--上午.md").write_text("旧的一对词一张", encoding="utf-8")
+        (leftover / f"{REPLY}--上午.md").write_text("一个子目录", encoding="utf-8")
+        stranger = runtime.config.tree_root / "relations" / "session" / "notes.txt"
+        stranger.write_text("不认识的文件", encoding="utf-8")
         today, result = _generate(runtime)
         step = result.step("relation_cards")
-        assert step is not None and step.outcome == "degraded" and MAIL in (step.reason or "")
+        assert step is not None and step.outcome == "done"
         assert result.step("weights").outcome == "done"
         assert result.complete
         branch = runtime.config.scene_root / "session"
         assert (branch / "weights" / "session" / f"{today - timedelta(days=1)}.json").is_file()
         mark = json.loads((branch / "generation" / f"{today}.json").read_text("utf-8"))
-        assert mark["steps"]["relation_cards"]["outcome"] == "degraded"
-        assert (leftover / f"{REPLY}--上午.md").exists()
+        assert mark["steps"]["relation_cards"]["outcome"] == "done"
+        assert (leftover / f"{REPLY}--上午.md").read_text(encoding="utf-8") == "一个子目录"
+        assert stranger.read_text(encoding="utf-8") == "不认识的文件"
     finally:
         asyncio.run(runtime.close())

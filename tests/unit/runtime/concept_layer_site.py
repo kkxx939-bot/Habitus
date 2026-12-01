@@ -1,7 +1,7 @@
 """概念层只留词表节点（2026-11-14；日历情境预测重做片 2b 删掉）的测试共用现场：一棵真实行为树、一份真实词表、按组合根装好的
 语义树。
 
-只通过会留下来的口子驱动：组合根 ``build_scene_nightly`` 装语义树、``generate`` 做换代的语义树一步。
+只通过会留下来的口子驱动：组合根 ``build_scene_step`` 装语义树、``generate`` 做换代的语义树一步。
 
 ``ModelMustNotBeCalled`` 是"被调用就报错"的模型替身：它把每次调用的名字记下来再抛错。
 """
@@ -23,8 +23,8 @@ from habitus.infrastructure.store.sqlite import SQLiteLockStore
 from habitus.model_client import ChatClient
 from habitus.model_client.structured import StructuredChatClient
 from habitus.runtime.generation_weights import scene_branch_root
-from habitus.runtime.scene import build_scene_nightly
-from habitus.runtime.scene_night import NightReport, SceneNightlyRun
+from habitus.runtime.scene import build_scene_step
+from habitus.runtime.scene_step import SceneStep, SceneStepReport
 from tests.series_helpers import read_series
 from tests.unit.foresight.scripted_model import ScriptedProvider, model_config
 from tests.unit.scene.fixtures import Site
@@ -97,11 +97,11 @@ def vocabulary(tmp_path: Path) -> BehaviorKindStore:
     return store
 
 
-def scene_run(tmp_path: Path, site: Site) -> SceneNightlyRun:
-    """一支语义树，由组合根装（``runtime.scene.build_scene_nightly``）；日历用 ``LocalCalendar``（只给周几、几号）。"""
+def scene_run(tmp_path: Path, site: Site) -> SceneStep:
+    """一支语义树，由组合根装（``runtime.scene.build_scene_step``）；日历用 ``LocalCalendar``（只给周几、几号）。"""
 
     config = scene_config(tmp_path)
-    run = build_scene_nightly(
+    run = build_scene_step(
         config,
         root=scene_branch_root(config, "session"),
         behavior_tree=site.behavior_tree,
@@ -112,11 +112,11 @@ def scene_run(tmp_path: Path, site: Site) -> SceneNightlyRun:
     return run
 
 
-def generate(run: SceneNightlyRun, night: date, now: datetime) -> NightReport:
-    """换代的语义树一步，序列截止到 ``night``（``night`` 之前的日子已封口）。"""
+def generate(run: SceneStep, through: date, now: datetime) -> SceneStepReport:
+    """换代的语义树一步，序列截止到 ``through``（``through`` 之前的日子已封口）。"""
 
     return asyncio.run(
-        run.generate(series=read_series(run.behavior_tree, cutoff=night), words=run.syncing.catalog.current(), now=now)
+        run.generate(series=read_series(run.behavior_tree, cutoff=through), words=run.syncing.catalog.current(), now=now)
     )
 
 

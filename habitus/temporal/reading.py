@@ -10,10 +10,10 @@ from dataclasses import dataclass
 
 from habitus.series.model import SeriesRecord
 from habitus.temporal.coverage import Coverage
-from habitus.temporal.density import Density, density_of
+from habitus.temporal.density import density_of
 from habitus.temporal.episodes import OccurrenceDay, episodes_of, occurrence_days
 from habitus.temporal.intervals import DayInterval, day_intervals
-from habitus.temporal.profile import DayProfile, day_profile
+from habitus.temporal.profile import day_profile
 
 
 @dataclass(frozen=True)
@@ -37,8 +37,6 @@ class Rulers:
 @dataclass(frozen=True)
 class KindReading:
     days: tuple[OccurrenceDay, ...]
-    profile: DayProfile | None
-    density: Density | None
     intervals: tuple[DayInterval, ...]
 
 
@@ -60,7 +58,7 @@ def kind_reading(records: Sequence[SeriesRecord], coverage: Coverage, rulers: Ru
     intervals = day_intervals(
         days, coverage, profile=profile, occurrence_day_share=None if density is None else density.occurrence_day_share
     )
-    return KindReading(days=days, profile=profile, density=density, intervals=intervals)
+    return KindReading(days=days, intervals=intervals)
 
 
 __all__ = ["KindReading", "Rulers", "kind_reading"]

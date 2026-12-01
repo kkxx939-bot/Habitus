@@ -1,4 +1,4 @@
-"""外部条件在组合根的装配（裁定 59）：语义树与预测层用同一个当地日历，按 ``config.locale`` 读放假安排。
+"""外部条件在组合根的装配（裁定 59）：两支语义树、换代与白天记过线用同一个当地日历，按 ``config.locale`` 读放假安排。
 
 放假数据是外接组件、每年人手录一次，所以：组合根只建一份、两层共用（``SharedCalendar``）；每代开头重读一遍目录
 （``refresh``），年中补上明年的文件不用重启；某一年的文件读不了只跳过那一年（那一年日型未知），
@@ -15,7 +15,7 @@ from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
-from habitus.conditions import Conditions, DayType, LocalCalendar
+from habitus.conditions import DayType, LocalCalendar
 from habitus.conditions.calendar_data import bundled_holiday_directory, read_holiday_table
 from habitus.config import HabitusConfig
 
@@ -33,7 +33,7 @@ class SharedCalendar:
         self.region = region
         self.directory = directory
         self._current = LocalCalendar()
-        #: 没有放假数据的地区用的日历：周几、几号、月末照答，日型答不出。
+        #: 没有放假数据的地区用的日历：日型答不出。
         self._elsewhere = LocalCalendar()
         self.region_on = region_on
         self.problems: tuple[str, ...] = ()
@@ -55,12 +55,6 @@ class SharedCalendar:
     def day_type(self, day: date) -> DayType | None:
         return self._on(day).day_type(day)
 
-    def describe(self, day: date) -> str | None:
-        return self._on(day).describe(day)
-
-    def of_day(self, day: date) -> Conditions:
-        return self._on(day).of_day(day)
-
     def _on(self, day: date) -> LocalCalendar:
         """那一天他所在地区的日历：在配置的地区就是读到的放假数据，在别处就是没有放假数据的那一份。"""
 
@@ -70,8 +64,7 @@ class SharedCalendar:
 
 
 def local_calendar(config: HabitusConfig) -> SharedCalendar:
-    """放假安排是外接组件：``locale.calendar_path`` 给了目录就只读它；没给就读随包附带的这个地区的那一份，地区没带就只答
-    周几、几号、月末，日型未知。"""
+    """放假安排是外接组件：``locale.calendar_path`` 给了目录就只读它；没给就读随包附带的这个地区的那一份，地区没带就日型未知。"""
 
     region = config.locale.region
     directory = config.locale.calendar_path

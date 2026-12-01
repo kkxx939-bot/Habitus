@@ -24,8 +24,6 @@ from habitus.runtime import build_runtime
 from habitus.runtime.runtime_lifecycle import TwoTreeLayoutError
 from habitus.runtime.scene import habit_cards
 from habitus.scene.habits import HabitNumbers
-from habitus.scene.views.index import DayIndex
-from habitus.series.reader import admitted
 from tests.helpers import document
 from tests.lock_store import ProcessLocalLockStore
 from tests.series_helpers import read_series
@@ -69,9 +67,6 @@ def test_each_lane_view_sees_only_its_own_occurrences_and_gaps(tmp_path) -> None
     assert not session.exists(occurrence.address) and physical.exists(occurrence.address)
     assert read_series(session, cutoff=DAY + timedelta(days=1)).gaps == ()
     assert len(read_series(physical, cutoff=DAY + timedelta(days=1)).gaps) == 1
-    quiet = DayIndex(session, DAY, subject="家庭成员A", admits=admitted, read_gaps=lambda day: ())
-    assert quiet.silent
-    assert not DayIndex(physical, DAY, subject="家庭成员A", admits=admitted, read_gaps=lambda day: ()).silent
     # 同一个地址在两支是两个文件；同一支里同内容重放算成功，不同内容报冲突
     writers["session"].publish(BehaviorKind.OCCURRENCE, occurrence_payload())
     assert session.uri_for(occurrence.address) != physical.uri_for(occurrence.address)

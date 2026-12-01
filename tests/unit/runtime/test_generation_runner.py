@@ -155,7 +155,7 @@ def test_a_failed_must_step_is_retried_the_same_day_with_a_bounded_backoff_and_a
 
 
 def test_a_held_generation_does_not_back_off(tmp_path) -> None:
-    from habitus.runtime.generation_lease import LeaseBusyError
+    from habitus.runtime.lease import LeaseBusyError
 
     order: list[str] = []
     run = wired(tmp_path, order)

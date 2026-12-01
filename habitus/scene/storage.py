@@ -137,14 +137,6 @@ class SceneStore:
                 records.append(entry)
         return tuple(records), tuple(noise)
 
-    def _discard_noise(self, directory: Path, *, keep: frozenset[str] = frozenset()) -> None:
-        """清掉噪音文件（``keep`` 里的点文件除外，例如完成标记）。"""
-
-        _records, noise = self._content_files(directory)
-        for entry in noise:
-            if entry.name not in keep:
-                self._discard(directory / entry.name)
-
     def _require_capacity(self, directory: Path, name: str) -> None:
         """与行为树同一条：算规范身份，同名覆写不占新位。"""
 

@@ -35,7 +35,7 @@ from habitus.scene.weights.store import WeightStore
 from habitus.series.model import EventSeries
 from tests.unit.runtime.test_generation import TODAY, generate, outcomes
 from tests.unit.runtime.test_generation_weights import YESTERDAY, wired
-from tests.unit.runtime.test_scene_night import publish_tonight
+from tests.unit.runtime.test_scene_step import publish_step_day
 from tests.unit.scene.test_weights_crossings import entry, table
 from tests.unit.temporal.fixtures import LANE, at, record, series
 
@@ -180,7 +180,7 @@ def crossing_parts(tmp_path: Path) -> dict[str, object]:
 
 def test_the_step_runs_after_the_weights_and_before_the_cards_and_skips_on_the_first_generation(tmp_path: Path) -> None:
     site, run = wired(tmp_path, **crossing_parts(tmp_path))
-    publish_tonight(site)
+    publish_step_day(site)
     result = generate(run)
     names = [item.step for item in result.steps]
     assert names[names.index(WEIGHTS) + 1 : names.index(WEIGHTS) + 3] == [CROSSINGS, RELATION_CARDS]
@@ -192,7 +192,7 @@ def test_the_step_runs_after_the_weights_and_before_the_cards_and_skips_on_the_f
 
 def test_the_step_computes_yesterday_with_the_table_of_the_day_before(tmp_path: Path) -> None:
     site, run = wired(tmp_path, **crossing_parts(tmp_path))
-    publish_tonight(site)
+    publish_step_day(site)
     WeightStore(tmp_path / "scene", lane="session", fallback_generations=2).write(
         table(entry("s-k0043", bias=1.0), through=YESTERDAY - timedelta(days=1))
     )
@@ -214,7 +214,7 @@ def test_an_empty_series_does_not_run_the_step(tmp_path: Path) -> None:
 
 def test_without_a_concept_set_the_step_degrades_and_the_rest_carries_on(tmp_path: Path) -> None:
     site, run = wired(tmp_path, **crossing_parts(tmp_path))
-    publish_tonight(site)
+    publish_step_day(site)
 
     async def broken(**_kwargs):  # type: ignore[no-untyped-def]
         raise OSError("disk")
@@ -228,7 +228,7 @@ def test_without_a_concept_set_the_step_degrades_and_the_rest_carries_on(tmp_pat
 
 def test_a_failing_step_degrades_and_does_not_stop_the_generation(tmp_path: Path) -> None:
     site, run = wired(tmp_path, **crossing_parts(tmp_path))
-    publish_tonight(site)
+    publish_step_day(site)
 
     def broken(*_args, **_kwargs):  # type: ignore[no-untyped-def]
         raise OSError("disk")

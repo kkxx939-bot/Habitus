@@ -560,22 +560,21 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     # 换代：语义树读同一棵行为树；"今天"按主体所在地算
     from habitus.runtime.generation import Generation
 
-    nightly = generation
-    assert isinstance(nightly, Generation)
-    assert nightly.behavior_tree is behavior.tree and nightly.zone == runtime.config.locale.zone()
-    assert nightly.refresh_calendar is not None
-    assert nightly.scene.behavior_tree is behavior.tree and nightly.scene.concepts.directory.parent == scene_root
-    assert nightly.closed_days == behavior.reduction_runner.closed_days
+    assert isinstance(generation, Generation)
+    assert generation.behavior_tree is behavior.tree and generation.zone == runtime.config.locale.zone()
+    assert generation.refresh_calendar is not None
+    assert generation.scene.behavior_tree is behavior.tree and generation.scene.concepts.directory.parent == scene_root
+    assert generation.closed_days == behavior.reduction_runner.closed_days
     # 模型队列（A1）：做的是换代那棵语义树的活，换代读它的状态认"各类还欠着几项"；与换代共用重试堆的编排、
     # 完成标记；租约与语义树写锁不同键
     queue_worker = runtime.components.model_queue
     assert queue_worker is not None
     queue = pipeline.queue
     assert queue_worker.queues == (queue, physical.queue)
-    assert queue.scene is nightly.scene and queue.sealed_day == nightly.sealed_day
-    assert nightly.queue_owed == queue.state.owed_now
-    assert queue.daily.retry is nightly.retry
-    assert queue.marks is nightly.marks
+    assert queue.scene is generation.scene and queue.sealed_day == generation.sealed_day
+    assert generation.queue_owed == queue.state.owed_now
+    assert queue.daily.retry is generation.retry
+    assert queue.marks is generation.marks
     assert queue.lease.key.startswith("scene:model-queue:") and queue.lease.key != scene_lock.lease.key
     assert queue.settings.poll_seconds == runtime.config.scene.model_queue_poll_seconds
     assert queue_worker.shutdown_timeout_seconds == runtime.config.scene.model_queue_shutdown_timeout_seconds

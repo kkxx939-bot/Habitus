@@ -7,7 +7,7 @@ from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
-from habitus.conditions import DAY_TYPE_KEY, DayType, DayTypeCalendar
+from habitus.conditions import DayType, DayTypeCalendar
 from habitus.conditions.calendar_data import bundled_holiday_directory, load_holiday_table
 from habitus.config.locale import LocaleConfig
 from habitus.runtime.conditions import SharedCalendar, local_calendar
@@ -32,7 +32,7 @@ def test_a_year_added_later_is_picked_up_by_the_nightly_refresh(tmp_path: Path) 
     assert calendar.day_type(new_year) is None and calendar.problems == ()
     (tmp_path / "2099.json").write_text(json.dumps(_year(2099)), encoding="utf-8")
     assert calendar.refresh() is True  # 版本变了
-    assert calendar.day_type(new_year) is DayType.HOLIDAY and calendar.describe(new_year) == "元旦，法定放假"
+    assert calendar.day_type(new_year) is DayType.HOLIDAY
     assert calendar.version.endswith("2099@t1") and calendar.refresh() is False
     (tmp_path / "2100.json").write_text("{", encoding="utf-8")
     calendar.refresh()
@@ -47,10 +47,7 @@ def test_each_day_is_labelled_by_where_he_was_that_day(tmp_path: Path) -> None:
     calendar = SharedCalendar("CN", str(tmp_path), region_on=lambda day: "CN" if day < moved else "US")
     assert calendar.day_type(date(2099, 1, 1)) is DayType.HOLIDAY  # 那天在中国：按中国的放假安排
     later = date(2099, 10, 1)
-    assert calendar.day_type(later) is None and DAY_TYPE_KEY not in dict(
-        calendar.of_day(later)
-    )  # 在美国、没有美国的数据：不知道
-    assert dict(calendar.of_day(later))["日历.周几"] == "周四"  # 周几照答
+    assert calendar.day_type(later) is None  # 在美国、没有美国的数据：不知道
 
 
 def test_the_bundled_mainland_data_follows_the_state_council_notices() -> None:

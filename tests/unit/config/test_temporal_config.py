@@ -12,7 +12,6 @@ def test_defaults_and_derived_rulers() -> None:
     config = TemporalConfig()
     assert (config.slot_minutes, config.merge_window_minutes, config.pool_half_width) == (15, 45, 3)
     assert config.merge_window_seconds == 2700
-    assert config.transition_window_slots == 3
 
 
 @pytest.mark.parametrize(

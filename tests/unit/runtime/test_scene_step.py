@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 
 from habitus.conditions import LocalCalendar
-from habitus.runtime.scene_night import NightReport, SceneNightlyRun
+from habitus.runtime.scene_step import SceneStep, SceneStepReport
 from habitus.scene.concepts.catalog import CatalogWord, CatalogWords
 from habitus.scene.concepts.store import ConceptStore
 from habitus.temporal import Rulers
@@ -19,8 +19,8 @@ from tests.series_helpers import read_series
 from tests.unit.kind_ids import kind_id
 from tests.unit.scene.fixtures import DAY1, Site, at, publish
 
-TONIGHT = DAY1 + timedelta(days=3)  # 2026-08-18，周二
-NOW = at(TONIGHT + timedelta(days=1), 3, 0)
+STEP_DAY = DAY1 + timedelta(days=3)  # 2026-08-18，周二
+NOW = at(STEP_DAY + timedelta(days=1), 3, 0)
 SLEEP, BREAKFAST, MEAL = (kind_id(name) for name in ("就寝", "早餐", "吃饭"))
 #: 在用的词（编号 → 名字、定义）。
 CLASSES = {SLEEP: ("就寝", "上床睡觉"), BREAKFAST: ("早餐", "早上的第一顿饭"), MEAL: ("吃饭", "坐下吃一顿饭")}
@@ -52,10 +52,10 @@ RULERS = Rulers(
 )
 
 
-def nightly(tmp_path, site: Site, *, catalog: FakeCatalog | None = None) -> SceneNightlyRun:
+def scene_step(tmp_path, site: Site, *, catalog: FakeCatalog | None = None) -> SceneStep:
     """一支语义树（这一步不调模型）。"""
 
-    return SceneNightlyRun(
+    return SceneStep(
         behavior_tree=site.behavior_tree,
         catalog=catalog or FakeCatalog(),
         concepts=ConceptStore(tmp_path / "scene"),
@@ -64,15 +64,15 @@ def nightly(tmp_path, site: Site, *, catalog: FakeCatalog | None = None) -> Scen
     )
 
 
-def night(run: SceneNightlyRun, day, now) -> NightReport:  # type: ignore[no-untyped-def]
-    """跑一晚：序列按"换代那天"截（``now`` 的日子）。"""
+def run_step(run: SceneStep, day, now) -> SceneStepReport:  # type: ignore[no-untyped-def]
+    """跑一次语义树一步：序列按"换代那天"截（``now`` 的日子）。"""
 
     series = read_series(run.behavior_tree, cutoff=now.date())
     assert day < series.cutoff
     return asyncio.run(run.generate(series=series, words=run.syncing.catalog.current(), now=now))
 
 
-def publish_tonight(site: Site, day=TONIGHT) -> tuple[str, str]:
+def publish_step_day(site: Site, day=STEP_DAY) -> tuple[str, str]:
     """就寝 02:10 + 07:30 一碗面（早餐这个类）。"""
 
     bed = publish(site.behavior_tree, day, "就寝", 2, 10, summary="上床睡觉", kind="就寝", lasts_minutes=30)
@@ -84,22 +84,22 @@ def test_the_first_night_generates_a_base_concept_per_class_and_records_the_sync
     """同步词表：每个在用的词一个行为概念（身份 = 词编号，显示名 = 词名）；同步到的版本（在用状态的修订号）记下。"""
 
     site = Site(tmp_path, now=NOW)
-    publish_tonight(site)
+    publish_step_day(site)
     catalog = FakeCatalog()
-    run = nightly(tmp_path, site, catalog=catalog)
+    run = scene_step(tmp_path, site, catalog=catalog)
     assert run.concepts.synced_version() == 0
-    report = night(run, TONIGHT, NOW)
+    report = run_step(run, STEP_DAY, NOW)
     concepts = run.concepts.read_all()
     assert {concepts[class_id].label for class_id in CLASSES} == {"就寝", "早餐", "吃饭"}
     assert concepts.base_for(SLEEP) == SLEEP and not concepts[SLEEP].retired
     assert run.concepts.synced_version() == catalog.current().version == 1
     assert sum("已同步" in signal for signal in report.signals) == 3
     # 第二夜没有变更：行为概念一个都不重写
-    again = night(run, TONIGHT + timedelta(days=1), NOW + timedelta(days=1))
+    again = run_step(run, STEP_DAY + timedelta(days=1), NOW + timedelta(days=1))
     assert not any("已同步" in signal for signal in again.signals)
     # 类改了名：行为概念跟着改显示名，身份（编号）不变
     catalog.active[MEAL] = ("正餐", "坐下吃一顿饭")
-    renamed = night(run, TONIGHT + timedelta(days=2), NOW + timedelta(days=2))
+    renamed = run_step(run, STEP_DAY + timedelta(days=2), NOW + timedelta(days=2))
     assert run.concepts.read_all()[MEAL].label == "正餐" and any("「正餐」" in signal for signal in renamed.signals)
 
 
@@ -110,12 +110,12 @@ def test_the_heavy_steps_run_off_the_event_loop(tmp_path, monkeypatch) -> None:
     import threading
     import time
 
-    import habitus.runtime.scene_night as night_module
-    import habitus.runtime.scene_night_sync as sync_module
+    import habitus.runtime.scene_step as step_module
+    import habitus.runtime.scene_step_sync as sync_module
 
     site = Site(tmp_path, now=NOW)
-    publish_tonight(site)
-    run = nightly(tmp_path, site)
+    publish_step_day(site)
+    run = scene_step(tmp_path, site)
     on_loop: list[str] = []
     loop_thread: list[int] = []
 
@@ -131,10 +131,10 @@ def test_the_heavy_steps_run_off_the_event_loop(tmp_path, monkeypatch) -> None:
 
         return slow
 
-    # 同步词表那一段（计划、覆盖）在 ``scene_night_sync``；复现在 ``scene_night``
+    # 同步词表那一段（计划、覆盖）在 ``scene_step_sync``；复现在 ``scene_step``
     for module, name in (
         (sync_module, "plan_sync"),
-        (night_module, "recurrences_of"),
+        (step_module, "recurrences_of"),
         (sync_module, "coverage_by_lane"),
     ):
         monkeypatch.setattr(module, name, slowed(name, getattr(module, name)))
@@ -165,12 +165,12 @@ def test_the_heavy_steps_run_off_the_event_loop(tmp_path, monkeypatch) -> None:
 def test_the_coverage_is_computed_once_a_night(tmp_path, monkeypatch) -> None:
     """各 lane 的观测覆盖只取决于序列：换代一次算一次，复现用这一份。"""
 
-    import habitus.runtime.scene_night_run as run_module
-    import habitus.runtime.scene_night_sync as sync_module
+    import habitus.runtime.scene_step_run as run_module
+    import habitus.runtime.scene_step_sync as sync_module
 
     site = Site(tmp_path, now=NOW)
-    publish_tonight(site)
-    run = nightly(tmp_path, site)
+    publish_step_day(site)
+    run = scene_step(tmp_path, site)
     calls: list[str] = []
     real_by_lane = sync_module.coverage_by_lane
 
@@ -178,7 +178,7 @@ def test_the_coverage_is_computed_once_a_night(tmp_path, monkeypatch) -> None:
         calls.append("lanes")
         return real_by_lane(series, *args, **kwargs)
 
-    # 覆盖在同步词表那一段算（``scene_night_sync``）；``scene_night_run`` 里只剩同步没做成时的退路，两处都数
+    # 覆盖在同步词表那一段算（``scene_step_sync``）；``scene_step_run`` 里只剩同步没做成时的退路，两处都数
     monkeypatch.setattr(run_module, "coverage_by_lane", by_lane)
     monkeypatch.setattr(sync_module, "coverage_by_lane", by_lane)
     report = asyncio.run(

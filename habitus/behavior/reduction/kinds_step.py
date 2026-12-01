@@ -19,7 +19,7 @@ from habitus.behavior.reduction.record import ReducibleJudgement
 from habitus.behavior.retry import RetryCause
 
 #: 选词没问出结论的那几条换成「错误」时进堆的原因：内容安全拦下的不重试、健康面单列；输入超长是我们自己处理不了的
-#: （材料上限与模型窗口没对上，裁定 94）；模型整个用不了的放一边、换代前再选一次；别的是 bug，当场报、不白试。
+#: （材料上限与模型窗口没对上，裁定 94）；模型整个用不了的放一边、由模型队列就近重试；别的是 bug，当场报、不白试。
 #: 答复不合格（``INVALID``）不会走到这里：选词器把它记成「待定」。
 SET_ASIDE: Mapping[CallFailure, RetryCause] = {
     CallFailure.INVALID: RetryCause.INVALID,

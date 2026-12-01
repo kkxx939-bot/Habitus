@@ -80,7 +80,7 @@ def imported_roots(path: Path) -> set[str]:
 def imported_modules(path: Path) -> set[str]:
     """本文件 import 的模块全名。**相对 import 要先解析成绝对名**。
 
-    只取 ``node.module`` 会让 ``from ..views.index import DayIndex`` 变成 ``views.index``，任何按
+    只取 ``node.module`` 会让 ``from ..concepts.model import ConceptSet`` 变成 ``concepts.model``，任何按
     ``habitus.`` 前缀判断的边界断言都放它过去（变异实测：在 scene 某个子包里加一条相对 import，scene 的
     边界测试照样 PASS）。相对 import 在仓库里几乎不用，但闸不能是漏的。
     """
@@ -419,20 +419,6 @@ def test_reduction_modules_reach_the_model_only_through_the_runner() -> None:
     assert leaking == [], f"这些归约确定性模块传递性地依赖了 ModelClient: {leaking}"
 
 
-def test_the_prediction_tree_is_gone_for_good() -> None:
-    """时间预测树删了（裁定 59，清单 S6）：记录在 ``series``、计算在 ``temporal``、期望全从语义树来。包不许回来，
-    任何生产代码不许再 import 它，配置根也没有那一段——重新长出一条"按周几分桶的计数树"要先推翻裁定 59。"""
-
-    assert not (SRC / "prediction").exists()
-    assert not (SRC / "config" / "prediction.py").exists() and not (SRC / "runtime" / "prediction.py").exists()
-    importers = sorted(
-        path.relative_to(REPOSITORY_ROOT).as_posix()
-        for path in production_files()
-        if "prediction" in imported_roots(path)
-    )
-    assert importers == []
-
-
 def test_the_behaviour_tree_is_read_into_the_series_in_one_place() -> None:
     """事件序列：值在 ``series.model``（零依赖），读行为树在 ``series.reader``，只有组合根用后者。
 
@@ -446,8 +432,7 @@ def test_the_behaviour_tree_is_read_into_the_series_in_one_place() -> None:
         path.relative_to(SRC).as_posix() for path in series_root.rglob("*.py") if "behavior" in imported_roots(path)
     )
     assert readers == ["series/reader.py"]
-    # 只有标准库，外加一个纯函数：空白作废的规则（``disproves``）判"有没有一条行为的起点落在空白里"用的是
-    # ``foundation.intervals``——每天的语义概览在行为层、读不了 series，与它共用这一个判法（裁定 67）
+    # 只有标准库，外加一个纯函数：空白作废的规则在 ``foundation.intervals``（裁定 67）
     assert imported_roots(series_root / "model.py") <= {
         "__future__",
         "collections",
@@ -651,12 +636,11 @@ def test_importing_read_side_entries_does_not_load_the_model_client() -> None:
 def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
     """语义关联层只读行为树、只用基础设施与模型契约；不知道预测层、记忆树与组合根。
 
-    旧的假设、账本、关系投影、闭环、安慰剂、继承已删；命中记录、关系检验、先验预测重做片 2b 删了，现有 ``concepts`` 一支、
-    权重表 ``weights``（它的边界另有测试）加行为树读侧 ``views``。**全部按传递闭包判**：
+    现有 ``concepts`` 一支与权重表 ``weights``（它的边界另有测试）。**全部按传递闭包判**：
 
     - scene 里没有模块触达 ``model_client``；
     - 没有任何模块触达 foresight——节律、复现由 ``temporal`` 算，预测层读语义树，反过来不行；
-    - ``concepts`` 不引用别支，不触达 ``views`` 也不触达包根（包根导出 views）——读侧可整个删掉重建，底层引用它就删不掉了；
+    - ``concepts`` 不引用别支，也不触达包根；
     - 只读行为树：不触达写侧（编辑器、归约、融合、词表、观测、语义层）——"行为树一个字不动"要由边界保证。
     """
 
@@ -680,15 +664,6 @@ def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
     # 同步词表、词表口是纯算法（裁定 20）：它们在图里、却不在上面之列。
     for pure in ("habitus.scene.concepts.sync", "habitus.scene.concepts.catalog"):
         assert pure in graph, pure
-    # 读侧只读行为树。views 里除 ``__init__`` 外不得 import 包根或 ``views`` 包根——投影不能倒灌。
-    detours = sorted(
-        f"{path.relative_to(SRC)}: {module}"
-        for path in (scene_root / "views").rglob("*.py")
-        if path.name != "__init__.py"
-        for module in imported_modules(path)
-        if module in {"habitus.scene", "habitus.scene.views"}
-    )
-    assert detours == []
     branches = ("concepts",)
     shared = {"habitus.scene.codec", "habitus.scene.storage"}
 
@@ -713,7 +688,6 @@ def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
     assert scene_reach("concepts") <= branch_names("concepts"), scene_reach("concepts")
     for branch in branches:
         assert "habitus.scene" not in scene_reach(branch), branch
-        assert not any(name.startswith("habitus.scene.views") for name in scene_reach(branch)), branch
     # 写入口住在 behavior.tree 包里，而 scene 允许读 behavior.tree：禁的是 tree.writer 这一个模块。
     behavior_write_side = (
         "habitus.behavior.tree.writer",
@@ -723,47 +697,12 @@ def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
         "habitus.behavior.observation",
     )
     assert _scene_modules_reaching(graph, *behavior_write_side) == []
-    # 旧树不许回来：目录名与模块名一起钉（2026-09-26 删的旧语义树，2026-10-07 删的假设 / 账本 / 关系投影，
-    # 2026-10-22 删的上下文视图投影与槽位邻域序列，预测重做片 2b 删的命中记录、关系检验、先验）。
-    for gone in (
-        "association",
-        "regularity",
-        "backlog.py",
-        "model.py",
-        "uri.py",
-        "hypotheses",
-        "ledger",
-        "occurrences",
-        "relations",
-        "advice",
-    ):
-        assert not (scene_root / gone).exists(), gone
-    for gone in (
-        "gloss",
-        "relations",
-        "accounts",
-        "materialize",
-        "placebo",
-        "people",
-        "strength",
-        "fulfilment",
-        "projection",
-        "neighbourhood",
-    ):
-        assert not (scene_root / "views" / f"{gone}.py").exists(), gone
-    # views 只剩行为树读侧：一个模块都不许触达 concepts。
-    assert [
-        module
-        for module in graph
-        if module.startswith("habitus.scene.views")
-        and any(name.startswith("habitus.scene.concepts") for name in _scene_closure(module, graph))
-    ] == []
 
 
 def test_foresight_only_reads_the_derived_trees() -> None:
     """预测层不写任何树，也不认识组合根、记忆与配置。
 
-    ``foresight`` 现在只有错误类（那一拍给还没封口的判断选词的读口裁定 120 删了）：**不得**触达 behavior（行为树只有
+    ``foresight`` 现在只有错误类：**不得**触达 behavior（行为树只有
     观测→融合→归约那一个写入口）、memory、runtime / config / conversation / integrations / pre / infrastructure，也不碰语义树与模型客户端。反向依赖
     同样禁止：下层永远不知道预测层存在。
     """
@@ -853,18 +792,6 @@ def test_the_daytime_hook_and_the_scene_assembly_do_not_reach_each_other_in_a_cy
                 frontier.append(target)
     back = sorted(module for module in reaching if hook in graph.get(module, ()))
     assert back == []  # 从口出发走得到的模块里，没有一个回头 import 它
-
-
-def test_the_facts_door_only_knows_about_time() -> None:
-    """外部条件的事实门是一个只认时刻的可替换接缝：它不认识树、不认识视图，也不认识别的包（裁定 59）。
-
-    一旦某个提供者从门里读行为树，条件就不再是"外面的事实"，而变成又一个要跟着树一起重算的派生物。
-    """
-
-    facts = SRC / "conditions" / "facts.py"
-    assert facts.is_file()
-    assert imported_modules(facts) == {"__future__", "collections.abc", "dataclasses", "datetime", "typing"}
-    assert not (SRC / "scene" / "facts.py").exists()
 
 
 def test_conditions_depend_on_the_standard_library_only() -> None:
@@ -1016,9 +943,7 @@ def test_the_calendar_only_knows_about_dates() -> None:
         "re",
         "types",
         "typing",
-        "habitus.conditions.facts",
     }
-    assert not (SRC / "scene" / "calendar.py").exists()
 
 
 def test_conversation_never_depends_on_memory_or_behavior() -> None:
@@ -1156,7 +1081,6 @@ def test_every_package_entry_exports_only_things_that_exist() -> None:
     broken: list[str] = []
     for name in (
         "habitus.scene",
-        "habitus.scene.views",
         "habitus.scene.concepts",
         "habitus.scene.weights",
         "habitus.foresight",

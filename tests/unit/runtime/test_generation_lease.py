@@ -1,4 +1,4 @@
-"""语义树写锁与模型队列的跨进程租约（``runtime.generation_lease.Lease``；实时化方案第 9 节）。
+"""语义树写锁与模型队列的跨进程租约（``runtime.lease.Lease``；实时化方案第 9 节）。
 
 - ``Lease`` 本身：进程内两段互斥；另一个持有者（另一份锁库连接，等同另一个进程）拿着时拿不到；持有者崩了（不放、不续）
   要等租约过期才能接管，接管拿到的是更大的 fencing 序号；续不上、租约要过期时取消持有它的那一段并抛 ``LeaseLostError``，
@@ -18,7 +18,7 @@ import pytest
 
 from habitus.infrastructure.store.contracts.lock import LockLostError, LockToken
 from habitus.infrastructure.store.sqlite import SQLiteLockStore
-from habitus.runtime.generation_lease import Lease, LeaseBusyError, LeaseLostError
+from habitus.runtime.lease import Lease, LeaseBusyError, LeaseLostError
 from habitus.runtime.scene_lock import SceneWriteLock
 from tests.unit.runtime.test_generation import wired
 

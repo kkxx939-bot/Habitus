@@ -17,8 +17,7 @@ from habitus.behavior.fusion.lanes.session import (
 from habitus.behavior.model import BehaviorKind
 from habitus.behavior.reduction.failed import ChainHandler
 from habitus.behavior.retry import Reduction, RetryBranch, RetryKind, RetryStage
-from habitus.scene.views import DayIndexCache
-from habitus.series.reader import admitted
+from tests.series_helpers import read_series
 from tests.unit.behavior import session_fixtures as sf
 from tests.unit.behavior.test_reduction_runner import Harness
 
@@ -60,8 +59,11 @@ class Site:
         return RetryStage([RetryBranch("session", self.backlog, handlers, reduce)])
 
     def has_gap(self, turn) -> bool:  # type: ignore[no-untyped-def]
-        cache = DayIndexCache(self.h.tree, subject=sf.SUBJECT, admits=admitted)
-        return cache.has_gap(turn.instructed_at, turn.completed_at)
+        """这一轮那段里有没有观测空白（被那天的行为作废的「没读懂」已经去掉，``series.model.standing_parts``）。"""
+
+        start, end = turn.instructed_at, turn.completed_at
+        series = read_series(self.h.tree, cutoff=end.astimezone(sf.ZONE).date() + timedelta(days=1))
+        return any(gap.started_at < end and gap.ended_at > start for gap in series.gaps)
 
     def occurrences(self) -> list[str]:
         return [address.name for address in self.h.tree.list_addresses(BehaviorKind.OCCURRENCE)]

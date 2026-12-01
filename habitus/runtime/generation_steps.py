@@ -8,7 +8,6 @@ import asyncio
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
-from habitus.runtime.generation_lease import LeaseBusyError
 from habitus.runtime.generation_marks import GenerationMark
 from habitus.runtime.generation_result import (
     LOCK_BUSY,
@@ -27,8 +26,9 @@ from habitus.runtime.generation_result import (
 from habitus.runtime.generation_summary import kept_errors, pending_by_branch, retry_summary, scene_summary
 from habitus.runtime.generation_vocabulary import Counted
 from habitus.runtime.habit_cards import HabitSync
-from habitus.runtime.relation_cards import LeftoverCardDirectories, RelationSync
-from habitus.runtime.scene_night import NightReport
+from habitus.runtime.lease import LeaseBusyError
+from habitus.runtime.relation_cards import RelationSync
+from habitus.runtime.scene_step import SceneStepReport
 from habitus.scene.habits import habit_numbers
 from habitus.scene.weights import WeightTable
 from habitus.series import EventSeries, GapKind
@@ -134,9 +134,9 @@ async def scene_step(
     series: EventSeries,
     counted: list[Counted],
     result: GenerationResult,
-    holder: list[NightReport],
+    holder: list[SceneStepReport],
 ) -> None:
-    """语义树那一步（``SceneNightlyRun.generate``，没有模型调用）尽力而为：同步词表没做成的走退路，材料照样交给习惯卡片。"""
+    """语义树那一步（``SceneStep.generate``，没有模型调用）尽力而为：同步词表没做成的走退路，材料照样交给习惯卡片。"""
 
     failures: list[tuple[str, BaseException]] = []
     # 这一代在用的词：数出来的那一份；数没做成就按盘上已有的在用状态
@@ -146,11 +146,11 @@ async def scene_step(
     try:
         # 整步持语义树写锁：模型队列的落盘等这一步做完，这里读到的语义树是一份停住的样子
         async with gen.scene_writes():
-            night = await gen.scene.generate(series=series, words=words, now=gen.clock(), failures=failures)
+            stepped = await gen.scene.generate(series=series, words=words, now=gen.clock(), failures=failures)
     except LeaseBusyError as exc:
         raise NotReady(LOCK_BUSY) from exc  # 另一个进程的队列正写着、等了一个租期还没放：下一轮再看
-    holder.append(night)
-    report.update(scene_summary(night))
+    holder.append(stepped)
+    report.update(scene_summary(stepped))
     if failures:
         report["failed_steps"] = [step for step, _exc in failures]
         raise Degrade(
@@ -170,7 +170,7 @@ async def weights_step(
     gen: Generation,
     report: dict[str, object],
     series: EventSeries,
-    scene: list[NightReport],
+    scene: list[SceneStepReport],
     result: GenerationResult,
     holder: list[WeightTable],
 ) -> None:
@@ -196,7 +196,11 @@ async def weights_step(
 
 
 async def crossings_step(
-    gen: Generation, report: dict[str, object], series: EventSeries, scene: list[NightReport], result: GenerationResult
+    gen: Generation,
+    report: dict[str, object],
+    series: EventSeries,
+    scene: list[SceneStepReport],
+    result: GenerationResult,
 ) -> None:
     """昨天的过线（裁定 118，尽力而为）：漏掉的日子起到昨天，每一天用截止日早于它的最晚一张表、整天切段，算出每一段第一次
     过线，一天一份写盘；报告里只有数。没做成：下一代从盘上最晚一份的后一天补起。一天都没算成（盘上还没有截止日早于那几天的
@@ -219,7 +223,7 @@ async def crossings_step(
 
 async def relation_cards_step(gen: Generation, report: dict[str, object], tables: list[WeightTable]) -> None:
     """关系卡片（只做记录，生产代码不读）尽力而为：拿这一代的权重表把这一支的卡片整份对一遍。这一代没有表就不对，盘上原有的
-    卡片不动。目录里有旧写法留下的子目录：不读、不删，这一步降级并点名它们。"""
+    卡片不动。目录里不是卡片文件的条目不读、不删、不报。"""
 
     if gen.relation_cards is None:
         raise Skip("没接关系卡片")
@@ -230,10 +234,7 @@ async def relation_cards_step(gen: Generation, report: dict[str, object], tables
     def sync() -> RelationSync:
         return cards.sync(table, gen.vocabulary.store.read(), now=gen.clock())
 
-    try:
-        synced = await asyncio.to_thread(sync)
-    except LeftoverCardDirectories as exc:
-        raise Degrade(f"关系卡片目录里有旧写法留下的子目录（要手工删）：{', '.join(exc.directories)}") from exc
+    synced = await asyncio.to_thread(sync)
     report.update({"written": synced.written, "deleted": synced.deleted})
 
 
@@ -241,7 +242,7 @@ async def relation_cards_step(gen: Generation, report: dict[str, object], tables
 
 
 async def habits_step(
-    gen: Generation, report: dict[str, object], series: EventSeries, scene: list[NightReport]
+    gen: Generation, report: dict[str, object], series: EventSeries, scene: list[SceneStepReport]
 ) -> None:
     """习惯卡片（裁定 113，只做记录、预测不读）尽力而为：按词表此刻的状态对一遍这一支的卡片，数取这一代语义树一步算出的复现
     （没有就只对停用与删除、不清数）。写的是 habitus 树，不在语义树写锁里；同一支的换代在这一支的归约循环里一轮一轮串行，同一支不会有两个在写。"""

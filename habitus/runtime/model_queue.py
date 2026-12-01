@@ -12,7 +12,7 @@
 
 retry 之外都是已封口的日子的活：只在"换代的触发条件里除今天的完成标记之外都满足"时才算欠着（``sealed_day``：
 早于这一刻读序列，「未观测」的空白可能还没落树）。sync 排在今天这一代完成之后。换代不等队列，换代先做完、队列后做是允许的。
-物理一支没带选词结果的判断不在这里提前选词，只在归约封口时选一次（裁定 120）。
+物理一支没带选词结果的判断只在归约封口时选一次词（裁定 120），不在这里选。
 
 一项没做成分两种。
 
@@ -49,11 +49,11 @@ from habitus.behavior.retry import RetryStage
 from habitus.foundation.observability import NullObserver, Observer
 from habitus.foundation.tracing import current_span, open_trace, set_attributes, span
 from habitus.infrastructure.lifecycle import RetryLedger
-from habitus.runtime.generation_lease import Lease, LeaseBusyError
 from habitus.runtime.generation_marks import GenerationMarks
 from habitus.runtime.generation_result import LOCK_BUSY, MODEL_UNREACHABLE, UNREACHABLE_ERRORS
 from habitus.runtime.generation_summary import flatten, reason_code
 from habitus.runtime.generation_trace import SpanSink
+from habitus.runtime.lease import Lease, LeaseBusyError
 from habitus.runtime.model_queue_journal import QueueJournal, QueueRecorder
 from habitus.runtime.model_queue_state import (
     CATEGORIES,
@@ -75,7 +75,7 @@ from habitus.runtime.model_queue_state import (
 )
 from habitus.runtime.model_queue_work import DayWork, SceneWork, owed
 from habitus.runtime.scene_lock import SceneWriteLock
-from habitus.runtime.scene_night import SceneNightlyRun
+from habitus.runtime.scene_step import SceneStep
 from habitus.series.reader import SeriesReader
 
 #: 一趟 ``drain`` 最多几轮（保护闸：正常两三轮就没有可做的了）。
@@ -92,7 +92,7 @@ class ModelQueue:
     def __init__(
         self,
         *,
-        scene: SceneNightlyRun,
+        scene: SceneStep,
         series: SeriesReader,
         today: Callable[[], date],
         sealed_day: Callable[[], date | None],
@@ -179,10 +179,10 @@ class ModelQueue:
         if retry is not None and retry > 0:
             return False  # 对话熔断开着、还没到试探的时候：不逐项试
         today = await asyncio.to_thread(self.today)
-        current = Round(now=now, today=today, night=await asyncio.to_thread(self.sealed_day))
+        current = Round(now=now, today=today, sealed_day=await asyncio.to_thread(self.sealed_day))
         progressed = False
         for category in CATEGORIES:
-            if category not in _UNSEALED_CATEGORIES and current.night is None:
+            if category not in _UNSEALED_CATEGORIES and current.sealed_day is None:
                 continue  # 已封口的日子的活现在还不能做：不看，原来的数留着（跨零点不清，清完才归零）
             for item in await self._scan(category, current):
                 if stop() or not await self._generation_done(stop):
@@ -230,7 +230,7 @@ class ModelQueue:
         读到的才是全的。总返回假。"""
 
         for later in CATEGORIES[CATEGORIES.index(category) + 1 :]:
-            if later in _UNSEALED_CATEGORIES or current.night is not None:
+            if later in _UNSEALED_CATEGORIES or current.sealed_day is not None:
                 await self._scan(later, current)
         await asyncio.to_thread(self.recorder.round, self.state, current)
         return False

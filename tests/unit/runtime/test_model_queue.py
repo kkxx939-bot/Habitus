@@ -1,6 +1,6 @@
 """模型队列（实时化方案第 4 节；阶段 2 第一小步 A1）：原来换代里调模型的活搬到这里，口径不变。
 
-- 队列做到没有欠账、再换代，盘上与"一晚一次做完"（``SceneNightlyRun.run``，A1 之前换代里的那一段）逐字节相同；
+- 队列做到没有欠账、再换代，盘上与"一晚一次做完"（``SceneStep.run``，A1 之前换代里的那一段）逐字节相同；
 - 欠账每一轮从盘上现算：做到一半停下，换一个全新的队列对象接着做，结果相同；
 - 已封口的日子的活在还不能做时不算欠着；
 - 一项没做成按重试账退避，队列接着做下一项；锁被占是还没准备好；
@@ -28,8 +28,8 @@ from habitus.model_client import (
     ModelUnreachable,
 )
 from habitus.model_client.breaker import CircuitBreaker
-from habitus.runtime.generation_lease import Lease
 from habitus.runtime.generation_marks import GenerationMark, GenerationMarks
+from habitus.runtime.lease import Lease
 from habitus.runtime.model_queue import (
     CATEGORIES,
     DONE,
@@ -46,7 +46,7 @@ from habitus.runtime.model_queue_health import queue_problems
 from habitus.series.reader import SeriesReader
 from tests.lock_store import ProcessLocalLockStore
 from tests.series_helpers import read_series
-from tests.unit.runtime.test_scene_night import NOW, FakeCatalog, nightly, publish_tonight
+from tests.unit.runtime.test_scene_step import NOW, FakeCatalog, publish_step_day, scene_step
 from tests.unit.scene.fixtures import CST, Site
 
 TODAY = NOW.date()
@@ -81,8 +81,8 @@ def site_and_scene(tmp_path, **options):  # type: ignore[no-untyped-def]
     site = Site(tmp_path, now=NOW)
     if "catalog" not in options:
         options["catalog"] = FakeCatalog()
-    scene = nightly(tmp_path, site, **options)
-    publish_tonight(site)
+    scene = scene_step(tmp_path, site, **options)
+    publish_step_day(site)
     asyncio.run(scene.syncing.run(read_series(site.behavior_tree, cutoff=TODAY), NOW, []))
     options["catalog"].revision += 1
     return site, scene

@@ -147,7 +147,7 @@ class Round:
 
     now: datetime
     today: date
-    night: date | None
+    sealed_day: date | None
     series: EventSeries | None = None
     #: 今天这一代做完了没有（这一轮第一次问到时读一次完成标记）。
     generated: bool | None = None

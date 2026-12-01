@@ -32,13 +32,13 @@ from habitus.model_client import (
     StructuredChatClient,
 )
 
-# 重试一轮（就近重试、时窗末当场重读，裁定 97、68）与第一次描述一轮的失败归哪一类：模型调用失败只按模型层统一的三条规则分组
+# 重试一轮（模型队列就近重试，裁定 97）与第一次描述一轮的失败归哪一类：模型调用失败只按模型层统一的三条规则分组
 # （``model_client.MODEL_UNAVAILABLE`` / ``MODEL_DETERMINISTIC`` / ``MODEL_REFUSED``，裁定 108），这里不另认异常类型；
 # 答得不合格（结构化输出校验用尽 ``ModelStructuredOutputError``）不是调用失败，单列为格式不合。
 #: 同一份输入再问也一样：这一版处理下必然写不成，或模型对这份输入必然拒绝。
 RETRY_DETERMINISTIC: tuple[type[BaseException], ...] = (DeterministicFailure, *MODEL_DETERMINISTIC)
 #: 第一次描述一轮时模型此刻用不了（"等一等可能好"用尽、"要人处理"、熔断开着）：不抛给会话源等它重做，先落「错误」进重试堆，
-#: 那天照常按时定稿、结算读到"看不到"而不是"没做"（裁定 80、94）。
+#: 那天照常按时定稿、下游读到"看不到"而不是"没做"（裁定 80、94）。
 DESCRIBE_UNAVAILABLE: tuple[type[BaseException], ...] = MODEL_UNAVAILABLE
 #: 描述一轮时模型答了但格式不合（结构化校验用尽）：放一边、模型队列就近再试一次（裁定 94、97）。
 DESCRIBE_INVALID: tuple[type[BaseException], ...] = (ModelStructuredOutputError,)

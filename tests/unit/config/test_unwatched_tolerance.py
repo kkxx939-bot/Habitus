@@ -1,4 +1,4 @@
-"""那一拍删掉以后的配置（裁定 121）：预测层的四个键被点名拒掉；「未观测」的容差换成行为组的 ``unwatched_tolerance_seconds``。"""
+"""「未观测」的容差是行为组的 ``unwatched_tolerance_seconds``（裁定 121）；预测层里没有这四个键，写了按普通的未知字段拒。"""
 
 from __future__ import annotations
 
@@ -28,16 +28,12 @@ def mapping(tmp_path: Path) -> dict[str, object]:
         ("worker_shutdown_timeout_seconds", 30),
     ],
 )
-def test_a_removed_foresight_key_is_named_with_the_ruling(tmp_path: Path, key: str, value: int) -> None:
+def test_these_foresight_keys_are_plain_unknown_fields(tmp_path: Path, key: str, value: int) -> None:
     payload = mapping(tmp_path)
     payload["foresight"] = {"enabled": False, key: value}
     with pytest.raises(ConfigError) as error:
         HabitusConfig.from_mapping(payload)
-    message = str(error.value)
-    assert f"config.foresight.{key}" in message and "裁定 121" in message
-    assert "did you mean" not in message
-    if key == "unwatched_tolerance_slots":
-        assert "behavior.unwatched_tolerance_seconds" in message
+    assert str(error.value) == f"unknown config field 'config.foresight.{key}'"
 
 
 def test_the_tolerance_defaults_to_half_an_hour_and_is_in_the_example() -> None:

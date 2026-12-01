@@ -82,7 +82,6 @@ def test_d9_a_generation_does_not_merge_pending_concepts(tmp_path: Path) -> None
     run = scene_run(tmp_path, site)
     report = generate(run, NIGHT, at(NIGHT, 1))
     assert "居住空间场景" not in run.concepts.read_all()
-    assert "并入" not in report.summary()
     assert not any("待生效" in signal for signal in report.signals)
 
 

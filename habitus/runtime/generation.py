@@ -9,7 +9,7 @@
 - 没有开头早于今天、还没归约的空判断（裁定 121）：没在看的空白先写成判断、再由归约落树，读序列才看得到它（必须边
   "没在看的空白写进树 → 读那天的记录"）。这一条要扫一遍没归约的判断，只在 ``ready`` 里、前几条都过了以后才查。
 
-换代里没有模型调用：出错重试、未封口判断的选词都归模型队列
+换代里没有模型调用：出错重试归模型队列
 （``runtime.model_queue``），模型多慢、调不通都不影响这里写出今天这一代。换代不等队列。
 
 先后（各步一个子 span ``generation.<步>``，挂在 ``generation.run`` 下；每步记它读到的输入是哪一代）：
@@ -99,7 +99,7 @@ from habitus.runtime.generation_weights import LaneWeights
 from habitus.runtime.habit_cards import HabitCards
 from habitus.runtime.relation_cards import RelationCards
 from habitus.runtime.scene_lock import SceneWriteLock
-from habitus.runtime.scene_night import NightReport, SceneNightlyRun
+from habitus.runtime.scene_step import SceneStep, SceneStepReport
 from habitus.scene.weights import WeightTable
 from habitus.series import EventSeries
 from habitus.series.reader import SeriesReader
@@ -110,7 +110,7 @@ class Generation:
         self,
         *,
         behavior_tree: BehaviorTree,
-        scene: SceneNightlyRun,
+        scene: SceneStep,
         zone: ZoneInfo,
         closed_days: Callable[[], Iterable[date]],
         vocabulary: VocabularyCounter,
@@ -242,7 +242,7 @@ class Generation:
         # 数词表在"没东西可算"之前：序列里一条记录都没有，候选照样按日子退出、删掉（从没被选中过的从写出它那天算）
         words: list[Counted] = []
         await self._step(result, ACTIVE, lambda report: steps.active_step(self, report, series, day, result, words))
-        scene: list[NightReport] = []
+        scene: list[SceneStepReport] = []
         if result.nothing is None:
             await self._step(result, SCENE, lambda report: steps.scene_step(self, report, series, words, result, scene))
             tables: list[WeightTable] = []
@@ -294,7 +294,7 @@ class Generation:
         return self.scene_lock.held() if self.scene_lock is not None else nullcontext()
 
 
-def _require_wired(behavior_tree: BehaviorTree, scene: SceneNightlyRun, series: SeriesReader | None) -> None:
+def _require_wired(behavior_tree: BehaviorTree, scene: SceneStep, series: SeriesReader | None) -> None:
     """换代的部件读的是同一棵行为树。"""
 
     if scene.behavior_tree is not behavior_tree:

@@ -56,7 +56,6 @@ def test_numbers_come_from_the_recurrence_and_below_only_days_are_counted_from_t
         OccurrenceDay(
             day,
             f"occ:{day}",
-            at(day, 9),
             1,
             natural,
             natural_uri=f"occ:{day}" if natural else None,

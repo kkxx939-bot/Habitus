@@ -1,21 +1,16 @@
-"""当地日历：周几、几号、月末任何一天都答得出；日型只按放假安排答，那一年没有数据就是未知（不是普通工作日）。"""
+"""当地日历：日型只按放假安排答，那一年没有数据就是未知（不是普通工作日）。"""
 
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from habitus.conditions import (
-    DAY_OF_MONTH_KEY,
-    DAY_TYPE_KEY,
-    MONTH_END_KEY,
-    WEEKDAY_KEY,
     CalendarDataError,
     DayType,
-    FactProvider,
     HolidayTable,
     HolidayYear,
     LocalCalendar,
@@ -52,40 +47,20 @@ def test_day_type_follows_the_holiday_schedule() -> None:
     assert calendar.day_type(date(YEAR, 10, 10)) is DayType.MAKEUP_WORKDAY  # 调休上班
     assert calendar.day_type(date(YEAR, 10, 12)) is DayType.WORKDAY
     assert calendar.day_type(date(YEAR, 10, 11)) is DayType.WEEKEND
-    assert calendar.describe(date(YEAR, 10, 1)) == "国庆节，法定放假"
-    assert calendar.describe(date(YEAR, 10, 10)) == "调休上班日"
-    assert calendar.describe(date(YEAR, 10, 12)) is None
 
 
 def test_a_year_without_data_has_an_unknown_day_type_not_a_workday() -> None:
     calendar = _calendar()
     day = date(YEAR + 1, 3, 4)
     assert calendar.day_type(day) is None
-    assert calendar.describe(day) is None
-    conditions = dict(calendar.of_day(day))
-    assert DAY_TYPE_KEY not in conditions  # 答不了的键不出现
-    assert conditions[WEEKDAY_KEY] and conditions[DAY_OF_MONTH_KEY] == "4"
     # 建预期要名义值时另取，统计里不拿它充数
     assert nominal_day_type(day, weekend=(5, 6)) is (DayType.WORKDAY if day.weekday() < 5 else DayType.WEEKEND)
-
-
-def test_calendar_is_a_fact_provider_with_month_end_and_weekday() -> None:
-    calendar = _calendar()
-    assert isinstance(calendar, FactProvider)
-    conditions = dict(calendar.at(datetime(YEAR, 2, 28, 9, 0, tzinfo=CST)))
-    assert conditions[MONTH_END_KEY] == "是"
-    assert conditions[DAY_OF_MONTH_KEY] == "28"
-    assert conditions[DAY_TYPE_KEY] in {item.value for item in DayType}
-    assert "calendar:CN2099@t1" == calendar.version
-    with pytest.raises(TypeError):
-        calendar.at(datetime(YEAR, 2, 28, 9, 0))  # 不带时区
 
 
 def test_empty_calendar_answers_dates_only() -> None:
     calendar = LocalCalendar()
     assert calendar.version == "calendar:none"
     assert calendar.day_type(date(2026, 10, 1)) is None
-    assert DAY_TYPE_KEY not in dict(calendar.of_day(date(2026, 10, 1)))
 
 
 @pytest.mark.parametrize(
@@ -172,20 +147,6 @@ def test_regions_and_weekends_follow_where_the_person_is() -> None:
     for bad in ({"region": "cn"}, {"region": "USA"}, {"weekend": [7]}, {"weekend": [5, 5]}):
         with pytest.raises(CalendarDataError):
             parse_holiday_year(json.dumps(_year(**bad)))
-
-
-def test_the_day_note_says_unknown_only_when_the_day_type_cannot_be_told() -> None:
-    from habitus.conditions import UNKNOWN_DAY_NOTE, day_note
-
-    wednesday = date(2026, 7, 22)
-    assert day_note(LocalCalendar(), wednesday) == UNKNOWN_DAY_NOTE == "日型未知"
-    year = HolidayYear(
-        "CN", 2026, "测试", "1", frozenset({5, 6}), {wednesday: "测试假"}, frozenset({date(2026, 7, 26)})
-    )
-    known = LocalCalendar(HolidayTable({2026: year}))
-    assert day_note(known, wednesday) == "测试假，法定放假"
-    assert day_note(known, date(2026, 7, 26)) == "调休上班日"
-    assert day_note(known, date(2026, 7, 23)) is None  # 平常的工作日不说
 
 
 def test_the_runtime_reader_skips_a_bad_year_and_reports_it(tmp_path: Path) -> None:

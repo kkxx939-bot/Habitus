@@ -38,7 +38,7 @@ from habitus.runtime.generation_result import (
 )
 from habitus.runtime.generation_vocabulary import Counted
 from habitus.scene.concepts.catalog import ClassCatalog
-from tests.unit.runtime.test_scene_night import NOW, nightly, publish_tonight
+from tests.unit.runtime.test_scene_step import NOW, publish_step_day, scene_step
 from tests.unit.scene.fixtures import Site
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -68,7 +68,7 @@ class StubVocabulary:
 
 def assembled(tmp_path, *, clock=lambda: NOW, closed_days=None, vocabulary=None, **options):  # type: ignore[no-untyped-def]
     site = Site(tmp_path, now=NOW)
-    scene = nightly(tmp_path, site)
+    scene = scene_step(tmp_path, site)
     return site, Generation(
         behavior_tree=site.behavior_tree,
         scene=scene,
@@ -126,7 +126,7 @@ def wired(tmp_path, order: list[str], *, retried=None, **options):  # type: igno
     """真实语义树，其余各步换成只记先后的替身（挂在构造之后，绕开类型检查）。"""
 
     site, run = assembled(tmp_path, **options)
-    publish_tonight(site)
+    publish_step_day(site)
     scene_run = run.scene.generate
 
     async def scene_then(**kwargs):  # type: ignore[no-untyped-def]
@@ -171,7 +171,7 @@ def test_a_generation_runs_its_steps_in_the_ruled_order_and_writes_its_mark(tmp_
 
 def test_one_read_feeds_the_semantic_layer_and_is_done_off_the_event_loop(tmp_path, monkeypatch) -> None:
     site, run = assembled(tmp_path)
-    publish_tonight(site)
+    publish_step_day(site)
     reads: list[object] = []
     threads: list[bool] = []
     original = run.series.read
@@ -280,8 +280,8 @@ def test_a_generation_records_what_the_model_queue_owes_and_completes(tmp_path) 
 
     order: list[str] = []
     site = Site(tmp_path, now=NOW)
-    scene = nightly(tmp_path, site)
-    publish_tonight(site)
+    scene = scene_step(tmp_path, site)
+    publish_step_day(site)
     run = assembled_with(tmp_path, site, scene, queue_owed=lambda: {"sync": 1})
     run.retry = StubRetry(order=order)  # type: ignore[assignment]
     result = generate(run)

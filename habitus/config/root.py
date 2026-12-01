@@ -55,14 +55,6 @@ _REMOVED_BEHAVIOR_OVERVIEW_FIELDS = (
 )
 
 
-_REMOVED_FORESIGHT_FIELDS = (
-    "tick_interval_seconds",
-    "unwatched_tolerance_slots",
-    "generation_margin_slots",
-    "worker_shutdown_timeout_seconds",
-)
-
-
 _REMOVED_WRITE_FIELDS = (
     ("memory", "transaction_journal"),
     ("workflow", "receipts"),
@@ -104,23 +96,6 @@ def _reject_removed_sections(value: object) -> None:
         raise ConfigError(
             "行为每天的模型概览已经移除（裁定 112），这些配置项随之移除，请从配置文件里删掉后重启："
             + "、".join(overview_fields)
-        )
-    foresight = value.get("foresight")
-    tick_fields = [
-        f"config.foresight.{name}"
-        for name in _REMOVED_FORESIGHT_FIELDS
-        if isinstance(foresight, Mapping) and name in foresight
-    ]
-    if tick_fields:
-        moved = (
-            "；「未观测」的容差改成 config.behavior.unwatched_tolerance_seconds（秒，默认 1800）"
-            if "config.foresight.unwatched_tolerance_slots" in tick_fields
-            else ""
-        )
-        raise ConfigError(
-            "每 15 分钟一拍的预测循环已经移除（裁定 121），这些配置项随之移除，请从配置文件里删掉后重启："
-            + "、".join(tick_fields)
-            + moved
         )
 
 
@@ -184,13 +159,13 @@ class HabitusConfig:
 
     @property
     def scene_root(self) -> Path:
-        """语义关联层（情景树与刷新进度）的根；与行为树并列，是行为树的派生物。"""
+        """语义树的根（每支一份：概念、权重表、过线记录、完成标记与报告、模型队列）；是行为树的派生物。"""
 
         return self.storage_root / "scene"
 
     @property
     def foresight_root(self) -> Path:
-        """预测层的结算账本根（承诺与结算）；派生物，与三棵树并列。"""
+        """预测层的根（每支一份：白天记的过线、提醒出口的传输状态）；派生物。"""
 
         return self.storage_root / "foresight"
 

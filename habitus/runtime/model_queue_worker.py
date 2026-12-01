@@ -1,5 +1,5 @@
 """模型队列的常驻 worker：两支各一个队列（裁定 102：两条独立管线；worker 不翻倍），每一轮按支依次做（会话在前）。
-有活连着做、没活按间隔看（``scene.model_queue_poll_seconds``）；某一支的模型整个调不通时，这一支等到它的退避到点再看，另一支照常。
+有活连着做、没活按间隔看（``scene.model_queue_poll_seconds``）；对话熔断开着时等到试探的时候再看。
 正确性全在 ``ModelQueue`` 里（欠账每一轮从盘上现算），这里只管节奏与"循环别死、停得下来"。
 
 一支这一趟抛了只记这一支的（``last_error`` 带是哪一支），另一支照做。停的时候在两项之间停下；当前这一项等有界的时间
@@ -44,7 +44,7 @@ class ModelQueueWorker(ResidentWorker):
         self.last_drain: dict[str, DrainReport] = {}
 
     async def drain(self) -> dict[str, DrainReport]:
-        """手动把各支做到没有欠账或进入整体退避为止（运维与测试用；常驻循环在跑时不能并着调）。有一支抛了：别的支照常
+        """手动把各支做到没有欠账或熔断开着为止（运维与测试用；常驻循环在跑时不能并着调）。有一支抛了：别的支照常
         做完，再抛 ``DrainFailed``。"""
 
         if self.running:
@@ -68,7 +68,7 @@ class ModelQueueWorker(ResidentWorker):
         return failures
 
     def wait_seconds(self) -> float:
-        """下一次最早隔多久再看：各支里最早要再看的那一个（在退避的那一支按它的退避，别的按间隔）。"""
+        """下一次最早隔多久再看：各支里最早要再看的那一个（熔断开着时按试探的时候，平时按间隔）。"""
 
         return min(queue.wait_seconds() for queue in self.queues)
 

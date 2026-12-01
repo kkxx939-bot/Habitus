@@ -1,6 +1,6 @@
 """读行为记录时间用的尺子（裁定 59）：槽宽、合并窗口、日内分布的邻域与收缩、复现看最近几个发生日。
 
-语义树与预测层都经 ``habitus.temporal`` 用这些尺子；全系统只此一处，不在别处另配一份。本模块只有纯标量与校验。
+语义树与权重表都经 ``habitus.temporal`` 用这些尺子；全系统只此一处，不在别处另配一份。本模块只有纯标量与校验。
 """
 
 from __future__ import annotations
@@ -18,8 +18,7 @@ class TemporalConfig:
 
     # 槽宽：提醒精度目标与链内相邻间隔低分位里取小的那个。须整除一天。
     slot_minutes: int = 15
-    # 同一类相邻两条开始时刻相隔不超过这么多分钟算同一次（扎堆合并，裁定 59）。须是槽宽的整数倍：
-    # 关系检验"同一条链"那一段按槽数用它。
+    # 同一类相邻两条开始时刻相隔不超过这么多分钟算同一次（扎堆合并，裁定 59）。须是槽宽的整数倍。
     merge_window_minutes: int = 45
     # 日内分布收缩的邻域：本槽 ← 前后各这么多槽 ← 全天。同一习惯的日间时间抖动。
     pool_half_width: int = 3
@@ -48,12 +47,6 @@ class TemporalConfig:
     @property
     def merge_window_seconds(self) -> int:
         return self.merge_window_minutes * 60
-
-    @property
-    def transition_window_slots(self) -> int:
-        """关系检验"同一条链"那一段的槽数，由合并窗口与槽宽换算，不另配。"""
-
-        return self.merge_window_minutes // self.slot_minutes
 
     @classmethod
     def from_mapping(cls, value: Any) -> TemporalConfig:
