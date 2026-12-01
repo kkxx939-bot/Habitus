@@ -14,7 +14,15 @@ from tests.unit.scene.test_weights_reference import INPUTS, _cut_days, _input
 
 CST = timezone(timedelta(hours=8))
 DAY = date(2026, 3, 2)
-CONFIG = WeightsConfig(step=0.1, passes=10, merge_window_seconds=2700, gap_bands=(1, 8, 17, 33))
+CONFIG = WeightsConfig(
+    step=0.1,
+    passes=10,
+    merge_window_seconds=2700,
+    gap_bands=(1, 8, 17, 33),
+    day_progress=True,
+    day_progress_quantiles=(0.5, 0.75, 0.9),
+    day_progress_min_days=14,
+)
 
 
 @pytest.mark.parametrize("prefix", sorted(INPUTS))
@@ -31,7 +39,9 @@ def test_the_open_segment_equals_cutting_each_word_and_reads_like_read_moment(pr
             found = open_segments(table, events, calendar, config)
             ordered = day_occurrences(table.lane, events, day, config)
             for word, entry in table.words.items():
-                segments = cut_word_day(word, ordered, WordPrior.of(entry), calendar, (), config, closed=False)
+                prior = WordPrior.of(entry)
+                bounds = table.day_progress_bounds
+                segments = cut_word_day(word, ordered, prior, calendar, (), config, closed=False, bounds=bounds)
                 reading = read_moment(table, events, calendar, config, word)
                 if not segments:
                     assert word not in found and reading is None
@@ -49,7 +59,7 @@ def test_the_open_segment_equals_cutting_each_word_and_reads_like_read_moment(pr
 
 def _table(*words: str, through: date = DAY - timedelta(days=1)) -> WeightTable:
     entries = {word: WordEntry(word, 1.0, {}, {}, 20, 1.0, through, (through,), through) for word in words}
-    return WeightTable("session", through, 0.1, 10, entries)
+    return WeightTable("session", through, 0.1, 10, entries, None)
 
 
 def _event(word: str | None, hour: int, minute: int) -> Event:

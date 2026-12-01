@@ -14,6 +14,8 @@ from enum import Enum
 from types import MappingProxyType
 
 Signal = tuple[str, ...]
+#: 一代"今天过了多少"的边界：每条一个 (信息, 小时)，按分位从小到大（裁定 125）。
+DayProgressBounds = tuple[tuple[Signal, float], ...]
 
 
 class WeightsError(ValueError):
@@ -155,13 +157,17 @@ class WordEntry:
 
 @dataclass(frozen=True)
 class WeightTable:
-    """一条 lane 一张：用截止日（含）以前的历史训练，给截止日之后的日子用；``step``、``passes`` 是这一代用的 α、K。"""
+    """一条 lane 一张：用截止日（含）以前的历史训练，给截止日之后的日子用；``step``、``passes`` 是这一代用的 α、K。
+
+    ``day_progress_bounds``：这一代"今天过了多少"的边界（训练、事后切、白天读都只从这里取）；没有边界是 ``None``。
+    """
 
     lane: str
     through: date
     step: float
     passes: int
     words: Mapping[str, WordEntry]
+    day_progress_bounds: DayProgressBounds | None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "words", MappingProxyType(dict(self.words)))
@@ -169,6 +175,16 @@ class WeightTable:
             raise WeightsError("lane must be non-empty text")
         if any(name != entry.word for name, entry in self.words.items()):
             raise WeightsError("words are keyed by their own word")
+        bounds = self.day_progress_bounds
+        if bounds is not None:
+            bounds = tuple((tuple(signal), float(hours)) for signal, hours in bounds)
+            object.__setattr__(self, "day_progress_bounds", bounds)
+            if not bounds or len({signal for signal, _ in bounds}) != len(bounds):
+                raise WeightsError("day progress bounds are distinct signals, or None when there are none")
+            if any(not math.isfinite(hours) or hours < 0 for _, hours in bounds):
+                raise WeightsError("day progress bounds are finite hours that are not negative")
+            if any(later < earlier for (_, earlier), (_, later) in zip(bounds, bounds[1:], strict=False)):
+                raise WeightsError("day progress bounds go from the smallest to the largest")
 
 
 class Answer(str, Enum):
@@ -260,6 +276,7 @@ def sigmoid(value: float) -> float:
 __all__ = [
     "Answer",
     "DayCalendar",
+    "DayProgressBounds",
     "Event",
     "LaneHistory",
     "Moment",

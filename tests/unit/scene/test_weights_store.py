@@ -17,7 +17,15 @@ from tests.unit.scene.test_weights_rules import E, lane
 
 LANE = "session"
 D1 = date(2026, 3, 2)
-CONFIG = WeightsConfig(step=0.1, passes=10, merge_window_seconds=2700, gap_bands=(1, 8, 17, 33))
+CONFIG = WeightsConfig(
+    step=0.1,
+    passes=10,
+    merge_window_seconds=2700,
+    gap_bands=(1, 8, 17, 33),
+    day_progress=True,
+    day_progress_quantiles=(0.5, 0.75, 0.9),
+    day_progress_min_days=14,
+)
 
 
 def table(through: date = D1) -> WeightTable:
@@ -52,7 +60,8 @@ def test_a_written_table_reads_back_as_the_same_table_after_reopening(tmp_path: 
     assert isinstance(entry.last_day, date) and all(isinstance(day, date) for day in entry.recent_days)
     assert store(tmp_path).latest() == written
     text = path.read_text(encoding="utf-8")
-    assert json.loads(text)["schema"] == SCHEMA == "habitus.scene.weights/v1"
+    assert json.loads(text)["schema"] == SCHEMA == "habitus.scene.weights/v2"
+    assert json.loads(text)["day_progress_bounds"] is None  # 两天的历史不够 14 个有事的日子
     assert text == encode_table(written) and "\\u" not in text  # 紧凑、不转义中文
 
 
@@ -63,7 +72,9 @@ def test_writing_an_earlier_generation_is_refused_and_the_latest_can_be_rewritte
         lanes.write(table(D1))
     lanes.write(table(D1 + timedelta(days=1)))  # 同一代重写
     assert lanes.days() == (D1 + timedelta(days=1),)
-    other = WeightTable(lane="physical", through=D1 + timedelta(days=2), step=0.1, passes=10, words={})
+    other = WeightTable(
+        lane="physical", through=D1 + timedelta(days=2), step=0.1, passes=10, words={}, day_progress_bounds=None
+    )
     with pytest.raises(WeightStoreError, match="physical"):
         lanes.write(other)
 
@@ -81,6 +92,8 @@ def test_it_keeps_the_latest_generation_and_the_fallback_ones(tmp_path: Path) ->
     [
         pytest.param(lambda text: text[:-10], id="truncated"),
         pytest.param(lambda text: text.replace(SCHEMA, "habitus.scene.weights/v0"), id="other-version"),
+        pytest.param(lambda text: text.replace(SCHEMA, "habitus.scene.weights/v1"), id="previous-version"),
+        pytest.param(lambda text: text.replace('"day_progress_bounds":null,', ""), id="no-bounds-key"),
         pytest.param(lambda text: text.replace('"lane":"session"', '"lane":"physical"'), id="lane"),
         pytest.param(lambda text: text.replace('"through":"2026-03-02"', '"through":"2026-03-01"'), id="day"),
         pytest.param(lambda text: text.replace('"passes":10', '"passes":10.0'), id="not-canonical"),
@@ -138,6 +151,23 @@ def test_a_table_with_words_and_signals_round_trips_exactly() -> None:
         first_natural=D1 - timedelta(days=5),
     )
     never = WordEntry("v", 0.0, {}, {}, 0, 1.0, None, (), None)
-    written = WeightTable(lane=LANE, through=D1, step=1, passes=3, words={"w": entry, "v": never})
-    again = decode_table(encode_table(written), lane=LANE, through=D1)
+    bounds = ((("今天过了", "一半"), 14.839722222222223), (("今天过了", "四分之三"), 17.5), (("今天过了", "九成"), 20))
+    written = WeightTable(
+        lane=LANE, through=D1, step=1, passes=3, words={"w": entry, "v": never}, day_progress_bounds=bounds
+    )
+    text = encode_table(written)
+    assert json.loads(text)["day_progress_bounds"] == [
+        [["今天过了", "一半"], 14.839722222222223],
+        [["今天过了", "四分之三"], 17.5],
+        [["今天过了", "九成"], 20.0],
+    ]
+    again = decode_table(text, lane=LANE, through=D1)
     assert again == written and isinstance(again.step, float)
+    assert again.day_progress_bounds is not None
+    assert all(isinstance(signal, tuple) and isinstance(hours, float) for signal, hours in again.day_progress_bounds)
+
+
+def test_a_previous_version_document_is_refused_as_an_unsupported_schema() -> None:
+    text = encode_table(table()).replace(SCHEMA, "habitus.scene.weights/v1")
+    with pytest.raises(ValueError, match="unsupported schema"):
+        decode_table(text, lane=LANE, through=D1)

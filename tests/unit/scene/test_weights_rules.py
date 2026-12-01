@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -37,7 +38,15 @@ from tests.unit.temporal.fixtures import LANE, at, gap, record, series
 D1 = date(2026, 3, 2)  # 周一
 D0 = D1 - timedelta(days=1)
 DONE, NOT_DONE, UNKNOWN = Answer.DONE, Answer.NOT_DONE, Answer.UNKNOWN
-CONFIG = WeightsConfig(step=0.1, passes=10, merge_window_seconds=2700, gap_bands=(1, 8, 17, 33))
+CONFIG = WeightsConfig(
+    step=0.1,
+    passes=10,
+    merge_window_seconds=2700,
+    gap_bands=(1, 8, 17, 33),
+    day_progress=True,
+    day_progress_quantiles=(0.5, 0.75, 0.9),
+    day_progress_min_days=14,
+)
 #: 前一天（``D0``）自己做过一次时 D1 一天开始那几样。
 D1_OPENING = [("自己昨天做过",), ("自己离上次", "昨天"), ("周几", "周一"), ("日型", "工作日"), ("几号", "2")]
 REACHED = ("自己今天做过", "已经到了平时")
@@ -584,8 +593,24 @@ def test_config_rejects_bad_values() -> None:
         {"gap_bands": ()},
         {"gap_bands": (2, 8)},
         {"gap_bands": (1, 8, 8)},
+        {"day_progress_quantiles": ()},
+        {"day_progress_quantiles": (0.5, 0.5)},
+        {"day_progress_quantiles": (0.75, 0.5)},
+        {"day_progress_quantiles": (-0.1, 0.5)},
+        {"day_progress_quantiles": (0.5, 1.1)},
+        {"day_progress_min_days": 0},
     ):
-        values = {"step": 0.1, "passes": 10, "merge_window_seconds": 2700, "gap_bands": (1, 8, 17, 33)} | bad
+        values = {
+            "step": 0.1,
+            "passes": 10,
+            "merge_window_seconds": 2700,
+            "gap_bands": (1, 8, 17, 33),
+            "day_progress": True,
+            "day_progress_quantiles": (0.5, 0.75, 0.9),
+            "day_progress_min_days": 14,
+        } | bad
         with pytest.raises(WeightsError):
             WeightsConfig(**values)  # type: ignore[arg-type]
-    assert WeightsConfig(step=0.1, passes=1, merge_window_seconds=0, gap_bands=(1, 6, 7)).band_of(7) == "7 天"
+    other = replace(CONFIG, passes=1, merge_window_seconds=0, gap_bands=(1, 6, 7))
+    assert other.band_of(7) == "7 天"
+    assert replace(CONFIG, day_progress_quantiles=(0.0, 1.0)).day_progress_quantiles == (0.0, 1.0)

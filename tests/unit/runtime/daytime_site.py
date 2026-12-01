@@ -53,7 +53,7 @@ class DaytimeSite:
         return self.lane.turn_recorded
 
     def table(self, *entries: WordEntry, through: date = YESTERDAY) -> WeightTable:
-        table = WeightTable("session", through, 0.1, 10, {item.word: item for item in entries})
+        table = WeightTable("session", through, 0.1, 10, {item.word: item for item in entries}, None)
         WeightStore(
             scene_branch_root(self.config, "session"),
             lane="session",

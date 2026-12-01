@@ -5,6 +5,7 @@
 2. 每样信息的改动量 g = 它在场的那些时刻的 d_s 之和 ÷ M；常数项的 g = 全部 d_s 之和 ÷ M；
 3. 每样各自：累计量 G ← G + g²，权重 ← 权重 − α ÷ (1 + √G) × g（先加累计量，再用加过的算步子）；常数项只有它自己的一份累计量。
 这一段里没在场的信息不动；不知道的段不更新。整份历史放 K 遍，权重和累计量接着上一遍；不加惩罚、不往 0 收。
+一张表的"今天过了多少"边界用截止日（含）以前的事算一次，历史里每一天都用这一份来切（不是那一天当年那一代的），并存进表。
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from datetime import date, timedelta
 from habitus.scene.weights.config import WeightsConfig
 from habitus.scene.weights.model import (
     Answer,
+    DayProgressBounds,
     LaneHistory,
     Segment,
     Signal,
@@ -33,6 +35,7 @@ from habitus.scene.weights.moments import (
     merge_events,
     usual_count,
 )
+from habitus.scene.weights.progress import day_progress_bounds
 
 _TRAINED = (Answer.DONE, Answer.NOT_DONE)
 
@@ -117,15 +120,16 @@ def _record_day(logs: dict[str, _WordLog], day: date, ordered: Sequence[Occurren
 def lane_segments(history: LaneHistory, config: WeightsConfig, *, through: date) -> Mapping[str, tuple[Segment, ...]]:
     """截止日（含）以前每个词全部的段，按时间先后。"""
 
-    segments, _ = _walk(history, config, through=through)
+    segments, _, _ = _walk(history, config, through=through)
     return {word: tuple(found) for word, found in segments.items()}
 
 
 def _walk(
     history: LaneHistory, config: WeightsConfig, *, through: date
-) -> tuple[dict[str, list[Segment]], dict[str, _WordLog]]:
+) -> tuple[dict[str, list[Segment]], dict[str, _WordLog], DayProgressBounds | None]:
 
     events = [event for event in history.events if event.day <= through]
+    bounds = day_progress_bounds(events, through, config)
     by_day: dict[date, list[Occurrence]] = {}
     for item in merge_events(events, window_seconds=config.merge_window_seconds):
         by_day.setdefault(item.day, []).append(item)
@@ -139,16 +143,17 @@ def _walk(
         spans = [span for span in history.unseen if span.ended_at > start and span.started_at < end]
         for word in sorted(words):
             prior = logs[word].prior() if word in logs else WordPrior.of(None)
-            cut = cut_word_day(word, ordered, prior, history.calendars[day], spans, config, closed=True)
+            calendar = history.calendars[day]
+            cut = cut_word_day(word, ordered, prior, calendar, spans, config, closed=True, bounds=bounds)
             segments.setdefault(word, []).extend(cut)
         _record_day(logs, day, ordered)
-    return segments, logs
+    return segments, logs, bounds
 
 
 def train_table(history: LaneHistory, config: WeightsConfig, *, through: date) -> WeightTable:
     """用截止日（含）以前的历史训练出这条 lane 的权重表，给截止日之后的日子用。"""
 
-    segments, logs = _walk(history, config, through=through)
+    segments, logs, bounds = _walk(history, config, through=through)
     words = {}
     for word, log in logs.items():
         own = segments.get(word, [])
@@ -165,7 +170,14 @@ def train_table(history: LaneHistory, config: WeightsConfig, *, through: date) -
             recent_days=tuple(day for day in log.done_days if day > through - timedelta(days=7)),
             first_natural=log.first_natural,
         )
-    return WeightTable(lane=history.lane, through=through, step=config.step, passes=config.passes, words=words)
+    return WeightTable(
+        lane=history.lane,
+        through=through,
+        step=config.step,
+        passes=config.passes,
+        words=words,
+        day_progress_bounds=bounds,
+    )
 
 
 def _presence(segments: Sequence[Segment]) -> dict[Signal, tuple[int, int]]:

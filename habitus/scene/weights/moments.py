@@ -10,10 +10,13 @@
   一点在场的时间都不剩是不知道）。
 - 一个词第一次自然发生的那天之前不切段；那一天到第一次自己做完为止的段也不要（留下的段号、"今天已经做了几次"不重排）。
 - 没选上词的事不切段、不当信息，只算进一天开始、当天结束和交叠判断里的"下一件"。
+- 今天过了多少（``progress``，裁定 125）：给了这一代的边界时，一段里到此为止各时刻钟点的最大值不低于某条边界，"今天过了 …"
+  就在这一刻新出现（排在这一刻原有的新信息后面）；挂在已有的时刻上，不新开时刻，每段从头判。边界只从调用方给的那一份来。
 """
 
 from __future__ import annotations
 
+import math
 import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -24,6 +27,7 @@ from habitus.scene.weights.config import WeightsConfig
 from habitus.scene.weights.model import (
     Answer,
     DayCalendar,
+    DayProgressBounds,
     Event,
     Moment,
     Segment,
@@ -33,6 +37,7 @@ from habitus.scene.weights.model import (
     WeightTable,
     WordEntry,
 )
+from habitus.scene.weights.progress import hour_of
 from habitus.temporal import merge_starts
 
 TODAY_DID = "今天做过"
@@ -174,21 +179,27 @@ def opening_signals(prior: WordPrior, calendar: DayCalendar, config: WeightsConf
 class _DayCutter:
     """一个词一天的段，边看边记。"""
 
-    def __init__(self, word: str, day: date, usual: float) -> None:
-        self.word, self.day, self.usual = word, day, usual
+    def __init__(self, word: str, day: date, usual: float, bounds: DayProgressBounds | None) -> None:
+        self.word, self.day, self.usual, self.bounds = word, day, usual, bounds or ()
         self.done: list[Segment] = []
         self.count = 0
         self.started_at: datetime | None = None
         self.moments: list[Moment] = []
+        self.latest_hour = -math.inf
 
     def open(self, at: datetime, source: datetime, opening: list[Signal] | None) -> None:
-        self.started_at, self.moments = at, []
+        self.started_at, self.moments, self.latest_hour = at, [], -math.inf
         if opening is None:
             opening = [(SELF_TODAY, BELOW_USUAL if self.count < self.usual else REACHED_USUAL)]
         self.see(at, opening, source)
 
     def see(self, at: datetime, signals: list[Signal], source: datetime) -> None:
+        """记一个时刻；这一段到此为止各时刻钟点的最大值过了哪几条边界，那几样"今天过了 …"也算进来（只加不减）。"""
+
         present = self.moments[-1].present if self.moments else ()
+        if self.bounds:
+            self.latest_hour = max(self.latest_hour, hour_of(at, self.day))
+            signals = signals + [signal for signal, hours in self.bounds if self.latest_hour >= hours]
         new = tuple(signal for signal in dict.fromkeys(signals) if signal not in present)
         self.moments.append(Moment(at=at, new=new, present=present + new, source_started_at=source))
 
@@ -212,8 +223,10 @@ def cut_word_day(
     config: WeightsConfig,
     *,
     closed: bool,
+    bounds: DayProgressBounds | None,
 ) -> tuple[Segment, ...]:
     """``ordered``：这条 lane 这一天（到此刻为止）并好的事，已按当天的顺序排。``closed`` 为假时最后一段不结束（白天读）。
+    ``bounds``：这一天用的那张表的"今天过了多少"边界（训练时是正在训练的那张），``None`` 时不加那几样。
 
     今天是这个词第一次自然发生的那天（``prior`` 里还没有）时，到第一次自己做完为止的段不要。
     """
@@ -224,7 +237,7 @@ def cut_word_day(
     if first_day and not any(item.word == word and not item.reminded for item in ordered):
         return ()
     ordered = word_day(word, ordered)
-    cutter = _DayCutter(word, calendar.day, prior.usual_per_day)
+    cutter = _DayCutter(word, calendar.day, prior.usual_per_day, bounds)
     cutter.open(ordered[0].started_at, ordered[0].started_at, opening_signals(prior, calendar, config))
     for item, finish in zip(ordered, finish_moments(ordered), strict=True):
         if item.word is None:
@@ -277,7 +290,7 @@ def cut_day(
     unseen: Sequence[Unseen],
     config: WeightsConfig,
 ) -> Mapping[str, tuple[Segment, ...]]:
-    """某一天完整的事 → 每个词这一天的段（切不了段的词不出现）。历史取自 ``table``（截止日早于这一天）。
+    """某一天完整的事 → 每个词这一天的段（切不了段的词不出现）。历史和"今天过了多少"的边界取自 ``table``（截止日早于这一天）。
 
     ``events`` 是这条 lane 的事，可以带前后一天的（跨午夜并成一次要用）；只切开始在这一天的那些次。
     """
@@ -291,7 +304,9 @@ def cut_day(
     found = {}
     for word in sorted(words):
         prior = WordPrior.of(table.words.get(word))
-        segments = cut_word_day(word, ordered, prior, calendar, spans, config, closed=True)
+        segments = cut_word_day(
+            word, ordered, prior, calendar, spans, config, closed=True, bounds=table.day_progress_bounds
+        )
         if segments:
             found[word] = segments
     return found

@@ -94,6 +94,9 @@ def _expected(runtime, today: date):  # type: ignore[no-untyped-def]
         passes=weights.passes,
         merge_window_seconds=config.temporal.merge_window_seconds,
         gap_bands=weights.gap_bands,
+        day_progress=weights.day_progress,
+        day_progress_quantiles=weights.day_progress_quantiles,
+        day_progress_min_days=weights.day_progress_min_days,
     )
     history = lane_history(series, lane="session", parents=parents, calendar=calendar)
     return train_table(history, settings, through=today - timedelta(days=1))

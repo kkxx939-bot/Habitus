@@ -39,7 +39,15 @@ from tests.unit.runtime.test_scene_step import publish_step_day
 from tests.unit.scene.test_weights_crossings import entry, table
 from tests.unit.temporal.fixtures import LANE, at, record, series
 
-CONFIG = WeightsConfig(step=0.1, passes=10, merge_window_seconds=2700, gap_bands=(1, 8, 17, 33))
+CONFIG = WeightsConfig(
+    step=0.1,
+    passes=10,
+    merge_window_seconds=2700,
+    gap_bands=(1, 8, 17, 33),
+    day_progress=True,
+    day_progress_quantiles=(0.5, 0.75, 0.9),
+    day_progress_min_days=14,
+)
 RULE = CrossingRule(line=0.67, min_occurrences=10)
 DAY1 = date(2026, 3, 2)
 

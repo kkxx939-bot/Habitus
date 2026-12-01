@@ -42,6 +42,12 @@ def test_without_the_group_the_defaults_apply() -> None:
         ("gap_bands", "1,8"),
         ("card_signals", 5.0),
         ("min_occurrences", None),
+        ("day_progress", 1),
+        ("day_progress", "true"),
+        ("day_progress_quantiles", "0.5,0.75"),
+        ("day_progress_quantiles", [0.5, "0.75"]),
+        ("day_progress_min_days", 14.0),
+        ("day_progress_min_days", True),
     ],
 )
 def test_wrong_types_are_refused_when_the_yaml_is_loaded(field: str, value: object) -> None:
@@ -60,6 +66,13 @@ def test_wrong_types_are_refused_when_the_yaml_is_loaded(field: str, value: obje
         ("gap_bands", []),
         ("card_signals", 0),
         ("min_occurrences", 0),
+        ("day_progress_quantiles", []),
+        ("day_progress_quantiles", [0.75, 0.5]),
+        ("day_progress_quantiles", [0.5, 0.5]),
+        ("day_progress_quantiles", [-0.1, 0.5]),
+        ("day_progress_quantiles", [0.5, 1.5]),
+        ("day_progress_min_days", 0),
+        ("day_progress_min_days", -3),
     ],
 )
 def test_bad_values_are_refused(field: str, value: object) -> None:
@@ -118,3 +131,34 @@ def test_a_line_outside_zero_and_one_is_refused(value: object) -> None:
 def test_a_line_of_the_wrong_type_is_refused(value: object) -> None:
     with pytest.raises(ConfigError, match="scene.weights.line"):
         SceneConfig.from_mapping({"weights": {"line": value}})
+
+
+def test_the_day_progress_keys_default_to_on_the_half_three_quarters_nine_tenths_and_fourteen_days() -> None:
+    weights = SceneConfig.from_mapping({"enabled": True}).weights
+    assert (weights.day_progress, weights.day_progress_quantiles, weights.day_progress_min_days) == (
+        True,
+        (0.5, 0.75, 0.9),
+        14,
+    )
+    loaded = SceneConfig.from_mapping(
+        {"weights": {"day_progress": False, "day_progress_quantiles": [0, 0.6, 1], "day_progress_min_days": 3}}
+    ).weights
+    assert (loaded.day_progress, loaded.day_progress_quantiles, loaded.day_progress_min_days) == (False, (0, 0.6, 1), 3)
+
+
+def test_the_composition_root_copies_the_day_progress_keys_into_the_weights_config(tmp_path: Path) -> None:
+    from habitus.runtime.generation_weights import weights_config
+
+    payload = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
+    payload["storage"]["root"] = str(tmp_path / "data")
+    payload.setdefault("scene", {})["weights"] = {
+        "day_progress": False,
+        "day_progress_quantiles": [0.25, 0.8],
+        "day_progress_min_days": 20,
+    }
+    settings = weights_config(HabitusConfig.from_mapping(payload))
+    assert (settings.day_progress, settings.day_progress_quantiles, settings.day_progress_min_days) == (
+        False,
+        (0.25, 0.8),
+        20,
+    )

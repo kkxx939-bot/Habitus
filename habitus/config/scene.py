@@ -28,9 +28,15 @@ class SceneWeightsConfig:
     card_min_segments: int = 10
     # 过线的线：把握不低于它算过线（换代算昨天的过线、白天记过线用，裁定 118、119；现在只记不说）。
     line: float = 0.67
+    # "今天过了多少"（裁定 125）：总开关；三条边界各取这一支以往全部的事做完钟点的哪个分位（今天过了一半 / 四分之三 / 九成）；
+    # 截止日以前有事的日子不到这么多天时没有边界。依据：公开数据上量过的取法（0.5 / 0.75 / 0.9、14 天）。
+    day_progress: bool = True
+    day_progress_quantiles: tuple[float, ...] = (0.5, 0.75, 0.9)
+    day_progress_min_days: int = 14
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "gap_bands", tuple(self.gap_bands))
+        object.__setattr__(self, "day_progress_quantiles", tuple(float(item) for item in self.day_progress_quantiles))
         if not 0.0 < float(self.step) <= 10.0:
             raise ValueError("scene.weights.step must be a number above 0 and at most 10")
         if not 1 <= self.passes <= 1_000:
@@ -50,6 +56,17 @@ class SceneWeightsConfig:
             raise ValueError("scene.weights.card_min_segments must be an integer between 1 and 100000")
         if not 0.0 < float(self.line) < 1.0:
             raise ValueError("scene.weights.line must be a number above 0 and below 1")
+        fractions = self.day_progress_quantiles
+        if (
+            not fractions
+            or not all(0.0 <= item <= 1.0 for item in fractions)
+            or any(later <= earlier for earlier, later in zip(fractions, fractions[1:], strict=False))
+        ):
+            raise ValueError(
+                "scene.weights.day_progress_quantiles must be distinct, increasing numbers between 0 and 1"
+            )
+        if not 1 <= self.day_progress_min_days <= 100_000:
+            raise ValueError("scene.weights.day_progress_min_days must be an integer between 1 and 100000")
 
     @classmethod
     def from_mapping(cls, value: Any) -> SceneWeightsConfig:

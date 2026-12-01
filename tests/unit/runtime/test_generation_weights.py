@@ -28,7 +28,15 @@ from habitus.scene.weights.store import WeightStore
 from tests.unit.runtime.test_generation import TODAY, assembled, generate, outcomes
 from tests.unit.runtime.test_scene_step import CLASSES, NOW, STEP_DAY, publish_step_day
 
-CONFIG = WeightsConfig(step=0.1, passes=10, merge_window_seconds=2700, gap_bands=(1, 8, 17, 33))
+CONFIG = WeightsConfig(
+    step=0.1,
+    passes=10,
+    merge_window_seconds=2700,
+    gap_bands=(1, 8, 17, 33),
+    day_progress=True,
+    day_progress_quantiles=(0.5, 0.75, 0.9),
+    day_progress_min_days=14,
+)
 YESTERDAY = TODAY - timedelta(days=1)
 
 

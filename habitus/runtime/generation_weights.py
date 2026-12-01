@@ -26,7 +26,7 @@ def scene_branch_root(config: HabitusConfig, lane: str) -> Path:
 
 
 def weights_config(config: HabitusConfig) -> WeightsConfig:
-    """算权重表的数：步子、遍数、分档从 ``scene.weights`` 抄，并成一次的窗口从 ``temporal`` 抄（和复现同一把尺子）。"""
+    """算权重表的数：步子、遍数、分档、"今天过了多少"的三个键从 ``scene.weights`` 抄，并成一次的窗口从 ``temporal`` 抄（和复现同一把尺子）。"""
 
     weights = config.scene.weights
     return WeightsConfig(
@@ -34,6 +34,9 @@ def weights_config(config: HabitusConfig) -> WeightsConfig:
         passes=weights.passes,
         merge_window_seconds=config.temporal.merge_window_seconds,
         gap_bands=weights.gap_bands,
+        day_progress=weights.day_progress,
+        day_progress_quantiles=weights.day_progress_quantiles,
+        day_progress_min_days=weights.day_progress_min_days,
     )
 
 

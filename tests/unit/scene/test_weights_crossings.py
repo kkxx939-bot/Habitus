@@ -29,12 +29,21 @@ from habitus.scene.weights import (
     train_table,
 )
 from habitus.scene.weights.crossings import CrossedDay, CrossingRule, Kind, crossings_of_day, tally
+from tests.unit.scene.test_weights_reference import settings_of
 
 CST = timezone(timedelta(hours=8))
 LANE = "session"
 D1 = date(2026, 3, 2)  # 周一
 D0 = D1 - timedelta(days=1)
-CONFIG = WeightsConfig(step=0.1, passes=10, merge_window_seconds=2700, gap_bands=(1, 8, 17, 33))
+CONFIG = WeightsConfig(
+    step=0.1,
+    passes=10,
+    merge_window_seconds=2700,
+    gap_bands=(1, 8, 17, 33),
+    day_progress=True,
+    day_progress_quantiles=(0.5, 0.75, 0.9),
+    day_progress_min_days=14,
+)
 RULE = CrossingRule(line=0.67, min_occurrences=10)
 HIGH = 1.0 / (1.0 + math.exp(-1.0))  # ≈ 0.731
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "scene_weights"
@@ -70,7 +79,14 @@ def entry(
 
 
 def table(*entries: WordEntry, through: date = D0) -> WeightTable:
-    return WeightTable(lane=LANE, through=through, step=0.1, passes=10, words={item.word: item for item in entries})
+    return WeightTable(
+        lane=LANE,
+        through=through,
+        step=0.1,
+        passes=10,
+        words={item.word: item for item in entries},
+        day_progress_bounds=None,
+    )
 
 
 def cross(entries: Sequence[WordEntry], events: Sequence[Event], *, rule: CrossingRule = RULE) -> CrossedDay:
@@ -289,13 +305,7 @@ def _history(prefix: str) -> LaneHistory:
 
 
 def _settings(prefix: str) -> WeightsConfig:
-    setting = _load(f"{prefix}input.json.gz")["配置"]
-    return WeightsConfig(
-        step=setting["步子"],
-        passes=setting["遍数"],
-        merge_window_seconds=setting["并成一次的窗口秒"],
-        gap_bands=(1, 8, 17, 33),
-    )
+    return settings_of(_load(f"{prefix}input.json.gz")["配置"])
 
 
 _KIND_OF = {"day_start": Kind.DAY_START, "after_own": Kind.AFTER_OWN, "after_other": Kind.AFTER_OTHER}
@@ -343,7 +353,7 @@ def reference_days(prefix: str) -> list[tuple[CrossedDay, frozenset[str]]]:
     return days
 
 
-@pytest.mark.parametrize("prefix", ["", "mixed_"])
+@pytest.mark.parametrize("prefix", ["", "mixed_", "off_", "off_mixed_"])
 def test_every_segment_of_the_listed_days_matches_the_reference(prefix: str) -> None:
     days = reference_days(prefix)
     words = {crossed.record.day: listed for crossed, listed in days}
