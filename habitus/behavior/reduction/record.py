@@ -75,21 +75,6 @@ def _local(record: Mapping[str, Any], key: str) -> datetime:
     return parsed
 
 
-def _contents(record: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...] | None:
-    """形状与文字规矩由判断存储读时校过；这里只认 null 或对象数组，原样带到落树。"""
-
-    value = record.get("contents")
-    if value is None:
-        return None
-    if (
-        isinstance(value, str | bytes)
-        or not isinstance(value, Sequence)
-        or any(not isinstance(item, Mapping) for item in value)
-    ):
-        raise BehaviorReductionError("judgement record field contents must be null or an array of objects")
-    return tuple(dict(item) for item in value)
-
-
 @dataclass(frozen=True)
 class ReducibleJudgement:
     """一条待归约的判断；字段语义与耐久记录一致，只是类型换成了可计算的值。
@@ -113,8 +98,6 @@ class ReducibleJudgement:
     fusion_version: str
     #: 判断上带着的选词结果（会话 lane 带、物理 lane 不带）：带着的归约直接落，没带的在归约里选（裁定 101）。
     kind_token: str | None = None
-    #: 判断上记下的内容（裁定 117，只记不用）：每条一个五格字典；None 是没记。落树时照抄进事件的 ``contents``。
-    contents: tuple[Mapping[str, Any], ...] | None = None
 
     @property
     def is_readable(self) -> bool:
@@ -166,7 +149,6 @@ def parse_judgement_record(record: Mapping[str, Any]) -> ReducibleJudgement:
         status_basis=_optional_text(record, "status_basis"),
         fusion_version=_text(record, "fusion_version"),
         kind_token=_optional_text(record, "kind_token"),
-        contents=_contents(record),
     )
     # 融合层不变量在门口复核：可读判断必带摘要/状态/主体。缺了说明存储被绕写，
     # 快失败优于让 "None" 之类的字面值一路走进树的正文。

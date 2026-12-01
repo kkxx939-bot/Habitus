@@ -345,14 +345,6 @@ workflow:
 #   session_max_steps: 3               # 每轮写出来的步骤最多几条
 #   session_max_summary_chars: 200     # 每轮写出来的概要最多多少字
 #   session_max_step_chars: 120        # 每条步骤最多多少字
-#   # 记内容：每轮描述、选词之后另调一次模型，把压在他身上的事记在事件上（只记不用，裁定 117）
-#   session_max_contents: 3            # 每轮最多记几条，多的留前几条
-#   session_max_quote_chars: 200       # 原话（照抄他的一句）最多多少字，超了这一条不要
-#   session_max_content_chars: 120     # 一句话最多多少字，超了截短
-#   session_max_deadline_chars: 40     # 期限原话最多多少字，超了这一条不要
-#   session_max_content_words: 3       # 每条最多指向几个词，多的留前几个
-#   session_content_repairs: 1         # 某一条不合时带着错误重问几次，还不合的那一条丢掉
-#   session_contents_max_output_tokens: 1024  # 这次调用的最大输出
 #   # 物理 lane 的保护上限；留空取 behavior/fusion/lanes/physical/config.py 的默认值
 #   physical_max_segments: 2000        # 一份交付最多几个行为段
 #   physical_max_coverage_spans: 2000  # 一份交付最多几个覆盖时段

@@ -20,7 +20,7 @@ flowchart TD
   CARDS --> RECALL["Recall<br/>list → pick → find → judge"]
   RECALL -->|"when you speak"| HOST
 
-  SRC --> LANE["Session lane<br/>describe the turn · pick a word · note what is pending"]
+  SRC --> LANE["Session lane<br/>describe the turn · pick a word"]
   LANE --> LOOP["Reduction loop, one per lane<br/>measure gaps → reduce → look at generation"]
   LOOP --> OCC[("Occurrences and gaps")]
   OCC --> GEN["Daily generation<br/>weight tables · yesterday's crossings · cards"]
@@ -88,7 +88,7 @@ The whole recall has a time limit (12 s by default, under the plugin's 15 s). If
 
 ## Behavior side
 
-- **Session lane.** For every turn, the model makes three calls: one describes the turn (name, goal, summary, steps), one picks a **word** for it from a vocabulary, and one notes what is still pending on you from that turn (what you said, a one-line summary, who raised it, which words it points to, any deadline in your words). The first two calls do not know about the third; notes are written onto the occurrence and nothing reads them back ([ruling 117](rulings/README.md#ruling-117)). A turn with no message from you (a background task coming back) is recorded as "not a task" without calling the model.
+- **Session lane.** For every turn, the model makes two calls: one describes the turn (name, goal, summary, steps), one picks a **word** for it from a vocabulary. A turn with no message from you (a background task coming back) is recorded as "not a task" without calling the model.
 - **Vocabulary** ([ruling 101](rulings/README.md#ruling-101)). Each lane ships a fixed vocabulary of short behavior names in up to three levels (279 words for the session lane, 223 for the physical lane), e.g. "write docs → weekly report". The model may grow a more specific word under the one it picked. A word is used downstream once it has been picked on two different days, and drops out after 20 days without being picked. Besides a word, a turn can be "not a task", "continues an earlier task", "a task not in the vocabulary" or "undecided"; none of these are predicted.
 - **Reduction loop** ([ruling 121](rulings/README.md#ruling-121)). Each lane has one reduction loop. Every round (every 5 minutes by default) does three things in order: (1) session lane only: if the last moment the system is known to have been watching is more than 30 minutes ago (`behavior.unwatched_tolerance_seconds`; the lid was closed, the machine was off, the service was not running), write that stretch as a "not observed" gap; (2) reduce: seal judgements and publish them as append-only occurrence files, and turns it could not write become "not understood" gaps; (3) take a look at today's generation (only when the semantic tree is on). Gaps matter: a missed behavior during a gap is "unknown", not "didn't happen".
 - **Physical lane.** Same tree, same downstream, separate everything: the two lanes never see each other. It does not measure "not observed" itself (whether anyone was watching is up to the upstream source), and there is no endpoint yet for sending physical data in.
@@ -123,7 +123,7 @@ Once a day, when there is no completion mark for today yet, every day up to yest
 |---|---|---|
 | Memory job | summary + extraction (with a bounded read loop and one repair round) | What to remember and how to phrase it |
 | Recall | pick + judge (at most two rounds) | What to read, what is enough |
-| Session lane | describe + pick a word + note what is pending, per turn | What this turn was |
+| Session lane | describe + pick a word, per turn | What this turn was |
 
 Everything else, including generations, weight tables, crossings, paths, versions and validation, is plain code.
 

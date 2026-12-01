@@ -37,7 +37,6 @@ from habitus.behavior.fusion.lanes.physical import (
     parse_delivery,
 )
 from habitus.behavior.fusion.lanes.session import (
-    SessionContentsNoter,
     SessionLane,
     SessionLaneConfig,
     SessionTurnDescriber,
@@ -473,8 +472,7 @@ def _session_lane(
     calendar: DayTypeCalendar | None,
     ledger: BehaviorReductionLedger,
 ) -> SessionLane:
-    """会话一支的融合：描述、选词、记内容三次调用（记内容是第三次，裁定 117，只记不用；词表读这一支此刻的状态，
-    之前的几轮读选词器记着的那一份）；"这一轮记下来了"的口（裁定 119）随构造器交进去，读没落树的判断用这一支的判断存储与
+    """会话一支的融合：描述、选词两次调用；"这一轮记下来了"的口（裁定 119）随构造器交进去，读没落树的判断用这一支的判断存储与
     消费账本，时钟是这一支记判断那一个。"""
 
     worded = WordedFromJudgements(recorder.judgements, ledger)
@@ -485,7 +483,6 @@ def _session_lane(
         picker=_SessionPicks(picker),
         backlog=backlog,
         tree=tree,
-        contents=SessionContentsNoter(structured_chat, kinds, zone=recorder.zone, config=config, earlier=picker),
         turn_recorded=daytime,
     )
 

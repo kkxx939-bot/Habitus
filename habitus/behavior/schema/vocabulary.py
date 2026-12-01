@@ -27,13 +27,8 @@ ERROR_GAP = "错误"
 # 这件事是谁发起的（裁定 54）：系统提醒了他 / 宿主助手先通知了他（包裹到了、账单到期）/ 他自己。不知道就不写这个字段。
 PROMPTERS = frozenset({"system", "host_agent", "self"})
 
-# 每轮记下的"压在他身上的事"是谁提出来的（裁定 117）：别人提出来、在等他的 / 他自己起意的（打算、约了、推到以后）。
-# 模型交回和落盘是同一组字，不做映射。
-RAISED_BY = ("别人要他做", "他自己要做")
-
 __all__ = [
     "GAP_KINDS",
-    "RAISED_BY",
     "ERROR_GAP",
     "UNREADABLE_GAP",
     "PROMPTERS",

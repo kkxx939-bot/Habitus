@@ -1,7 +1,6 @@
 """已经确认的新架构边界不得被兼容层或反向依赖破坏。"""
 
 import ast
-import re
 import subprocess
 import sys
 from functools import cache
@@ -286,9 +285,7 @@ def test_behavior_semantic_tree_does_not_restore_retired_first_layer() -> None:
         if "model_client" in imported_roots(path)
     )
     # 每晚重试的结果分类（裁定 68 第 5 条）也定在会话 lane 的 service 里：重试处理器只按它导出的三组分，不直接认识模型客户端。
-    # 记内容（每轮第三次调用，裁定 117）也在会话 lane 里，单独一个触点。
     assert model_callers == [
-        "behavior/fusion/lanes/session/contents.py",
         "behavior/fusion/lanes/session/service.py",
         "behavior/kinds/calls.py",
     ]
@@ -311,7 +308,6 @@ def test_behavior_semantic_tree_does_not_restore_retired_first_layer() -> None:
         "habitus.behavior.fusion.lanes.session",
         "habitus.behavior.fusion.lanes.session.service",
         "habitus.behavior.fusion.lanes.session.lane",
-        "habitus.behavior.fusion.lanes.session.contents",
     }
 
     def reaches_model_client(module: str, seen: set[str]) -> bool:
@@ -979,8 +975,6 @@ def test_the_session_lane_meets_the_conversation_source_only_in_the_composition_
     assert {path.name for path in lane_root.glob("*.py")} == {
         "__init__.py",
         "config.py",
-        "contents.py",  # 记内容：每轮第三次调用（裁定 117），本条 lane 的第二个模型触点
-        "contents_prompt.py",
         "lane.py",
         "material.py",
         "model.py",
@@ -995,10 +989,9 @@ def test_the_session_lane_meets_the_conversation_source_only_in_the_composition_
     }
     for path in lane_root.glob("*.py"):
         assert imported_roots(path).isdisjoint({"conversation", "pre", "memory", "runtime", "config"})
-    # 本条 lane 只有 service（描述）与 contents（记内容）调模型；取材料、抹密钥、校验、写判断都是确定性的。
+    # 本条 lane 只有 service 调模型；取材料、抹密钥、校验、写判断都是确定性的。
     assert sorted(path.name for path in lane_root.glob("*.py") if "model_client" in imported_roots(path)) == [
-        "contents.py",
-        "service.py",
+        "service.py"
     ]
     bridges = sorted(
         path.relative_to(SRC).as_posix()
@@ -1179,7 +1172,6 @@ def test_input_too_large_and_content_safety_are_classified_only_through_model_de
         )
     )
     assert users == [
-        "behavior/fusion/lanes/session/contents.py",
         "behavior/fusion/lanes/session/service.py",
     ]
 
@@ -1222,7 +1214,6 @@ def test_model_unavailable_is_classified_only_through_the_shared_group() -> None
         )
     )
     assert users == [
-        "behavior/fusion/lanes/session/contents.py",
         "behavior/fusion/lanes/session/service.py",
         "behavior/kinds/calls.py",
         "memory/conversation/compaction_refusals.py",
@@ -1326,34 +1317,3 @@ def test_habit_cards_are_written_only_and_never_read_by_prediction() -> None:
             if constant in path.read_text(encoding="utf-8")
         )
         assert users == expected, constant
-
-
-def test_noted_contents_are_written_only_and_never_read_by_any_calculation() -> None:
-    """事件上记下的内容（``contents``，裁定 117）只记不用：生产代码里提到这个字段的只有写它的那一路——第三次调用、判断、判断存储、
-    归约物化、树的字段校验与正文渲染、组合根装配；序列、语义树、权重表、换代、预测、记忆检索一处都不许出现。"""
-
-    word = re.compile(r"\bcontents\b")
-    users = sorted(
-        path.relative_to(SRC).as_posix() for path in production_files() if word.search(path.read_text(encoding="utf-8"))
-    )
-    assert users == [
-        "behavior/fusion/derivation.py",
-        "behavior/fusion/judgement.py",
-        "behavior/fusion/lanes/session/__init__.py",
-        "behavior/fusion/lanes/session/contents.py",
-        "behavior/fusion/lanes/session/contents_prompt.py",
-        "behavior/fusion/lanes/session/lane.py",
-        "behavior/fusion/lanes/session/recorder.py",
-        "behavior/fusion/store.py",
-        "behavior/reduction/failed.py",
-        "behavior/reduction/payloads.py",
-        "behavior/reduction/record.py",
-        "behavior/schema/renderers.py",
-        # ctypes 指针的 ``.contents``，与这个字段无关
-        "infrastructure/store/filesystem/windows_api.py",
-        "runtime/behavior.py",
-        # 会话源消费者的指纹：接没接这一步（``lane.contents``），不读事件字段
-        "runtime/session_lane.py",
-    ]
-    for path in users:
-        assert not path.startswith(("series/", "scene/", "foresight/", "memory/", "runtime/generation")), path

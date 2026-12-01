@@ -90,25 +90,11 @@ class BehaviorFact:
 
 
 @dataclass(frozen=True)
-class BehaviorContent:
-    """这一轮里压在他身上的一件事（裁定 117，只记不用）：照抄他的一句原话、脱离对话也看得懂的一句话、谁提出来的、了结它要做的
-    词（编号，0 到上限个）、他话里说的期限原话（没有是 None）。原话与期限的出处、上限在会话 lane 写入前已核过。"""
-
-    quote: str
-    text: str
-    raised_by: str
-    words: tuple[str, ...]
-    deadline: str | None
-
-
-@dataclass(frozen=True)
 class BehaviorClaim:
     """判断的内容。三层递减完全由 ``behavior`` / ``goal`` 的空与非空决定。
 
     ``kind_token`` 是选词结果（词编号或占位标记，裁定 101）：会话 lane 在 lane 里选好、随判断一起存，归约直接落；
     物理 lane 不带（入口是同步的写盘流程，放不进模型调用），留到归约那一步选。它是判断内容的一部分：进内容身份与序列化。
-
-    ``contents`` 是这一轮记下的内容（裁定 117）：None 是没记（没接这一步、物理 lane、通知轮、没记成），空元组是记了、这一轮没有。
     """
 
     behavior: str | None
@@ -116,21 +102,12 @@ class BehaviorClaim:
     summary: str | None
     basis: tuple[BehaviorFact, ...]
     kind_token: str | None = None
-    contents: tuple[BehaviorContent, ...] | None = None
 
     def __post_init__(self) -> None:
         if self.behavior is None:
             # 读不懂的那一层：不能同时又说得出目标或摘要。
-            if (
-                self.goal is not None
-                or self.summary is not None
-                or self.basis
-                or self.kind_token is not None
-                or self.contents is not None
-            ):
-                raise BehaviorFusionError(
-                    "an unreadable claim must not carry goal, summary, basis, a kind token or contents"
-                )
+            if self.goal is not None or self.summary is not None or self.basis or self.kind_token is not None:
+                raise BehaviorFusionError("an unreadable claim must not carry goal, summary, basis or a kind token")
             return
         if self.kind_token is not None:
             try:
@@ -215,7 +192,6 @@ class BehaviorJudgementBatch:
 
 __all__ = [
     "BehaviorClaim",
-    "BehaviorContent",
     "BehaviorFact",
     "BehaviorJudgement",
     "BehaviorJudgementBatch",

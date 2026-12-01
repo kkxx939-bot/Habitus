@@ -147,6 +147,19 @@ def test_identity_changes_with_the_semantics_it_carries() -> None:
     assert derived(raw)[0].judgement_id != derived()[0].judgement_id
 
 
+#: 加"记内容"之前（97f72b9）在 ``derived()`` 这份固定输入上量出来的判断身份。记内容删掉以后（裁定 126）身份的输入
+#: 回到不含 ``contents``，必须正好回到这三个值；身份的输入或版本串被随手改了，这里就对不上。
+IDENTITIES_WITHOUT_CONTENTS = [
+    "c7ee9be0a4350dc5ee7a4875c82fceae548f709f625fe356241d6f5d7fd93bb5",
+    "6acc33c8031c7ebaaaad33a3165d7dd10ba17f2c27881314f5e3d8e797c1af9c",
+    "9c6c3f46b378dc27bc8b09958d049245a3a5c64ae3706793906e6aa6c323ae3a",
+]
+
+
+def test_identity_on_the_fixed_input_is_the_one_measured_before_contents_existed() -> None:
+    assert [item.judgement_id for item in derived()] == IDENTITIES_WITHOUT_CONTENTS
+
+
 def test_identity_changes_with_the_moment_it_was_judged() -> None:
     """同一批观测在不同时刻的判断是两条判断，不是一条——它们都为真，只是知道的时间不同。"""
 
@@ -474,6 +487,20 @@ def test_judgements_no_longer_carry_relations_and_the_old_shape_is_refused(tmp_p
         store.put_payload({**payload, "judgement_id": "f" * 64, "relations": []})
     with pytest.raises(BehaviorFusionError, match="schema is invalid"):
         store.put_payload({**payload, "judgement_id": "e" * 64, "schema_version": "behavior_judgement_v1"})
+
+
+def test_a_v4_judgement_left_on_disk_is_refused_as_a_wrong_version(tmp_path) -> None:
+    """判断记录现在是 v5（裁定 126，v4 去掉 ``contents``）：盘上留着一份 v4 的，读的时候按普通的版本不对拒，并点出文件。"""
+
+    store = BehaviorJudgementStore(tmp_path)
+    assert JUDGEMENT_SCHEMA_VERSION == "behavior_judgement_v5"
+    store.put_payload(judgement_payload(derived()[0]))
+    (path,) = store.judgement_root.glob("*.json")
+    old = {**json.loads(path.read_bytes()), "schema_version": "behavior_judgement_v4", "contents": None}
+    path.write_bytes(store._encode_record(old))
+    with pytest.raises(BehaviorFusionError, match="schema is invalid") as caught:
+        store.list()
+    assert path.name in str(caught.value)
 
 
 def test_identical_replays_are_absorbed_below_the_store_not_by_it(tmp_path) -> None:

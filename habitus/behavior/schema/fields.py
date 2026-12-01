@@ -10,13 +10,12 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime
 from typing import Any
 
-from habitus.behavior.kinds.ids import KindIdError, is_word, lane_of_token
+from habitus.behavior.kinds.ids import KindIdError, lane_of_token
 from habitus.behavior.model import behavior_local_timestamp, readable_text
 from habitus.behavior.schema.model import BehaviorFieldSchema, BehaviorFieldType, BehaviorSchemaError
 from habitus.behavior.schema.vocabulary import (
     GAP_KINDS,
     OCCURRENCE_STATUSES,
-    RAISED_BY,
     SHA256,
     STATUS_BASES,
 )
@@ -180,31 +179,6 @@ def basis_steps(value: Any, label: str) -> tuple[dict[str, Any], ...]:
     return tuple(resolved)
 
 
-def content_items(value: Any, label: str) -> tuple[dict[str, Any], ...]:
-    """记下的内容（裁定 117）：每条五格——原话、一句话、谁提出来的、了结它要做的词（不重复的词编号）、期限原话或 null。
-    字段本身可选：写了就必须是数组（不收 null，"没记"就是不写）。"""
-
-    expected = {"quote", "text", "raised_by", "words", "deadline"}
-    resolved: list[dict[str, Any]] = []
-    for index, item in enumerate(_sequence(value, label), start=1):
-        where = f"{label}[{index}]"
-        payload = strict_mapping(item, where)
-        require_keys(payload, expected, where)
-        words = string_tuple(payload["words"], f"{where}.words")
-        if any(not is_word(word) for word in words):
-            raise BehaviorSchemaError(f"{where}.words must contain word ids only")
-        resolved.append(
-            {
-                "quote": text(payload["quote"], f"{where}.quote"),
-                "text": text(payload["text"], f"{where}.text"),
-                "raised_by": _enum(payload["raised_by"], frozenset(RAISED_BY), f"{where}.raised_by"),
-                "words": words,
-                "deadline": optional_text(payload["deadline"], f"{where}.deadline"),
-            }
-        )
-    return tuple(resolved)
-
-
 _VALIDATORS: dict[BehaviorFieldType, Callable[[Any, str], Any]] = {
     BehaviorFieldType.STRING: text,
     BehaviorFieldType.OPTIONAL_STRING: optional_text,
@@ -220,7 +194,6 @@ _VALIDATORS: dict[BehaviorFieldType, Callable[[Any, str], Any]] = {
     BehaviorFieldType.GAP_KIND: gap_kind,
     BehaviorFieldType.KIND_TOKEN: kind_token,
     BehaviorFieldType.BASIS_LIST: basis_steps,
-    BehaviorFieldType.CONTENT_LIST: content_items,
 }
 
 

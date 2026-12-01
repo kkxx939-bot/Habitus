@@ -51,7 +51,6 @@ class BehaviorFieldType(str, Enum):
     GAP_KIND = "gap_kind"
     KIND_TOKEN = "kind_token"
     BASIS_LIST = "basis_list"
-    CONTENT_LIST = "content_list"
 
 
 class BehaviorFieldRole(str, Enum):

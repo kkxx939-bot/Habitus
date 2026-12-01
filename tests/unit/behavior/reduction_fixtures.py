@@ -84,7 +84,6 @@ def judgement_record(
         "fusion_version": FUSION_VERSION_TEXT,
         "prompt_version": "behavior_judgement_prompt_v15",
         "kind_token": None if unreadable else kind_token,
-        "contents": None,  # 判断记录 v4（裁定 117）：没记
     }
 
 

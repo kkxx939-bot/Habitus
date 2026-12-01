@@ -15,9 +15,6 @@ class SessionLaneConfig:
     - ``kept_tool_lines``：超出总上限时工具调用留头尾共几行。
     - ``kept_reply_lines``：超出总上限时助手中途说的话留头尾共几条（逐条各留一点仍会超上限、落到整段盲截）。
     - ``max_steps`` / ``max_summary_chars`` / ``max_step_chars``：每轮写出来的步骤条数、概要与每条步骤的字数上限。
-    - 记内容（每轮第三次调用，裁定 117）：``max_contents`` 每轮最多几条；``max_quote_chars`` 原话、``max_content_chars``
-      一句话、``max_deadline_chars`` 期限原话各多少字；``max_content_words`` 每条最多指向几个词；``content_repairs`` 某一条
-      不合时带着错误重问几次；``contents_max_output_tokens`` 这次调用的最大输出。
     """
 
     max_turn_chars: int = 8_000
@@ -29,13 +26,6 @@ class SessionLaneConfig:
     max_steps: int = 3
     max_summary_chars: int = 200
     max_step_chars: int = 120
-    max_contents: int = 3
-    max_quote_chars: int = 200
-    max_content_chars: int = 120
-    max_deadline_chars: int = 40
-    max_content_words: int = 3
-    content_repairs: int = 1
-    contents_max_output_tokens: int = 1024
 
     def __post_init__(self) -> None:
         for item in fields(self):

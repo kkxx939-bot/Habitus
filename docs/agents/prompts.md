@@ -1,4 +1,4 @@
-适用：改 `habitus/behavior/kinds/pick/prompt.py`、`habitus/behavior/fusion/lanes/session/prompt.py`、`habitus/behavior/fusion/lanes/session/contents_prompt.py`、`habitus/memory/editor/extraction/prompt.py`、`habitus/benchmark/prompts.py` 时读。
+适用：改 `habitus/behavior/kinds/pick/prompt.py`、`habitus/behavior/fusion/lanes/session/prompt.py`、`habitus/memory/editor/extraction/prompt.py`、`habitus/benchmark/prompts.py` 时读。
 
 # 提示词
 

@@ -271,6 +271,14 @@ def _load_with(tmp_path: Path, path: tuple[str, ...], value: object) -> ConfigEr
         (("workflow", "lifecycle", "committed_receipt_retention_days"), 365),
         (("memory", "search_service", "catalog_retries"), 3),
         (("memory", "search_service", "catalog_retry_delay_seconds"), 1.0),
+        # 记内容删了（裁定 126），它的七个上限不再是配置项
+        (("behavior", "session_max_contents"), 3),
+        (("behavior", "session_max_quote_chars"), 200),
+        (("behavior", "session_max_content_chars"), 120),
+        (("behavior", "session_max_deadline_chars"), 40),
+        (("behavior", "session_max_content_words"), 3),
+        (("behavior", "session_content_repairs"), 1),
+        (("behavior", "session_contents_max_output_tokens"), 1024),
     ],
 )
 def test_keys_that_are_not_part_of_the_config_are_rejected_like_any_misspelled_key(

@@ -111,7 +111,6 @@ def test_occurrence_schema_declares_all_faces() -> None:
         "original_name",
         "basis",
         "prompted_by",
-        "contents",
     }
     # 溯源只留链身份：原料在发布后即释放，逐条 id 只会是死引用（实测占文档 70%）。
     assert set(names[BehaviorFieldRole.SYSTEM]) == {"chain_digest", "fusion_version", "reduction_version"}
@@ -269,14 +268,6 @@ def _expected_render_fragments(field, payload) -> list[str]:
             fragments.append(step["started_at"].strftime("%H:%M:%S"))
             fragments.append(step["available_at"].strftime("%H:%M:%S"))
         return fragments
-    if field.field_type is T.CONTENT_LIST:
-        # 记下的内容：原话、一句话、类、期限进正文；词的编号不进（裁定 19）
-        return [
-            part
-            for entry in value
-            for part in (entry["quote"], entry["text"], entry["raised_by"], entry["deadline"])
-            if part is not None
-        ]
     if field.field_type is T.BOOLEAN:
         return []  # 布尔靠变异检查（见下），子串检查表达不了
     raise AssertionError(f"渲染守卫未登记的字段类型: {field.field_type}")

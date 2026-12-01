@@ -6,10 +6,7 @@
 - 后台通知轮（叫醒通知打头、整轮没有他说的话）不调模型，由代码写一条「非事件」判断，走判断、回执、覆盖记录的现成路径，
   重放认得出它写过；
 - 助手在这一轮里既没有答复也没有任何调用的（被打断、出错），不出记录；重发同一句话的情况由这一条覆盖；
-- 同一轮重做时不重复写：写完了的跳过；上一次写到一半的（判断落了、回执没落）接着写完，连选词结果、记下的内容一起读回，
-  不重问模型。
-- 记内容（裁定 117，接了才做）：描述、选词都成了之后、写判断之前另调一次模型，把这一轮压在他身上的事随判断落盘。它没记成
-  只是这一轮不带内容，描述与选词照常落、不是「错误」；选词让整轮失败时它不调。通知轮、「错误」轮不记。
+- 同一轮重做时不重复写：写完了的跳过；上一次写到一半的（判断落了、回执没落）接着写完，连选词结果一起读回，不重问模型。
 - 选词失败与描述失败是同一条路（模型用不了、内容被拦、输入超长都写成「错误」）：描述成了、选词没成时什么都不落，
   不留只有描述的半条判断；重试时描述与选词一起重做。
 - 提醒的口（``reminders``；组合根现在不给，是什么都没有的 ``NoReminders``）：给了时每轮把他开口那一刻还开着的提醒带给模型，
@@ -39,7 +36,6 @@ from enum import Enum
 from typing import Protocol
 
 from habitus.behavior.fusion.errors import BehaviorFusionError
-from habitus.behavior.fusion.lanes.session.contents import SessionContentsNoter
 from habitus.behavior.fusion.lanes.session.material import question_calls, render_turn, without_answered
 from habitus.behavior.fusion.lanes.session.model import SessionTurn, decode_turn, encode_turn
 from habitus.behavior.fusion.lanes.session.picking import NOTICE_DESCRIPTION, TurnPicker
@@ -150,7 +146,6 @@ class SessionLane:
         picker: TurnPicker,
         backlog: RetryBacklog | None = None,
         tree: BehaviorTree | None = None,
-        contents: SessionContentsNoter | None = None,
         turn_recorded: TurnRecorded | None = None,
     ) -> None:
         self.describer = describer
@@ -163,8 +158,6 @@ class SessionLane:
         self.backlog: RetryBacklog = backlog if backlog is not None else NoRetryBacklog()
         #: 这一支的行为树：补救时认"这一轮已经落树"（没给就只认覆盖记录与判断存储）。
         self.tree = tree
-        #: 记内容的第三次调用（组合根接上；没接就不调、判断上不带内容）。
-        self.contents = contents
         #: 这一轮记下来了的口（组合根给；不给就什么都不做）。
         self.turn_recorded: TurnRecorded = turn_recorded if turn_recorded is not None else NoTurnRecorded()
 
@@ -288,8 +281,6 @@ class SessionLane:
         answered = await asyncio.to_thread(self.reminders.answered, question_calls(turn), turn.last_said_at)
         shown = without_answered(turn, answered)
         described = await self.describer.describe(shown, pending)
-        # 记内容要的之前几轮在选词之前读（选完词选词器把这一轮记进去，会挤掉最早的一轮），和选词那次看到的同一份
-        earlier = None if self.contents is None else self.contents.earlier_turns(shown)
         # 选词用同一份材料（出口已记过回话的提问同样剔掉）；失败照描述失败的路走，这一轮什么都还没落
         kind_token = await self.picker.pick_turn(
             conversation=turn.identity,
@@ -297,14 +288,12 @@ class SessionLane:
             at=turn.instructed_at.astimezone(self.recorder.zone),
             material=render_turn(shown, config=self.describer.config),
         )
-        contents = None if self.contents is None else await self.contents.note(shown, earlier)
         judgement_id = await asyncio.to_thread(
             self.recorder.record,
             turn,
             described.description,
             kind_token=kind_token,
             validation_attempts=described.validation_attempts,
-            contents=contents,
             sources=sources,
         )
         for number, polarity in described.description.responses:

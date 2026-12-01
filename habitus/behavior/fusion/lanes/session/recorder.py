@@ -19,7 +19,6 @@ from habitus.behavior.fusion.coverage import BehaviorCoverageIndex
 from habitus.behavior.fusion.errors import BehaviorFusionError
 from habitus.behavior.fusion.judgement import (
     BehaviorClaim,
-    BehaviorContent,
     BehaviorFact,
     BehaviorJudgement,
     JudgementStatus,
@@ -61,7 +60,6 @@ class InterruptedRecord:
     description: TurnDescription | None
     versions: FusionVersions
     kind_token: str | None = None
-    contents: tuple[BehaviorContent, ...] | None = None
 
     @property
     def unreadable(self) -> bool:
@@ -161,7 +159,6 @@ class SessionTurnRecorder:
             ),
             versions=FusionVersions.of(first),
             kind_token=first["kind_token"],
-            contents=None if first["contents"] is None else tuple(_content(entry) for entry in first["contents"]),
         )
 
     def resume(self, turn: SessionTurn, interrupted: InterruptedRecord, *, sources: tuple[str, ...] = ()) -> str:
@@ -177,7 +174,6 @@ class SessionTurnRecorder:
                 turn,
                 interrupted.description,
                 kind_token=interrupted.kind_token,
-                contents=interrupted.contents,
                 validation_attempts=1,
                 judged_at=interrupted.judged_at,
                 sources=sources,
@@ -194,12 +190,11 @@ class SessionTurnRecorder:
         *,
         kind_token: str,
         validation_attempts: int,
-        contents: tuple[BehaviorContent, ...] | None = None,
         judged_at: datetime | None = None,
         sources: tuple[str, ...] = (),
         versions: FusionVersions | None = None,
     ) -> str:
-        """写这一轮的凭据、判断（带选词结果 ``kind_token`` 与记下的内容 ``contents``，没记是 None）与回执，返回判断的编号。``judged_at`` 与 ``versions`` 只在接着写完
+        """写这一轮的凭据、判断（带选词结果 ``kind_token``）与回执，返回判断的编号。``judged_at`` 与 ``versions`` 只在接着写完
         上一次时给。``sources``
         是这一轮所属的会话源：覆盖记录带上它，会话源的 Behavior 到终态之前不删（做到一半的源隔多久恢复都认得出前几轮写过）。"""
 
@@ -213,7 +208,6 @@ class SessionTurnRecorder:
                 summary=description.summary,
                 basis=tuple(BehaviorFact(semantics=step, fragment_nos=(2,)) for step in description.steps),
                 kind_token=kind_token,
-                contents=contents,
             ),
             # 这一轮已经做完才送到这里；"在不在进行"由下游按时间读，融合不判。
             status=JudgementStatus.ONGOING,
@@ -311,18 +305,6 @@ class SessionTurnRecorder:
             recorded_at=max(self.clock(), turn.completed_at),
             config=self.observations.config,
         )
-
-
-def _content(entry: dict[str, Any]) -> BehaviorContent:
-    """判断记录里的一条内容（存储读时已校过形状）。"""
-
-    return BehaviorContent(
-        quote=entry["quote"],
-        text=entry["text"],
-        raised_by=entry["raised_by"],
-        words=tuple(entry["words"]),
-        deadline=entry["deadline"],
-    )
 
 
 __all__ = ["SESSION_FUSION_VERSION", "InterruptedRecord", "SessionTurnRecorder", "session_observer"]

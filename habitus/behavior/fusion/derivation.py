@@ -42,7 +42,6 @@ from typing import Any
 
 from habitus.behavior.fusion.errors import BehaviorFusionError
 from habitus.behavior.fusion.judgement import (
-    BehaviorContent,
     BehaviorJudgement,
     BehaviorJudgementBatch,
     JudgementStatus,
@@ -90,8 +89,6 @@ class DurableJudgement:
     prompt_version: str
     #: 选词结果（会话 lane 带、物理 lane 不带），见 ``BehaviorClaim.kind_token``。
     kind_token: str | None = None
-    #: 记下的内容（裁定 117），见 ``BehaviorClaim.contents``；None 是没记。
-    contents: tuple[BehaviorContent, ...] | None = None
 
     @property
     def is_readable(self) -> bool:
@@ -146,8 +143,6 @@ def _identity(
     judged_at: datetime,
 ) -> str:
     claim = judgement.claim
-    # 记下的内容是判断内容的一部分；没记（None）时不进身份，身份与没有这一步时逐字节相同（裁定 117）
-    noted = {} if claim.contents is None else {"contents": [content_payload(item) for item in claim.contents]}
     return canonical_digest(
         {
             "schema_version": _IDENTITY_SCHEMA,
@@ -169,7 +164,6 @@ def _identity(
             "status_basis": judgement.status_basis,
             # 选词结果是判断内容的一部分：中断后接着写完不能把旧描述配上新选的词（裁定 101）
             "kind_token": claim.kind_token,
-            **noted,
         }
     )
 
@@ -211,7 +205,6 @@ def _derive(
         fusion_version=fusion_version,
         prompt_version=prompt_version,
         kind_token=claim.kind_token,
-        contents=claim.contents,
     )
 
 
@@ -291,19 +284,6 @@ def judgement_payload(judgement: DurableJudgement) -> dict[str, Any]:
         "fusion_version": judgement.fusion_version,
         "prompt_version": judgement.prompt_version,
         "kind_token": judgement.kind_token,
-        "contents": None if judgement.contents is None else [content_payload(item) for item in judgement.contents],
-    }
-
-
-def content_payload(content: BehaviorContent) -> dict[str, Any]:
-    """一条记下的内容的字典形式（判断记录、行为树上同一个形状）。"""
-
-    return {
-        "quote": content.quote,
-        "text": content.text,
-        "raised_by": content.raised_by,
-        "words": list(content.words),
-        "deadline": content.deadline,
     }
 
 
@@ -324,7 +304,6 @@ __all__ = [
     "FUSION_VERSION",
     "DurableFact",
     "DurableJudgement",
-    "content_payload",
     "derive_judgements",
     "judgement_payload",
     "persistable_judgements",
