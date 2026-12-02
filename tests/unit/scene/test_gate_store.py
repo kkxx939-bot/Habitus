@@ -27,7 +27,7 @@ def settled() -> SettledDay:
     from habitus.scene.weights.gate_model import Mode, WordGate
 
     last_night = GateTable(target=0.2, line=0.6, words={"v": WordGate(Mode.SILENT, 2, 1), "x": WordGate()})
-    return settle(last_night, {"w": [T("9:30")]}, previous=D0 - timedelta(days=1))
+    return settle(last_night, {"w": [(T("9:30"), T("9:30"))]}, previous=D0 - timedelta(days=1))
 
 
 def record() -> GateDay:

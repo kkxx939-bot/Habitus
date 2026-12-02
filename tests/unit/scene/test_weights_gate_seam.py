@@ -37,7 +37,7 @@ from habitus.scene.weights import (
 )
 from habitus.scene.weights.gate_day import GateDay, settle_day
 from habitus.scene.weights.gate_facts import DayFacts, gate_facts_of_day
-from habitus.scene.weights.gate_model import GateMoment, GateTable, starting_table
+from habitus.scene.weights.gate_model import GateMoment, GateTable, SaidMoment, starting_table
 from habitus.scene.weights.gate_store import GateStore
 from habitus.scene.weights.store import WeightStore
 from habitus.series.model import EventSeries, SeriesRecord
@@ -241,12 +241,15 @@ def test_the_facts_match_the_reference_segment_by_segment(prefix: str) -> None:
 # ── 链这一层 ─────────────────────────────────────────────────────────
 
 
-def _said_of(rows: Sequence[Mapping[str, Any]]) -> dict[str, list[datetime]]:
-    said: dict[str, list[datetime]] = {}
+def _said_of(rows: Sequence[Mapping[str, Any]]) -> dict[str, list[SaidMoment]]:
+    """夹具里说了的段：离线"判成说就当立刻被取走"（规格第 25 条），取走时刻 = 到线时刻。"""
+
+    said: dict[str, list[SaidMoment]] = {}
     for row in rows:
         if row["说了"]:
             assert row["到线时刻"] is not None
-            said.setdefault(row["词"], []).append(_moment(row["到线时刻"]))
+            moment = _moment(row["到线时刻"])
+            said.setdefault(row["词"], []).append((moment, moment))
     return said
 
 

@@ -313,7 +313,10 @@ def test_said_moments_land_on_segments_and_mismatches_are_counted() -> None:
     events = [E("A", "8:00"), E("w", "9:00"), E("c", "9:00", "9:10", parents=("w",)), E("B", "10:20")]
     weights = table(entry("w", bias=1.0), entry("v", bias=1.0))
     last = GateTable(target=0.2, line=0.55, words={"v": WordGate(Mode.SILENT, 2, 0)})
-    said = {"w": [T("8:30"), T("7:00"), T("9:05")], "v": [T("9:00")]}
+    said = {
+        "w": [(T("8:30"), T("8:30")), (T("7:00"), T("7:00")), (T("9:05"), T("9:05"))],
+        "v": [(T("9:00"), T("9:00"))],
+    }
     settled = settle_day(weights, events, CALENDAR, (), CONFIG, RULES, last, D1 - timedelta(days=1), said)
     by_key = {(item.word, item.number): item for item in settled.record.segments}
     assert [key for key, item in by_key.items() if item.said] == [("v", 1), ("w", 1)]

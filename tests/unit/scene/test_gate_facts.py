@@ -22,6 +22,7 @@ from habitus.scene.weights import (
     cut_day,
 )
 from habitus.scene.weights.gate_facts import DayFacts, gate_facts_of_day, gate_moments, landing
+from habitus.scene.weights.gate_model import SaidMoment
 
 CST = timezone(timedelta(hours=8))
 LANE = "session"
@@ -101,7 +102,7 @@ def cut_of(weights: WeightTable, events: Sequence[Event]) -> Mapping[str, tuple[
 
 
 def facts(
-    weights: WeightTable, events: Sequence[Event], said: Mapping[str, Sequence[datetime]] | None = None
+    weights: WeightTable, events: Sequence[Event], said: Mapping[str, Sequence[SaidMoment]] | None = None
 ) -> DayFacts:
     return gate_facts_of_day(weights, cut_of(weights, events), said or {})
 
@@ -177,29 +178,29 @@ def test_words_not_in_the_table_are_only_counted() -> None:
 
 
 def test_a_said_moment_inside_a_segment_lands_there() -> None:
-    found = facts(table(entry("w")), DAY, {"w": [T("9:00")]})
+    found = facts(table(entry("w")), DAY, {"w": [(T("9:00"), T("9:00"))]})
     assert (_said_numbers(found), found.unplaced) == ([1], 0)
 
 
 def test_a_said_moment_exactly_at_the_opening_lands_in_that_segment() -> None:
-    found = facts(table(entry("w")), DAY, {"w": [T("8:00")]})
+    found = facts(table(entry("w")), DAY, {"w": [(T("8:00"), T("8:00"))]})
     assert (_said_numbers(found), found.unplaced) == ([1], 0)
 
 
 def test_a_moment_that_ends_one_segment_and_opens_the_next_lands_in_the_next() -> None:
-    found = facts(table(entry("w")), DAY, {"w": [T("10:00")]})
+    found = facts(table(entry("w")), DAY, {"w": [(T("10:00"), T("10:00"))]})
     assert (_said_numbers(found), found.unplaced) == ([2], 0)
 
 
 def test_a_moment_at_the_end_of_the_last_segment_still_lands_in_it() -> None:
     """当天最后一段的结束 = 当天最后所见；那一刻到线说了的落回这一段（"开段 ≤ t < 结束"会落不进）。"""
 
-    found = facts(table(entry("w")), DAY, {"w": [T("11:00")]})
+    found = facts(table(entry("w")), DAY, {"w": [(T("11:00"), T("11:00"))]})
     assert (_said_numbers(found), found.unplaced) == ([2], 0)
 
 
 def test_a_moment_before_any_segment_opens_cannot_land() -> None:
-    found = facts(table(entry("w")), DAY, {"w": [T("7:00")]})
+    found = facts(table(entry("w")), DAY, {"w": [(T("7:00"), T("7:00"))]})
     assert (_said_numbers(found), found.unplaced) == ([], 1)
 
 
@@ -210,17 +211,17 @@ def test_a_moment_landing_in_a_segment_that_ends_as_it_opens_is_unplaced() -> No
     weights = table(entry("w"))
     spans = [(item.number, item.started_at, item.ended_at) for item in cut_of(weights, events)["w"]]
     assert spans == [(1, T("8:00"), T("9:00")), (2, T("9:00"), T("9:00")), (3, T("9:10"), T("10:20"))]
-    found = facts(weights, events, {"w": [T("9:00"), T("9:05")]})
+    found = facts(weights, events, {"w": [(T("9:00"), T("9:00")), (T("9:05"), T("9:05"))]})
     assert (_said_numbers(found), found.unplaced) == ([], 2)
 
 
 def test_a_second_moment_landing_in_the_same_segment_is_unplaced() -> None:
-    found = facts(table(entry("w")), DAY, {"w": [T("9:30"), T("8:30")]})
+    found = facts(table(entry("w")), DAY, {"w": [(T("9:30"), T("9:30")), (T("8:30"), T("8:30"))]})
     assert (_said_numbers(found), found.unplaced) == ([1], 1)
 
 
 def test_a_said_word_without_listed_segments_is_unplaced() -> None:
-    found = facts(table(entry("w")), DAY, {"A": [T("9:00")], "z": [T("9:00")]})
+    found = facts(table(entry("w")), DAY, {"A": [(T("9:00"), T("9:00"))], "z": [(T("9:00"), T("9:00"))]})
     assert (found.unplaced, [item for item in found.segments if item.said]) == (2, [])
 
 
@@ -233,3 +234,59 @@ def test_landing_picks_the_last_segment_opened_no_later_than_the_moment() -> Non
     assert landing(spans, T("23:00")) == 4
     assert landing(spans[::-1], T("10:30")) == 3
     assert landing([], T("10:00")) is None
+
+
+# ── "说了"带取走时刻：落段照旧按到线时刻，取走时刻只定"取走时他已经开口去做了"（规格第 24a 条） ─────
+
+
+def _flags(found: DayFacts, word: str = "w") -> dict[int, bool]:
+    return {item.number: item.said_after_start for item in found.segments if item.word == word and item.said}
+
+
+def test_taken_before_the_segment_ends_is_not_after_start() -> None:
+    found = facts(table(entry("w")), DAY, {"w": [(T("9:00"), T("9:59"))]})
+    assert (_flags(found), found.unplaced) == ({1: False}, 0)
+
+
+def test_taken_exactly_when_he_starts_is_after_start() -> None:
+    found = facts(table(entry("w")), DAY, {"w": [(T("9:00"), T("10:00"))]})
+    assert (_flags(found), found.unplaced) == ({1: True}, 0)
+
+
+def test_taken_later_than_the_end_still_lands_by_the_reach_moment_and_is_after_start() -> None:
+    """取走时刻 10:30 落在第 2 段里，但落段只看到线时刻 9:00：仍是第 1 段。"""
+
+    found = facts(table(entry("w")), DAY, {"w": [(T("9:00"), T("10:30"))]})
+    assert (_flags(found), found.unplaced) == ({1: True}, 0)
+
+
+def test_a_segment_he_never_did_is_not_after_start_however_late_it_is_taken() -> None:
+    """第 2 段没做，结束是当天最后所见 11:00；23:00 才取走也不是这一格。"""
+
+    found = facts(table(entry("w")), DAY, {"w": [(T("10:30"), T("23:00"))]})
+    assert (_flags(found), found.unplaced) == ({2: False}, 0)
+
+
+def test_a_segment_with_an_unknown_answer_is_not_after_start() -> None:
+    events = [E("A", "8:00"), E("w", "10:00", reminded=True), E("B", "11:00")]
+    found = facts(table(entry("w")), events, {"w": [(T("9:00"), T("10:30"))]})
+    assert found.segments[0].answer is Answer.UNKNOWN
+    assert _flags(found) == {1: False}
+
+
+def test_unsaid_segments_are_not_after_start() -> None:
+    found = facts(table(entry("w")), DAY)
+    assert [item.said_after_start for item in found.segments] == [False, False]
+
+
+def test_each_said_segment_hands_out_the_reach_moment_that_landed_in_it() -> None:
+    """落进来的那一条的到线时刻按（词，段号）交出来；挂不上的不交。"""
+
+    found = facts(
+        table(entry("w")),
+        DAY,
+        {"w": [(T("9:30"), T("9:31")), (T("9:40"), T("9:41")), (T("7:00"), T("7:01")), (T("10:20"), T("10:21"))]},
+    )
+    assert found.reached == {("w", 1): T("9:30"), ("w", 2): T("10:20")}
+    assert found.unplaced == 2
+    assert facts(table(entry("w")), DAY).reached == {}

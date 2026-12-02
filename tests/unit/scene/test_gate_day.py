@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 
 import pytest
 
@@ -25,7 +25,16 @@ from habitus.scene.weights.gate_day import (
     tally,
 )
 from habitus.scene.weights.gate_facts import gate_facts_of_day
-from habitus.scene.weights.gate_model import Bucket, GateRules, GateTable, Mode, Result, WordGate, starting_table
+from habitus.scene.weights.gate_model import (
+    Bucket,
+    GateRules,
+    GateTable,
+    Mode,
+    Result,
+    SaidMoment,
+    WordGate,
+    starting_table,
+)
 from tests.unit.scene.gate_fixtures import rules
 from tests.unit.scene.test_gate_facts import CALENDAR, CONFIG, D0, D1, LANE, E, T, cut_of, entry, table
 
@@ -39,7 +48,7 @@ FINAL = rules()
 
 def settle(
     last_night: GateTable | None = None,
-    said: Mapping[str, Sequence[datetime]] | None = None,
+    said: Mapping[str, Sequence[SaidMoment]] | None = None,
     *,
     gate_rules: GateRules = FINAL,
     previous: date | None = None,
@@ -126,26 +135,26 @@ def test_an_empty_day_writes_an_empty_record_and_keeps_the_table() -> None:
 
 
 def test_a_said_segment_that_the_rules_would_also_say_is_not_mismatched() -> None:
-    day = settle(GateTable(target=0.2, line=0.6), {"w": [T("9:30")]})
+    day = settle(GateTable(target=0.2, line=0.6), {"w": [(T("9:30"), T("9:30"))]})
     assert _entry(day, "w", 1).said and _entry(day, "w", 1).bucket is Bucket.SAID
     assert (day.unplaced, day.mismatched) == (0, 0)
 
 
 def test_said_while_silent_in_the_morning_is_mismatched() -> None:
     last_night = GateTable(target=0.2, line=0.6, words={"w": WordGate(Mode.SILENT, 2, 0)})
-    day = settle(last_night, {"w": [T("9:30")]})
+    day = settle(last_night, {"w": [(T("9:30"), T("9:30"))]})
     assert _entry(day, "w", 1).result is Result.RIGHT
     assert (day.unplaced, day.mismatched) == (0, 1)
 
 
 def test_said_without_reaching_the_line_is_mismatched() -> None:
-    day = settle(GateTable(target=0.2, line=0.6), {"v": [T("9:30")]})
+    day = settle(GateTable(target=0.2, line=0.6), {"v": [(T("9:30"), T("9:30"))]})
     assert _entry(day, "v", 1).said
     assert (day.unplaced, day.mismatched) == (0, 1)
 
 
 def test_the_same_word_said_in_two_segments_is_mismatched_past_the_daily_limit() -> None:
-    said = {"w": [T("9:30"), T("10:30")]}
+    said = {"w": [(T("9:30"), T("9:30")), (T("10:30"), T("10:30"))]}
     line = GateTable(target=0.2, line=0.5)
     limited = settle(line, said)
     assert [_entry(limited, "w", k).said for k in (1, 2)] == [True, True]
@@ -155,9 +164,61 @@ def test_the_same_word_said_in_two_segments_is_mismatched_past_the_daily_limit()
 
 
 def test_unplaced_said_moments_are_counted_not_attached() -> None:
-    day = settle(GateTable(target=0.2, line=0.6), {"w": [T("7:00"), T("9:30"), T("9:40")], "z": [T("9:00")]})
+    day = settle(
+        GateTable(target=0.2, line=0.6),
+        {"w": [(T("7:00"), T("7:00")), (T("9:30"), T("9:30")), (T("9:40"), T("9:40"))], "z": [(T("9:00"), T("9:00"))]},
+    )
     assert [item.said for item in day.record.segments] == [False, True, False]
     assert (day.unplaced, day.mismatched) == (3, 0)
+
+
+def test_taken_after_he_started_is_counted_as_after_start_and_leaves_line_and_state() -> None:
+    """w 第 1 段 10:00 他开始做；10:00 取走（不早于结束）→ 说了、不算、不进线、不动状态、占一次；``after_start`` 1。"""
+
+    last_night = GateTable(target=0.2, line=0.6, words={"w": WordGate(Mode.REMIND, 1, 0)})
+    day = settle(last_night, {"w": [(T("9:00"), T("10:00"))]})
+    first = _entry(day, "w", 1)
+    assert (first.said, first.answer, first.bucket, first.result, first.counted) == (
+        True,
+        Answer.DONE,
+        Bucket.SAID,
+        Result.UNCOUNTED,
+        False,
+    )
+    assert day.record.table.line == 0.6 and day.record.table.words["w"] == WordGate(Mode.REMIND, 1, 0)
+    assert tally([day])["said"] == {"unplaced": 0, "mismatched": 0, "after_start": 1, "shifted": 0}
+
+
+def test_taken_before_he_started_is_right_and_not_after_start() -> None:
+    last_night = GateTable(target=0.2, line=0.6, words={"w": WordGate(Mode.REMIND, 1, 0)})
+    day = settle(last_night, {"w": [(T("9:00"), T("9:59"))]})
+    assert (_entry(day, "w", 1).result, _entry(day, "w", 1).counted) == (Result.RIGHT, True)
+    assert day.record.table.words["w"] == WordGate(Mode.REMIND, 0, 0)
+    assert tally([day])["said"]["after_start"] == 0
+
+
+def test_silent_in_the_morning_said_after_he_started_takes_the_slot_only() -> None:
+    """线 0.5：w 第 2 段 10:00 也到线，照第 4 关挡住、不进线。"""
+
+    last_night = GateTable(target=0.2, line=0.5, words={"w": WordGate(Mode.SILENT, 2, 1)})
+    day = settle(last_night, {"w": [(T("9:00"), T("10:30"))]})
+    assert (_entry(day, "w", 1).bucket, _entry(day, "w", 1).result) == (Bucket.SAID, Result.UNCOUNTED)
+    assert (_entry(day, "w", 2).bucket, _entry(day, "w", 2).counted) == (Bucket.DAILY_LIMIT, False)
+    assert day.record.table.words["w"] == WordGate(Mode.SILENT, 2, 1) and day.record.table.line == 0.5
+    assert (day.mismatched, tally([day])["said"]["after_start"]) == (1, 1)
+
+
+def test_shifted_counts_said_segments_whose_reach_moment_differs_from_tonights() -> None:
+    """按 0.6 的线 w 第 1 段晚上 9:00 到线：流水记 9:00 不算挪了、记 9:30 算；v 晚上没到线也算；挂不上的不算。"""
+
+    line = GateTable(target=0.2, line=0.6)
+    same = settle(line, {"w": [(T("9:00"), T("9:05"))]})
+    assert (same.shifted, tally([same])["said"]["shifted"]) == (0, 0)
+    moved = settle(line, {"w": [(T("9:30"), T("9:35"))]})
+    assert (moved.shifted, tally([moved])["said"]["shifted"]) == (1, 1)
+    never = settle(line, {"v": [(T("9:30"), T("9:35"))], "w": [(T("7:00"), T("7:05"))]})
+    assert (never.shifted, never.unplaced) == (1, 1)
+    assert settle(line).shifted == 0
 
 
 # ── 值对象 ───────────────────────────────────────────────────────────
@@ -210,8 +271,10 @@ def test_a_record_holds_its_segments_once_in_word_and_number_order() -> None:
 # ── 报告里的数 ───────────────────────────────────────────────────────
 
 
-def _settled(record: GateDay, unlisted: int = 0, unplaced: int = 0, mismatched: int = 0) -> SettledDay:
-    return SettledDay(record=record, unlisted=unlisted, unplaced=unplaced, mismatched=mismatched)
+def _settled(
+    record: GateDay, unlisted: int = 0, unplaced: int = 0, mismatched: int = 0, shifted: int = 0
+) -> SettledDay:
+    return SettledDay(record=record, unlisted=unlisted, unplaced=unplaced, mismatched=mismatched, shifted=shifted)
 
 
 def test_the_codes_cover_every_bucket_and_result() -> None:
@@ -242,6 +305,8 @@ def test_tally_adds_up_every_number() -> None:
             _item("d", 1, ended_at=T("8:00"), bucket=Bucket.NEVER_OPEN, counted=False, result=None, confidence=0.8),
             _item("e", 1, bucket=Bucket.BELOW_LINE, counted=False, result=None, reached_at=None, confidence=None),
             _item("f", 1, answer=Answer.NOT_DONE, bucket=Bucket.SILENT, result=Result.MISPREDICTED, confidence=0.7),
+            _item("g", 1, said=True, bucket=Bucket.SAID, counted=False, result=Result.UNCOUNTED, confidence=0.7),
+            _item("h", 1, answer=Answer.UNKNOWN, said=True, bucket=Bucket.SAID, counted=False, result=Result.UNCOUNTED),
         ],
         day=D1,
     )
@@ -251,12 +316,12 @@ def test_tally_adds_up_every_number() -> None:
         line=0.62,
         target=0.25,
     )
-    found = tally([_settled(first, 3, 1, 2), _settled(second, 4, 0, 1)])
+    found = tally([_settled(first, 3, 1, 2, 1), _settled(second, 4, 0, 1, 2)])
     assert found["unlisted_segments"] == 7
-    assert found["said"] == {"unplaced": 1, "mismatched": 3}
+    assert found["said"] == {"unplaced": 1, "mismatched": 3, "after_start": 1, "shifted": 3}
     assert found["segments"] == {
         "never_open": 1,
-        "said": 2,
+        "said": 4,
         "too_few": 1,
         "below_line": 1,
         "daily_limit": 0,
@@ -264,18 +329,19 @@ def test_tally_adds_up_every_number() -> None:
         "silent": 1,
         "after_resume": 0,
     }
-    assert found["results"] == {"right": 1, "wrong": 1, "predicted": 0, "mispredicted": 1, "uncounted": 2}
+    assert found["results"] == {"right": 1, "wrong": 1, "predicted": 0, "mispredicted": 1, "uncounted": 4}
     assert (found["line"], found["target"]) == (0.62, 0.25)
-    # 有 loss 的：a1 做了 0.9、a2 没做 0.99999→夹到 0.9999、b1 做了 0.00001→夹到 0.0001、f1 没做 0.7；
-    # c1 不知道没有、d1 一开段就结束不算、e1 没到线没有
-    expected = -math.log(0.9) - math.log(1 - 0.9999) - math.log(0.0001) - math.log(1 - 0.7)
-    assert found["loss_segments"] == 4
+    # 有 loss 的：a1 做了 0.9、a2 没做 0.99999→夹到 0.9999、b1 做了 0.00001→夹到 0.0001、f1 没做 0.7、g1 做了 0.7；
+    # c1、h1 不知道没有、d1 一开段就结束不算、e1 没到线没有
+    expected = -math.log(0.9) - math.log(1 - 0.9999) - math.log(0.0001) - math.log(1 - 0.7) - math.log(0.7)
+    assert found["loss_segments"] == 5
     assert found["loss_sum"] == pytest.approx(expected, abs=1e-12)
 
 
 def test_tally_of_no_days_has_no_line() -> None:
     found = tally([])
     assert (found["line"], found["target"], found["loss_segments"], found["loss_sum"]) == (None, None, 0, 0.0)
+    assert found["said"] == {"unplaced": 0, "mismatched": 0, "after_start": 0, "shifted": 0}
     assert found["segments"]["said"] == 0 and found["results"]["right"] == 0
 
 
@@ -289,7 +355,7 @@ def test_tally_reports_the_line_of_the_last_day_by_date() -> None:
 
 
 def test_tally_of_the_built_day_matches_its_record() -> None:
-    day = settle(GateTable(target=0.2, line=0.6), {"w": [T("9:30")]})
+    day = settle(GateTable(target=0.2, line=0.6), {"w": [(T("9:30"), T("9:30"))]})
     found = tally([day])
     assert found["segments"]["said"] == 1 and found["segments"]["below_line"] == 2
     assert found["results"]["right"] == 1

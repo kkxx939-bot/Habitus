@@ -19,9 +19,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from pathlib import Path
 
 from habitus.behavior.document import BehaviorDocumentConfig
 from habitus.behavior.fusion import BehaviorFusionReceiptStore, BehaviorJudgementStore
@@ -68,8 +69,9 @@ from habitus.config.loader import construct_overrides
 from habitus.foundation.observability import NullObserver, ObservationEvent, Observer, observe_operation
 from habitus.infrastructure.store.contracts.lock import LockStore
 from habitus.model_client import MODEL_UNAVAILABLE, ModelUnreachable, StructuredChatClient
-from habitus.runtime.behavior_kinds import vocabulary_parts
+from habitus.runtime.behavior_kinds import vocabulary_picker, vocabulary_store
 from habitus.runtime.daytime_gate import build_daytime_gate
+from habitus.runtime.foresight_outlet import ReminderOutlet
 from habitus.runtime.unsealed import WordedFromJudgements
 
 
@@ -248,6 +250,19 @@ def behavior_domain_configs(behavior: BehaviorConfig) -> BehaviorDomainConfigs:
     )
 
 
+def vocabulary_stores(config: HabitusConfig, lock_store: LockStore) -> dict[Lane, BehaviorKindStore]:
+    """两支的词表状态（行为侧开着才有，关着是空的）：组合根在行为侧之前造，提醒出口按它们取类名，再原样交给行为侧的装配。
+    构造不碰盘。"""
+
+    if not config.behavior.enabled:
+        return {}
+    domain = behavior_domain_configs(config.behavior)
+    return {
+        lane: vocabulary_store(lane, config.behavior_root / lane.value, domain, lock_store)
+        for lane in (Lane.SESSION, Lane.PHYSICAL)
+    }
+
+
 def build_behavior_components(
     config: HabitusConfig,
     *,
@@ -257,10 +272,13 @@ def build_behavior_components(
     clock: Callable[[], datetime] | None = None,
     source_settled: Callable[[str], bool] | None = None,
     calendar: DayTypeCalendar | None,
+    kind_stores: Mapping[Lane, BehaviorKindStore],
+    outlet: ReminderOutlet | None,
 ) -> BehaviorBranches | None:
     """组装行为管线的两支；``primary_subject`` 未配置时返回 None（行为侧未启用）。``source_settled`` 答"这份会话源的
     Behavior 到终态了没有"（会话 lane 的覆盖记录据它释放）；behavior 不 import conversation，由这里注入。``calendar`` 是组合根
-    两支共用的当地日历（会话一支"这一轮记下来了"的口用它，裁定 119）。
+    两支共用的当地日历（会话一支"这一轮记下来了"的口用它，裁定 119）。``kind_stores`` 是组合根先造好的两支词表状态
+    （``vocabulary_stores``），``outlet`` 是组合根造的那一个提醒出口（预测层没开是 None），交给会话一支。
 
     无存储写入、无模型请求——与 ``build_runtime`` 同一纪律。
     """
@@ -278,6 +296,8 @@ def build_behavior_components(
             clock=clock,
             source_settled=source_settled,
             calendar=calendar,
+            kind_store=kind_stores[lane],
+            outlet=outlet,
         )
 
     return BehaviorBranches(session=branch(Lane.SESSION), physical=branch(Lane.PHYSICAL))
@@ -293,6 +313,8 @@ def _build_branch(
     clock: Callable[[], datetime] | None,
     source_settled: Callable[[str], bool] | None = None,
     calendar: DayTypeCalendar | None,
+    kind_store: BehaviorKindStore,
+    outlet: ReminderOutlet | None,
 ) -> BehaviorRuntimeComponents:
     """一条 lane 的那一支。全部存储传这一支的根（各存储按自己的契约派生子路径，传子目录会造成
     目录二次嵌套与锁键漂移）；事件与空白在 habitus 树里这一支的视图下；归约的 sweep 锁按支派生，两支互不相抢。"""
@@ -302,12 +324,6 @@ def _build_branch(
     root = config.behavior_root / lane.value
     # 这一支发出的每条观测事件都带上是哪一支：两支的事件、指标同名，不带就分不出、还会互相盖掉。
     observer = None if observer is None else LaneObserver(observer, lane)
-    context_lookback = (
-        float(behavior_config.context_lookback_seconds)
-        if behavior_config.context_lookback_seconds is not None
-        else FUSION_CONTEXT_LOOKBACK_SECONDS
-    )
-
     # 存储的容量闸从 Config 边界进来；没写的是各领域配置的默认值
     observations = BehaviorObservationStore(root, config=domain.observation)
     judgements = BehaviorJudgementStore(root, config=domain.fusion)
@@ -318,15 +334,64 @@ def _build_branch(
         window_days=behavior_config.coverage_window_days,
         settled=source_settled if lane is Lane.SESSION else None,
     )
-
     tree = BehaviorTree(config.tree_root, lane=lane.value, tree_config=domain.tree, document_config=domain.document)
-    # 词表状态与选词器（``runtime.behavior_kinds``）：词表文件在这一支的树外根下；门槛从唯一的 Config 边界进来，模型只经
-    # KindModelCaller 一个触点
-    kind_store, picker = vocabulary_parts(structured_chat, lane, root, domain, lock_store)
+    # 选词器拿组合根造好的这一支词表状态（``runtime.behavior_kinds``；模型只经 KindModelCaller 一个触点）
+    picker = vocabulary_picker(structured_chat, lane, kind_store, domain)
     reduction_ledger = BehaviorReductionLedger(root / "reduction")
     # 重试的堆只在有换代时建（换代随语义树开）：没人来试的堆只会一直满着
     backlog = RetryBacklogStore(root, max_items=behavior_config.retry_backlog_max) if config.scene.enabled else None
-    reduction_runner = BehaviorReductionRunner(
+    reduction_runner = _reduction_runner(
+        config, lane, domain, root, judgements=judgements, observations=observations, receipts=receipts, tree=tree,
+        coverage=coverage, lock_store=lock_store, picker=picker, ledger=reduction_ledger, backlog=backlog, clock=clock,
+        observer=observer,
+    )  # fmt: skip
+    fusion = _fusion(
+        config, lane, domain, root, structured_chat=structured_chat, observations=observations, judgements=judgements,
+        receipts=receipts, coverage=coverage, picker=picker, kind_store=kind_store, tree=tree, backlog=backlog,
+        calendar=calendar, ledger=reduction_ledger, outlet=outlet, clock=clock,
+    )  # fmt: skip
+    return BehaviorRuntimeComponents(
+        lane=lane,
+        observations=observations,
+        judgements=judgements,
+        receipts=receipts,
+        coverage=coverage,
+        tree=tree,
+        kind_store=kind_store,
+        picker=picker,
+        reduction_runner=reduction_runner,
+        fusion=fusion,
+        retry_backlog=backlog,
+    )
+
+
+def _reduction_runner(
+    config: HabitusConfig,
+    lane: Lane,
+    domain: BehaviorDomainConfigs,
+    root: Path,
+    *,
+    judgements: BehaviorJudgementStore,
+    observations: BehaviorObservationStore,
+    receipts: BehaviorFusionReceiptStore,
+    tree: BehaviorTree,
+    coverage: BehaviorCoverageIndex,
+    lock_store: LockStore,
+    picker: WordPicker,
+    ledger: BehaviorReductionLedger,
+    backlog: RetryBacklogStore | None,
+    clock: Callable[[], datetime] | None,
+    observer: Observer | None,
+) -> BehaviorReductionRunner:
+    """一支的归约：读这一支的判断、回执、覆盖索引，写这一支的树视图；物理一支在这里选词。"""
+
+    behavior_config = config.behavior
+    context_lookback = (
+        float(behavior_config.context_lookback_seconds)
+        if behavior_config.context_lookback_seconds is not None
+        else FUSION_CONTEXT_LOOKBACK_SECONDS
+    )
+    return BehaviorReductionRunner(
         judgements=judgements,
         observations=observations,
         receipts=receipts,
@@ -334,10 +399,10 @@ def _build_branch(
         lock_store=lock_store,
         # 会话一支的判断都带着选词结果（在 lane 里选好），归约对它不调模型；物理一支在这里选
         kinds=KindStamping(picker if lane is Lane.PHYSICAL else None, lane=lane),
-        ledger=reduction_ledger,
+        ledger=ledger,
         # 脏日日志只有换代、模型队列读序列时读（语义树开着才有换代；两支各一条管线、各记各的）
         dirty_days=DirtyDayLog(root / "reduction") if config.scene.enabled else None,
-        failed_chains=FailedChains(judgements, ledger=reduction_ledger, clock=clock or _utc_now, backlog=backlog),
+        failed_chains=FailedChains(judgements, ledger=ledger, clock=clock or _utc_now, backlog=backlog),
         clock=clock,
         context_lookback_seconds=context_lookback,
         # 会话 lane 的记录一送到就封口（裁定 31）；物理 lane 仍等满窗口
@@ -351,7 +416,32 @@ def _build_branch(
         ),
         observer=observer,
     )
-    fusion: SessionLane | PhysicalLane
+
+
+def _fusion(
+    config: HabitusConfig,
+    lane: Lane,
+    domain: BehaviorDomainConfigs,
+    root: Path,
+    *,
+    structured_chat: StructuredChatClient,
+    observations: BehaviorObservationStore,
+    judgements: BehaviorJudgementStore,
+    receipts: BehaviorFusionReceiptStore,
+    coverage: BehaviorCoverageIndex,
+    picker: WordPicker,
+    kind_store: BehaviorKindStore,
+    tree: BehaviorTree,
+    backlog: RetryBacklogStore | None,
+    calendar: DayTypeCalendar | None,
+    ledger: BehaviorReductionLedger,
+    outlet: ReminderOutlet | None,
+    clock: Callable[[], datetime] | None,
+) -> SessionLane | PhysicalLane:
+    """一支的融合前端，写的是这一支同一套存储：会话一支一轮一条判断（描述、选词两次调用）；物理一支上游一份交付一段一条判断
+    （不调模型）。"""
+
+    behavior_config = config.behavior
     if lane is Lane.SESSION:
         recorder = SessionTurnRecorder(
             observations=observations,
@@ -362,36 +452,22 @@ def _build_branch(
             zone=config.locale.zone(),
             clock=clock or _utc_now,
         )
-        fusion = _session_lane(
+        return _session_lane(
             structured_chat, recorder, domain.session, picker=picker, kinds=kind_store, tree=tree, backlog=backlog,
-            settings=config, calendar=calendar, ledger=reduction_ledger,
+            settings=config, calendar=calendar, ledger=ledger, outlet=outlet,
         )  # fmt: skip
-    else:
-        fusion = PhysicalLane(
-            PhysicalSegmentRecorder(
-                observations=observations,
-                judgements=judgements,
-                receipts=receipts,
-                coverage=coverage,
-                ledger=PhysicalSegmentLedger(root),
-                primary_subject=behavior_config.primary_subject,
-                clock=clock or _utc_now,
-                config=domain.physical,
-            ),
-            max_backfill_days=config.lifecycle.physical_max_backfill_days,
-        )
-    return BehaviorRuntimeComponents(
-        lane=lane,
-        observations=observations,
-        judgements=judgements,
-        receipts=receipts,
-        coverage=coverage,
-        tree=tree,
-        kind_store=kind_store,
-        picker=picker,
-        reduction_runner=reduction_runner,
-        fusion=fusion,
-        retry_backlog=backlog,
+    return PhysicalLane(
+        PhysicalSegmentRecorder(
+            observations=observations,
+            judgements=judgements,
+            receipts=receipts,
+            coverage=coverage,
+            ledger=PhysicalSegmentLedger(root),
+            primary_subject=behavior_config.primary_subject,
+            clock=clock or _utc_now,
+            config=domain.physical,
+        ),
+        max_backfill_days=config.lifecycle.physical_max_backfill_days,
     )
 
 
@@ -471,9 +547,10 @@ def _session_lane(
     settings: HabitusConfig,
     calendar: DayTypeCalendar | None,
     ledger: BehaviorReductionLedger,
+    outlet: ReminderOutlet | None,
 ) -> SessionLane:
     """会话一支的融合：描述、选词两次调用；"这一轮记下来了"的口（裁定 119）随构造器交进去，读没落树的判断用这一支的判断存储与
-    消费账本，时钟是这一支记判断那一个。"""
+    消费账本，时钟是这一支记判断那一个。``outlet`` 是组合根造的那一个提醒出口（预测层没开是 None），现在还不交给口。"""
 
     worded = WordedFromJudgements(recorder.judgements, ledger)
     daytime = build_daytime_gate(settings, calendar, tree=tree, kinds=kinds, unsealed=worded, clock=recorder.clock)
@@ -514,4 +591,5 @@ __all__ = [
     "behavior_domain_configs",
     "build_behavior_components",
     "deliver_physical",
+    "vocabulary_stores",
 ]

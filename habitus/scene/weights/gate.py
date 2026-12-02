@@ -2,7 +2,8 @@
 
 - ``judge_open_segment``：白天，一段还开着的段到此刻为止能不能说。用昨晚的表，不看答案；按 1 → 2 → 4 → 3 的次序查。
 - ``settle_gate_day``：晚上，拿当天每一段的事实（含"说了"）按 (词, 段号) 记账、走状态，最后一起挪线、一晚只夹一次。
-  说了的段以事实为准，不重判门禁；一开段就结束的段什么都不动。
+  说了的段以事实为准，不重判门禁；一开段就结束的段什么都不动。说了、做了、但取走时他已经开始做了（裁定 129）：占一次，
+  结果不算、不进线、不动状态。
 """
 
 from __future__ import annotations
@@ -73,10 +74,10 @@ def _ordered(segments: Iterable[GateSegment]) -> list[GateSegment]:
     return ordered
 
 
-def _said(rules: GateRules, current: WordGate, answer: Answer) -> tuple[Result, bool, WordGate]:
-    """说了的段：结果、进不进线、走过以后的状态。进静默时连错不清零。"""
+def _said(rules: GateRules, current: WordGate, answer: Answer, after_start: bool) -> tuple[Result, bool, WordGate]:
+    """说了的段：结果、进不进线、走过以后的状态。进静默时连错不清零。不知道的、做了但取走时他已经开始做了的：不算。"""
 
-    if answer is Answer.UNKNOWN:
+    if answer is Answer.UNKNOWN or (answer is Answer.DONE and after_start):
         return Result.UNCOUNTED, False, current
     if answer is Answer.DONE:
         return Result.RIGHT, True, WordGate(current.mode, 0, current.hits)
@@ -129,7 +130,8 @@ class _Night:
     def _said(self, segment: GateSegment) -> tuple[Bucket, bool, Result]:
         word = segment.word
         self.taken[word] = self.taken.get(word, 0) + 1
-        result, counted, self.words[word] = _said(self.rules, self.words.get(word, WordGate()), segment.answer)
+        current = self.words.get(word, WordGate())
+        result, counted, self.words[word] = _said(self.rules, current, segment.answer, segment.said_after_start)
         return Bucket.SAID, counted, result
 
     def _unsaid(

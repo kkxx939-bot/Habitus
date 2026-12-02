@@ -2,8 +2,11 @@
 
 - 表里有的词每一段出一条事实：自然做过几次取这张表的；每个时刻的把握 = ``entry.confidence(那一刻在场的)``，全部时刻、不压缩；
   答案原样用 ``Segment.answer``。表里没有的词只数段数。
-- "说了"从外面给进来：``{词: [到线时刻, …]}``。每个时刻落到这件事"开段不晚于它的最后一段"（``landing``）；落不进任何一段、
-  落进一开段就结束的段、同一段落进的第二条起，都不挂到段上，数进 ``unplaced``。
+- "说了"从外面给进来：``{词: [(到线时刻, 被取走的时刻), …]}``。落段只看到线时刻：落到这件事"开段不晚于它的最后一段"
+  （``landing``）；落不进任何一段、落进一开段就结束的段、同一段落进的第二条起，都不挂到段上，数进 ``unplaced``。
+- 被取走的时刻只用来定"说了的时候他已经开始做了"（裁定 129）：落进的那一段答案是做了、取走的时刻不早于这一段的结束（他开始
+  做的那一刻）。两个时刻同一台机器的钟，只在这里比；门禁的算法只收这个事实。
+- 挂上了的每一段交出落进来的那条的到线时刻（``reached``），一天怎么算拿它和晚上算出的到线时刻比。
 """
 
 from __future__ import annotations
@@ -12,17 +15,19 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from habitus.scene.weights.gate_model import GateMoment, GateSegment
-from habitus.scene.weights.model import Segment, WeightTable, WordEntry
+from habitus.scene.weights.gate_model import GateMoment, GateSegment, SaidMoment
+from habitus.scene.weights.model import Answer, Segment, WeightTable, WordEntry
 
 
 @dataclass(frozen=True)
 class DayFacts:
-    """一天的事实：表里有的词的每一段（按词、段号排），表里没有的词的段数，挂不到段上的"说了"条数。"""
+    """一天的事实：表里有的词的每一段（按词、段号排），表里没有的词的段数，挂不到段上的"说了"条数，挂上了的每一段
+    （词, 段号）落进来的那条的到线时刻。"""
 
     segments: tuple[GateSegment, ...]
     unlisted: int
     unplaced: int
+    reached: Mapping[tuple[str, int], datetime]
 
 
 def gate_moments(entry: WordEntry, segment: Segment) -> tuple[GateMoment, ...]:
@@ -53,26 +58,35 @@ def _fact(entry: WordEntry, segment: Segment) -> GateSegment:
     )
 
 
-def _place(facts: Sequence[GateSegment], moments: Sequence[datetime]) -> tuple[set[int], int]:
-    """一件事的"说了"落到哪几段（段号），和挂不上的条数。"""
+def _place(facts: Sequence[GateSegment], said: Sequence[SaidMoment]) -> tuple[dict[int, SaidMoment], int]:
+    """一件事的"说了"按到线时刻落到哪几段（段号 → 落进来的那一条），和挂不上的条数。"""
 
     by_number = {item.number: item for item in facts}
     spans = [(item.number, item.opened_at) for item in facts]
-    placed: set[int] = set()
+    placed: dict[int, SaidMoment] = {}
     unplaced = 0
-    for at in moments:
-        number = landing(spans, at)
+    for moment in said:
+        number = landing(spans, moment[0])
         if number is None or number in placed or by_number[number].opened_at >= by_number[number].ended_at:
             unplaced += 1
             continue
-        placed.add(number)
+        placed[number] = moment
     return placed, unplaced
 
 
+def _with_said(fact: GateSegment, moment: SaidMoment | None) -> GateSegment:
+    """挂上"说了"：取走的时刻不早于这一段的结束、答案是做了，就是说了的时候他已经开始做了。"""
+
+    if moment is None:
+        return replace(fact, said=False)
+    after_start = fact.answer is Answer.DONE and moment[1] >= fact.ended_at
+    return replace(fact, said=True, said_after_start=after_start)
+
+
 def gate_facts_of_day(
-    table: WeightTable, cut: Mapping[str, Sequence[Segment]], said: Mapping[str, Sequence[datetime]]
+    table: WeightTable, cut: Mapping[str, Sequence[Segment]], said: Mapping[str, Sequence[SaidMoment]]
 ) -> DayFacts:
-    """``cut`` 是 ``cut_day`` 用这张表切出的那一天；``said`` 是这一天每件事"说了"的到线时刻。"""
+    """``cut`` 是 ``cut_day`` 用这张表切出的那一天；``said`` 是这一天每件事"说了"的（到线时刻, 被取走的时刻）。"""
 
     by_word: dict[str, list[GateSegment]] = {}
     unlisted = 0
@@ -83,12 +97,14 @@ def gate_facts_of_day(
             continue
         by_word[word] = sorted((_fact(entry, segment) for segment in segments), key=lambda item: item.number)
     unplaced = 0
+    reached: dict[tuple[str, int], datetime] = {}
     for word, moments in said.items():
         placed, missed = _place(by_word.get(word, ()), moments)
         unplaced += missed
-        by_word[word] = [replace(item, said=item.number in placed) for item in by_word.get(word, ())]
+        reached.update({(word, number): moment[0] for number, moment in placed.items()})
+        by_word[word] = [_with_said(item, placed.get(item.number)) for item in by_word.get(word, ())]
     ordered = sorted((item for items in by_word.values() for item in items), key=lambda item: (item.word, item.number))
-    return DayFacts(tuple(ordered), unlisted, unplaced)
+    return DayFacts(tuple(ordered), unlisted, unplaced, reached)
 
 
 __all__ = ["DayFacts", "gate_facts_of_day", "gate_moments", "landing"]

@@ -463,7 +463,9 @@ def test_runtime_memory_search_facade_uses_the_real_search_service_and_lifecycle
     asyncio.run(scenario())
 
 
-def _fully_enabled_runtime(tmp_path: Path, *, lifecycle: dict | None = None, foresight: bool = True):  # type: ignore[no-untyped-def]
+def _fully_enabled_runtime(  # type: ignore[no-untyped-def]
+    tmp_path: Path, *, lifecycle: dict | None = None, foresight: bool = True, behavior: dict | None = None
+):
     payload = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     if lifecycle:
         payload["lifecycle"] = {**payload.get("lifecycle", {}), **lifecycle}
@@ -472,7 +474,7 @@ def _fully_enabled_runtime(tmp_path: Path, *, lifecycle: dict | None = None, for
     payload["observability"]["tracing"]["enabled"] = False
     for route, adapter in ((payload["models"]["chat"]["route"], "fake_chat"),):
         route.update(provider="fake", adapter=adapter, credential_ref="")
-    payload["behavior"] = {"primary_subject": "家庭成员A"}
+    payload["behavior"] = {"primary_subject": "家庭成员A", **(behavior or {})}
     payload["scene"] = {"enabled": True}
     payload["foresight"] = {"enabled": foresight}
     config = HabitusConfig.from_mapping(payload)
@@ -626,6 +628,104 @@ def test_with_the_scene_on_and_foresight_off_the_behavior_loops_drive_the_genera
         assert not any(loop.running for loop in components.behavior_loops)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("foresight", [True, False])
+def test_the_reminder_outlet_is_built_once_before_the_behavior_side_and_only_with_foresight_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, foresight: bool
+) -> None:
+    """出口全进程只造一个（白天的口以后和取口要用同一个实例，两边靠实例里那把锁串起来）；开关关着时不造。组装不碰盘。
+    出口给宿主看的类名按各支自己的词表取：会话一支的词编号在会话一支有名字、在物理一支没有。"""
+
+    from habitus.behavior.kinds.words import initial_words
+    from habitus.runtime.foresight_outlet import ReminderOutlet
+
+    built: list[ReminderOutlet] = []
+    real_init = ReminderOutlet.__init__
+
+    def counting_init(self: ReminderOutlet, *args: object, **kwargs: object) -> None:
+        built.append(self)
+        real_init(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ReminderOutlet, "__init__", counting_init)
+    runtime = _fully_enabled_runtime(tmp_path, foresight=foresight)
+    outlet = runtime.components.outlet
+    assert not runtime.config.storage_root.exists()
+    if not foresight:
+        assert built == [] and outlet is None
+        return
+    assert len(built) == 1 and outlet is built[0]
+    branches = runtime.components.behavior
+    assert branches is not None
+    for lane, other in (("session", "physical"), ("physical", "session")):
+        vocabulary = branches.of(lane).kind_store.read()
+        word = initial_words(branches.of(lane).lane).words[0]
+        token = str(word.id)
+        assert vocabulary.get(word.id).name == word.name
+        assert outlet._label(lane, token) == word.name
+        assert outlet._label(other, token) == token
+
+
+def test_each_branch_hands_its_reduction_and_fusion_the_parameters_that_have_defaults(tmp_path: Path) -> None:
+    """装一支时那几个有默认值、漏传了也不报错的参数，逐个看拿到的是组合根给的那一份：观测者是包过这一支的 ``LaneObserver``；
+    封口视界、sweep 租约、物理一支的上限用了不是默认值的配置，漏传就会退回默认值；写锁配置、脏日日志漏传就是 None；会话
+    一支一送到就封口、物理一支不。"""
+
+    from habitus.behavior.fusion.lanes.physical import PhysicalLaneConfig
+    from habitus.behavior.kinds.ids import Lane
+    from habitus.runtime.behavior import LaneObserver, behavior_domain_configs
+
+    overrides = {
+        "context_lookback_seconds": 1234,
+        "reduction_sweep_lock_ttl_seconds": 777,
+        "physical_max_summary_chars": 123,
+    }
+    runtime = _fully_enabled_runtime(tmp_path, behavior=overrides)
+    branches = runtime.components.behavior
+    assert branches is not None
+    shared_observer = runtime.components.infrastructure.observer
+    domain = behavior_domain_configs(runtime.config.behavior)
+    assert PhysicalLaneConfig().max_summary_chars != 123
+    for branch in branches:
+        runner = branch.reduction_runner
+        assert isinstance(runner.observer, LaneObserver)
+        assert runner.observer._observer is shared_observer and runner.observer._lane == branch.lane.value
+        assert runner.context_lookback_seconds == 1234.0
+        assert runner.sweep_lock_ttl_seconds == 777
+        assert runner.write_config is not None and runner.write_config == domain.write
+        assert runner.seal_on_arrival is (branch.lane is Lane.SESSION)
+        assert runner.dirty_days is not None
+        assert runner.dirty_days.root == (runtime.config.behavior_root / branch.lane.value / "reduction").resolve()
+    assert branches.physical_lane.recorder.config.max_summary_chars == 123
+
+
+def test_the_behavior_assembly_hands_its_clock_to_both_reductions(tmp_path: Path) -> None:
+    """组合根生产上不给时钟（各组件取 UTC 此刻）；给了时，两支的归约和它们的失败链拿的都是这一个。"""
+
+    from datetime import UTC, datetime
+
+    from habitus.runtime.behavior import build_behavior_components, vocabulary_stores
+
+    runtime = _fully_enabled_runtime(tmp_path)
+    config = runtime.config
+
+    def clock() -> datetime:
+        return datetime(2026, 4, 6, tzinfo=UTC)
+
+    lock_store = ProcessLocalLockStore()
+    branches = build_behavior_components(
+        config,
+        structured_chat=runtime.components.models.structured_chat,
+        lock_store=lock_store,
+        clock=clock,
+        calendar=None,
+        kind_stores=vocabulary_stores(config, lock_store),
+        outlet=None,
+    )
+    assert branches is not None
+    for branch in branches:
+        assert branch.reduction_runner.clock is clock
+        assert branch.reduction_runner.failed_chains._clock is clock
 
 
 def replace_loop(loop, **changes):  # type: ignore[no-untyped-def]

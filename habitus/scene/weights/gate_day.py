@@ -2,7 +2,9 @@
 
 - 切段用 ``cut_day``，转成门禁的事实只经 ``gate_facts``，算账只经 ``settle_gate_day``；到线的时刻和把握由账带出来，不另找。
 - 记录：这一天白天判用的线（= 上一晚的线）、接的是哪一天的那份表、用的权重表的截止日、表里有的词每一段的账、当晚算出的表。
-- "说了"对不上：挂不到段上的（``unplaced``，见 ``gate_facts``）；挂上了、但按规矩重算这一段不会"说"的（``mismatched``）。
+- "说了"对不上：挂不到段上的（``unplaced``，见 ``gate_facts``）；挂上了、但按规矩重算这一段不会"说"的（``mismatched``）；
+  挂上了、但落进来的那条的到线时刻和晚上这一段按上一晚的线算出的不一样（含晚上没到线）的（``shifted``）。
+- 说了、做了、但取走时他已经开始做了的段数（``after_start``，裁定 129）从记录里数。
 - loss：到了当天的线、答案是做了或没做的段，做了 −ln p、没做 −ln(1−p)，p 是到线那一刻的把握、先夹在 [0.0001, 0.9999]；
   不知道的没有 loss，一开段就结束的段不算。
 """
@@ -24,6 +26,7 @@ from habitus.scene.weights.gate_model import (
     GateSegment,
     GateTable,
     Result,
+    SaidMoment,
     SegmentAccount,
     Verdict,
 )
@@ -94,12 +97,14 @@ class GateDay:
 
 @dataclass(frozen=True)
 class SettledDay:
-    """一天算出来的：记录本身，和不进记录的三个数（表里没有的词的段数、"说了"挂不上的、挂上了但重算不会说的）。"""
+    """一天算出来的：记录本身，和不进记录的四个数（表里没有的词的段数、"说了"挂不上的、挂上了但重算不会说的、挂上了但
+    到线时刻和晚上算出的不一样的）。"""
 
     record: GateDay
     unlisted: int
     unplaced: int
     mismatched: int
+    shifted: int
 
 
 def _entry(segment: GateSegment, account: SegmentAccount) -> GateEntry:
@@ -145,10 +150,11 @@ def settle_day(
     rules: GateRules,
     last_night: GateTable,
     previous: date | None,
-    said: Mapping[str, Sequence[datetime]],
+    said: Mapping[str, Sequence[SaidMoment]],
 ) -> SettledDay:
     """``events`` 是这条 lane 前一天、这一天、后一天的事；``table`` 是这一天用的权重表（截止日早于这一天）；
-    ``last_night`` 是上一晚的表，``previous`` 是它的日子（起步表是 ``None``）；``said`` 是这一天每件事"说了"的到线时刻。"""
+    ``last_night`` 是上一晚的表，``previous`` 是它的日子（起步表是 ``None``）；``said`` 是这一天每件事"说了"的
+    （到线时刻, 被取走的时刻）。"""
 
     cut = cut_day(table, events, calendar, unseen, config)
     facts = gate_facts_of_day(table, cut, said)
@@ -165,7 +171,10 @@ def settle_day(
         table=night.table,
     )
     mismatched = _mismatched(rules, last_night, facts.segments)
-    return SettledDay(record, unlisted=facts.unlisted, unplaced=facts.unplaced, mismatched=mismatched)
+    shifted = sum(
+        1 for item in record.segments if item.said and facts.reached.get((item.word, item.number)) != item.reached_at
+    )
+    return SettledDay(record, unlisted=facts.unlisted, unplaced=facts.unplaced, mismatched=mismatched, shifted=shifted)
 
 
 def _loss(item: GateEntry) -> float | None:
@@ -179,19 +188,27 @@ def _loss(item: GateEntry) -> float | None:
     return None
 
 
+def _after_start(item: GateEntry) -> bool:
+    """说了、答案是做了、结果却是不算的段：只有"取走时他已经开始做了"这一格会这样（裁定 129）。"""
+
+    return item.said and item.answer is Answer.DONE and item.result is Result.UNCOUNTED
+
+
 def tally(days: Sequence[SettledDay]) -> dict[str, Any]:
-    """几天的数加在一起：各归类、各结果的段数，表里没有的段数，"说了"对不上的两个数，有 loss 的段数与 loss 之和；
-    ``line``、``target`` 是日子最晚那一晚算完的（一天都没有是 ``None``）。"""
+    """几天的数加在一起：各归类、各结果的段数，表里没有的段数，"说了"一组（对不上的三个数、取走时他已经开始做了的段数），
+    有 loss 的段数与 loss 之和；``line``、``target`` 是日子最晚那一晚算完的（一天都没有是 ``None``）。"""
 
     segments = dict.fromkeys(BUCKET_CODES.values(), 0)
     results = dict.fromkeys(RESULT_CODES.values(), 0)
-    unlisted = unplaced = mismatched = loss_segments = 0
+    unlisted = unplaced = mismatched = shifted = after_start = loss_segments = 0
     loss_sum = 0.0
     for day in days:
         unlisted += day.unlisted
         unplaced += day.unplaced
         mismatched += day.mismatched
+        shifted += day.shifted
         for item in day.record.segments:
+            after_start += int(_after_start(item))
             segments[BUCKET_CODES[item.bucket]] += 1
             if item.result is not None:
                 results[RESULT_CODES[item.result]] += 1
@@ -204,7 +221,7 @@ def tally(days: Sequence[SettledDay]) -> dict[str, Any]:
         "segments": segments,
         "results": results,
         "unlisted_segments": unlisted,
-        "said": {"unplaced": unplaced, "mismatched": mismatched},
+        "said": {"unplaced": unplaced, "mismatched": mismatched, "after_start": after_start, "shifted": shifted},
         "line": None if last is None else last.line,
         "target": None if last is None else last.target,
         "loss_segments": loss_segments,

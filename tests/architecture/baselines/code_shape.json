@@ -84,7 +84,6 @@
     "habitus/model_client/schema_validation.py::_validate": 64,
     "habitus/pre/conversation/adapters.py::CodexRolloutConversationAdapter.adapt": 108,
     "habitus/pre/conversation/adapters.py::_add_anthropic_content": 76,
-    "habitus/pre/conversation/messages/model.py::ConversationMessage.__post_init__": 67,
-    "habitus/runtime/behavior.py::_build_branch": 110
+    "habitus/pre/conversation/messages/model.py::ConversationMessage.__post_init__": 67
   }
 }

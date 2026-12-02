@@ -19,6 +19,8 @@ from habitus.scene.weights.model import Answer, WeightsError
 TARGETS = (0.15, 0.20, 0.25)
 #: 一段的时刻：(那一刻, 把握)，按先后。
 GateMoment = tuple[datetime, float]
+#: 一条"说了"：(到线时刻, 被取走的时刻)。
+SaidMoment = tuple[datetime, datetime]
 
 
 def _at_least(name: str, value: int, minimum: int) -> None:
@@ -129,6 +131,7 @@ class GateSegment:
 
     ``opened_at`` 不早于 ``ended_at`` 的是一开段就结束的段；答案是做了时 ``ended_at`` 是他这一次开始做的那一刻。
     ``natural_count``：今天以前自然做过几次（被提醒的不数）。``said``：白天这一段有没有一条提醒被取走。
+    ``said_after_start``：说了的时候他已经开始做了（答案是做了、取走的时刻不早于 ``ended_at``；只有晚上用，离线恒为假）。
     """
 
     word: str
@@ -140,6 +143,7 @@ class GateSegment:
     natural_count: int
     moments: tuple[GateMoment, ...]
     said: bool
+    said_after_start: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "moments", tuple((at, float(confidence)) for at, confidence in self.moments))
@@ -207,6 +211,7 @@ __all__ = [
     "GateTable",
     "Mode",
     "Result",
+    "SaidMoment",
     "SegmentAccount",
     "Verdict",
     "WordGate",

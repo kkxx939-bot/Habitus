@@ -529,6 +529,71 @@ def test_said_but_below_the_line_and_too_few_still_on_the_line() -> None:
     assert tonight.line == 0.55 + 0.02 * (0.0 - 0.20)
 
 
+# ---- 取走时他已经开口去做了（规格第 24a 条）：答案照实是做了，说了、占一次，结果不算、不进线、不动状态 ----
+
+
+def _after_start(segment: Any) -> Any:
+    return replace(segment, said=True, said_after_start=True)
+
+
+def test_said_but_taken_after_he_started_is_uncounted_off_the_line_and_takes_the_slot() -> None:
+    accounts, tonight = _night(
+        FINAL,
+        table(a=gate(REMIND, 1)),
+        [_after_start(seg(D, "a", 1, DONE, [0.6])), seg(D, "a", 2, NOT_DONE, [0.6])],
+    )
+    first, second = accounts["a", 1], accounts["a", 2]
+    assert (first.said, first.bucket, first.result, first.counted, first.before) == (
+        True,
+        Bucket.SAID,
+        Result.UNCOUNTED,
+        False,
+        True,
+    )
+    assert (second.bucket, second.counted, second.result) == (Bucket.DAILY_LIMIT, False, None)
+    assert tonight == table(a=gate(REMIND, 1))
+
+
+def test_said_and_taken_before_he_started_is_still_right() -> None:
+    """同一段不带这个事实（取走早于他开始做）：照旧说对、进线、连错清零。"""
+
+    accounts, tonight = _night(FINAL, table(a=gate(REMIND, 1)), [seg(D, "a", 1, DONE, [0.6], said=True)])
+    assert (accounts["a", 1].result, accounts["a", 1].counted) == (Result.RIGHT, True)
+    assert tonight == table(_line(0.55, [True]), a=gate(REMIND, 0))
+
+
+def test_taken_after_he_started_only_changes_a_done_answer() -> None:
+    """这一格只认答案是做了的段：带着这个事实的没做、不知道照"说了的段"原来那几行走。"""
+
+    wrong, tonight = _night(FINAL, table(a=gate(REMIND, 1)), [_after_start(seg(D, "a", 1, NOT_DONE, [0.6]))])
+    assert (wrong["a", 1].result, wrong["a", 1].counted, tonight.words["a"]) == (Result.WRONG, True, gate(SILENT, 2))
+    unknown, tonight = _night(FINAL, table(a=gate(REMIND, 1)), [_after_start(seg(D, "a", 1, UNKNOWN, [0.6]))])
+    assert (unknown["a", 1].result, unknown["a", 1].counted, tonight) == (
+        Result.UNCOUNTED,
+        False,
+        table(a=gate(REMIND, 1)),
+    )
+
+
+def test_silent_in_the_morning_but_said_after_he_started_takes_the_slot_and_nothing_else() -> None:
+    accounts, tonight = _night(
+        FINAL,
+        table(a=gate(SILENT, 2, 1)),
+        [_after_start(seg(D, "a", 1, DONE, [0.6])), seg(D, "a", 2, DONE, [0.6])],
+    )
+    assert (accounts["a", 1].bucket, accounts["a", 1].result, accounts["a", 1].counted) == (
+        Bucket.SAID,
+        Result.UNCOUNTED,
+        False,
+    )
+    assert (accounts["a", 2].bucket, accounts["a", 2].counted) == (Bucket.DAILY_LIMIT, False)
+    assert tonight == table(a=gate(SILENT, 2, 1))
+
+
+def test_the_fact_defaults_to_not_after_start() -> None:
+    assert seg(D, "a", 1, DONE, [0.6], said=True).said_after_start is False
+
+
 def test_remind_in_the_morning_not_taken_with_unknown_answer() -> None:
     accounts, tonight = _night(FINAL, starting_table(FINAL), [seg(D, "a", 1, UNKNOWN, [0.6], said=False)])
     assert (

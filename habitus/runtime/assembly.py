@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from habitus.conditions import DayTypeCalendar
 from habitus.config import HabitusConfig
 from habitus.foundation.observability import CompositeObserver, Observer
 from habitus.infrastructure.observability import ManagedObservability, MetricRegistry
@@ -15,20 +16,25 @@ from habitus.model_client import ChatClient, ProviderFactory, StructuredChatClie
 from habitus.pre.conversation import ConversationAdapterRegistry
 from habitus.runtime.assembly_shared import AssemblyShared
 from habitus.runtime.behavior import (
+    BehaviorBranches,
     LaneObserver,
     behavior_domain_configs,
     build_behavior_components,
+    vocabulary_stores,
 )
 from habitus.runtime.behavior_loop import build_behavior_loops
 from habitus.runtime.components import RuntimeComponents, RuntimeInfrastructure, RuntimeModels
 from habitus.runtime.conditions import local_calendar
 from habitus.runtime.conversation_assembly import (
+    SourceStores,
     build_conversation,
     build_source_delivery,
     build_sources,
     runtime_conversation,
     source_settled,
 )
+from habitus.runtime.foresight import build_outlet
+from habitus.runtime.foresight_outlet import ReminderOutlet
 from habitus.runtime.memory_assembly import build_memory, build_memory_search
 from habitus.runtime.pipeline_assembly import assemble_downstream
 from habitus.runtime.runtime import Runtime
@@ -56,7 +62,7 @@ def build_runtime(
     observer: Observer | None = None,
 ) -> Runtime:
     """无存储写入、无模型请求地完成一次显式依赖组装。各段按依赖先后组装：基础 → 长期记忆、会话 → 记忆任务 → 会话源 →
-    行为侧 → 检索、下游 → 各支的归约循环（带动换代，所以在下游之后）→ 会话源交付 → 生命周期。"""
+    当地日历、词表状态、提醒出口、行为侧 → 检索、下游 → 各支的归约循环（带动换代，所以在下游之后）→ 会话源交付 → 生命周期。"""
 
     validate_domain_configs(config)
     infrastructure, models, shared = _foundation(config, providers, conversation_adapters, path_lock, observer)
@@ -64,20 +70,9 @@ def build_runtime(
     conversation = build_conversation(config, shared.path_lock, shared.structured_chat)
     workflow = build_memory_workflow(config, memory, conversation, shared)
     stores = build_sources(config, conversation.journal, workflow.enqueuer)
-    # 当地日历只建一份（行为侧开着才建）：会话一支"这一轮记下来了"的口、两支的语义树与换代读同一个对象，换代开头重读放假
-    # 数据时一起换
-    calendar = local_calendar(config) if config.behavior.enabled else None
-    # 行为组件要先于会话源的交付组装：会话 lane 是会话源的一个消费者，写的是行为侧的判断存储。
-    behavior = build_behavior_components(
-        config,
-        structured_chat=shared.structured_chat,
-        lock_store=shared.path_lock.lock_store,
-        observer=shared.observer,
-        source_settled=source_settled(stores),
-        calendar=calendar,
-    )
+    calendar, outlet, behavior = _behavior_and_outlet(config, shared, stores)
     search = build_memory_search(config, memory, conversation, behavior, shared.structured_chat, shared.observer)
-    downstream = assemble_downstream(config, behavior, shared, calendar=calendar)
+    downstream = assemble_downstream(config, behavior, shared, calendar=calendar, outlet=outlet)
     # 会话一支的量空当（只收普通值的口交给循环）；各支的归约循环带动换代，所以在下游之后建
     gauge = None
     if behavior is not None:
@@ -102,6 +97,42 @@ def build_runtime(
         outlet=downstream.outlet,
     )
     return Runtime(config, components, conversation_adapters=shared.adapters)
+
+
+def _behavior_and_outlet(
+    config: HabitusConfig, shared: AssemblyShared, stores: SourceStores
+) -> tuple[DayTypeCalendar | None, ReminderOutlet | None, BehaviorBranches | None]:
+    """当地日历、两支的词表状态、提醒出口、行为侧两支，按这个先后造（行为侧关着时都没有）。
+
+    当地日历只建一份：会话一支"这一轮记下来了"的口、两支的语义树与换代读同一个对象，换代开头重读放假数据时一起换。提醒出口
+    全进程只造一个（预测层开着才造），要两支的词表状态取类名，所以词表状态和出口都在行为侧之前造、经构造器交下去；行为侧要先于
+    会话源的交付组装：会话 lane 是会话源的一个消费者，写的是行为侧的判断存储。"""
+
+    calendar = local_calendar(config) if config.behavior.enabled else None
+    kind_stores = vocabulary_stores(config, shared.path_lock.lock_store)
+    outlet = (
+        build_outlet(
+            config,
+            [lane.value for lane in kind_stores],
+            # 取走的那一条给宿主看的类名（那一支词表给人看的名字；编号仍是身份）
+            kind_stores={lane.value: store for lane, store in kind_stores.items()},
+            question_tools=shared.adapters.question_tools(),
+            observer=shared.observer,
+        )
+        if kind_stores and config.foresight.enabled
+        else None
+    )
+    behavior = build_behavior_components(
+        config,
+        structured_chat=shared.structured_chat,
+        lock_store=shared.path_lock.lock_store,
+        observer=shared.observer,
+        source_settled=source_settled(stores),
+        calendar=calendar,
+        kind_stores=kind_stores,
+        outlet=outlet,
+    )
+    return calendar, outlet, behavior
 
 
 def _foundation(
