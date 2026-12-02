@@ -1,0 +1,170 @@
+"""门禁（裁定 127）：到了线的提醒里哪些可以说出口。两个纯函数，线和每件事的状态只在晚上变。
+
+- ``judge_open_segment``：白天，一段还开着的段到此刻为止能不能说。用昨晚的表，不看答案；按 1 → 2 → 4 → 3 的次序查。
+- ``settle_gate_day``：晚上，拿当天每一段的事实（含"说了"）按 (词, 段号) 记账、走状态，最后一起挪线、一晚只夹一次。
+  说了的段以事实为准，不重判门禁；一开段就结束的段什么都不动。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+
+from habitus.scene.weights.gate_model import (
+    Bucket,
+    DaytimeVerdict,
+    GateMoment,
+    GateNight,
+    GateRules,
+    GateSegment,
+    GateTable,
+    Mode,
+    Result,
+    SegmentAccount,
+    Verdict,
+    WordGate,
+)
+from habitus.scene.weights.model import Answer, WeightsError
+
+
+def _first_reach(moments: Sequence[GateMoment], line: float) -> GateMoment | None:
+    """按先后第一个把握不低于线的时刻；没有是 ``None``。"""
+
+    for moment in moments:
+        if moment[1] >= line:
+            return moment
+    return None
+
+
+def _at_limit(rules: GateRules, taken: int) -> bool:
+    return rules.daily_limit is not None and taken >= rules.daily_limit
+
+
+def judge_open_segment(
+    rules: GateRules,
+    last_night: GateTable,
+    word: str,
+    natural_count: int,
+    moments: Sequence[GateMoment],
+    taken_today: int,
+) -> DaytimeVerdict:
+    """``moments`` 是这一段到此刻为止的时刻；``taken_today`` 是这件事今天已经占了几次，由调用方数。
+    一开段就结束的段调用方不送进来。"""
+
+    if natural_count < rules.min_occurrences:
+        return DaytimeVerdict(Verdict.TOO_FEW, None, None)
+    reached = _first_reach(moments, last_night.line)
+    if reached is None:
+        return DaytimeVerdict(Verdict.BELOW_LINE, None, None)
+    if _at_limit(rules, taken_today):
+        verdict = Verdict.DAILY_LIMIT
+    elif last_night.gate_of(word).mode is Mode.SILENT:
+        verdict = Verdict.SILENT
+    else:
+        verdict = Verdict.SAY
+    return DaytimeVerdict(verdict, reached[0], reached[1])
+
+
+def _ordered(segments: Iterable[GateSegment]) -> list[GateSegment]:
+    ordered = sorted(segments, key=lambda item: (item.word, item.number))
+    if len({(item.word, item.number) for item in ordered}) != len(ordered):
+        raise WeightsError("a day holds each (word, segment number) once")
+    if len({item.day for item in ordered}) > 1:
+        raise WeightsError("a night settles the segments of one day")
+    return ordered
+
+
+def _said(rules: GateRules, current: WordGate, answer: Answer) -> tuple[Result, bool, WordGate]:
+    """说了的段：结果、进不进线、走过以后的状态。进静默时连错不清零。"""
+
+    if answer is Answer.UNKNOWN:
+        return Result.UNCOUNTED, False, current
+    if answer is Answer.DONE:
+        return Result.RIGHT, True, WordGate(current.mode, 0, current.hits)
+    misses = current.misses + 1
+    if current.mode is Mode.REMIND and misses >= rules.misses_to_silence:
+        return Result.WRONG, True, WordGate(Mode.SILENT, misses, 0)
+    return Result.WRONG, True, WordGate(current.mode, misses, current.hits)
+
+
+def _silent(rules: GateRules, current: WordGate, answer: Answer, before: bool) -> tuple[Result, WordGate]:
+    """早上静默、当晚还没恢复、没说的段：预测对 / 预测错 / 不算。连对到数就恢复、两个数都清零。"""
+
+    if answer is Answer.DONE and before:
+        hits = current.hits + 1
+        if hits >= rules.hits_to_resume:
+            return Result.PREDICTED, WordGate()
+        return Result.PREDICTED, WordGate(current.mode, current.misses, hits)
+    if answer is Answer.NOT_DONE:
+        return Result.MISPREDICTED, WordGate(current.mode, current.misses, 0)
+    return Result.UNCOUNTED, current
+
+
+class _Night:
+    """一晚的账本：当前的状态、今天占了几次、当晚已经恢复的事、进线的段（按先后，做了没有）。"""
+
+    def __init__(self, rules: GateRules, last_night: GateTable) -> None:
+        self.rules = rules
+        self.last_night = last_night
+        self.words: dict[str, WordGate] = dict(last_night.words)
+        self.taken: dict[str, int] = {}
+        self.resumed: set[str] = set()
+        self.counted: list[bool] = []
+
+    def account(self, segment: GateSegment) -> SegmentAccount:
+        reached = _first_reach(segment.moments, self.last_night.line)
+        before = None if reached is None else (segment.answer is Answer.DONE and reached[0] < segment.ended_at)
+        if segment.opened_at >= segment.ended_at:
+            bucket, counted, result = Bucket.NEVER_OPEN, False, None
+        elif segment.said:
+            bucket, counted, result = self._said(segment)
+        else:
+            bucket, counted, result = self._unsaid(segment, reached, before)
+        if counted:
+            self.counted.append(segment.answer is Answer.DONE)
+        return SegmentAccount(segment.word, segment.number, segment.said, bucket, counted, result, before)
+
+    def _said(self, segment: GateSegment) -> tuple[Bucket, bool, Result]:
+        word = segment.word
+        self.taken[word] = self.taken.get(word, 0) + 1
+        result, counted, self.words[word] = _said(self.rules, self.words.get(word, WordGate()), segment.answer)
+        return Bucket.SAID, counted, result
+
+    def _unsaid(
+        self, segment: GateSegment, reached: GateMoment | None, before: bool | None
+    ) -> tuple[Bucket, bool, Result | None]:
+        word = segment.word
+        if segment.natural_count < self.rules.min_occurrences:
+            return Bucket.TOO_FEW, False, None
+        if reached is None:
+            return Bucket.BELOW_LINE, False, None
+        if _at_limit(self.rules, self.taken.get(word, 0)):
+            return Bucket.DAILY_LIMIT, False, None
+        counted = segment.answer is not Answer.UNKNOWN
+        if self.last_night.gate_of(word).mode is Mode.REMIND:
+            return Bucket.NOT_TAKEN, counted, Result.UNCOUNTED
+        if word in self.resumed:
+            return Bucket.AFTER_RESUME, counted, Result.UNCOUNTED
+        result, after = _silent(self.rules, self.words.get(word, WordGate()), segment.answer, bool(before))
+        self.words[word] = after
+        if after.mode is Mode.REMIND:
+            self.resumed.add(word)
+        return Bucket.SILENT, counted, result
+
+    def line(self) -> float:
+        """昨晚的线按先后一段一段加完，再夹一次。"""
+
+        value = self.last_night.line
+        for done in self.counted:
+            value = value + self.rules.step * ((0.0 if done else 1.0) - self.rules.target)
+        return min(max(value, self.rules.floor), self.rules.ceiling)
+
+
+def settle_gate_day(rules: GateRules, last_night: GateTable, segments: Iterable[GateSegment]) -> GateNight:
+    """``segments`` 是同一天的全部段（每段带"说了"的事实）；返回每一段的账和今晚的表（目标记当晚规矩里的那一档）。"""
+
+    night = _Night(rules, last_night)
+    accounts = tuple(night.account(segment) for segment in _ordered(segments))
+    return GateNight(accounts, GateTable(target=rules.target, line=night.line(), words=night.words))
+
+
+__all__ = ["judge_open_segment", "settle_gate_day"]
