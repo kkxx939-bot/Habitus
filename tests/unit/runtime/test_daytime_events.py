@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from habitus.behavior.kinds.ids import Lane, missing_token
-from habitus.runtime.daytime_crossings import today_events
+from habitus.runtime.daytime_gate import today_events
 from habitus.series.reader import SeriesReader
 from tests.unit.kind_ids import kind_id
 from tests.unit.runtime.daytime_site import DAY, YESTERDAY, A, DaytimeSite, at

@@ -69,7 +69,7 @@ from habitus.foundation.observability import NullObserver, ObservationEvent, Obs
 from habitus.infrastructure.store.contracts.lock import LockStore
 from habitus.model_client import MODEL_UNAVAILABLE, ModelUnreachable, StructuredChatClient
 from habitus.runtime.behavior_kinds import vocabulary_parts
-from habitus.runtime.daytime_crossings import build_daytime_crossings
+from habitus.runtime.daytime_gate import build_daytime_gate
 from habitus.runtime.unsealed import WordedFromJudgements
 
 
@@ -476,7 +476,7 @@ def _session_lane(
     消费账本，时钟是这一支记判断那一个。"""
 
     worded = WordedFromJudgements(recorder.judgements, ledger)
-    daytime = build_daytime_crossings(settings, calendar, tree=tree, kinds=kinds, unsealed=worded, clock=recorder.clock)
+    daytime = build_daytime_gate(settings, calendar, tree=tree, kinds=kinds, unsealed=worded, clock=recorder.clock)
     return SessionLane(
         SessionTurnDescriber(structured_chat, zone=recorder.zone, config=config),
         recorder,

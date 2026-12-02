@@ -43,7 +43,7 @@ class ForesightStoreConfig:
 
 @dataclass(frozen=True)
 class ForesightConfig:
-    """预测层是否启用、提醒出口与几道保护闸。开着时还接白天实时记过线的口（裁定 119）。"""
+    """预测层是否启用、提醒出口与几道保护闸。开着时还接白天记到线的口（裁定 119、128）。"""
 
     enabled: bool = False
     # ── 提醒出口（裁定 64）──

@@ -5,7 +5,7 @@
 - 卡住看到就报、好了就消：第一眼看到定稿日不连续就报那一天，下一眼连续了就消；
 - span 照样到 OTel：换代的 ``generation.run`` 与十步、模型队列一项与它下面的 ``model.call`` 都交给 backend；队列一项调了几次模型照样
   数得对（不给 backend 时也对）；盘上没有 ``traces`` 目录；
-- 清旧文件在一处：这一代写成以后清完成标记、报告、过线记录、白天过线记录；一代没写成一样都不清；
+- 清旧文件在一处：这一代写成以后清完成标记、报告、提醒表记录、白天记到线的文件；一代没写成一样都不清；
 - 完成标记只有该有的栏（``generation_mark_v4``）；配置里再写 ``scene.generation_stuck_ticks`` 是未知字段。
 
 各条用到的新名字在函数里 import：改动之前每条各自失败，看得出是哪一条。
@@ -36,11 +36,11 @@ from habitus.runtime.generation_runner import GenerationRunner, GenerationSettin
 from habitus.runtime.generation_trace import ModelCallTracer
 from habitus.runtime.health import _generation_state_checks
 from habitus.runtime.model_queue import RETRY
-from habitus.scene.weights.crossing_store import CrossingStore
+from habitus.scene.weights.gate_store import GateStore
 from habitus.scene.weights.store import WeightStore
 from tests.unit.runtime.test_generation import NOW, TODAY, wired
-from tests.unit.runtime.test_generation_crossings import CONFIG as CROSSING_CONFIG
-from tests.unit.runtime.test_generation_crossings import RULE
+from tests.unit.runtime.test_generation_gate import CONFIG as GATE_CONFIG
+from tests.unit.runtime.test_generation_gate import RULES
 from tests.unit.runtime.test_generation_weights import wired as wired_with_weights
 from tests.unit.runtime.test_model_queue_acceptance import (
     CountingChains,
@@ -245,7 +245,7 @@ def test_nothing_writes_a_traces_directory_after_a_generation_and_queue_items(tm
 # ── 清旧文件在一处 ────────────────────────────────────────────────────────
 
 
-def _old_files(tmp_path: Path, crossings: CrossingStore, daytime: DaytimeLog, marks: GenerationMarks) -> dict[str, Path]:
+def _old_files(tmp_path: Path, gate: GateStore, daytime: DaytimeLog, marks: GenerationMarks) -> dict[str, Path]:
     """四样各放一份早于保留天数的、一份没过期的（内容不要紧：清只看文件名里的日子）。"""
 
     stale, fresh_day = TODAY - timedelta(days=20), TODAY - timedelta(days=2)
@@ -255,8 +255,8 @@ def _old_files(tmp_path: Path, crossings: CrossingStore, daytime: DaytimeLog, ma
         "mark_fresh": marks.path(fresh_day),
         "report_stale": reports / f"{stale}.json",
         "report_fresh": reports / f"{fresh_day}.json",
-        "crossing_stale": crossings.path(stale),
-        "crossing_fresh": crossings.path(fresh_day),
+        "gate_stale": gate.path(stale),
+        "gate_fresh": gate.path(fresh_day),
         "daytime_stale": daytime.path(stale),
         "daytime_fresh": daytime.path(fresh_day),
     }
@@ -266,41 +266,41 @@ def _old_files(tmp_path: Path, crossings: CrossingStore, daytime: DaytimeLog, ma
     return found
 
 
-def _with_crossings(tmp_path: Path):  # type: ignore[no-untyped-def]
-    from habitus.runtime.generation_crossings import LaneCrossings
+def _with_gate(tmp_path: Path):  # type: ignore[no-untyped-def]
+    from habitus.runtime.generation_gate import LaneGate
 
     weights = WeightStore(tmp_path / "scene", lane="session", fallback_generations=2)
-    crossings = CrossingStore(tmp_path / "scene", lane="session")
+    gate = GateStore(tmp_path / "scene", lane="session")
     daytime = DaytimeLog(tmp_path / "foresight" / "session", lane="session")
-    lane = LaneCrossings(weights, crossings, CROSSING_CONFIG, RULE, daytime=daytime)
-    site, run = wired_with_weights(tmp_path, crossings=lane)
+    lane = LaneGate(weights, gate, GATE_CONFIG, RULES, daytime=daytime)
+    site, run = wired_with_weights(tmp_path, gate=lane)
     publish_step_day(site)
-    return run, crossings, daytime
+    return run, gate, daytime
 
 
-def test_a_written_generation_prunes_all_four_kinds_even_when_the_crossing_step_failed(tmp_path: Path) -> None:
-    run, crossings, daytime = _with_crossings(tmp_path)
+def test_a_written_generation_prunes_all_four_kinds_even_when_the_gate_step_failed(tmp_path: Path) -> None:
+    run, gate, daytime = _with_gate(tmp_path)
 
     def broken(*_args, **_kwargs):  # type: ignore[no-untyped-def]
         raise OSError("disk")
 
-    run.crossings.refresh = broken  # type: ignore[method-assign, union-attr]  # 昨天的过线这一步没成：清旧文件不靠它
-    files = _old_files(tmp_path, crossings, daytime, run.marks)
+    run.gate.refresh = broken  # type: ignore[method-assign, union-attr]  # 提醒表这一步没成：清旧文件不靠它
+    files = _old_files(tmp_path, gate, daytime, run.marks)
     result = asyncio.run(runner(run, tmp_path, settings=GenerationSettings(kept_days=10)).look())
-    assert result is not None and result.complete and result.step("crossings").outcome == DEGRADED  # type: ignore[union-attr]
+    assert result is not None and result.complete and result.step("gate").outcome == DEGRADED  # type: ignore[union-attr]
     assert {name: path.exists() for name, path in files.items()} == {
         name: name.endswith("_fresh") for name in files
     }
 
 
 def test_a_generation_that_is_not_written_prunes_nothing(tmp_path: Path) -> None:
-    run, crossings, daytime = _with_crossings(tmp_path)
+    run, gate, daytime = _with_gate(tmp_path)
 
     def unreadable(*, cutoff):  # type: ignore[no-untyped-def]
         raise OSError("behaviour tree")
 
     run.series.read = unreadable  # type: ignore[method-assign]  # 读序列（必须成）没成：今天没有这一代
-    files = _old_files(tmp_path, crossings, daytime, run.marks)
+    files = _old_files(tmp_path, gate, daytime, run.marks)
     result = asyncio.run(runner(run, tmp_path, settings=GenerationSettings(kept_days=10)).look())
     assert result is not None and not result.complete and result.failed == "series"
     assert all(path.exists() for path in files.values())

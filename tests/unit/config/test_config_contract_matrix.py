@@ -29,7 +29,7 @@ from habitus.config.loader import (
     strict_object,
 )
 from habitus.config.locale import LocaleConfig
-from habitus.config.scene import SceneConfig, SceneWeightsConfig
+from habitus.config.scene import SceneConfig, SceneGateConfig, SceneWeightsConfig
 from habitus.infrastructure.editor.snapshot import SnapshotReadConfig
 from habitus.infrastructure.store.sqlite import SQLiteLockStoreConfig
 from habitus.memory.conversation import (
@@ -60,6 +60,7 @@ CONFIG_INSTANCES = (
     LifecycleRetryConfig(),
     SceneConfig(),
     SceneWeightsConfig(),
+    SceneGateConfig(),
     ForesightConfig(),
     LocaleConfig(),
     ConversationLifecycleConfig(),
@@ -97,6 +98,13 @@ INTEGER_FIELDS = tuple(
     for field in fields(instance)
     if isinstance(getattr(instance, field.name), int) and not isinstance(getattr(instance, field.name), bool)
 )
+#: 整数键各拿这几样去试；注解里带 ``None`` 的键（``scene.gate.daily_limit``：``null`` 是不限）不拿 ``None`` 去试。
+INTEGER_CASES = tuple(
+    (instance, name, invalid)
+    for instance, name in INTEGER_FIELDS
+    for invalid in (True, False, 1.0, "1", None)
+    if not (invalid is None and "None" in str(next(item.type for item in fields(instance) if item.name == name)))
+)
 FLOAT_FIELDS = tuple(
     (instance, field.name)
     for instance in CONFIG_INSTANCES
@@ -129,11 +137,10 @@ def _decoder(model_type: type[object]) -> Callable[[Mapping[str, object]], objec
 
 
 @pytest.mark.parametrize(
-    ("instance", "field"),
-    INTEGER_FIELDS,
-    ids=[f"{type(instance).__name__}.{field}" for instance, field in INTEGER_FIELDS],
+    ("instance", "field", "invalid"),
+    INTEGER_CASES,
+    ids=[f"{type(instance).__name__}.{field}-{invalid!r}" for instance, field, invalid in INTEGER_CASES],
 )
-@pytest.mark.parametrize("invalid", [True, False, 1.0, "1", None])
 def test_every_integer_config_field_rejects_bool_float_string_and_null(
     instance: object,
     field: str,

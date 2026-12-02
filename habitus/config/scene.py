@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -13,7 +14,7 @@ from habitus.config.loader import construct_config, group_fields
 
 @dataclass(frozen=True)
 class SceneWeightsConfig:
-    """换代算权重表、算昨天的过线与写关系卡片用的数。并成一次的窗口不在这里，从 ``temporal.merge_window_seconds`` 抄。"""
+    """换代算权重表与写关系卡片用的数。并成一次的窗口不在这里，从 ``temporal.merge_window_seconds`` 抄。"""
 
     # 每段更新的步子 α 与整份历史放几遍 K：第一版不挑，固定 0.1、10。
     step: float = 0.1
@@ -22,12 +23,8 @@ class SceneWeightsConfig:
     gap_bands: tuple[int, ...] = (1, 8, 17, 33)
     # 关系卡片上"让它更可能 / 更不可能发生的"各列几样。
     card_signals: int = 5
-    # 一个词今天以前自然做过几次才算"够多"（过线记录里的 ``enough``，裁定 123）。
-    min_occurrences: int = 5
     # 一样信息出现过的段数少于它就不列在关系卡片上（裁定 123）。
     card_min_segments: int = 10
-    # 过线的线：把握不低于它算过线（换代算昨天的过线、白天记过线用，裁定 118、119；现在只记不说）。
-    line: float = 0.67
     # "今天过了多少"（裁定 125）：总开关；三条边界各取这一支以往全部的事做完钟点的哪个分位（今天过了一半 / 四分之三 / 九成）；
     # 截止日以前有事的日子不到这么多天时没有边界。依据：公开数据上量过的取法（0.5 / 0.75 / 0.9、14 天）。
     day_progress: bool = True
@@ -50,12 +47,8 @@ class SceneWeightsConfig:
             raise ValueError("scene.weights.gap_bands must start at 1 and strictly increase")
         if not 1 <= self.card_signals <= 100:
             raise ValueError("scene.weights.card_signals must be an integer between 1 and 100")
-        if not 1 <= self.min_occurrences <= 100_000:
-            raise ValueError("scene.weights.min_occurrences must be an integer between 1 and 100000")
         if not 1 <= self.card_min_segments <= 100_000:
             raise ValueError("scene.weights.card_min_segments must be an integer between 1 and 100000")
-        if not 0.0 < float(self.line) < 1.0:
-            raise ValueError("scene.weights.line must be a number above 0 and below 1")
         fractions = self.day_progress_quantiles
         if (
             not fractions
@@ -73,6 +66,59 @@ class SceneWeightsConfig:
         return construct_config(cls, value, "config.scene.weights")
 
 
+#: 门禁的目标（说错不超过几成）只许这三档（和 ``scene.weights.gate_model.TARGETS`` 同一组数；配置不 import ``scene``）。
+_GATE_TARGETS = (0.15, 0.2, 0.25)
+
+
+@dataclass(frozen=True)
+class SceneGateConfig:
+    """门禁（每晚算的提醒表，裁定 127、128）的数，名字和 ``GateRules`` 一一相同。类型由加载器按注解在边界查，这里只查取值。"""
+
+    # 一个词今天以前自然做过几次才过第 1 关（原来在权重表那一组，裁定 123、128）。
+    min_occurrences: int = 5
+    # 说错不超过几成：三档里选一档；手动换档改这里，重启后下一晚起用，线接着当前的值走。
+    target: float = 0.2
+    # 线的起步值、下限、上限（0 < 下限 ≤ 起步 ≤ 上限 < 1），每进线一段挪的步子。
+    start: float = 0.55
+    floor: float = 0.5
+    ceiling: float = 0.95
+    step: float = 0.02
+    # 说出口连错几次进静默；静默里连着预测对几次恢复提醒。
+    misses_to_silence: int = 2
+    hits_to_resume: int = 2
+    # 一件事一天最多说几次；``None`` 是不限。
+    daily_limit: int | None = 1
+
+    def __post_init__(self) -> None:
+        for name in ("target", "start", "floor", "ceiling", "step"):
+            if not math.isfinite(getattr(self, name)):
+                raise ValueError(f"scene.gate.{name} must be a finite number")
+        if not 1 <= self.min_occurrences <= 100_000:
+            raise ValueError("scene.gate.min_occurrences must be an integer between 1 and 100000")
+        if self.target not in _GATE_TARGETS:
+            raise ValueError("scene.gate.target must be one of 0.15, 0.2, 0.25")
+        if not 0.0 < self.floor:
+            raise ValueError("scene.gate.floor must be above 0")
+        if not self.floor <= self.start:
+            raise ValueError("scene.gate.floor must be at most scene.gate.start")
+        if not self.start <= self.ceiling:
+            raise ValueError("scene.gate.start must be at most scene.gate.ceiling")
+        if not self.ceiling < 1.0:
+            raise ValueError("scene.gate.ceiling must be below 1")
+        if self.step < 0:
+            raise ValueError("scene.gate.step cannot be negative")
+        if self.misses_to_silence < 1:
+            raise ValueError("scene.gate.misses_to_silence must be at least 1")
+        if self.hits_to_resume < 1:
+            raise ValueError("scene.gate.hits_to_resume must be at least 1")
+        if self.daily_limit is not None and self.daily_limit < 1:
+            raise ValueError("scene.gate.daily_limit must be at least 1, or null for no limit")
+
+    @classmethod
+    def from_mapping(cls, value: Any) -> SceneGateConfig:
+        return construct_config(cls, value, "config.scene.gate")
+
+
 @dataclass(frozen=True)
 class SceneConfig:
     """语义关联层是否启用，以及换代与模型队列的运维数（语义树没开就没有它们，所以归这里）。"""
@@ -80,7 +126,8 @@ class SceneConfig:
     enabled: bool = False
     # 换代什么时候做不是配置：这一支的归约循环每一轮归约之后看一眼，连续定稿到昨天、没有开头早于今天的未归约空判断就做
     # （裁定 121）。
-    # 完成标记、每代报告、过线记录、白天的过线记录留几天（一年）；这一代写成以后清（裁定 122）。模型队列流水也按它由队列自己清。
+    # 完成标记、每代报告、提醒表记录、白天记到线的文件留几天（一年）；这一代写成以后清（裁定 122；最晚一份读得出的提醒表
+    # 记录不删，裁定 128）。模型队列流水也按它由队列自己清。
     generation_kept_days: int = 366
     # 两把锁（语义树写锁、模型队列租约）共用的租期：多久过期、多久续一次（两个进程挂同一个 storage root 时语义树同一时刻
     # 只有一个写者、同一时刻只有一个进程在做队列的活）。
@@ -100,6 +147,8 @@ class SceneConfig:
     model_queue_backlog_warning_seconds: float = 21_600.0
     # 权重表与关系卡片。
     weights: SceneWeightsConfig = field(default_factory=SceneWeightsConfig)
+    # 门禁（提醒表）。
+    gate: SceneGateConfig = field(default_factory=SceneGateConfig)
 
     def __post_init__(self) -> None:
         if not 1 <= self.generation_kept_days <= 3_660:
@@ -127,7 +176,8 @@ class SceneConfig:
     def from_mapping(cls, value: Any) -> SceneConfig:
         data = dict(group_fields(cls, value, "config.scene"))
         data["weights"] = SceneWeightsConfig.from_mapping(data.get("weights", {}))
+        data["gate"] = SceneGateConfig.from_mapping(data.get("gate", {}))
         return construct_config(cls, data, "config.scene")
 
 
-__all__ = ["SceneConfig", "SceneWeightsConfig"]
+__all__ = ["SceneConfig", "SceneGateConfig", "SceneWeightsConfig"]

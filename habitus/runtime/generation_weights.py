@@ -1,8 +1,9 @@
 """换代里"算权重表"那一步要的材料怎么搬：这一代的序列、语义树一步交出的概念集（上下级）、当地日历 → ``scene.weights`` 训练出
 这条 lane 的权重表 → 写盘。算法全在 ``scene.weights``，这里只取材料、调用、落盘。
 
-一支的语义树根（``scene_branch_root``）与算权重表的数（``weights_config``）也在这里：换代（``runtime.scene``）和白天实时记过线的
-口（``runtime.daytime_crossings``，行为侧装会话一支时造）都要，这个文件不 import 组合根的别处，两边从它取不成环。"""
+一支的语义树根（``scene_branch_root``）、算权重表的数（``weights_config``）与门禁的规矩（``gate_rules``）也在这里：换代
+（``runtime.scene``）和白天记到线的口（``runtime.daytime_gate``，行为侧装会话一支时造）都要，这个文件不 import 组合根的别处，两边
+从它取不成环。"""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from habitus.conditions import DayTypeCalendar
 from habitus.config import HabitusConfig
 from habitus.scene.concepts.model import ConceptSet
 from habitus.scene.weights import WeightsConfig, WeightTable, lane_history, train_table
+from habitus.scene.weights.gate_model import GateRules
 from habitus.scene.weights.store import WeightStore
 from habitus.series import EventSeries
 
@@ -37,6 +39,23 @@ def weights_config(config: HabitusConfig) -> WeightsConfig:
         day_progress=weights.day_progress,
         day_progress_quantiles=weights.day_progress_quantiles,
         day_progress_min_days=weights.day_progress_min_days,
+    )
+
+
+def gate_rules(config: HabitusConfig) -> GateRules:
+    """门禁的规矩（裁定 128）：九个数从 ``scene.gate`` 一一照抄。"""
+
+    gate = config.scene.gate
+    return GateRules(
+        min_occurrences=gate.min_occurrences,
+        target=float(gate.target),
+        start=float(gate.start),
+        floor=float(gate.floor),
+        ceiling=float(gate.ceiling),
+        step=float(gate.step),
+        misses_to_silence=gate.misses_to_silence,
+        hits_to_resume=gate.hits_to_resume,
+        daily_limit=gate.daily_limit,
     )
 
 
@@ -70,4 +89,4 @@ class LaneWeights:
         return table
 
 
-__all__ = ["LaneWeights", "parents_of", "scene_branch_root", "weights_config"]
+__all__ = ["LaneWeights", "gate_rules", "parents_of", "scene_branch_root", "weights_config"]

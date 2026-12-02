@@ -85,13 +85,13 @@ class HabitusConfig:
 
     @property
     def scene_root(self) -> Path:
-        """语义树的根（每支一份：概念、权重表、过线记录、完成标记与报告、模型队列）；是行为树的派生物。"""
+        """语义树的根（每支一份：概念、权重表、提醒表记录、完成标记与报告、模型队列）；是行为树的派生物。"""
 
         return self.storage_root / "scene"
 
     @property
     def foresight_root(self) -> Path:
-        """预测层的根（每支一份：白天记的过线、提醒出口的传输状态）；派生物。"""
+        """预测层的根（每支一份：白天记的到线、提醒出口的传输状态）；派生物。"""
 
         return self.storage_root / "foresight"
 
@@ -174,7 +174,7 @@ def _require_layer_dependencies(config: HabitusConfig) -> None:
             "config.scene is enabled but config.behavior.primary_subject is empty; "
             "the semantic layer reads sealed days of the behaviour tree and has no input without it"
         )
-    # 预测层（提醒出口、白天实时记过线的口）读语义树那一支的权重表与换代的产物。
+    # 预测层（提醒出口、白天记到线的口）读语义树那一支的权重表与换代的产物。
     # 语义树没开就没有这些——同一类配置自相矛盾，硬拒。
     if config.foresight.enabled and not config.scene.enabled:
         raise ConfigError(

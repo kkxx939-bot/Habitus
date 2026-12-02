@@ -9,7 +9,7 @@ This page explains how Habitus is built, at the level that changes rarely. Exact
 Habitus is one local process, `habitus-server`, plus thin plugins inside each coding agent (the "host"). Everything the plugins send arrives as a conversation transcript. Two consumers read the same transcript:
 
 - **Memory**: distills who you are, how you like things done, the named things you work with and the tools you use, and hands them back to the agent when you speak.
-- **Behavior and prediction** (off by default): records one behavior per turn, learns each day how likely each behavior is at each moment, and records when that likelihood crosses a line. Saying it to you as a reminder is not built yet.
+- **Behavior and prediction** (off by default): records one behavior per turn, learns each day how likely each behavior is at each moment, keeps a nightly reminder table (your own line and which behaviors may be reminded), and records when that likelihood reaches the line. Saying it to you as a reminder is not built yet.
 
 ```mermaid
 flowchart TD
@@ -23,11 +23,11 @@ flowchart TD
   SRC --> LANE["Session lane<br/>describe the turn · pick a word"]
   LANE --> LOOP["Reduction loop, one per lane<br/>measure gaps → reduce → look at generation"]
   LOOP --> OCC[("Occurrences and gaps")]
-  OCC --> GEN["Daily generation<br/>weight tables · yesterday's crossings · cards"]
+  OCC --> GEN["Daily generation<br/>weight tables · reminder table · cards"]
   LOOP -->|"once a day"| GEN
   GEN --> TABLES[("Weight tables")]
   GEN --> RECORDS[("Habit and relation cards<br/>records only")]
-  TABLES --> DAY["Daytime crossings<br/>recorded, not said"]
+  TABLES --> DAY["Daytime line reached<br/>recorded, not said"]
   LANE -->|"each recorded turn"| DAY
   OUT["Reminder outlet<br/>nothing writes to it yet"] -->|"claimed on your next message"| HOST
 ```
@@ -52,7 +52,7 @@ Everything a person might want to read lives in a single Markdown tree under `<s
 
 `<lane>` is `session` (your conversations with the agent) or `physical` (behavior from wearables). Every file has the same shell: a Markdown body plus one trailing `HABITUS_FIELDS` JSON comment with the structured fields. Habit and relation cards are **records only**: they are written so you can see what the system knows, and no computation reads them back ([rulings 113](rulings/README.md#ruling-113), [116](rulings/README.md#ruling-116)). `reminders/<lane>/` is only a reserved name for now.
 
-Working state lives next to the tree, not in it: the conversation layer, memory jobs, each lane's vocabulary, and per lane the concepts, weight tables, crossing records, completion marks and generation reports, the model queue, the daytime crossing records and the reminder outlet's transfer state.
+Working state lives next to the tree, not in it: the conversation layer, memory jobs, each lane's vocabulary, and per lane the concepts, weight tables, reminder table records, completion marks and generation reports, the model queue, the daytime line-reached records and the reminder outlet's transfer state.
 
 ## Conversation layer
 
@@ -95,18 +95,18 @@ The whole recall has a time limit (12 s by default, under the plugin's 15 s). If
 
 ## Daily generation: weight tables and cards
 
-Once a day, when there is no completion mark for today yet, every day up to yesterday is sealed and no unreduced gap starts before today, the lane's reduction loop runs a **generation** ([rulings 96](rulings/README.md#ruling-96), [121](rulings/README.md#ruling-121)). It needs no model. Ten steps, in this order: reload holiday data → wrap up retries → read the series → count the words in use → semantic tree (sync the vocabulary, compute recurrence) → weight tables → yesterday's crossings → relation cards → habit cards → completion mark. Only reading the series and writing the mark must succeed; if another step fails, the generation still completes and that step is marked as degraded with the reason.
+Once a day, when there is no completion mark for today yet, every day up to yesterday is sealed and no unreduced gap starts before today, the lane's reduction loop runs a **generation** ([rulings 96](rulings/README.md#ruling-96), [121](rulings/README.md#ruling-121)). It needs no model. Ten steps, in this order: reload holiday data → wrap up retries → read the series → count the words in use → semantic tree (sync the vocabulary, compute recurrence) → weight tables → reminder table → relation cards → habit cards → completion mark. Only reading the series and writing the mark must succeed; if another step fails, the generation still completes and that step is marked as degraded with the reason.
 
 - **Concepts.** One behavior concept per word in use. Nothing else ([ruling 100](rulings/README.md#ruling-100)).
 - **Weight tables** ([ruling 116](rulings/README.md#ruling-116)). For every word, a logistic regression trained from scratch on all history up to yesterday and rewritten whole each generation. A word's day is cut into stretches: the first starts when the day starts, and each time the word itself is done the next one starts. At each moment in a stretch, the table turns what is known at that moment (which other words have been done today, whether this word was done yesterday or in the past 2–7 days, how long since last time, the weekday and the day type) into how likely the word is to be done in this stretch.
-- **Yesterday's crossings** ([ruling 118](rulings/README.md#ruling-118)). For each day from the one after the latest crossing record up to yesterday (normally just yesterday), using the latest table trained only on days before that day, the generation records for each stretch the first moment the likelihood reached the line (`scene.weights.line`, 0.67 by default), what kind of moment it was, whether the word was then done, the log loss, and whether the word had been done often enough before (`scene.weights.min_occurrences`, 5 by default) to count. Only the counts go into the generation report; apart from the generation looking up which day it last wrote, nothing reads the records back.
+- **Reminder table** ([ruling 128](rulings/README.md#ruling-128)). For each day from the one after the latest readable record up to yesterday (normally just yesterday), using the latest weight table trained only on days before that day, the generation settles that day with the gate ([ruling 127](rulings/README.md#ruling-127)): starting from the previous night's table, it books every stretch against the previous night's line (the first moment the likelihood reached it, whether the word was then done, whether the word had been done often enough before, `scene.gate.min_occurrences`, 5 by default), moves each behavior between reminding and silent, moves the line toward the chosen target (`scene.gate.target`, 0.2 by default), and writes the day's accounts and that night's table to one file per day. The line starts at `scene.gate.start` (0.55). Only the counts go into the generation report; the latest readable record is never pruned, because the next night continues from it. During the day the hook reads the latest record from before that day, never one for that day itself (that line was computed after the day it would judge).
 - **Relation cards and habit cards** ([rulings 113](rulings/README.md#ruling-113), [116](rulings/README.md#ruling-116)). Each word that has been done gets a relation card listing what makes it more and less likely (only signals seen in at least `scene.weights.card_min_segments` stretches, 10 by default), and each word that has been in use gets a habit card with how often it happens. Both are records only.
 
 ## Prediction and reminders
 
-- **What exists today.** During the day, every time the session lane records a turn, it checks each word's open stretch against the latest weight table and appends one line the first time that stretch crosses the line ([ruling 119](rulings/README.md#ruling-119)). This is **recorded, not said**: nothing is shown to you or the agent. The next day's generation reconciles these lines with what it computes for that day. This runs only when both the semantic tree and the prediction layer (`foresight.enabled`) are on, and only for the session lane.
+- **What exists today.** During the day, every time the session lane records a turn, it checks each word's open stretch against the latest weight table and the line of the latest reminder table from before that day, and appends one line the first time that stretch reaches the line ([rulings 119](rulings/README.md#ruling-119), [128](rulings/README.md#ruling-128)). This is **recorded, not said**: nothing is shown to you or the agent, and the gate is not asked whether to speak. The next day's generation reconciles these lines with the reminder table it computes for that day. This runs only when both the semantic tree and the prediction layer (`foresight.enabled`) are on, and only for the session lane.
 - **Reminder outlet.** A host can claim reminders on your next message (`POST /api/v1/reminders/claim`), and the agent would ask you with the host's own question tool. Nothing writes to the outlet yet, so the list is always empty; nothing reads back whether a question was asked or what you answered.
-- **Not built yet.** Saying a crossing out loud as a reminder (when to speak, how often, a record of what was said), "how many crossings today", and using a model to predict.
+- **Not built yet.** Saying it out loud as a reminder (the gate deciding during the day, writing to the outlet, a record of what was said) and using a model to predict.
 
 ## Worked example: the weekly report on Thursday afternoon
 
@@ -114,8 +114,8 @@ Once a day, when there is no completion mark for today yet, every day up to yest
 2. **Memory** may write a preference (where reports go, how they are written) if the conversation shows it is how you always want it. "It's Thursday and you haven't written it" is not memory's business.
 3. **Session lane** describes each turn and picks the word "weekly report". On the second Thursday the word has been picked on two different days, so the next generation puts it in use.
 4. **Generation.** The weight table for "weekly report" learns that on Thursdays, and when about a week has passed since last time, the report is likely; the relation card for "weekly report" lists Thursday among the signals that make it more likely, and the habit card shows it about every 7 days.
-5. **Yesterday's crossings.** On Friday the generation looks back at Thursday with the table trained before Thursday. Say that in the stretch where you wrote the report, the likelihood first reached 0.67 at 14:30 and you wrote it at 16:00: that moment, the answer (done) and the loss go into Thursday's crossing record.
-6. **During the day.** On a later Thursday, after one of your turns is recorded, the session lane sees that "weekly report" has just crossed the line and appends a line to that day's daytime record. Nobody says anything to you; the agent does not ask.
+5. **Reminder table.** On Friday the generation looks back at Thursday with the weight table trained before Thursday and Wednesday night's reminder table. Say that in the stretch where you wrote the report, the likelihood first reached that night's line at 14:30 and you wrote it at 16:00: that moment, the answer (done) and the account go into Thursday's record, and Thursday night's line moves a little.
+6. **During the day.** On a later Thursday, after one of your turns is recorded, the session lane sees that "weekly report" has just reached the line of the latest reminder table from before that day and appends a line to that day's daytime record. Nobody says anything to you; the agent does not ask.
 
 ## Where models are called
 
@@ -125,7 +125,7 @@ Once a day, when there is no completion mark for today yet, every day up to yest
 | Recall | pick + judge (at most two rounds) | What to read, what is enough |
 | Session lane | describe + pick a word, per turn | What this turn was |
 
-Everything else, including generations, weight tables, crossings, paths, versions and validation, is plain code.
+Everything else, including generations, weight tables, the reminder table, paths, versions and validation, is plain code.
 
 ## Acknowledgements
 

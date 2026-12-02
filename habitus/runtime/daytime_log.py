@@ -1,7 +1,7 @@
-"""白天实时记过线的记录文件（裁定 119）：``<foresight_root>/<lane>/crossings/<那一天>.jsonl``，一行一条 JSON（键排序、带版本号），
+"""白天记到线的记录文件（裁定 119、128）：``<foresight_root>/<lane>/gate/<那一天>.jsonl``，一行一条 JSON（键排序、带版本号），
 ``O_APPEND`` 一次写一行，不加跨进程锁、不 fsync（照模型队列流水）；口那一天第一次真的去看时就建出来（一条都没记也有一个空
 文件），没有文件的日子对账都是 0。读回时读不出的行另数、不算失败；换代写成以后按 ``scene.generation_kept_days`` 清
-（``LaneCrossings.prune``）。白天的文件只往后加，第二天不改写。一行的值对象与对账在 ``scene.weights.daytime``。
+（``LaneGate.prune``）。白天的文件只往后加，第二天不改写。一行的值对象与对账在 ``scene.weights.daytime``。
 """
 
 from __future__ import annotations
@@ -17,11 +17,10 @@ from typing import Any
 from habitus.config import HabitusConfig
 from habitus.infrastructure.store.filesystem import ensure_real_directory, require_safe_artifact_path
 from habitus.runtime.dated_files import prune_dated
-from habitus.scene.weights.crossings import Kind
 from habitus.scene.weights.daytime import DaytimeLine
 
-DAYTIME_SCHEMA = "habitus.daytime_crossings/v1"
-DAYTIME_DIRECTORY = "crossings"
+DAYTIME_SCHEMA = "habitus.daytime_gate/v1"
+DAYTIME_DIRECTORY = "gate"
 _SUFFIX = ".jsonl"
 #: 一行里每个键和它的 JSON 类型（``float`` 也收整数，``int`` 不收布尔）。
 _SHAPE: Mapping[str, type] = {
@@ -32,14 +31,14 @@ _SHAPE: Mapping[str, type] = {
     "word": str,
     "day": str,
     "segment": int,
-    "crossed_at": str,
-    "kind": str,
+    "reached_at": str,
     "confidence": float,
-    "without_new": float,
-    "new": list,
     "enough": bool,
     "table_through": str,
+    "gate_day": str,
 }
+#: 许 ``null`` 的键（用的是起步表时没有提醒表记录的日子）。
+_NULLABLE = frozenset({"gate_day"})
 
 
 @dataclass(frozen=True)
@@ -52,7 +51,7 @@ class DaytimeRead:
 
 
 class DaytimeLog:
-    """一支白天的过线记录（``root`` 是 ``<foresight_root>/<lane>``）。"""
+    """一支白天记到线的文件（``root`` 是 ``<foresight_root>/<lane>``）。"""
 
     def __init__(self, root: str | Path, *, lane: str) -> None:
         self.root = Path(root)
@@ -74,7 +73,7 @@ class DaytimeLog:
     def _write(self, day: date, data: bytes) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         ensure_real_directory(self.directory, artifact_root=self.root)
-        path = require_safe_artifact_path(self.root, self.path(day), label="daytime crossings")
+        path = require_safe_artifact_path(self.root, self.path(day), label="daytime gate lines")
         flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
         descriptor = os.open(path, flags, 0o600)
         try:
@@ -109,7 +108,7 @@ class DaytimeLog:
 
 
 def daytime_log_of(config: HabitusConfig, lane: str) -> DaytimeLog:
-    """一支白天的过线记录，住这一支的预测根下。"""
+    """一支白天记到线的文件，住这一支的预测根下。"""
 
     return DaytimeLog(config.foresight_root / lane, lane=lane)
 
@@ -123,13 +122,11 @@ def _encode(line: DaytimeLine) -> dict[str, object]:
         "word": line.word,
         "day": line.day.isoformat(),
         "segment": line.segment,
-        "crossed_at": line.crossed_at.isoformat(),
-        "kind": line.kind.value,
+        "reached_at": line.reached_at.isoformat(),
         "confidence": line.confidence,
-        "without_new": line.without_new,
-        "new": [list(signal) for signal in line.new],
         "enough": line.enough,
         "table_through": line.table_through.isoformat(),
+        "gate_day": None if line.gate_day is None else line.gate_day.isoformat(),
     }
 
 
@@ -138,11 +135,13 @@ def _shaped(payload: object) -> bool:
         return False
     for key, kind in _SHAPE.items():
         value = payload[key]
+        if value is None and key in _NULLABLE:
+            continue
         if isinstance(value, bool) and kind is not bool:
             return False
         if not isinstance(value, (int, float) if kind is float else kind):
             return False
-    return all(isinstance(signal, list) and all(isinstance(part, str) for part in signal) for signal in payload["new"])
+    return True
 
 
 def _decode(raw: str) -> DaytimeLine | None:
@@ -155,7 +154,7 @@ def _decode(raw: str) -> DaytimeLine | None:
     if not _shaped(payload):
         return None
     try:
-        seen_at, crossed_at = datetime.fromisoformat(payload["seen_at"]), datetime.fromisoformat(payload["crossed_at"])
+        seen_at, reached_at = datetime.fromisoformat(payload["seen_at"]), datetime.fromisoformat(payload["reached_at"])
         line = DaytimeLine(
             seen_at=seen_at,
             key=payload["key"],
@@ -163,17 +162,15 @@ def _decode(raw: str) -> DaytimeLine | None:
             word=payload["word"],
             day=date.fromisoformat(payload["day"]),
             segment=payload["segment"],
-            crossed_at=crossed_at,
-            kind=Kind(payload["kind"]),
+            reached_at=reached_at,
             confidence=float(payload["confidence"]),
-            without_new=float(payload["without_new"]),
-            new=tuple(tuple(signal) for signal in payload["new"]),
             enough=payload["enough"],
             table_through=date.fromisoformat(payload["table_through"]),
+            gate_day=None if payload["gate_day"] is None else date.fromisoformat(payload["gate_day"]),
         )
     except ValueError:
         return None
-    return line if seen_at.utcoffset() is not None and crossed_at.utcoffset() is not None else None
+    return line if seen_at.utcoffset() is not None and reached_at.utcoffset() is not None else None
 
 
 __all__ = ["DAYTIME_SCHEMA", "DaytimeLog", "DaytimeRead", "daytime_log_of"]

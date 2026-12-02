@@ -26,7 +26,7 @@ def test_d1_each_branch_has_its_own_scene_and_foresight_directory(tmp_path: Path
         _run(world)
         for lane in ("session", "physical"):
             assert (world.scene(lane) / "generation").is_dir(), f"{lane}: no {world.scene(lane)}/generation"
-        # 预测层这一支的目录只在有东西要写时才建（出口的传输状态、白天记的过线）；那一拍的水位文件裁定 121 删了
+        # 预测层这一支的目录只在有东西要写时才建（出口的传输状态、白天记的到线）；那一拍的水位文件裁定 121 删了
         assert files_under(world.foresight("physical")) == []
         left = sorted(name for name in OLD_LAYOUT if (world.scene_root / name).exists())
         assert left == [], f"the scene tree still writes directly under <scene_root>/: {left}"

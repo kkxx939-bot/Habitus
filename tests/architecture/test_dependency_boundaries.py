@@ -731,7 +731,7 @@ def test_foresight_only_reads_the_derived_trees() -> None:
     ]
     assert upstream == []
     # 组合根伸进行为侧写侧内部（融合存储、归约）的只有三处：行为管线的组装、会话 lane 的口、没落树判断的只读读法
-    # （``runtime/unsealed.py``：白天实时记过线读带着词的判断、换代报告数没落树的空白）。它只许拿"哪些判断还没归约"这一个
+    # （``runtime/unsealed.py``：白天记到线读带着词的判断、换代报告数没落树的空白）。它只许拿"哪些判断还没归约"这一个
     # 事实（``reduction.pending``）与账本，不许自己并链、解析记录——那是在组合根里重抄归约的算法。
     runtime_root = SRC / "runtime"
     inside_behavior = sorted(
@@ -766,8 +766,8 @@ def _runtime_imports(path: Path) -> tuple[set[str], set[str]]:
 
 
 def test_the_daytime_hook_and_the_scene_assembly_do_not_reach_each_other_in_a_cycle() -> None:
-    """白天实时记过线的口（``runtime/daytime_crossings.py``）由行为侧的装配在顶层 import；它要的语义树根与权重表的数在叶子模块
-    ``runtime/generation_weights.py`` 里，不经语义树的装配（``runtime.scene`` 又 import 行为侧的装配）。所以口的文件里没有
+    """白天记到线的口（``runtime/daytime_gate.py``）由行为侧的装配在顶层 import；它要的语义树根、权重表的数与门禁的规矩在叶子
+    模块 ``runtime/generation_weights.py`` 里，不经语义树的装配（``runtime.scene`` 又 import 行为侧的装配）。所以口的文件里没有
     函数里的 import，runtime 的 import 图（顶层与函数里的都算）里没有经过它的环。
 
     撤回即失败：口改回在函数里 ``from habitus.runtime.scene import …``。"""
@@ -777,8 +777,8 @@ def test_the_daytime_hook_and_the_scene_assembly_do_not_reach_each_other_in_a_cy
     for path in runtime_root.glob("*.py"):
         top, nested = _runtime_imports(path)
         graph[f"habitus.runtime.{path.stem}"] = top | nested
-    hook = "habitus.runtime.daytime_crossings"
-    assert _runtime_imports(runtime_root / "daytime_crossings.py")[1] == set()
+    hook = "habitus.runtime.daytime_gate"
+    assert _runtime_imports(runtime_root / "daytime_gate.py")[1] == set()
     reaching = {hook}
     frontier = [hook]
     while frontier:
@@ -862,17 +862,15 @@ def test_temporal_reads_only_series_values_and_conditions() -> None:
 def test_scene_weights_is_pure_and_reads_only_series_values_temporal_and_conditions() -> None:
     """``habitus.scene.weights`` 的算法是纯的：事件序列的纯值、``temporal``、``conditions`` 进，权重表和把握出。不读盘、不调模型、
     不认识语义树别的支（上下级由调用方以映射传进来）、预测层和配置组合根；标准库也只用算数和纯值的几样。
-    ``adapter`` 是唯一认识 ``SeriesRecord``、``SeriesGap`` 的文件。落盘只在权重表、过线记录（裁定 118）与提醒表记录
-    （裁定 128）各两个文件：编码 ``document``、``crossing_document``、``gate_document`` 另许规范 JSON（``foundation.integrity``、
-    ``json``），存储 ``store``、``crossing_store``、``gate_store`` 另许语义树的存储底座与它继承来的那几样；别的文件都不许
-    import 这六个（过线记录、提醒表记录的存储可以 import 它自己的编码）。"""
+    ``adapter`` 是唯一认识 ``SeriesRecord``、``SeriesGap`` 的文件。落盘只在权重表与提醒表记录（裁定 128）
+    各两个文件：编码 ``document``、``gate_document`` 另许规范 JSON（``foundation.integrity``、``json``），存储 ``store``、
+    ``gate_store`` 另许语义树的存储底座与它继承来的那几样；别的文件都不许 import 这四个（提醒表记录的存储可以 import 它自己的
+    编码）。"""
 
     root = SRC / "scene" / "weights"
     disk = {
         "document.py": ("habitus.foundation.integrity", "json"),
         "store.py": ("habitus.scene.storage", "habitus.foundation.ids", "pathlib"),
-        "crossing_document.py": ("habitus.foundation.integrity", "json"),
-        "crossing_store.py": ("habitus.scene.storage", "habitus.foundation.ids", "pathlib"),
         "gate_document.py": ("habitus.foundation.integrity", "json"),
         "gate_store.py": ("habitus.scene.storage", "habitus.foundation.ids", "pathlib"),
     }
@@ -910,8 +908,6 @@ def test_scene_weights_is_pure_and_reads_only_series_values_temporal_and_conditi
         in {
             "habitus.scene.weights.document",
             "habitus.scene.weights.store",
-            "habitus.scene.weights.crossing_document",
-            "habitus.scene.weights.crossing_store",
             "habitus.scene.weights.gate_document",
             "habitus.scene.weights.gate_store",
         }

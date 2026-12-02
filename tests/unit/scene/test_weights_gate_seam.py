@@ -6,6 +6,8 @@
   表里没有的词仓库不列，只数段数。``mixed_`` 那份只比这一层：夹具里被提醒才做的记"做了"，仓库这一步给"不知道"，恰好 13 段不同。
 - 链这一层（只跑无前缀那份）：从起步表起一天一天 ``settle_day``，开关关着那份不给"说了"，开着的两份把夹具里说了的段按
   ``{词: [到线时刻]}`` 喂进去；每段的账、到线的时刻和把握、记录里这一天的线、今晚的线（相等）、状态、目标逐晚相同。
+- 推到真实下游（只跑无前缀、开关关着那份）：夹具的事转成序列记录，经真的 ``WeightStore``、``GateStore``、``LaneGate.refresh``
+  一代一代跑（第 g 天先写截止 g−1 的表、再算昨天），从盘上读回每天的记录，和直接一天一天调 ``settle_day`` 的逐项相同。
 """
 
 from __future__ import annotations
@@ -20,6 +22,9 @@ from typing import Any
 
 import pytest
 
+from habitus.conditions import DayType, DayTypeCalendar
+from habitus.runtime.generation_gate import LaneGate
+from habitus.scene.concepts.model import ConceptSet
 from habitus.scene.weights import (
     DayCalendar,
     Event,
@@ -30,9 +35,12 @@ from habitus.scene.weights import (
     cut_day,
     train_table,
 )
-from habitus.scene.weights.gate_day import settle_day
+from habitus.scene.weights.gate_day import GateDay, settle_day
 from habitus.scene.weights.gate_facts import DayFacts, gate_facts_of_day
 from habitus.scene.weights.gate_model import GateMoment, GateTable, starting_table
+from habitus.scene.weights.gate_store import GateStore
+from habitus.scene.weights.store import WeightStore
+from habitus.series.model import EventSeries, SeriesRecord
 from tests.unit.scene.test_weights_gate_reference import _rules
 from tests.unit.scene.test_weights_reference import settings_of
 
@@ -321,3 +329,96 @@ def test_the_chain_matches_the_reference_night_by_night(name: str) -> None:
     print(f"{name}: 比了 {nights} 晚、{segments} 段，喂进去的说了 {said_total} 条")
     assert nights == 72 and segments == 7694
     assert said_total == sum(1 for row in expected["段"] if row["说了"])
+
+
+# ── 推到真实下游：经 LaneGate.refresh 和真的存储 ──────────────────────
+
+
+def _every_day(prefix: str) -> list[date]:
+    """从第一天到最后一天的每一天，包括那一支一件事都没有的日子（换代照样算、照写一份空账）。"""
+
+    days = sorted(_rows_by_day(_load(f"{prefix}gate_segments.json.gz")["段"]))
+    return [days[0] + timedelta(days=offset) for offset in range((days[-1] - days[0]).days + 1)]
+
+
+def _direct_records(name: str) -> dict[date, GateDay]:
+    """直接一天一天调 ``settle_day`` 的记录（开关关着那份：不给"说了"）；没有事的日子也算，和换代一样。"""
+
+    prefix = ""
+    rules = _rules(_load(f"{prefix}{name}.json.gz")["配置"])
+    last, previous = starting_table(rules), None
+    found: dict[date, GateDay] = {}
+    for day in _every_day(prefix):
+        table = _table(prefix, day)
+        if table is None:
+            continue
+        history = _history(prefix)
+        events = [event for event in history.events if abs((event.day - day).days) <= 1]
+        calendar = DayCalendar(day=day, day_type=history.calendars[day].day_type if day in history.calendars else None)
+        record = settle_day(table, events, calendar, history.unseen, _config(prefix), rules, last, previous, {}).record
+        found[day] = record
+        last, previous = record.table, day
+    return found
+
+
+class _FixtureCalendar:
+    """夹具里每一天的日型（"工作日" / "休息日"），只答 ``day_type``，给 ``day_calendar`` 取 ``value``。"""
+
+    version = "fixture"
+
+    def __init__(self, kinds: Mapping[date, str]) -> None:
+        self.kinds = kinds
+
+    def day_type(self, day: date) -> Any:
+        kind = self.kinds.get(day)
+        return None if kind is None else type("Kind", (), {"value": kind})()
+
+
+def _series(prefix: str) -> tuple[EventSeries, DayTypeCalendar]:
+    """夹具的事 → 按开始时刻和 uri 排好、uri 不重的序列记录（全部选上了词、没被提醒、没有上级）；日历 → 日型日历。"""
+
+    raw = _load(f"{prefix}input.json.gz")
+    assert not raw["看不到的时段"] and not any(item["上级"] or item["被提醒"] for item in raw["事"])
+    records = [
+        SeriesRecord(
+            uri=f"occ:{index}",
+            name=item["词"],
+            day=date.fromisoformat(item["日期"]),
+            started_at=_moment(item["开始"]),
+            last_observed_at=_moment(item["最后所见"]),
+            kind_token=item["词"],
+            lane=item["lane"],
+            classified=True,
+            reminded=False,
+            summary=item["词"],
+        )
+        for index, item in enumerate(raw["事"])
+    ]
+    records.sort(key=lambda item: (item.started_at, item.uri))
+    cutoff = max(item.day for item in records) + timedelta(days=1)
+    kinds = {date.fromisoformat(item["日期"]): item["日型"] for item in raw["日历"]}
+    assert set(kinds.values()) - {DayType.WORKDAY.value} == {"休息日"}
+    return EventSeries(cutoff=cutoff, records=tuple(records)), _FixtureCalendar(kinds)
+
+
+def test_the_lane_step_with_real_stores_writes_the_same_records_night_by_night(tmp_path: Path) -> None:
+    prefix, name = "", "gate_expected_off"
+    expected = _direct_records(name)
+    series, calendar = _series(prefix)
+    lane = _history(prefix).lane
+    weights = WeightStore(tmp_path / "scene", lane=lane, fallback_generations=2)
+    store = GateStore(tmp_path / "scene", lane=lane)
+    gate = LaneGate(weights, store, _config(prefix), _rules(_load(f"{prefix}{name}.json.gz")["配置"]))
+    written = 0
+    for today in (day + timedelta(days=1) for day in _every_day(prefix)):
+        table = _table(prefix, today)
+        assert table is not None
+        weights.write(table)
+        run = gate.refresh(series, ConceptSet(()), calendar, yesterday=today - timedelta(days=1))
+        written += len(run.days)
+    assert store.days() == tuple(sorted(expected)) and written == len(expected)
+    wrong = [day for day, record in expected.items() if store.read(day) != record]
+    assert wrong == []
+    segment_days = set(_rows_by_day(_load(f"{prefix}gate_segments.json.gz")["段"])) - {FIRST_DAY}
+    assert len(segment_days) == 72 and segment_days <= set(expected)
+    assert all(not expected[day].segments for day in set(expected) - segment_days)

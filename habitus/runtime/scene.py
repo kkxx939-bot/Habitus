@@ -4,7 +4,7 @@
 ``<scene_root>/<lane>``（裁定 42：``scene/<lane>/``，两支各一整套，不共用任何东西）；算复现的时间尺子只认
 ``config.temporal``。未启用时返回 None。
 
-换代的串法（重读放假数据 → 重试收尾 → 读序列 → 数在用的词 → 语义树 → 算权重表 → 昨天的过线（顺带和白天记的对账）→ 关系卡片 → 习惯卡片 → 完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
+换代的串法（重读放假数据 → 重试收尾 → 读序列 → 数在用的词 → 语义树 → 算权重表 → 提醒表（顺带和白天记的对账）→ 关系卡片 → 习惯卡片 → 完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
 （``runtime.generation_runner.GenerationRunner``：连续定稿到昨天、没有开头早于今天的未归约空判断时做今天这一代），交给这一支的
 归约循环每一轮归约之后调（``runtime.behavior_loop``，裁定 121）。完成标记与每代报告
 都在这一支的 ``<scene_root>/<lane>/generation`` 下；span 交给 ``SpanSink``（开了 OTLP 时进 OTel，不落本地文件）。换代里没有模型调用：调模型的活（出错重试）
@@ -35,13 +35,13 @@ from habitus.runtime.behavior import BehaviorRuntimeComponents, behavior_domain_
 from habitus.runtime.conditions import SharedCalendar, local_calendar
 from habitus.runtime.daytime_log import daytime_log_of
 from habitus.runtime.generation import Generation
-from habitus.runtime.generation_crossings import LaneCrossings
+from habitus.runtime.generation_gate import LaneGate
 from habitus.runtime.generation_marks import GenerationMarks
 from habitus.runtime.generation_report import GenerationReports
 from habitus.runtime.generation_runner import GenerationRunner, GenerationSettings
 from habitus.runtime.generation_trace import ModelCallTracer, SpanBackend, SpanSink
 from habitus.runtime.generation_vocabulary import VocabularyCounter
-from habitus.runtime.generation_weights import LaneWeights, scene_branch_root, weights_config
+from habitus.runtime.generation_weights import LaneWeights, gate_rules, scene_branch_root, weights_config
 from habitus.runtime.habit_cards import HabitCards
 from habitus.runtime.lease import Lease
 from habitus.runtime.lifecycle_retry import retry_ledger
@@ -54,8 +54,7 @@ from habitus.runtime.scene_step import SceneStep
 from habitus.runtime.scene_vocabulary import VocabularyCatalog, kind_resolution
 from habitus.runtime.unsealed import unreduced_gaps
 from habitus.scene.concepts.store import ConceptStore
-from habitus.scene.weights.crossing_store import CrossingStore
-from habitus.scene.weights.crossings import CrossingRule
+from habitus.scene.weights.gate_store import GateStore
 from habitus.scene.weights.store import WeightStore
 from habitus.series.reader import SeriesReader
 from habitus.temporal import Rulers
@@ -141,7 +140,7 @@ def build_generation(
         habits=habit_cards(config, kind_store.lane.value),
         weights=lane_weights(config, kind_store.lane.value),
         relation_cards=relation_cards(config, kind_store.lane.value),
-        crossings=lane_crossings(config, kind_store.lane.value),
+        gate=lane_gate(config, kind_store.lane.value),
         lane=kind_store.lane.value,  # 是哪一支：记在 span 与报告上
     )
 
@@ -156,19 +155,17 @@ def lane_weights(config: HabitusConfig, lane: str) -> LaneWeights:
     return LaneWeights(store, weights_config(config))
 
 
-def lane_crossings(config: HabitusConfig, lane: str) -> LaneCrossings:
-    """一支昨天的过线（裁定 118）：记录存在这一支的语义树根下（``<scene_root>/<lane>/crossings/<lane>/``），和权重表读同一个
-    根；线与"够不够多"的门槛从 ``scene.weights`` 抄。开了预测层的会话一支另接白天实时记的过线（裁定 119，
-    ``<foresight_root>/<lane>/crossings/``），这一步顺带对账。两样都由换代在这一代写成以后按 ``scene.generation_kept_days`` 清
-    （裁定 122）。"""
+def lane_gate(config: HabitusConfig, lane: str) -> LaneGate:
+    """一支的提醒表（裁定 128）：记录存在这一支的语义树根下（``<scene_root>/<lane>/gate/<lane>/``），和权重表读同一个根；
+    门禁的规矩从 ``scene.gate`` 抄。开了预测层的会话一支另接白天记到线的文件（``<foresight_root>/<lane>/gate/``），这一步
+    顺带对账。两样都由换代在这一代写成以后按 ``scene.generation_kept_days`` 清（裁定 122）。"""
 
     root = scene_branch_root(config, lane)
-    weights = config.scene.weights
-    return LaneCrossings(
+    return LaneGate(
         WeightStore(root, lane=lane, fallback_generations=config.lifecycle.fallback_generations),
-        CrossingStore(root, lane=lane),
+        GateStore(root, lane=lane),
         weights_config(config),
-        CrossingRule(line=float(weights.line), min_occurrences=weights.min_occurrences),
+        gate_rules(config),
         daytime=daytime_log_of(config, lane) if config.foresight.enabled and lane == Lane.SESSION.value else None,
     )
 
@@ -429,7 +426,7 @@ __all__ = [
     "generation_marks",
     "generation_settings",
     "habit_cards",
-    "lane_crossings",
+    "lane_gate",
     "lane_weights",
     "model_queue_lease_key",
     "model_queue_settings",

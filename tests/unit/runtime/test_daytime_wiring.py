@@ -1,4 +1,4 @@
-"""白天实时记过线的口怎么装上、记录文件什么时候建（片 4b 补三处）。
+"""白天记到线的口怎么装上、记录文件什么时候建（片 4b 补三处；裁定 128 换成门禁的线）。
 
 - 口在行为侧装会话一支时随构造器交给会话 lane：预测层和语义树都开着才是真的口，只开语义树是什么都不做的默认实现；物理一支没有口。
 - 口用的当地日历和两支语义树、换代用的是同一个对象（换代开头重读放假数据换的就是它）。
@@ -16,7 +16,7 @@ import pytest
 
 from habitus.behavior.fusion.lanes.session.lane import NoTurnRecorded
 from habitus.runtime import pipeline_assembly
-from habitus.runtime.daytime_crossings import DaytimeCrossings
+from habitus.runtime.daytime_gate import DaytimeGate
 from habitus.runtime.unsealed import WordedFromJudgements
 from tests.unit.runtime.daytime_site import DAY, MISSING, A, DaytimeSite, W, at, entry
 from tests.unit.word_pick.site import Site
@@ -32,7 +32,7 @@ def site(tmp_path: Path) -> Any:
 def test_with_foresight_and_scene_on_only_the_session_lane_carries_the_real_hook(site: DaytimeSite) -> None:
     branches = site.site.branches
 
-    assert isinstance(branches.session_lane.turn_recorded, DaytimeCrossings)
+    assert isinstance(branches.session_lane.turn_recorded, DaytimeGate)
     assert not hasattr(branches.physical_lane, "turn_recorded")
 
 
@@ -64,11 +64,11 @@ def test_with_only_the_scene_on_the_session_lane_runs_the_do_nothing_default(tmp
 
 
 def test_nothing_is_attached_after_assembly() -> None:
-    assert not hasattr(pipeline_assembly, "_attach_daytime_crossings")
+    assert not hasattr(pipeline_assembly, "_attach_daytime_gate")
 
 
-def test_a_day_looked_at_without_any_crossing_still_gets_an_empty_file(site: DaytimeSite) -> None:
-    site.table(entry(W))  # 常数项 0、没有权重：把握 0.5，永远不过线
+def test_a_day_looked_at_without_any_word_reaching_the_line_still_gets_an_empty_file(site: DaytimeSite) -> None:
+    site.table(entry(W))  # 常数项 0、没有权重：把握 0.5，永远不到起步的线 0.55
 
     site.record(at("8:00"), at("8:05"), A)
 

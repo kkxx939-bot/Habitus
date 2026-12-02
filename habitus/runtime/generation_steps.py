@@ -176,7 +176,7 @@ async def scene_step(
         )
 
 
-# ── 6–8：算权重表、昨天的过线、关系卡片 ─────────────────────────────────
+# ── 6–8：算权重表、提醒表、关系卡片 ───────────────────────────────────
 
 
 async def weights_step(
@@ -208,27 +208,25 @@ async def weights_step(
     )
 
 
-async def crossings_step(
+async def gate_step(
     gen: Generation,
     report: dict[str, object],
     series: EventSeries,
     scene: list[SceneStepReport],
     result: GenerationResult,
 ) -> None:
-    """昨天的过线（裁定 118，尽力而为）：漏掉的日子起到昨天，每一天用截止日早于它的最晚一张表、整天切段，算出每一段第一次
-    过线，一天一份写盘；报告里只有数。没做成：下一代从盘上最晚一份的后一天补起。一天都没算成（盘上还没有截止日早于那几天的
-    表，例如第一代）是跳过。"""
+    """提醒表（裁定 128，尽力而为）：漏掉的日子起到昨天，每一天用截止日早于它的最晚一张权重表、整天切段，接上一晚的提醒表
+    用门禁算这一天每一段的账和当晚的表，一天一份写盘；报告里只有数。没做成：下一代从盘上最晚一份的后一天补起。一天都没算成
+    （盘上还没有截止日早于那几天的表，例如第一代）是跳过。"""
 
-    if gen.crossings is None:
-        raise Skip("没接昨天的过线")
-    crossings = gen.crossings
+    if gen.gate is None:
+        raise Skip("没接提醒表")
+    gate = gen.gate
     materials = scene[0].materials if scene else None
     if materials is None:
         raise Degrade(NO_MATERIALS)
     yesterday = result.day - timedelta(days=1)
-    run = await asyncio.to_thread(
-        crossings.refresh, series, materials.concepts, gen.scene.calendar, yesterday=yesterday
-    )
+    run = await asyncio.to_thread(gate.refresh, series, materials.concepts, gen.scene.calendar, yesterday=yesterday)
     report.update(run.report())
     if not run.days:
         raise Skip(NO_EARLIER_TABLE)

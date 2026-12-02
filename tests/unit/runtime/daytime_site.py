@@ -1,4 +1,5 @@
-"""片 4b 白天实时记过线的现场：真实组合根（预测层、语义树都开着）、手工造的权重表、按脚本选词的模型替身，轮经正常的路记下。
+"""白天记到线的现场（裁定 128）：真实组合根（预测层、语义树都开着）、手工造的权重表和提醒表记录、按脚本选词的模型替身，轮经
+正常的路记下。
 
 例子里的钟点都是那一天的本地时刻（东八区）；w、A、B、C、V 是词。
 """
@@ -14,6 +15,9 @@ from typing import Any
 from habitus.behavior.fusion.lanes.session import SessionMessage, SessionMessageRole, split_turns
 from habitus.runtime.generation_weights import scene_branch_root
 from habitus.scene.weights import WeightTable, WordEntry
+from habitus.scene.weights.gate_day import GateDay
+from habitus.scene.weights.gate_model import GateTable
+from habitus.scene.weights.gate_store import GateStore
 from habitus.scene.weights.store import WeightStore
 from tests.unit.word_pick.site import CST, MISSING, NONE, Router, Site, Word, description
 
@@ -61,6 +65,13 @@ class DaytimeSite:
         ).write(table)
         return table
 
+    def gate(self, day: date, line: float) -> GateDay:
+        """手工放一份第 ``day`` 天的提醒表记录（空账），当晚算完的线是 ``line``。"""
+
+        record = GateDay("session", day, day - timedelta(days=1), None, 0.55, (), GateTable(0.2, line))
+        GateStore(scene_branch_root(self.config, "session"), lane="session").write(record)
+        return record
+
     def turn(self, conversation: str, start: datetime, end: datetime, said: str = "帮我办一件事") -> Any:
         sequence = self._sequences.get(conversation, 0)
         messages = (
@@ -90,7 +101,7 @@ class DaytimeSite:
         return asyncio.run(self.session.reduction_runner.run_once())
 
     def path(self, day: date = DAY) -> Path:
-        return Path(self.config.foresight_root) / "session" / "crossings" / f"{day.isoformat()}.jsonl"
+        return Path(self.config.foresight_root) / "session" / "gate" / f"{day.isoformat()}.jsonl"
 
     def lines(self, day: date = DAY) -> list[dict[str, Any]]:
         path = self.path(day)

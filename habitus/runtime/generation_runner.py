@@ -13,7 +13,7 @@
 
 可查的痕迹：这一代一个 ``generation.run`` span、每步一个子 span（交给 ``SpanSink``：开了 OTLP 时进 OTel）；每步一条指标事件
 （耗时、结局）、每代一条（写成没有、多久、从昨天定稿到写出隔多久）；开始 / 结束各一行 INFO 日志；每代一份报告（没写成的
-也写）。写成了的那一代之后按留的天数清旧文件（完成标记、报告、过线记录、白天的过线记录）。健康面读这里的 ``last_result``、
+也写）。写成了的那一代之后按留的天数清旧文件（完成标记、报告、提醒表记录、白天记到线的文件）。健康面读这里的 ``last_result``、
 ``stuck``、``rewound``、``retry_at``、``last_error`` 与最新的完成标记。
 """
 
@@ -232,15 +232,16 @@ class GenerationRunner:
         )
 
     def _prune(self, day: date) -> None:
-        """这一代写成以后清旧文件，只在这一处：完成标记、报告按今天算天数，过线记录与白天的过线记录按昨天算。"""
+        """这一代写成以后清旧文件，只在这一处：完成标记、报告按今天算天数，提醒表记录与白天记到线的文件按昨天算
+        （最晚一份读得出的提醒表记录不删，``GateStore.prune``）。"""
 
         kept = self.settings.kept_days
         try:
             self.generation.marks.prune(day, kept)
             if self.reports is not None:
                 self.reports.prune(day, kept)
-            if self.generation.crossings is not None:
-                self.generation.crossings.prune(day - timedelta(days=1), kept)
+            if self.generation.gate is not None:
+                self.generation.gate.prune(day - timedelta(days=1), kept)
         except Exception as exc:  # noqa: BLE001 - 留存清理是旁路：清不掉下一代再清
             self._observe("prune", ObservationStatus.FAILURE, {"error_type": type(exc).__name__})
 

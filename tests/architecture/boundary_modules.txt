@@ -139,7 +139,6 @@ scene/concepts/document.py
 scene/concepts/model.py
 scene/concepts/store.py
 scene/storage.py
-scene/weights/crossing_document.py
 scene/weights/document.py
 scene/weights/gate_document.py
 

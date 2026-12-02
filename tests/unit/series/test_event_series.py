@@ -69,9 +69,9 @@ def test_the_reading_rules_live_in_one_place(tmp_path) -> None:
     # 两种空白；按本地日切开，只留截止日之前那几天的段（第 4 天 23:55 起的未观测本来到第 5 天 00:05）
     kinds = {(gap.started_at.date(), gap.kind) for gap in series.gaps}
     assert kinds == {(day(3), GapKind.UNREADABLE), (day(4), GapKind.UNOBSERVED)}
-    crossing = next(gap for gap in series.gaps if gap.kind is GapKind.UNOBSERVED)
-    assert crossing.ended_at == series.boundary_for(crossing.started_at)
-    assert not crossing.watched and next(gap for gap in series.gaps if gap.watched)
+    cut = next(gap for gap in series.gaps if gap.kind is GapKind.UNOBSERVED)
+    assert cut.ended_at == series.boundary_for(cut.started_at)
+    assert not cut.watched and next(gap for gap in series.gaps if gap.watched)
 
 
 def test_cutting_a_series_equals_reading_at_that_cutoff(tmp_path) -> None:

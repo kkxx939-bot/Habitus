@@ -419,7 +419,7 @@ def test_foresight_carries_the_outlet_and_its_limits_and_needs_the_semantic_laye
     """预测层这一组只剩开关、提醒出口的取法与落盘的保护闸（关系行退休借的半衰期预测重做片 2b 删了；那一拍的四个键裁定 121
     删了，旧键的专门报错在 ``test_unwatched_tolerance.py``）。
 
-    启用它却没启用语义树是**配置自相矛盾**：白天记过线的口读语义树那一支换代写的表。
+    启用它却没启用语义树是**配置自相矛盾**：白天记到线的口读语义树那一支换代写的表。
     """
 
     from habitus.config.foresight import ForesightConfig

@@ -13,13 +13,13 @@ from habitus.runtime.generation_summary import UNREACHABLE, reason_code
 
 CALENDAR, RETRY = "calendar", "retry"
 SERIES, ACTIVE, SCENE, MARK = "series", "active", "scene", "mark"
-WEIGHTS, CROSSINGS, RELATION_CARDS = "weights", "crossings", "relation_cards"
+WEIGHTS, GATE, RELATION_CARDS = "weights", "gate", "relation_cards"
 HABITS = "habits"
 #: 换代的各步，按先后。"数在用的词"在读序列之后、语义树之前（裁定 101：要按日子数就得先有序列；
 #: 数出来的集合显式交给这一代的语义树）。
-#: 算权重表、昨天的过线（裁定 118）、关系卡片（只做记录）排在语义树之后（要它交出的概念集）、习惯卡片之前；昨天的过线
+#: 算权重表、提醒表（裁定 128）、关系卡片（只做记录）排在语义树之后（要它交出的概念集）、习惯卡片之前；提醒表
 #: 排在算权重表之后（盘上的表已按这一代留好）；习惯卡片（裁定 113）只做记录、排在完成标记之前。
-STEPS = (CALENDAR, RETRY, SERIES, ACTIVE, SCENE, WEIGHTS, CROSSINGS, RELATION_CARDS, HABITS, MARK)
+STEPS = (CALENDAR, RETRY, SERIES, ACTIVE, SCENE, WEIGHTS, GATE, RELATION_CARDS, HABITS, MARK)
 #: 必须成的几步：失败 = 今天没有这一代。
 MUST = frozenset({SERIES, MARK})
 LABELS = {
@@ -29,7 +29,7 @@ LABELS = {
     ACTIVE: "数在用的词",
     SCENE: "语义树",
     WEIGHTS: "权重表",
-    CROSSINGS: "昨天的过线",
+    GATE: "提醒表",
     RELATION_CARDS: "关系卡片",
     HABITS: "习惯卡片",
     MARK: "完成标记",
@@ -192,10 +192,10 @@ def generation_attributes(result: GenerationResult) -> dict[str, object]:
 __all__ = [
     "ALREADY_DONE",
     "CALENDAR",
-    "CROSSINGS",
     "DEGRADED",
     "DONE",
     "FAILED",
+    "GATE",
     "ACTIVE",
     "HABITS",
     "HELD",

@@ -10,9 +10,9 @@ from pathlib import Path
 from habitus.behavior.kinds.ids import ClassId, Lane
 from habitus.behavior.kinds.model import Vocabulary, Word
 from habitus.runtime.generation_result import (
-    CROSSINGS,
     DEGRADED,
     DONE,
+    GATE,
     HABITS,
     MARK,
     NO_MATERIALS,
@@ -71,8 +71,8 @@ def test_the_two_steps_run_after_the_scene_and_before_the_habit_cards(tmp_path: 
     publish_step_day(site)
     result = generate(run)
     names = [item.step for item in result.steps]
-    # 片 4a 起两步之间夹着昨天的过线
-    assert names[names.index(SCENE) + 1 : names.index(SCENE) + 4] == [WEIGHTS, CROSSINGS, RELATION_CARDS]
+    # 两步之间夹着提醒表（裁定 128）
+    assert names[names.index(SCENE) + 1 : names.index(SCENE) + 4] == [WEIGHTS, GATE, RELATION_CARDS]
     assert names[-2:] == [HABITS, MARK]
     assert outcomes(result)[WEIGHTS] == DONE and outcomes(result)[RELATION_CARDS] == DONE
     table = run.weights.store.read(YESTERDAY)  # type: ignore[union-attr]

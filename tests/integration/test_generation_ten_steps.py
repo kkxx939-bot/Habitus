@@ -2,7 +2,7 @@
 
 预测层开着（``foresight.enabled``）装一份全开的运行时，行为树里写几天记录，跑一代换代、会话一支的归约循环两轮：
 
-- 换代正好 ``calendar → retry → series → active → scene → weights → crossings → relation_cards → habits → mark`` 十步、第一代"昨天的过线"跳过、别的都做成，必须成的只有 ``series`` 与 ``mark``；
+- 换代正好 ``calendar → retry → series → active → scene → weights → gate → relation_cards → habits → mark`` 十步、第一代"提醒表"跳过、别的都做成，必须成的只有 ``series`` 与 ``mark``；
   完成标记是 ``generation_mark_v4``、没有 ``relation_nights``、``stamped_days``；
 - 两轮隔 40 分钟（容差 30 分钟）：中间那段写成会话一支的「未观测」，记号推到第二轮（裁定 121）；
 - 预测根下面没有东西（出口的传输状态只在有东西要传时才建）；
@@ -32,9 +32,9 @@ from tests.unit.physical_downstream.site import Clock
 from tests.unit.scene.fixtures import CST, publish
 
 START = date(2026, 4, 1)
-TEN = ["calendar", "retry", "series", "active", "scene", "weights", "crossings", "relation_cards", "habits", "mark"]
-#: 第一代盘上还没有截止日早于昨天的权重表："昨天的过线"跳过，别的都做成。
-FIRST = {"crossings": "skipped"}
+TEN = ["calendar", "retry", "series", "active", "scene", "weights", "gate", "relation_cards", "habits", "mark"]
+#: 第一代盘上还没有截止日早于昨天的权重表："提醒表"跳过，别的都做成。
+FIRST = {"gate": "skipped"}
 
 
 def _runtime(tmp_path: Path):  # type: ignore[no-untyped-def]

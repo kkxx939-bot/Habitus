@@ -231,7 +231,7 @@ def test_several_days_off_lands_one_gap_seals_every_day_and_generates_only_today
     world = world_of(tmp_path, at(before - timedelta(days=1), 21))
     try:
         world.use("session", WEEKLY, since=before - timedelta(days=30))
-        # D−1 那一代写下截止 D−2 的表；D 那一代写下截止 D−1 的表、算出 D−1 的过线：之后从 D 起接着补算
+        # D−1 那一代写下截止 D−2 的表；D 那一代写下截止 D−1 的表、算出 D−1 的提醒表：之后从 D 起接着补算
         evening(world, before - timedelta(days=1), last=(23, 40))
         world.rounds(at(before, 0), at(before, 1, 20), every=timedelta(minutes=20))
         evening(world, before, last=(23, 40))
@@ -243,10 +243,11 @@ def test_several_days_off_lands_one_gap_seals_every_day_and_generates_only_today
         assert near(gaps[-1][0], at(D, 20)) and near(gaps[-1][1], at(back, 9))
         assert {D + timedelta(days=n) for n in range(4)} <= closed(world)
         assert [mark for mark in world.marks("session") if mark > D.isoformat()] == [back.isoformat()]
-        crossings = world.scene("session") / "crossings" / "session"
+        gate = world.scene("session") / "gate" / "session"
         for n in range(4):
-            body = json.loads((crossings / f"{(D + timedelta(days=n)).isoformat()}.json").read_text(encoding="utf-8"))
+            body = json.loads((gate / f"{(D + timedelta(days=n)).isoformat()}.json").read_text(encoding="utf-8"))
             assert body["table_through"] == before.isoformat()
+            assert body["previous"] == (D + timedelta(days=n - 1)).isoformat()  # 一份接一份
     finally:
         world.close()
 
