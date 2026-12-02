@@ -149,7 +149,11 @@ def test_three_generations_write_gate_records_equal_to_the_pure_function(tmp_pat
             direct = _direct(runtime, day, previous)
             assert record == direct.record
             report = next(item for item in result.steps if item.step == "gate").report
-            assert {key: report[key] for key in tally([direct])} == tally([direct])
+            counted = tally([direct])
+            assert {key: report[key] for key in counted} == {
+                **counted,
+                "said": {**counted["said"], "unreadable": 0, "no_table": 0},
+            }
             assert report["days"] == {"count": 1, "first": day.isoformat(), "last": day.isoformat()}
             text = json.dumps(flatten(report), ensure_ascii=False)
             assert not any(token in text for token in (*NAMES, WRITING, "今天做过", "看邮件"))

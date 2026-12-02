@@ -1,9 +1,13 @@
-"""提醒出口（裁定 64）：话怎么到宿主面前的那一段传输。
+"""提醒出口（裁定 64、129）：话怎么到宿主面前的那一段传输。
 
 - 可取清单（``publish``）：一支每次重写这一支此刻可取的请求（按最晚时限升序，另一支的不碰），顺手清扫。
-- 清扫（``sweep``）：租约过期的放给别的会话；过了最晚时限的取走记录删掉；读不出来的取走记录删掉、计入观测。
-- 取（``claim``）：宿主在 UserPromptSubmit 时来取此刻可取的请求，带租约（租约内别的会话取不到；同一会话重取拿回自己手里的；
-  同一会话租约过期后再来取是续租，``claimed_at`` 不变）。没有提问工具的宿主问不了他，不给。
+- 清扫（``sweep``）：租约过期的挪进历任（只有同一会话能续租）；过了最晚时限的取走记录删掉；读不出来的取走记录删掉、计入观测。
+- 取（``claim``）：宿主在 UserPromptSubmit 时来取此刻可取的请求，带租约。被取走过的只给取走它的那个会话（租约内原样再给；
+  租约过期后再来取是续租，``claimed_at`` 不变），不管租约过没过期都不给别的会话。没有提问工具的宿主问不了他，不给。
+- 钟：判时限、清扫、算租约、续租用出口自己的钟（服务端，构造器注入）；宿主送来的 ``at`` 只当"取走时刻"存进取走记录
+  （``claimed_at``，宿主按它判是不是重取）、抄进"说了"的流水。
+- 取走时记"说了"：先写取走记录，再对这一次交出去的每一条（新取、续租、租约内原样再给都算）按 ``request_id`` 补流水——
+  请求那一天的流水里没有才加（``runtime/foresight_said.py``，按支各一份）。写流水失败整次取抛出，同一会话下一次来取时补上。
 
 传输状态（可取清单、取走记录）在 ``runtime/foresight_outlet_store.py``。两支共用这一个出口、传输状态按支存（裁定 102；
 ``runtime/foresight_outlet_ledgers.py``），两支之间不仲裁。宿主 → 提问工具由各会话协议的适配器声明
@@ -28,6 +32,7 @@ from habitus.foundation.observability import (
 from habitus.pre.conversation import ConversationAdapterRegistry, QuestionTool
 from habitus.runtime.foresight_outlet_ledgers import OutletStores
 from habitus.runtime.foresight_outlet_store import OutletStore
+from habitus.runtime.foresight_said import SaidLine, SaidLog
 
 #: 四个固定选项（所有宿主一样；第三个不叫"稍后再说"——不再问第二次，裁定 64）。
 OPTIONS = ("现在就做", "这次不用", "知道了", "已经做过了")
@@ -99,6 +104,8 @@ class ReminderOutlet:
         *,
         lease: timedelta,
         claim_limit: int,
+        said: Mapping[str, SaidLog],
+        clock: Callable[[], datetime],
         tools: Sequence[QuestionTool] | None = None,
         kind_labels: Mapping[str, Callable[[str], str | None]] | None = None,
         observer: Observer | None = None,
@@ -109,6 +116,12 @@ class ReminderOutlet:
             raise ValueError("claim_limit must be a positive integer")
         #: 各支的传输状态（``<foresight_root>/<lane>/outlet``），合成一份读、按支写。
         self.store = OutletStores(stores)
+        if set(said) != set(stores):
+            raise ValueError("the reminder outlet keeps one said log per branch it serves")
+        #: 各支"说了"的流水（``<foresight_root>/<lane>/said``）。
+        self.said = dict(said)
+        #: 服务端的钟：判时限、清扫、算租约都用它。
+        self.clock = clock
         self.lease = lease
         self.claim_limit = claim_limit
         # 不给就是内置协议适配器声明的那些（组合根按实际注册的协议传）
@@ -132,7 +145,7 @@ class ReminderOutlet:
             return len(rows)
 
     def sweep(self, now: datetime) -> int:
-        """租约过期的放给别的会话；过了最晚时限的取走记录删掉。读不出来的取走记录不知道它的最晚时限：与形状不对的同样删掉，
+        """租约过期的挪进历任（只有同一会话能续租）；过了最晚时限的取走记录删掉。读不出来的取走记录不知道它的最晚时限：与形状不对的同样删掉，
         计入观测。"""
 
         with self._lock:
@@ -160,8 +173,8 @@ class ReminderOutlet:
     # ── 取 ──────────────────────────────────────────────────────────────────
 
     def claim(self, host: str, session: str, at: datetime, limit: int) -> tuple[ClaimedReminder, ...]:
-        """宿主来取：去掉过了时限的、别的会话租着的；按时限由近到远取 ``limit`` 条；同一会话租约内重取拿回自己手里的。
-        全部判完才写取走记录。"""
+        """宿主来取：去掉过了时限的、被别的会话取走过的；按时限由近到远取 ``limit`` 条；同一会话重取拿回自己手里的。
+        ``at`` 是宿主的钟，只当取走时刻。全部判完先写取走记录，再按身份补"说了"的流水。"""
 
         for label, value in (("host", host), ("session", session)):
             if not value.strip():
@@ -174,39 +187,60 @@ class ReminderOutlet:
             # 没有提问工具的宿主问不了他：不给，免得它占租约
             return ()
         with self._lock:
-            self.sweep(at)
-            claims = {key: _decode_claim(raw) for key, raw in self.store.claims().items()}
-            given: list[ClaimedReminder] = []
-            taken: list[_Claim] = []  # 这一次新交出、续租的：全部判完再写
-            rows = sorted(
-                (_decode_request(row) for row in self.store.read_open()), key=lambda r: (r.deadline, r.request_id)
-            )
-            for request in rows:
-                if request.deadline <= at or len(given) >= limit:
-                    continue
-                claim = claims.get(request.request_id) or _Claim(request, self._label(request.lane, request.kind_token))
-                holder = claim.holder
-                if holder is not None and holder.lease_until > at:
-                    if holder.session == session:
-                        given.append(self._claimed(claim, holder))
-                    continue
-                mine = next((one for one in claim.history if one.session == session and one.ended == "expired"), None)
-                if mine is not None and (holder is None or holder.session == session):
-                    # 同一会话租约过期后再来取（一轮跑了半小时、转写还没回来）：续租、``claimed_at`` 不变——宿主按它判是不是
-                    # 同一次，不再注入
-                    claim.history.remove(mine)
-                    claim.holder = _Holder(host, session, mine.claimed_at, min(at + self.lease, request.deadline))
-                    taken.append(claim)
-                    given.append(self._claimed(claim, claim.holder))
-                    continue
-                claim.history.extend(() if holder is None else (holder,))
-                claim.holder = _Holder(host, session, at, min(at + self.lease, request.deadline))
-                taken.append(claim)
-                given.append(self._claimed(claim, claim.holder))
+            now = self.clock()
+            self.sweep(now)
+            handed, taken = self._hand_out(host, session, at, now, limit)
             for claim in taken:
                 self.store.write_claim(claim.request.request_id, _encode_claim(claim))
-        self._observe(ObservationStatus.SUCCESS, "claim", {"host": host, "given": len(given)})
-        return tuple(given)
+            self._record_said(handed)
+        self._observe(ObservationStatus.SUCCESS, "claim", {"host": host, "given": len(handed)})
+        return tuple(self._claimed(claim, holder) for claim, holder in handed)
+
+    def _hand_out(
+        self, host: str, session: str, at: datetime, now: datetime, limit: int
+    ) -> tuple[list[tuple[_Claim, _Holder]], list[_Claim]]:
+        """判这一次交出哪几条（和交出时的持有者）、哪几条的取走记录要写（新取、续租）；时限和租约按服务端的 ``now``。"""
+
+        claims = {key: _decode_claim(raw) for key, raw in self.store.claims().items()}
+        handed: list[tuple[_Claim, _Holder]] = []
+        taken: list[_Claim] = []
+        rows = sorted(
+            (_decode_request(row) for row in self.store.read_open()), key=lambda r: (r.deadline, r.request_id)
+        )
+        for request in rows:
+            if request.deadline <= now or len(handed) >= limit:
+                continue
+            claim = claims.get(request.request_id) or _Claim(request, self._label(request.lane, request.kind_token))
+            holders = ([] if claim.holder is None else [claim.holder]) + claim.history
+            if any(holder.session != session for holder in holders):
+                continue  # 被别的会话取走过：不再给（不管租约过没过期）
+            if claim.holder is not None:
+                handed.append((claim, claim.holder))  # 同一会话租约内：原样再给
+                continue
+            # 同一会话租约过期后再来取（一轮跑了半小时、转写还没回来）是续租、``claimed_at`` 不变——宿主按它判是不是同一次
+            claimed_at = claim.history.pop().claimed_at if claim.history else at
+            claim.holder = _Holder(host, session, claimed_at, min(now + self.lease, request.deadline))
+            taken.append(claim)
+            handed.append((claim, claim.holder))
+        return handed, taken
+
+    def _record_said(self, handed: Sequence[tuple[_Claim, _Holder]]) -> None:
+        """这一次交出去的每一条，请求那一天的流水里还没有这个 ``request_id`` 就加一行（崩在取走记录和流水之间的，由同一会话
+        下一次来取补上）。"""
+
+        known: dict[tuple[str, date], set[str]] = {}
+        for claim, holder in handed:
+            request = claim.request
+            log = self.said[request.lane]
+            seen = known.setdefault(
+                (request.lane, request.day), {line.request_id for line in log.read(request.day).lines}
+            )
+            if request.request_id in seen:
+                continue
+            log.append(
+                SaidLine(request.request_id, request.kind_token, request.day, request.formed_at, holder.claimed_at)
+            )
+            seen.add(request.request_id)
 
     @staticmethod
     def _claimed(claim: _Claim, holder: _Holder) -> ClaimedReminder:

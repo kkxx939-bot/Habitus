@@ -47,7 +47,8 @@ class ForesightConfig:
 
     enabled: bool = False
     # ── 提醒出口（裁定 64）──
-    # 一条请求被一个会话取走后多久内别的会话取不到（不超过这条的最晚时限）。
+    # 取走的那个会话的租约（不超过这条的最晚时限）：租约内同一会话再来取原样再给，过了再来取是续租。取走过的一律不给别的
+    # 会话，和租约过没过期无关（裁定 129）。
     outlet_lease_minutes: float = 30.0
     # 一次取最多给几条（插件来取时带的 limit 不得超过它）。
     outlet_claim_limit: int = 3

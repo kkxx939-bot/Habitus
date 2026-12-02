@@ -2,8 +2,9 @@
 
 - 搬材料（``LaneGate``）：从盘上最晚一份读得出的记录的后一天起到昨天（一份都没有只算昨天；最晚一份就是昨天时重算昨天、整份
   盖掉、逐字节相同）；每天用截止日早于它的最晚一张权重表（不是这一代刚写的那张）；"上一晚的表"是日子严格早于那一天的最晚
-  一份，一份都没有用起步表；没有权重表的日子不算不写，线和状态原样带到下一天；"说了"的事实生产上恒为空；按天数清旧的、
-  最晚一份读得出的不删。
+  一份，一份都没有用起步表；没有权重表的日子不算不写，线和状态原样带到下一天；按天数清旧的、最晚一份读得出的不删。
+- "说了"（裁定 129）：接了流水就读那一天的 ``{词: [(到线, 取走)]}`` 交给 ``settle_day``，补算几天每天读各自的；读不出的行
+  数进 ``said.unreadable``；没算的日子里流水的行数进 ``said.no_table``；没接流水交空的；流水和提醒表记录一起清。
 - 换代里这一步：排在算权重表之后、关系卡片之前；第一代跳过、写明原因；序列为空不跑；语义树没交出概念集降级；出错降级，
   后面的步和完成标记照常；报告里只有数。
 
@@ -23,6 +24,7 @@ import pytest
 from habitus.conditions import LocalCalendar
 from habitus.runtime import generation_gate
 from habitus.runtime.daytime_log import DaytimeLog
+from habitus.runtime.foresight_said import SaidLine, SaidLog
 from habitus.runtime.generation_gate import GateRun, LaneGate
 from habitus.runtime.generation_result import (
     DEGRADED,
@@ -37,7 +39,7 @@ from habitus.runtime.generation_result import (
 )
 from habitus.runtime.generation_summary import flatten
 from habitus.scene.concepts.model import ConceptSet
-from habitus.scene.weights import WeightsConfig, day_calendar, events_of, unseen_of
+from habitus.scene.weights import Answer, WeightsConfig, day_calendar, events_of, unseen_of
 from habitus.scene.weights.gate_day import GateDay, SettledDay, settle_day, tally
 from habitus.scene.weights.gate_model import Bucket, GateRules, GateTable, Mode, Result, WordGate, starting_table
 from habitus.scene.weights.gate_store import GateStore
@@ -79,12 +81,35 @@ def history(last: int, lane: str = LANE) -> EventSeries:
 
 
 def parts(
-    tmp_path: Path, *, gate_rules: GateRules = RULES, lane: str = LANE, daytime: DaytimeLog | None = None
+    tmp_path: Path,
+    *,
+    gate_rules: GateRules = RULES,
+    lane: str = LANE,
+    daytime: DaytimeLog | None = None,
+    said: SaidLog | None = None,
 ) -> tuple[WeightStore, GateStore, LaneGate]:
     root = tmp_path / "scene" / lane
     weights = WeightStore(root, lane=lane, fallback_generations=2)
     store = GateStore(root, lane=lane)
-    return weights, store, LaneGate(weights, store, CONFIG, gate_rules, daytime=daytime)
+    return weights, store, LaneGate(weights, store, CONFIG, gate_rules, daytime=daytime, said=said)
+
+
+def said_log(tmp_path: Path) -> SaidLog:
+    return SaidLog(tmp_path / "foresight" / LANE, lane=LANE)
+
+
+def say(log: SaidLog, word: str, number: int, reached: tuple[int, int], claimed: tuple[int, int]) -> SaidLine:
+    """第 ``number`` 天 ``word`` 在 ``reached`` 到线、``claimed`` 被取走（时、分），加进那一天的流水。"""
+
+    line = SaidLine(
+        f"session.{day(number):%Y%m%d}.{word}.1",
+        word,
+        day(number),
+        at(day(number), *reached),
+        at(day(number), *claimed),
+    )
+    log.append(line)
+    return line
 
 
 def stored_table(weights: WeightStore, through: date) -> None:
@@ -290,7 +315,9 @@ def test_a_spoiled_latest_record_is_recomputed_from_the_last_readable_one(tmp_pa
     assert store.path(day(3)).read_bytes() == good and store.read(day(3)).previous == day(2)
 
 
-def test_the_production_path_never_hands_in_said_moments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_without_a_said_log_nothing_said_is_handed_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """没接流水（物理一支、预测层关着）：交给 ``settle_day`` 的是空的，报告里读不出、没算的两个数是 0。"""
+
     weights, _store, lane = parts(tmp_path)
     stored_table(weights, day(1))
     real = generation_gate.settle_day
@@ -303,8 +330,102 @@ def test_the_production_path_never_hands_in_said_moments(tmp_path: Path, monkeyp
     monkeypatch.setattr(generation_gate, "settle_day", spy)
     refresh(lane, 4, 4)
     stored_table(weights, day(3))
-    refresh(lane, 4, 4)
+    run = refresh(lane, 4, 4)
     assert seen and all(item == {} for item in seen)
+    assert run.report()["said"] == {
+        "unplaced": 0,
+        "mismatched": 0,
+        "after_start": 0,
+        "shifted": 0,
+        "unreadable": 0,
+        "no_table": 0,
+    }
+
+
+def test_a_said_line_lands_on_its_segment_and_the_record_follows_the_answer(tmp_path: Path) -> None:
+    """看邮件第 2 段（8:10 起、没做）在 8:10 到线、8:12 被取走 → 说了、说错；写周报第 1 段（8:00–10:00 做了）9:00 到线、
+    10:00 才被取走（不早于结束）→ 说了、不算、不进线（写周报晚上没到线：重算不会说、到线时刻对不上）。"""
+
+    log = said_log(tmp_path)
+    weights, store, lane = parts(tmp_path, said=log)
+    stored_table(weights, day(2))
+    say(log, "mail", 3, (8, 10), (8, 12))
+    say(log, "weekly", 3, (9, 0), (10, 0))
+    run = refresh(lane, 3, 3)
+    by_key = {(item.word, item.number): item for item in store.read(day(3)).segments}
+    mail, weekly = by_key[("mail", 2)], by_key[("weekly", 1)]
+    assert mail.said and mail.bucket is Bucket.SAID and mail.result is Result.WRONG
+    assert weekly.said and weekly.answer is Answer.DONE and weekly.result is Result.UNCOUNTED and not weekly.counted
+    assert [key for key, item in by_key.items() if item.said] == [("mail", 2), ("weekly", 1)]
+    said = run.report()["said"]
+    assert said == {"unplaced": 0, "mismatched": 1, "after_start": 1, "shifted": 1, "unreadable": 0, "no_table": 0}
+
+
+def test_filling_several_days_reads_each_days_own_said_lines(tmp_path: Path) -> None:
+    log = said_log(tmp_path)
+    weights, store, lane = parts(tmp_path, said=log)
+    stored_table(weights, day(1))
+    refresh(lane, 2, 2)
+    stored_table(weights, day(2))
+    say(log, "mail", 3, (8, 10), (8, 12))
+    say(log, "weekly", 4, (9, 0), (9, 30))
+    run = refresh(lane, 5, 5)
+    assert [item.record.day for item in run.days] == [day(3), day(4), day(5)]
+    said = {
+        number: [(item.word, item.number) for item in store.read(day(number)).segments if item.said]
+        for number in (3, 4, 5)
+    }
+    assert said == {3: [("mail", 2)], 4: [("weekly", 1)], 5: []}
+    weekly = next(item for item in store.read(day(4)).segments if item.word == "weekly" and item.number == 1)
+    assert weekly.result is Result.RIGHT  # 9:30 被取走、10:00 才做：说对
+
+
+def test_an_unreadable_said_line_is_counted_and_its_segment_stays_unsaid(tmp_path: Path) -> None:
+    log = said_log(tmp_path)
+    weights, store, lane = parts(tmp_path, said=log)
+    stored_table(weights, day(2))
+    say(log, "weekly", 3, (9, 0), (9, 30))
+    mail = say(log, "mail", 3, (8, 10), (8, 12))
+    text = log.path(day(3)).read_text(encoding="utf-8")
+    log.path(day(3)).write_text(text.replace(mail.request_id, ""), encoding="utf-8")
+    run = refresh(lane, 3, 3)
+    by_key = {(item.word, item.number): item for item in store.read(day(3)).segments}
+    assert by_key[("weekly", 1)].said and not by_key[("mail", 2)].said
+    assert by_key[("mail", 2)].bucket is Bucket.NOT_TAKEN
+    assert run.report()["said"]["unreadable"] == 1  # type: ignore[index]
+
+
+def test_said_lines_of_a_day_without_a_usable_table_are_counted_not_settled(tmp_path: Path) -> None:
+    log = said_log(tmp_path)
+    weights, store, lane = parts(tmp_path, said=log)
+    stored_table(weights, day(1))
+    refresh(lane, 2, 2)  # 记录(2)
+    for path in sorted(weights.directory.iterdir()):
+        path.unlink()
+    stored_table(weights, day(4))  # 能给第 5 天起用的最早一张
+    say(log, "mail", 3, (8, 10), (8, 12))
+    say(log, "weekly", 3, (9, 0), (9, 30))
+    say(log, "mail", 4, (8, 10), (8, 12))
+    say(log, "mail", 5, (8, 10), (8, 12))
+    run = refresh(lane, 5, 5)
+    assert run.no_table_days == (day(3), day(4))
+    assert run.report()["said"]["no_table"] == 3  # type: ignore[index]
+    assert [(item.word, item.number) for item in store.read(day(5)).segments if item.said] == [("mail", 2)]
+
+
+def test_redoing_a_day_with_said_lines_gives_the_same_bytes(tmp_path: Path) -> None:
+    log = said_log(tmp_path)
+    weights, store, lane = parts(tmp_path, said=log)
+    stored_table(weights, day(1))
+    refresh(lane, 2, 2)
+    stored_table(weights, day(2))
+    say(log, "mail", 3, (8, 10), (8, 12))
+    say(log, "weekly", 3, (9, 0), (10, 0))
+    first_run = refresh(lane, 3, 3)
+    first = store.path(day(3)).read_bytes()
+    again = refresh(lane, 3, 3)
+    assert store.path(day(3)).read_bytes() == first
+    assert again.report() == first_run.report()
 
 
 def test_said_moments_land_on_segments_and_mismatches_are_counted() -> None:
@@ -344,18 +465,21 @@ def test_the_two_lanes_keep_their_own_records_and_lines(tmp_path: Path) -> None:
 
 def test_old_records_are_pruned_but_the_latest_readable_one_is_kept(tmp_path: Path) -> None:
     daytime = DaytimeLog(tmp_path / "foresight" / LANE, lane=LANE)
-    _weights, store, lane = parts(tmp_path, daytime=daytime)
+    said = said_log(tmp_path)
+    _weights, store, lane = parts(tmp_path, daytime=daytime, said=said)
     newest = day(1) + timedelta(days=400)
     for back in (400, 367, 366, 0):
         planted = day(1) + timedelta(days=400 - back)
         store.write(GateDay(LANE, planted, planted - timedelta(days=1), None, 0.55, (), GateTable(0.2, 0.55)))
         daytime.start(planted)
+        said.append(SaidLine("e1", "mail", planted, at(planted, 8), at(planted, 9)))
     lane.prune(newest, 366)
     assert store.days() == (newest - timedelta(days=366), newest)
-    assert sorted(path.stem for path in daytime.directory.iterdir()) == [
-        (newest - timedelta(days=366)).isoformat(),
-        newest.isoformat(),
-    ]
+    for directory in (daytime.directory, said.directory):
+        assert sorted(path.stem for path in directory.iterdir()) == [
+            (newest - timedelta(days=366)).isoformat(),
+            newest.isoformat(),
+        ]
     store.path(newest).unlink()
     store.path(newest - timedelta(days=366)).unlink()
     for planted in (day(1) - timedelta(days=10), day(1)):
@@ -369,7 +493,9 @@ def test_the_report_holds_only_numbers_and_dates(tmp_path: Path) -> None:
     stored_table(weights, day(1))
     run = refresh(lane, 2, 2)
     report = run.report()
-    assert {key: report[key] for key in tally(run.days)} == tally(run.days)
+    counted = tally(run.days)
+    assert {key: report[key] for key in counted if key != "said"} == {k: v for k, v in counted.items() if k != "said"}
+    assert report["said"] == {**counted["said"], "unreadable": 0, "no_table": 0}
     for key, value in flatten(report).items():
         assert isinstance(value, int | float) or key in {"days.first", "days.last"}, (key, value)
         assert "mail" not in key and "weekly" not in key and "今天做过" not in key

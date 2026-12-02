@@ -666,6 +666,33 @@ def test_the_reminder_outlet_is_built_once_before_the_behavior_side_and_only_wit
         assert outlet._label(other, token) == token
 
 
+@pytest.mark.parametrize("foresight", [True, False])
+def test_the_outlet_and_the_session_gate_share_the_said_directory_only_with_foresight_on(
+    tmp_path: Path, foresight: bool
+) -> None:
+    """提醒"说了"的流水（裁定 129）：出口按支各一份（写），换代的提醒表一步只有会话一支接一份（读），两份是同一个目录；开关关着
+    时不造、组装不碰盘。"""
+
+    runtime = _fully_enabled_runtime(tmp_path, foresight=foresight)
+    gates = {pipeline.lane: pipeline.generation.generation.gate for pipeline in runtime.components.pipelines}
+    assert all(gate is not None for gate in gates.values())
+    session_gate, physical_gate = gates["session"], gates["physical"]
+    assert session_gate is not None and physical_gate is not None and physical_gate.said is None
+    assert not runtime.config.storage_root.exists()
+    outlet = runtime.components.outlet
+    if not foresight:
+        assert outlet is None and session_gate.said is None
+        return
+    assert outlet is not None and session_gate.said is not None
+    root = runtime.config.foresight_root
+    assert {lane: log.directory for lane, log in outlet.said.items()} == {
+        "session": root / "session" / "said",
+        "physical": root / "physical" / "said",
+    }
+    assert session_gate.said.directory == outlet.said["session"].directory
+    assert session_gate.said is not outlet.said["session"]
+
+
 def test_each_branch_hands_its_reduction_and_fusion_the_parameters_that_have_defaults(tmp_path: Path) -> None:
     """装一支时那几个有默认值、漏传了也不报错的参数，逐个看拿到的是组合根给的那一份：观测者是包过这一支的 ``LaneObserver``；
     封口视界、sweep 租约、物理一支的上限用了不是默认值的配置，漏传就会退回默认值；写锁配置、脏日日志漏传就是 None；会话

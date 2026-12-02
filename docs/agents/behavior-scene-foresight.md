@@ -45,15 +45,15 @@
 - 上下级用语义树一步交出的概念集（`SceneMaterials.concepts`、`ConceptSet.above`），算权重表那一步不再读盘。
 - 关系卡片 `relations/<lane>/<词的编号>.md`：表里自己做过至少一次的词各一张，只做记录，预测、语义树、归约的任何计算都不读它（架构测试守着）；每代照这一代的表整份对一遍，不在集合里的删。目录里不是 `<词的编号>.md` 文件的条目（子目录、别的后缀的文件）不读、不删、不报。
 - 数值在 `scene.weights`（步子、遍数、分档、"今天过了多少"的开关、分位与至少几天、卡片两边各列几样、卡片上出现过几段才列 `card_min_segments`）；并成一次的窗口用 `temporal.merge_window_seconds`。门禁的九个数在 `scene.gate`（自然做过几次才过第 1 关 `min_occurrences`、目标、线的起步与上下限、步子、连错几次进静默、连对几次恢复、一天最多说几次；名字和 `GateRules` 一一相同，组合根的 `gate_rules` 照抄）；门禁的门槛和卡片的门槛各管各的（裁定 123、128）。
-- 提醒表（裁定 128，换代第 7 步 `gate`）：换代时从盘上最晚一份读得出的提醒表记录的后一天起到昨天，一天一天算：每一天用截止日早于它的最晚一张权重表（不是这一代刚写的那张）、`cut_day` 整天切段，经 `gate_facts` 转成门禁一段的事实，接上一晚的表（日子严格早于那一天的最晚一份，一份都没有用起步表）用 `settle_gate_day` 记账、走状态、挪线，`settle_day` 出一天的记录（当天每一段的账 + 当晚的表）；存 `<scene_root>/<lane>/gate/<lane>/<日子>.json`（`habitus.scene.gate/v1`，同一天重算整份盖掉）。没有能用的权重表的日子不算不写，线和状态原样带到下一天；有表但那天一件事都没有的照写空账。规矩按启动时的配置；"说了"的事实现在没有来源，交进去的永远是空的。两支各一份、同一段代码。报告里只有数。留 `scene.generation_kept_days` 天，这一代写成以后清，盘上最晚一份读得出的不删。盘上旧的过线记录目录不读、不删、不迁移。
-- 门禁（裁定 127、128、129）：`scene/weights/gate.py` 两个纯函数——白天 `judge_open_segment` 用昨晚的表判一段还开着的段能不能说（按第 1 → 2 → 4 → 3 关查；现在还没有调用方），晚上 `settle_gate_day` 拿当天每一段的事实（含"说了"，答案的"做了"含被提醒才做的，不是 `Segment.answer`）按（词，段号）记账、走每件事的提醒 / 静默、一晚加完再夹一次挪线，返回新的表、不改传进来的。规矩、表、一段的事实在 `gate_model.py`，数从 `GateRules` 进（配置 `scene.gate`）；一开段就结束的段门禁看不到。晚上算由换代第 7 步每晚调，白天只读日子早于那一天的最晚一份读得出的提醒表记录当晚算完的线（一份都没有用起步的线）、不判"说"。转换只在 `gate_facts`（切出来的段 + 那天的权重表 → 一段的事实；"说了"是（到线时刻，被取走的时刻），按到线时刻落到"开段不晚于它的最后一段"），一天怎么算和报告里的数在 `gate_day`，编码 `gate_document`、存储 `gate_store`。说了的段答案是做了、被取走的时刻不早于这一段的结束（他开始做的那一刻）时，`gate_facts` 给这一段的事实 `said_after_start`，门禁照"说了"记、占一次，结果不算、不进线、不动状态，答案照实记做了（裁定 129）；比两个时刻只在 `gate_facts`。报告的 `said` 一组是 `unplaced`、`mismatched`、`after_start`、`shifted`，一直出。
+- 提醒表（裁定 128，换代第 7 步 `gate`）：换代时从盘上最晚一份读得出的提醒表记录的后一天起到昨天，一天一天算：每一天用截止日早于它的最晚一张权重表（不是这一代刚写的那张）、`cut_day` 整天切段，经 `gate_facts` 转成门禁一段的事实，接上一晚的表（日子严格早于那一天的最晚一份，一份都没有用起步表）用 `settle_gate_day` 记账、走状态、挪线，`settle_day` 出一天的记录（当天每一段的账 + 当晚的表）；存 `<scene_root>/<lane>/gate/<lane>/<日子>.json`（`habitus.scene.gate/v1`，同一天重算整份盖掉）。没有能用的权重表的日子不算不写，线和状态原样带到下一天；有表但那天一件事都没有的照写空账。规矩按启动时的配置；"说了"由开了预测层的会话一支读那一天的流水交进去（见"预测层与提醒出口"；没接流水的交空的），读不出的行数进 `said.unreadable`，没有能用的权重表、整天不算的日子里流水的行数进 `said.no_table`，不回头补算。两支各一份、同一段代码。报告里只有数。留 `scene.generation_kept_days` 天，这一代写成以后清，盘上最晚一份读得出的不删。盘上旧的过线记录目录不读、不删、不迁移。
+- 门禁（裁定 127、128、129）：`scene/weights/gate.py` 两个纯函数——白天 `judge_open_segment` 用昨晚的表判一段还开着的段能不能说（按第 1 → 2 → 4 → 3 关查；现在还没有调用方），晚上 `settle_gate_day` 拿当天每一段的事实（含"说了"，答案的"做了"含被提醒才做的，不是 `Segment.answer`）按（词，段号）记账、走每件事的提醒 / 静默、一晚加完再夹一次挪线，返回新的表、不改传进来的。规矩、表、一段的事实在 `gate_model.py`，数从 `GateRules` 进（配置 `scene.gate`）；一开段就结束的段门禁看不到。晚上算由换代第 7 步每晚调，白天只读日子早于那一天的最晚一份读得出的提醒表记录当晚算完的线（一份都没有用起步的线）、不判"说"。转换只在 `gate_facts`（切出来的段 + 那天的权重表 → 一段的事实；"说了"是（到线时刻，被取走的时刻），按到线时刻落到"开段不晚于它的最后一段"），一天怎么算和报告里的数在 `gate_day`，编码 `gate_document`、存储 `gate_store`。说了的段答案是做了、被取走的时刻不早于这一段的结束（他开始做的那一刻）时，`gate_facts` 给这一段的事实 `said_after_start`，门禁照"说了"记、占一次，结果不算、不进线、不动状态，答案照实记做了（裁定 129）；比两个时刻只在 `gate_facts`。报告的 `said` 一组是 `unplaced`、`mismatched`、`after_start`、`shifted`、`unreadable`、`no_table`，一直出。
 - 白天记到线（裁定 119、128，只记不说）：会话 lane 每正常记下一轮（描述、选词、记成；重试成功、接着写完、通知轮、落「错误」、补救都不算），在 `_consume` 的 try 外面调一次"这一轮记下来了"的口（行为层的 `TurnRecorded`，只收普通值，由 `SessionLane` 的构造器收进来；行为侧装会话一支时、预测层和语义树都开着才造 `runtime/daytime_gate.py` 的实现，物理一支没有；用的当地日历和两支语义树、换代是同一个对象）。口里：选上的不是真的词什么都不做；用盘上最晚一张权重表（截止日不早于开口那一刻的本地日子就不记；有表可用时那一天的记录文件不存在就先建一个空的）；线取日子早于那一天的最晚一份读得出的提醒表记录当晚算完的线，一份都没有用 `scene.gate.start`；先读还没落树的判断（`WordedFromJudgements.worded`，判断存储 + 消费账本）、再读树（`SeriesReader.read_days`，不走缓存），按 `chain_digest` 去重，跳过、换算、认词和换代同一份代码；`open_segments` 取每个词还开着的那一段，每个时刻的把握和晚上同一个口（`gate_moments`），`first_reach` 找第一次到线；这一段（那一天、词、段号）今天没记过就往 `<foresight_root>/<lane>/gate/<那一天>.jsonl` 加一行（带用的权重表的截止日和提醒表记录的日子 `gate_day`）。不调 `judge_open_segment`、不往出口写。权重表、概念集、提醒表一起缓存，记号是（最晚一张权重表的日子，最晚一份提醒表记录的日子，那一天）。口出任何错只写日志，不连累这一轮。第二天"提醒表"一步按"落在晚上算的哪一段"（按白天看到的时刻）对账（纯函数在 `scene/weights/daytime.py`；没有文件都是 0，有文件哪怕空的照算；"晚上到线"看那一段的 `reached_at`；白天用的提醒表和这一晚接的不一样的数进 `other_gate`），数只进这一步报告的 `daytime`；白天的文件不改写，这一代写成以后和提醒表记录一起按 `scene.generation_kept_days` 清（裁定 122）。
 
 ## 按支装配（裁定 102）
 
 - 语义树与预测层按 lane 各装一份：`<scene_root>/<lane>/`、`<foresight_root>/<lane>/`；锁、租约、完成标记、模型队列状态各支一份。
 - 每支一个归约循环（带动这一支的换代，裁定 121）；模型队列 Worker 一个，每一轮依次做两支（会话在前）；一支的失败只算这一支的。
-- 提醒的出口共用一个，传输状态按支存在 `<foresight_root>/<lane>/outlet/`（`open.json`、`claims/`）。
+- 提醒的出口共用一个，传输状态按支存在 `<foresight_root>/<lane>/outlet/`（`open.json`、`claims/`），"说了"的流水按支在 `<foresight_root>/<lane>/said/`。
 
 ## 换代（裁定 96、97、99、101、113、116、122、128）
 
@@ -89,11 +89,13 @@
 
 - `foresight` 包只有错误类（`ForesightError`）：不碰 infrastructure、不读 `series.reader`、不触达 behavior（架构测试守着）。出口传输状态的读写在 `runtime/foresight_*`。预测层开关（`foresight.enabled`）现在只管提醒出口与白天记到线的口（提醒表那一步只看 `scene.enabled`，开关关着照算）。
 - 提醒出口只管传输：可取清单（`OpenRequest`，`publish` 整份重写这一支的清单）、清扫、带租约交给宿主（`POST /api/v1/reminders/claim`、特性名 `reminders_v1`、`Runtime.claim_reminders`）；租约与一次取几条是 `foresight.outlet_lease_minutes`、`outlet_claim_limit`。现在没有代码往出口里写，宿主来取得到空清单。
+- 取（裁定 64、129）：被取走过的只给取走它的那个会话（租约内原样再给、过期后续租，`claimed_at` 不变），不管租约过没过期都不给别的会话；没被取走的不绑会话。判时限、清扫、算租约、续租用出口构造器收的钟（服务端，组合根给 UTC 此刻）；宿主送来的 `at` 只当取走时刻（`claimed_at`）。
+- "说了"的流水（裁定 129，`runtime/foresight_said.py`）：`<foresight_root>/<lane>/said/<那一天>.jsonl`（`habitus.said/v1`，一行 `request_id`、`word`、`day`、到线的时刻 `reached_at` = 请求的 `formed_at`、宿主的取走时刻 `claimed_at`），只往后加、一次写一行、不 fsync。出口按支各一份：`claim` 先写取走记录，再对这一次交出去的每一条（新取、续租、租约内原样再给）查请求那一天的流水、没有这个 `request_id` 才加一行；写流水失败整次取抛出，同一会话下一次来取时补上。换代"提醒表"一步只读它（会话一支、预测层开着时接；物理一支那份生产上不会被写），随提醒表记录按 `scene.generation_kept_days` 清。
 - 归约封口的 `reminded` 恒为假（`behavior/reduction/runner.py` 的 `_never_reminded`）；会话 lane 的提醒反馈用自带的 `NoReminders`。这两个口留在 behavior/ 里。
 
 ## 观测
 
 - 每代一个 span、每步一个子 span，模型队列每项一个 span；span 交给 `runtime/generation_trace.py` 的 `SpanSink`：开了 OTLP 时进 OTel，不落本地文件，模型队列一项调了几次模型由它折进 span 记录（裁定 122）。写指标与 INFO 日志；每代写报告文件（`generation_report_v2`；含换代时各类还欠几项；「未观测」`unwatched` 收开头落在上一份完成标记的那一天到昨天的段，没有上一份或标记读不了只收昨天，裁定 123；没写成的也写）。
-- 清旧文件只在一处：这一代写成以后（`GenerationRunner._prune`）按 `scene.generation_kept_days` 清完成标记、每代报告、提醒表记录（最晚一份读得出的不删）、白天记到线的文件；一代没写成不清。模型队列流水由队列自己清。
+- 清旧文件只在一处：这一代写成以后（`GenerationRunner._prune`）按 `scene.generation_kept_days` 清完成标记、每代报告、提醒表记录（最晚一份读得出的不删）、白天记到线的文件、"说了"的流水；一代没写成不清。模型队列流水由队列自己清。
 - 用户派生的文字只进本地报告，不进 span；span 属性只放计数、固定枚举与受控原因码。
 - 健康面读：换代的最近结果、卡住的日子、日期回退、下一次重试时刻与最新完成标记；模型队列的循环存活、积压与跨过换代的欠账；对话模型的熔断（`model_chat`，唯一的模型能力；开着时写出给人看的原因）与长期记忆跳过的段；系统时区与配置时区的偏移。

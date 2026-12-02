@@ -112,12 +112,15 @@ def test_a_branch_backing_off_does_not_make_the_queue_worker_wait_for_the_other_
 def test_a_physical_request_is_kept_and_claimed_in_the_physical_outlet(tmp_path: Path) -> None:
     from habitus.runtime.foresight_outlet import OpenRequest, ReminderOutlet
     from habitus.runtime.foresight_outlet_store import OutletStore
+    from habitus.runtime.foresight_said import SaidLog
     from tests.unit.runtime.test_foresight_outlet import ASKED, FORMED, TEXT
 
     run = ReminderOutlet(
         {lane: OutletStore(tmp_path / lane / "outlet") for lane in ("session", "physical")},
         lease=timedelta(minutes=30),
         claim_limit=3,
+        said={lane: SaidLog(tmp_path / lane, lane=lane) for lane in ("session", "physical")},
+        clock=lambda: ASKED + timedelta(minutes=1),
     )
     row = OpenRequest("pill", MEDICINE, TEXT, FORMED + timedelta(hours=4), FORMED, 1, FORMED.date(), "physical")
     run.publish("physical", [row], now=ASKED)
