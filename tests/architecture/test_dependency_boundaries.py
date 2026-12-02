@@ -862,9 +862,10 @@ def test_temporal_reads_only_series_values_and_conditions() -> None:
 def test_scene_weights_is_pure_and_reads_only_series_values_temporal_and_conditions() -> None:
     """``habitus.scene.weights`` 的算法是纯的：事件序列的纯值、``temporal``、``conditions`` 进，权重表和把握出。不读盘、不调模型、
     不认识语义树别的支（上下级由调用方以映射传进来）、预测层和配置组合根；标准库也只用算数和纯值的几样。
-    ``adapter`` 是唯一认识 ``SeriesRecord``、``SeriesGap`` 的文件。落盘只在权重表与过线记录（裁定 118）各两个文件：编码
-    ``document``、``crossing_document`` 另许规范 JSON（``foundation.integrity``、``json``），存储 ``store``、``crossing_store``
-    另许语义树的存储底座与它继承来的那几样；别的文件都不许 import 这四个（过线记录的存储可以 import 它自己的编码）。"""
+    ``adapter`` 是唯一认识 ``SeriesRecord``、``SeriesGap`` 的文件。落盘只在权重表、过线记录（裁定 118）与提醒表记录
+    （裁定 128）各两个文件：编码 ``document``、``crossing_document``、``gate_document`` 另许规范 JSON（``foundation.integrity``、
+    ``json``），存储 ``store``、``crossing_store``、``gate_store`` 另许语义树的存储底座与它继承来的那几样；别的文件都不许
+    import 这六个（过线记录、提醒表记录的存储可以 import 它自己的编码）。"""
 
     root = SRC / "scene" / "weights"
     disk = {
@@ -872,6 +873,8 @@ def test_scene_weights_is_pure_and_reads_only_series_values_temporal_and_conditi
         "store.py": ("habitus.scene.storage", "habitus.foundation.ids", "pathlib"),
         "crossing_document.py": ("habitus.foundation.integrity", "json"),
         "crossing_store.py": ("habitus.scene.storage", "habitus.foundation.ids", "pathlib"),
+        "gate_document.py": ("habitus.foundation.integrity", "json"),
+        "gate_store.py": ("habitus.scene.storage", "habitus.foundation.ids", "pathlib"),
     }
     allowed = ("habitus.scene.weights", "habitus.series.model", "habitus.temporal", "habitus.conditions")
     standard = {
@@ -909,6 +912,8 @@ def test_scene_weights_is_pure_and_reads_only_series_values_temporal_and_conditi
             "habitus.scene.weights.store",
             "habitus.scene.weights.crossing_document",
             "habitus.scene.weights.crossing_store",
+            "habitus.scene.weights.gate_document",
+            "habitus.scene.weights.gate_store",
         }
         and path.name not in disk
     )

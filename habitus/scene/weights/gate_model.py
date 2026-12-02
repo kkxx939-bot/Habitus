@@ -174,7 +174,8 @@ class Result(str, Enum):
 
 @dataclass(frozen=True)
 class SegmentAccount:
-    """一段的账：归类、进不进线、结果（没有是 ``None``）、到线在不在他做之前（按昨晚的线没到线是 ``None``）。"""
+    """一段的账：归类、进不进线、结果（没有是 ``None``）、到线在不在他做之前；按昨晚的线第一次到线的那一刻和那一刻的把握
+    （记账时找的那一次，裁定 128）。按昨晚的线没到线时后三样都是 ``None``。"""
 
     word: str
     number: int
@@ -183,6 +184,8 @@ class SegmentAccount:
     counted: bool
     result: Result | None
     before: bool | None
+    reached_at: datetime | None
+    confidence: float | None
 
 
 @dataclass(frozen=True)

@@ -26,7 +26,7 @@ from habitus.scene.weights.gate_model import (
 from habitus.scene.weights.model import Answer, WeightsError
 
 
-def _first_reach(moments: Sequence[GateMoment], line: float) -> GateMoment | None:
+def first_reach(moments: Sequence[GateMoment], line: float) -> GateMoment | None:
     """按先后第一个把握不低于线的时刻；没有是 ``None``。"""
 
     for moment in moments:
@@ -52,7 +52,7 @@ def judge_open_segment(
 
     if natural_count < rules.min_occurrences:
         return DaytimeVerdict(Verdict.TOO_FEW, None, None)
-    reached = _first_reach(moments, last_night.line)
+    reached = first_reach(moments, last_night.line)
     if reached is None:
         return DaytimeVerdict(Verdict.BELOW_LINE, None, None)
     if _at_limit(rules, taken_today):
@@ -111,7 +111,7 @@ class _Night:
         self.counted: list[bool] = []
 
     def account(self, segment: GateSegment) -> SegmentAccount:
-        reached = _first_reach(segment.moments, self.last_night.line)
+        reached = first_reach(segment.moments, self.last_night.line)
         before = None if reached is None else (segment.answer is Answer.DONE and reached[0] < segment.ended_at)
         if segment.opened_at >= segment.ended_at:
             bucket, counted, result = Bucket.NEVER_OPEN, False, None
@@ -121,7 +121,10 @@ class _Night:
             bucket, counted, result = self._unsaid(segment, reached, before)
         if counted:
             self.counted.append(segment.answer is Answer.DONE)
-        return SegmentAccount(segment.word, segment.number, segment.said, bucket, counted, result, before)
+        at, confidence = (None, None) if reached is None else reached
+        return SegmentAccount(
+            segment.word, segment.number, segment.said, bucket, counted, result, before, at, confidence
+        )
 
     def _said(self, segment: GateSegment) -> tuple[Bucket, bool, Result]:
         word = segment.word
@@ -167,4 +170,4 @@ def settle_gate_day(rules: GateRules, last_night: GateTable, segments: Iterable[
     return GateNight(accounts, GateTable(target=rules.target, line=night.line(), words=night.words))
 
 
-__all__ = ["judge_open_segment", "settle_gate_day"]
+__all__ = ["first_reach", "judge_open_segment", "settle_gate_day"]

@@ -130,6 +130,13 @@ def _night_mismatches(
             row["说了"],
         ):
             wrong.append(f"{day} {account.word} {account.number}: 晚上 {account} ≠ {row}")
+        # 白天判给了到线时刻的段（为空的是第 1 关先挡掉、没去找），账里带出的到线时刻和把握和它相同
+        if row["到线时刻"] is not None and (
+            account.reached_at != _moment(row["到线时刻"])
+            or account.confidence is None
+            or abs(account.confidence - row["到线把握"]) > 1e-12
+        ):
+            wrong.append(f"{day} {account.word} {account.number}: 账里的到线 {account} ≠ {row}")
     states = {word: [item.mode.value, item.misses, item.hits] for word, item in night.table.words.items()}
     if night.table.line != expected["今晚的线"][day]:
         wrong.append(f"{day}: 今晚的线 {night.table.line!r} ≠ {expected['今晚的线'][day]!r}")

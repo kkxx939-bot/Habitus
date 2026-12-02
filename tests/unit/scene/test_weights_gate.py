@@ -624,6 +624,27 @@ def test_confidence_equal_to_the_line_reaches_it_and_the_first_reach_wins() -> N
     assert (verdict.verdict, verdict.reached_at, verdict.confidence) == (Verdict.SAY, at(2.0), 0.55)
 
 
+def test_the_account_carries_the_first_moment_at_or_above_last_nights_line() -> None:
+    """账里的到线时刻和把握 = 按上一晚的线第一个不低于它的时刻（正好等于线也算）；没到线都是 ``None``；一开段就结束的段照算。"""
+
+    segments = [
+        seg(D, "a", 1, DONE, [0.54, 0.55, 0.9]),
+        seg(D, "b", 1, NOT_DONE, [0.3, 0.7, 0.8], natural=2),
+        seg(D, "c", 1, DONE, [0.4, 0.5]),
+        seg(D, "d", 1, DONE, [0.6], zero=True),
+    ]
+    accounts, _ = _night(FINAL, table(0.55), segments)
+    first = accounts["a", 1]
+    assert (first.reached_at, first.confidence, first.before) == (at(101.0), 0.55, True)
+    assert (accounts["b", 1].reached_at, accounts["b", 1].confidence) == (at(101.0), 0.7)
+    assert accounts["b", 1].bucket is Bucket.TOO_FEW
+    assert (accounts["c", 1].reached_at, accounts["c", 1].confidence, accounts["c", 1].before) == (None, None, None)
+    assert (accounts["d", 1].reached_at, accounts["d", 1].confidence) == (at(100.0), 0.6)
+    assert accounts["d", 1].bucket is Bucket.NEVER_OPEN
+    higher, _ = _night(FINAL, table(0.85), segments)
+    assert (higher["a", 1].reached_at, higher["a", 1].confidence) == (at(102.0), 0.9)
+
+
 def test_daytime_checks_in_the_order_one_two_four_three() -> None:
     silent = table(a=gate(SILENT, 2, 0))
     moments = ((at(1.0), 0.6),)

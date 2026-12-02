@@ -1,0 +1,223 @@
+"""一天的提醒表（裁定 128，纯函数）：某一天完整的事 + 那一天用的权重表 + 上一晚的表 → 当天每一段的账和今晚的表；报告里的数。
+
+- 切段用 ``cut_day``，转成门禁的事实只经 ``gate_facts``，算账只经 ``settle_gate_day``；到线的时刻和把握由账带出来，不另找。
+- 记录：这一天白天判用的线（= 上一晚的线）、接的是哪一天的那份表、用的权重表的截止日、表里有的词每一段的账、当晚算出的表。
+- "说了"对不上：挂不到段上的（``unplaced``，见 ``gate_facts``）；挂上了、但按规矩重算这一段不会"说"的（``mismatched``）。
+- loss：到了当天的线、答案是做了或没做的段，做了 −ln p、没做 −ln(1−p)，p 是到线那一刻的把握、先夹在 [0.0001, 0.9999]；
+  不知道的没有 loss，一开段就结束的段不算。
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any
+
+from habitus.scene.weights.config import WeightsConfig
+from habitus.scene.weights.gate import judge_open_segment, settle_gate_day
+from habitus.scene.weights.gate_facts import gate_facts_of_day
+from habitus.scene.weights.gate_model import (
+    Bucket,
+    GateRules,
+    GateSegment,
+    GateTable,
+    Result,
+    SegmentAccount,
+    Verdict,
+)
+from habitus.scene.weights.model import Answer, DayCalendar, Event, Unseen, WeightsError, WeightTable
+from habitus.scene.weights.moments import cut_day
+
+_FLOOR, _CEILING = 0.0001, 0.9999
+
+#: 报告里各归类、各结果的键（只有固定的字，进报告与 span）。
+BUCKET_CODES = {
+    Bucket.NEVER_OPEN: "never_open",
+    Bucket.SAID: "said",
+    Bucket.TOO_FEW: "too_few",
+    Bucket.BELOW_LINE: "below_line",
+    Bucket.DAILY_LIMIT: "daily_limit",
+    Bucket.NOT_TAKEN: "not_taken",
+    Bucket.SILENT: "silent",
+    Bucket.AFTER_RESUME: "after_resume",
+}
+RESULT_CODES = {
+    Result.RIGHT: "right",
+    Result.WRONG: "wrong",
+    Result.PREDICTED: "predicted",
+    Result.MISPREDICTED: "mispredicted",
+    Result.UNCOUNTED: "uncounted",
+}
+
+
+@dataclass(frozen=True)
+class GateEntry:
+    """记录里的一段：开段、结束、答案、白天有没有说，和它的账（归类、进线、结果、到线的那一刻与把握、到线在不在他做之前）。"""
+
+    word: str
+    number: int
+    opened_at: datetime
+    ended_at: datetime
+    answer: Answer
+    said: bool
+    bucket: Bucket
+    counted: bool
+    result: Result | None
+    reached_at: datetime | None
+    confidence: float | None
+    before: bool | None
+
+
+@dataclass(frozen=True)
+class GateDay:
+    """一条 lane 一天的提醒表记录。``line`` 是这一天白天判用的线；``previous`` 是接的那份表的日子（起步表是 ``None``）；
+    ``table`` 是当晚算出的表（明天白天用）。段按 (词, 段号) 排、不重。"""
+
+    lane: str
+    day: date
+    table_through: date
+    previous: date | None
+    line: float
+    segments: tuple[GateEntry, ...]
+    table: GateTable
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "segments", tuple(self.segments))
+        if self.table_through >= self.day:
+            raise WeightsError("a day is settled with a table that ends before it")
+        keys = [(item.word, item.number) for item in self.segments]
+        if any(later <= earlier for earlier, later in zip(keys, keys[1:], strict=False)):
+            raise WeightsError("a record holds each (word, segment number) once, in order")
+
+
+@dataclass(frozen=True)
+class SettledDay:
+    """一天算出来的：记录本身，和不进记录的三个数（表里没有的词的段数、"说了"挂不上的、挂上了但重算不会说的）。"""
+
+    record: GateDay
+    unlisted: int
+    unplaced: int
+    mismatched: int
+
+
+def _entry(segment: GateSegment, account: SegmentAccount) -> GateEntry:
+    return GateEntry(
+        word=segment.word,
+        number=segment.number,
+        opened_at=segment.opened_at,
+        ended_at=segment.ended_at,
+        answer=segment.answer,
+        said=segment.said,
+        bucket=account.bucket,
+        counted=account.counted,
+        result=account.result,
+        reached_at=account.reached_at,
+        confidence=account.confidence,
+        before=account.before,
+    )
+
+
+def _mismatched(rules: GateRules, last_night: GateTable, segments: Sequence[GateSegment]) -> int:
+    """说了的段里，按规矩重算这一段不会"说"的条数；这件事今天已经占了几次 = 按段号排在前面、说了的段数。"""
+
+    taken: dict[str, int] = {}
+    found = 0
+    for segment in sorted(segments, key=lambda item: (item.word, item.number)):
+        if not segment.said:
+            continue
+        before = taken.get(segment.word, 0)
+        verdict = judge_open_segment(
+            rules, last_night, segment.word, segment.natural_count, segment.moments, before
+        ).verdict
+        found += int(verdict is not Verdict.SAY)
+        taken[segment.word] = before + 1
+    return found
+
+
+def settle_day(
+    table: WeightTable,
+    events: Sequence[Event],
+    calendar: DayCalendar,
+    unseen: Sequence[Unseen],
+    config: WeightsConfig,
+    rules: GateRules,
+    last_night: GateTable,
+    previous: date | None,
+    said: Mapping[str, Sequence[datetime]],
+) -> SettledDay:
+    """``events`` 是这条 lane 前一天、这一天、后一天的事；``table`` 是这一天用的权重表（截止日早于这一天）；
+    ``last_night`` 是上一晚的表，``previous`` 是它的日子（起步表是 ``None``）；``said`` 是这一天每件事"说了"的到线时刻。"""
+
+    cut = cut_day(table, events, calendar, unseen, config)
+    facts = gate_facts_of_day(table, cut, said)
+    night = settle_gate_day(rules, last_night, facts.segments)
+    record = GateDay(
+        lane=table.lane,
+        day=calendar.day,
+        table_through=table.through,
+        previous=previous,
+        line=last_night.line,
+        segments=tuple(
+            _entry(segment, account) for segment, account in zip(facts.segments, night.accounts, strict=True)
+        ),
+        table=night.table,
+    )
+    mismatched = _mismatched(rules, last_night, facts.segments)
+    return SettledDay(record, unlisted=facts.unlisted, unplaced=facts.unplaced, mismatched=mismatched)
+
+
+def _loss(item: GateEntry) -> float | None:
+    if item.confidence is None or item.opened_at >= item.ended_at:
+        return None
+    p = min(max(item.confidence, _FLOOR), _CEILING)
+    if item.answer is Answer.DONE:
+        return -math.log(p)
+    if item.answer is Answer.NOT_DONE:
+        return -math.log(1.0 - p)
+    return None
+
+
+def tally(days: Sequence[SettledDay]) -> dict[str, Any]:
+    """几天的数加在一起：各归类、各结果的段数，表里没有的段数，"说了"对不上的两个数，有 loss 的段数与 loss 之和；
+    ``line``、``target`` 是日子最晚那一晚算完的（一天都没有是 ``None``）。"""
+
+    segments = dict.fromkeys(BUCKET_CODES.values(), 0)
+    results = dict.fromkeys(RESULT_CODES.values(), 0)
+    unlisted = unplaced = mismatched = loss_segments = 0
+    loss_sum = 0.0
+    for day in days:
+        unlisted += day.unlisted
+        unplaced += day.unplaced
+        mismatched += day.mismatched
+        for item in day.record.segments:
+            segments[BUCKET_CODES[item.bucket]] += 1
+            if item.result is not None:
+                results[RESULT_CODES[item.result]] += 1
+            loss = _loss(item)
+            if loss is not None:
+                loss_segments += 1
+                loss_sum += loss
+    last = max(days, key=lambda day: day.record.day).record.table if days else None
+    return {
+        "segments": segments,
+        "results": results,
+        "unlisted_segments": unlisted,
+        "said": {"unplaced": unplaced, "mismatched": mismatched},
+        "line": None if last is None else last.line,
+        "target": None if last is None else last.target,
+        "loss_segments": loss_segments,
+        "loss_sum": loss_sum,
+    }
+
+
+__all__ = [
+    "BUCKET_CODES",
+    "RESULT_CODES",
+    "GateDay",
+    "GateEntry",
+    "SettledDay",
+    "settle_day",
+    "tally",
+]
