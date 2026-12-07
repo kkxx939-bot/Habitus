@@ -670,19 +670,25 @@ def test_the_reminder_outlet_is_built_once_before_the_behavior_side_and_only_wit
 def test_the_outlet_and_the_session_gate_share_the_said_directory_only_with_foresight_on(
     tmp_path: Path, foresight: bool
 ) -> None:
-    """提醒"说了"的流水（裁定 129）：出口按支各一份（写），换代的提醒表一步只有会话一支接一份（读），两份是同一个目录；开关关着
-    时不造、组装不碰盘。"""
+    """提醒"说了"的流水（裁定 129、130）：出口按支各一份（写），换代的算权重表、提醒表两步只有会话一支各接一份（读），和出口
+    写的是同一个目录；物理一支两步都不接；开关关着时两支都不接、组装不碰盘。"""
 
     runtime = _fully_enabled_runtime(tmp_path, foresight=foresight)
-    gates = {pipeline.lane: pipeline.generation.generation.gate for pipeline in runtime.components.pipelines}
-    assert all(gate is not None for gate in gates.values())
+    generations = {pipeline.lane: pipeline.generation.generation for pipeline in runtime.components.pipelines}
+    gates = {lane: generation.gate for lane, generation in generations.items()}
+    weights = {lane: generation.weights for lane, generation in generations.items()}
+    assert all(gate is not None for gate in gates.values()) and all(item is not None for item in weights.values())
     session_gate, physical_gate = gates["session"], gates["physical"]
+    session_weights, physical_weights = weights["session"], weights["physical"]
     assert session_gate is not None and physical_gate is not None and physical_gate.said is None
+    assert session_weights is not None and physical_weights is not None and physical_weights.said is None
     assert not runtime.config.storage_root.exists()
     outlet = runtime.components.outlet
     if not foresight:
-        assert outlet is None and session_gate.said is None
+        assert outlet is None and session_gate.said is None and session_weights.said is None
         return
+    assert session_weights.said is not None
+    assert session_weights.said.directory == runtime.config.foresight_root / "session" / "said"
     assert outlet is not None and session_gate.said is not None
     root = runtime.config.foresight_root
     assert {lane: log.directory for lane, log in outlet.said.items()} == {

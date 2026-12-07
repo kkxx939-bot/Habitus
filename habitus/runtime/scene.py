@@ -146,24 +146,32 @@ def build_generation(
     )
 
 
+def foresight_wired(config: HabitusConfig, lane: str) -> bool:
+    """换代接不接预测层的文件（白天判的文件、"说了"的流水）：预测层开着、而且是会话一支（物理一支不说话）。算权重表、
+    提醒表两步都按这一个条件（裁定 130）。"""
+
+    return config.foresight.enabled and lane == Lane.SESSION.value
+
+
 def lane_weights(config: HabitusConfig, lane: str) -> LaneWeights:
     """一支的权重表：存在这一支的语义树根下（``<scene_root>/<lane>/weights/<lane>/``），最晚一代之外留
-    ``lifecycle.fallback_generations`` 代。"""
+    ``lifecycle.fallback_generations`` 代。接了预测层的会话一支另接"说了"的流水（出口写、这里读），标出被提醒才做的（裁定 130）。"""
 
     store = WeightStore(
         scene_branch_root(config, lane), lane=lane, fallback_generations=config.lifecycle.fallback_generations
     )
-    return LaneWeights(store, weights_config(config))
+    said = said_log_of(config, lane) if foresight_wired(config, lane) else None
+    return LaneWeights(store, weights_config(config), said=said)
 
 
 def lane_gate(config: HabitusConfig, lane: str) -> LaneGate:
     """一支的提醒表（裁定 128）：记录存在这一支的语义树根下（``<scene_root>/<lane>/gate/<lane>/``），和权重表读同一个根；
-    门禁的规矩从 ``scene.gate`` 抄。开了预测层的会话一支另接白天判的文件（``<foresight_root>/<lane>/gate/``，这一步
-    顺带对账）和"说了"的流水（``<foresight_root>/<lane>/said/``，出口写、这里读，裁定 129）。这几样都由换代在这一代写成以后
-    按 ``scene.generation_kept_days`` 清（裁定 122）。"""
+    门禁的规矩从 ``scene.gate`` 抄。接了预测层的会话一支另接白天判的文件（``<foresight_root>/<lane>/gate/``，这一步
+    顺带对账）和"说了"的流水（``<foresight_root>/<lane>/said/``，出口写、这里读，裁定 129、130）。记录和白天的文件由换代在
+    这一代写成以后按 ``scene.generation_kept_days`` 清（裁定 122）；流水不清（裁定 130）。"""
 
     root = scene_branch_root(config, lane)
-    wired = config.foresight.enabled and lane == Lane.SESSION.value
+    wired = foresight_wired(config, lane)
     return LaneGate(
         WeightStore(root, lane=lane, fallback_generations=config.lifecycle.fallback_generations),
         GateStore(root, lane=lane),
@@ -427,6 +435,7 @@ __all__ = [
     "build_model_queue",
     "build_model_queue_worker",
     "build_scene_step",
+    "foresight_wired",
     "generation_marks",
     "generation_settings",
     "habit_cards",

@@ -233,7 +233,7 @@ class GenerationRunner:
 
     def _prune(self, day: date) -> None:
         """这一代写成以后清旧文件，只在这一处：完成标记、报告按今天算天数，提醒表记录与白天判的文件按昨天算
-        （最晚一份读得出的提醒表记录不删，``GateStore.prune``）。"""
+        （最晚一份读得出的提醒表记录不删，``GateStore.prune``）；"说了"的流水不清（裁定 130）。"""
 
         kept = self.settings.kept_days
         try:

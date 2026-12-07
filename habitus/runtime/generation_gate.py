@@ -8,16 +8,21 @@
 - 某一天用哪张权重表：盘上截止日早于那一天的最晚一张；没有就那一天不算、不写，数进"没有表的日子"，线和状态原样带到下一天；
   截止日不是前一天的照算，数进"用了更早的表的日子"。
 - 规矩（``rules``）由组合根按启动时读到的配置给一份，这一次补算的每一天都用它。
-- "说了"（裁定 129）：接了这一支的流水（``said``，组合根注入，只读）就读那一天的，``{词: [(到线时刻, 取走时刻), …]}`` 交给
-  ``settle_day``；补算几天每天读各自那一天的；没接、或那一天没有文件就是空的。读不出的行数进报告 ``said.unreadable``；没有
-  能用的权重表、那一天不算的，那一天流水里读得出的行数进 ``said.no_table``（不回头补算）。那一天算完以后才进流水的不处理。
+- "说了"（裁定 129、130）：接了这一支的流水（``said``，组合根注入，只读）就用和算权重表一步同一份读法（``runtime.said_days``）
+  只读这一代要算的那几天：切段用的事按它标出被提醒才做的（``lane_history``；某一天哪一次被标只看那一天的事和那一天的
+  "说了"，``settle_day`` 只切开始在要算那一天的那些次，所以这几天的流水就够，标出的和算权重表一步同一批），要算的那一天的
+  ``{词: [(到线时刻, 取走时刻), …]}`` 交给 ``settle_day``；补算几天每天用各自那一天的；没接、或那一天没有文件就是空的；要算的
+  某一天读不了往上抛，一天都不写。要算的那几天里读不出的行数进报告 ``said.unreadable``；没有能用的权重表、那一天不算的，那一天
+  流水里读得出的行数进 ``said.no_table``（不回头补算）。那一天算完以后才进流水的不处理。
 - 对账：算出的每一天顺带读那一天白天判的文件（``daytime``，组合根注入；没接、或那一天没有白天的文件，数都是 0），按落在
   晚上算的哪一段对，几天的数加在一起进这一步的报告（``daytime``）；白天的文件不改写。
-- 按天数清：白天的文件、"说了"的流水和提醒表记录一起清（``prune``），由换代在这一代写成以后调（``runtime.generation_runner``），这一步不清。
+- 按天数清：白天的文件和提醒表记录一起清（``prune``），由换代在这一代写成以后调（``runtime.generation_runner``），这一步不清；
+  "说了"的流水不清（标记每晚要全部历史的，裁定 130）。
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
@@ -26,6 +31,7 @@ from habitus.conditions import DayTypeCalendar
 from habitus.runtime.daytime_log import DaytimeLog
 from habitus.runtime.foresight_said import SaidLog
 from habitus.runtime.generation_weights import parents_of
+from habitus.runtime.said_days import read_said
 from habitus.scene.concepts.model import ConceptSet
 from habitus.scene.weights import LaneHistory, WeightsConfig, day_calendar, lane_history
 from habitus.scene.weights.daytime import add_reconciliation, empty_reconciliation, reconcile
@@ -90,37 +96,37 @@ class LaneGate:
     def refresh(
         self, series: EventSeries, concepts: ConceptSet, calendar: DayTypeCalendar, *, yesterday: date
     ) -> GateRun:
+        # TODO(BHV-PHYSICAL-LATE-001): 某一天的提醒表算完以后才送到的物理数据不会让那一天的记录重算。
+        latest = self.store.latest()
+        first = yesterday if latest is None else min(latest.day + timedelta(days=1), yesterday)
+        days = [first + timedelta(days=offset) for offset in range((yesterday - first).days + 1)]
+        said = read_said(self.said, days)
+        said.require(days)  # 记录写了就不回头重算：要算的某一天读不了，不能拿"没有"去记账
         history = lane_history(
             series,
             lane=self.store.lane,
             parents=parents_of(concepts),
             calendar=calendar,
-            said={},
+            said=said.moments,
             window_seconds=self.config.merge_window_seconds,
         )
-        # TODO(BHV-PHYSICAL-LATE-001): 某一天的提醒表算完以后才送到的物理数据不会让那一天的记录重算。
-        latest = self.store.latest()
-        day = yesterday if latest is None else min(latest.day + timedelta(days=1), yesterday)
-        found = self.store.latest(before=day)
+        found = self.store.latest(before=first)
         last, previous = (starting_table(self.rules), None) if found is None else (found.table, found.day)
         settled: list[SettledDay] = []
         missing: list[date] = []
         earlier: list[date] = []
         reconciled = empty_reconciliation()
-        unreadable = no_table = 0
-        while day <= yesterday:
-            said, spoiled = self._said_of(day)
-            unreadable += spoiled
-            one = self._settle(history, calendar, day, last, previous, earlier, said)
+        no_table = 0
+        for day in days:
+            one = self._settle(history, calendar, day, last, previous, earlier, said.of(day))
             if one is None:
                 missing.append(day)
-                no_table += sum(len(moments) for moments in said.values())
+                no_table += sum(len(moments) for moments in said.of(day).values())
             else:
                 settled.append(one)
                 reconciled = add_reconciliation(reconciled, self._reconcile(one.record))
                 last, previous = one.record.table, day
-            day += timedelta(days=1)
-        return GateRun(tuple(settled), tuple(missing), tuple(earlier), reconciled, unreadable, no_table)
+        return GateRun(tuple(settled), tuple(missing), tuple(earlier), reconciled, said.unreadable_on(days), no_table)
 
     def _settle(
         self,
@@ -130,7 +136,7 @@ class LaneGate:
         last: GateTable,
         previous: date | None,
         earlier: list[date],
-        said: dict[str, list[SaidMoment]],
+        said: Mapping[str, Sequence[SaidMoment]],
     ) -> SettledDay | None:
         """算一天、写盘；那一天没有能用的权重表是 None（不算不写）。"""
 
@@ -147,24 +153,12 @@ class LaneGate:
         return settled
 
     def prune(self, yesterday: date, kept_days: int) -> None:
-        """提醒表记录、白天的文件、"说了"的流水里早于 ``yesterday − kept_days`` 的删掉（最晚一份读得出的提醒表记录不删）。"""
+        """提醒表记录、白天的文件里早于 ``yesterday − kept_days`` 的删掉（最晚一份读得出的提醒表记录不删）；"说了"的流水
+        不清（裁定 130）。"""
 
         self.store.prune(yesterday, kept_days)
         if self.daytime is not None:
             self.daytime.prune(yesterday, kept_days)
-        if self.said is not None:
-            self.said.prune(yesterday, kept_days)
-
-    def _said_of(self, day: date) -> tuple[dict[str, list[SaidMoment]], int]:
-        """那一天的"说了"：``{词: [(到线时刻, 取走时刻), …]}``（流水里的先后）和读不出的行数；没接流水、没有文件是空的。"""
-
-        if self.said is None:
-            return {}, 0
-        read = self.said.read(day)
-        moments: dict[str, list[SaidMoment]] = {}
-        for line in read.lines:
-            moments.setdefault(line.word, []).append((line.reached_at, line.claimed_at))
-        return moments, read.unreadable
 
     def _reconcile(self, record: GateDay) -> dict[str, Any]:
         if self.daytime is None:

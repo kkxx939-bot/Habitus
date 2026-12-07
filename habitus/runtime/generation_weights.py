@@ -8,11 +8,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
 from habitus.conditions import DayTypeCalendar
 from habitus.config import HabitusConfig
+from habitus.runtime.foresight_said import SaidLog
+from habitus.runtime.said_days import lane_days, read_said
 from habitus.scene.concepts.model import ConceptSet
 from habitus.scene.weights import WeightsConfig, WeightTable, lane_history, train_table
 from habitus.scene.weights.gate_model import GateRules
@@ -73,29 +76,54 @@ def parents_of(concepts: ConceptSet) -> dict[str, tuple[str, ...]]:
     return found
 
 
-class LaneWeights:
-    """一支的权重表：``store`` 是这一支的存储（lane 由它定），``config`` 是组合根抄好的那几个数。"""
+@dataclass(frozen=True)
+class WeightsRun:
+    """这一代训练出的表，标了几次被提醒才做的、读流水时读不出的行数、整份读不了（按没有算）的日子数；``wired`` 是接没接流水。"""
 
-    def __init__(self, store: WeightStore, config: WeightsConfig) -> None:
+    table: WeightTable
+    reminded: int
+    said_unreadable: int
+    said_failed_days: int
+    wired: bool
+
+    def report(self) -> dict[str, object]:
+        """报告里多的数（只有数）：接了流水才有。"""
+
+        if not self.wired:
+            return {}
+        said = {"unreadable": self.said_unreadable, "failed_days": self.said_failed_days}
+        return {"reminded": self.reminded, "said": said}
+
+
+class LaneWeights:
+    """一支的权重表：``store`` 是这一支的存储（lane 由它定），``config`` 是组合根抄好的那几个数；``said`` 是这一支"说了"的
+    流水（只读；没接是 None）。"""
+
+    def __init__(self, store: WeightStore, config: WeightsConfig, said: SaidLog | None = None) -> None:
         self.store, self.config = store, config
+        self.said = said
 
     def refresh(
         self, series: EventSeries, concepts: ConceptSet, calendar: DayTypeCalendar, *, through: date
-    ) -> WeightTable:
-        """用 ``through``（含）以前的全部历史从头训练出这一代的表，整张写盘。"""
+    ) -> WeightsRun:
+        """用 ``through``（含）以前的全部历史从头训练出这一代的表，整张写盘。接了流水就读序列里这一支有记录的每一天的，
+        标出被提醒才做的（裁定 130）；某一天整份读不了那一天按没有算、计数，表照训照写（标记每晚从头重算，读得了以后
+        下一晚就对了）。"""
 
+        said = read_said(self.said, lane_days(series, self.store.lane))
         parents: Mapping[str, tuple[str, ...]] = parents_of(concepts)
         history = lane_history(
             series,
             lane=self.store.lane,
             parents=parents,
             calendar=calendar,
-            said={},
+            said=said.moments,
             window_seconds=self.config.merge_window_seconds,
         )
         table = train_table(history, self.config, through=through)
         self.store.write(table)
-        return table
+        reminded = sum(1 for event in history.events if event.reminded)
+        return WeightsRun(table, reminded, sum(said.unreadable.values()), len(said.failed), self.said is not None)
 
 
-__all__ = ["LaneWeights", "gate_rules", "parents_of", "scene_branch_root", "weights_config"]
+__all__ = ["LaneWeights", "WeightsRun", "gate_rules", "parents_of", "scene_branch_root", "weights_config"]

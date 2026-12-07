@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from typing import Any
 import pytest
 
 from habitus.behavior.kinds.ids import ClassId
+from habitus.runtime.foresight_said import SaidLine, SaidLog
 from habitus.runtime.generation_weights import scene_branch_root
 from habitus.scene.weights import WeightTable, WordEntry
 from habitus.scene.weights.gate_day import GateDay
@@ -55,9 +57,10 @@ def moved(line: float, *done: bool) -> float:
 class World:
     """一份装好的运行时和手工的表；``turn`` 记一轮、``claim`` 取、``night`` 归约并跑一代。"""
 
-    def __init__(self, tmp_path: Path) -> None:
-        self.site = DaytimeSite(tmp_path)
+    def __init__(self, tmp_path: Path, **options: Any) -> None:
+        self.site = DaytimeSite(tmp_path, **options)
         self.config = self.site.config
+        self.trained: dict[date, WeightTable] = {}
         self.root = scene_branch_root(self.config, "session")
         branch = self.site.session
         branch.kind_store.update(
@@ -93,13 +96,17 @@ class World:
         )
 
     def night(self, today: date, clock: str = "1:00") -> Any:
-        """归约，跑 ``today`` 这一代（换代的钟是 ``today`` 的 ``clock``），再把表重写成手工那张（截止到昨天）。"""
+        """归约，跑 ``today`` 这一代（换代的钟是 ``today`` 的 ``clock``），记下换代自己训练的那张（``trained``），再把表重写成
+        手工那张（截止到昨天）。"""
 
         self.site.reduce()
         generation = self.site.runtime.components.pipeline("session").generation.generation
         moment = at(today, clock)
         generation.clock = lambda: moment
         result = asyncio.run(generation.run(today))
+        store = WeightStore(self.root, lane="session", fallback_generations=self.config.lifecycle.fallback_generations)
+        if today - timedelta(days=1) in store.days():
+            self.trained[today - timedelta(days=1)] = store.read(today - timedelta(days=1))  # 换代自己训练的那张
         self.table(today - timedelta(days=1))
         return result
 
@@ -299,3 +306,82 @@ def test_a_late_morning_uses_the_older_record_then_the_new_one(world: World) -> 
     assert world.said_report(result)["mismatched"] == 1
     assert world.daytime(result)["other_gate"] == 1
     assert len(world.site.said(three)) == 1
+
+
+# ── 被提醒才做的接进换代（裁定 130）────────────────────────────────────────
+
+
+def _two_days(world: World) -> tuple[Any, Any]:
+    """第一天 07:00 自己写了一次周报（自然的）；09:00 写周报到线、09:05:03 他在 09:05 那一句开头取走，10:00 才去写 → 被提醒
+    才做的。第二天 14:15 到线、14:30:03 取走，他 14:30 那一句正好就是去写 → 取走时他已经开口去做了。预测层关着时没有口、没有
+    出口，流水由手工放进同样的两行（像开过又关了）。"""
+
+    d, e = day_of(0), day_of(1)
+    on = world.config.foresight.enabled
+    log = SaidLog(world.config.foresight_root / "session", lane="session")
+    world.turn(d, "7:00", "7:20", WEEKLY, conversation="c0")
+    world.turn(d, "8:30", "9:00", OTHER)
+    if on:
+        assert [item.request_id for item in world.claim(d, "9:05:03")] == [request_id(d)]
+    else:
+        log.append(SaidLine(request_id(d), WEEKLY, d, at(d, "9:00"), at(d, "9:05:03")))
+    world.turn(d, "9:05", "9:19", OTHER)
+    world.turn(d, "10:00", "10:40", WEEKLY)
+    first = world.night(e)
+    world.turn(e, "14:00", "14:15", OTHER)
+    if on:
+        assert [item.request_id for item in world.claim(e, "14:30:03")] == [request_id(e)]
+    else:
+        log.append(SaidLine(request_id(e), WEEKLY, e, at(e, "14:15"), at(e, "14:30:03")))
+    world.turn(e, "14:30", "14:50", WEEKLY)
+    second = world.night(e + timedelta(days=1))
+    assert [(line["reached_at"], line["claimed_at"]) for line in world.site.said(d) + world.site.said(e)] == [
+        (at(d, "9:00").isoformat(), at(d, "9:05:03").isoformat()),
+        (at(e, "14:15").isoformat(), at(e, "14:30:03").isoformat()),
+    ]  # 取走的那一轮开始在 09:05:00、14:30:00：取走都晚它 3 秒
+    return first, second
+
+
+def _weights_report(result: Any) -> dict[str, Any]:
+    return dict(next(item for item in result.steps if item.step == "weights").report)
+
+
+def _said_segment(record: GateDay) -> Any:
+    (segment,) = [item for item in record.segments if item.word == WEEKLY and item.said]
+    return segment
+
+
+@pytest.mark.parametrize("learn", [True, False])
+def test_a_reminder_taken_before_he_starts_is_marked_through_the_real_runtime(tmp_path: Path, learn: bool) -> None:
+    """设计第八节判据 7：预测层开着，第一天 10:00 那一次被标——下一代的表里"自然做过几次"比预测层关着（流水在盘上、不读）
+    少 1，提醒表记录里那一段说对；第二天正好在他去做的那一句取走的不标、结果不算。开关 ``learn_reminded`` 假时，被标的那一段
+    不进学习（"出现过几段"少），门禁的结果仍是说对。预测层关着时什么都不标。"""
+
+    d, e = day_of(0), day_of(1)
+    worlds = {
+        "on": World(tmp_path / "on", weights={"learn_reminded": learn}),
+        "off": World(tmp_path / "off", foresight=False, weights={"learn_reminded": learn}),
+    }
+    try:
+        runs = {name: _two_days(world) for name, world in worlds.items()}
+        on, off = worlds["on"], worlds["off"]
+        assert [on.trained[day].words[WEEKLY].natural_count for day in (d, e)] == [1, 2]
+        assert [off.trained[day].words[WEEKLY].natural_count for day in (d, e)] == [2, 3]
+        for result in runs["on"]:  # 两晚都用全部历史：标的都是第一天那一次
+            report = _weights_report(result)
+            assert (report["reminded"], report["said"]) == (1, {"unreadable": 0, "failed_days": 0})
+        assert all({"reminded", "said"}.isdisjoint(_weights_report(result)) for result in runs["off"])
+        first, second = _said_segment(on.record(d)), _said_segment(on.record(e))
+        assert (first.answer.value, first.result.value, first.counted) == ("做了", "说对", True)
+        assert (second.answer.value, second.result.value, second.counted) == ("做了", "不算", False)
+        assert not [item for item in off.record(d).segments if item.said]  # 关着：提醒表一步不读流水
+        table_on, table_off = on.trained[d].words[WEEKLY], off.trained[d].words[WEEKLY]
+        seen_on = sum(seen for seen, _ in table_on.presence.values())
+        seen_off = sum(seen for seen, _ in table_off.presence.values())
+        if learn:
+            assert dataclasses.replace(table_on, natural_count=0) == dataclasses.replace(table_off, natural_count=0)
+        else:
+            assert seen_on < seen_off  # 被标的那一段答案"不知道"、不学
+    finally:
+        for world in worlds.values():
+            world.close()

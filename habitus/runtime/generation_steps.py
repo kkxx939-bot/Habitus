@@ -188,7 +188,9 @@ async def weights_step(
     holder: list[WeightTable],
 ) -> None:
     """算权重表（尽力而为）：这一代的序列、语义树一步交出的概念集（上下级）、当地日历 → 截至昨天的表，整张写盘，同一份交给
-    关系卡片。没做成：盘上最晚的一张照旧。不在语义树写锁里，概念集不再读盘，用语义树一步交出的那一份。"""
+    关系卡片。没做成：盘上最晚的一张照旧。不在语义树写锁里，概念集不再读盘，用语义树一步交出的那一份。接了"说了"的流水时
+    报告多三个数：标了几次被提醒才做的（``reminded``）、读流水时读不出的行数（``said.unreadable``）、整份读不了按没有算的
+    日子数（``said.failed_days``，裁定 130）。"""
 
     if gen.weights is None:
         raise Skip("没接权重表")
@@ -197,13 +199,15 @@ async def weights_step(
     if materials is None:
         raise Degrade(NO_MATERIALS)
     through = result.day - timedelta(days=1)
-    table = await asyncio.to_thread(weights.refresh, series, materials.concepts, gen.scene.calendar, through=through)
+    run = await asyncio.to_thread(weights.refresh, series, materials.concepts, gen.scene.calendar, through=through)
+    table = run.table
     holder.append(table)
     report.update(
         {
             "through": through.isoformat(),
             "words": len(table.words),
             "signals": sum(len(entry.weights) for entry in table.words.values()),
+            **run.report(),
         }
     )
 

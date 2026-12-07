@@ -1,9 +1,10 @@
 """提醒"说了"的流水（裁定 129）：``<foresight_root>/<lane>/said/<那一天>.jsonl``，提醒被宿主取走时由出口加一行（哪条请求、哪件事、
-哪一天、到线的时刻、取走的时刻），换代的"提醒表"一步只读它。
+哪一天、到线的时刻、取走的时刻），换代的"算权重表""提醒表"两步只读它（``runtime.said_days``，裁定 130）。
 
 一行一条 JSON（键排序、带版本号），``O_APPEND`` 一次写一行，不加跨进程锁、不 fsync（照白天判的文件）；只往后加，第二天
-不改写。读回时读不出的行（形状、版本、时刻、``day`` 和文件名不一致、写了半行）另数、不算失败；没有文件是"没有"。换代写成以后按
-``scene.generation_kept_days`` 清（``LaneGate.prune``）。``claimed_at`` 是宿主那台机器的时刻（晚上拿它和那一段的结束比）。
+不改写。读回时读不出的行（形状、版本、时刻、``day`` 和文件名不一致、写了半行）另数、不算失败；没有文件是"没有"。不按天数清
+（权重表每晚用全部历史，被提醒才做的标记也要全部历史的，裁定 130）。``claimed_at`` 是宿主那台机器的时刻（晚上拿它和那一段的
+结束比）。
 """
 
 from __future__ import annotations
@@ -11,14 +12,13 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 from habitus.config import HabitusConfig
 from habitus.foresight.errors import ForesightError
 from habitus.infrastructure.store.filesystem import ensure_real_directory, require_safe_artifact_path
-from habitus.runtime.dated_files import prune_dated
 
 SAID_SCHEMA = "habitus.said/v1"
 SAID_DIRECTORY = "said"
@@ -79,9 +79,12 @@ class SaidLog:
             os.close(descriptor)
 
     def read(self, day: date) -> SaidRead:
+        path = self.path(day)
         try:
-            text = self.path(day).read_text(encoding="utf-8", errors="replace")
+            text = path.read_text(encoding="utf-8", errors="replace")
         except FileNotFoundError:
+            if os.path.lexists(path) or (os.path.lexists(self.directory) and not self.directory.is_dir()):
+                raise  # 那一天的文件项或 said 目录项在、却指向不存在的地方：读不了，不是"没有"
             return SaidRead((), 0, False)
         lines: list[SaidLine] = []
         unreadable = 0
@@ -94,13 +97,6 @@ class SaidLog:
             else:
                 lines.append(line)
         return SaidRead(tuple(lines), unreadable, True)
-
-    def prune(self, newest: date, kept_days: int) -> int:
-        """删掉早于 ``newest − kept_days`` 的日子，返回删了几份。"""
-
-        if not self.directory.is_dir():
-            return 0
-        return prune_dated(self.directory, self.root, newest - timedelta(days=kept_days), suffix=_SUFFIX)
 
 
 def said_log_of(config: HabitusConfig, lane: str) -> SaidLog:

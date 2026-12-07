@@ -4,7 +4,9 @@
   盖掉、逐字节相同）；每天用截止日早于它的最晚一张权重表（不是这一代刚写的那张）；"上一晚的表"是日子严格早于那一天的最晚
   一份，一份都没有用起步表；没有权重表的日子不算不写，线和状态原样带到下一天；按天数清旧的、最晚一份读得出的不删。
 - "说了"（裁定 129）：接了流水就读那一天的 ``{词: [(到线, 取走)]}`` 交给 ``settle_day``，补算几天每天读各自的；读不出的行
-  数进 ``said.unreadable``；没算的日子里流水的行数进 ``said.no_table``；没接流水交空的；流水和提醒表记录一起清。
+  数进 ``said.unreadable``；没算的日子里流水的行数进 ``said.no_table``；没接流水交空的。切段用的事按同一份流水标出被提醒
+  才做的（裁定 130，和算权重表一步同一份读法，只读要算的那几天）；要算的某一天读不了这一步抛出、不写，更早的日子读不了
+  不碍事；流水不按天数清。
 - 换代里这一步：排在算权重表之后、关系卡片之前；第一代跳过、写明原因；序列为空不跑；语义树没交出概念集降级；出错降级，
   后面的步和完成标记照常；报告里只有数。
 
@@ -38,6 +40,7 @@ from habitus.runtime.generation_result import (
     WEIGHTS,
 )
 from habitus.runtime.generation_summary import flatten
+from habitus.runtime.generation_weights import LaneWeights
 from habitus.scene.concepts.model import ConceptSet
 from habitus.scene.weights import Answer, WeightsConfig, day_calendar, events_of, unseen_of
 from habitus.scene.weights.gate_day import GateDay, SettledDay, settle_day, tally
@@ -429,6 +432,100 @@ def test_redoing_a_day_with_said_lines_gives_the_same_bytes(tmp_path: Path) -> N
     assert again.report() == first_run.report()
 
 
+def test_the_history_the_gate_settles_on_marks_what_was_reminded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """提醒表一步切段用的事，和算权重表一步是同一份读法标出来的（裁定 130）：第 3 天 9:30 取走、10:00 他去写周报 → 那一次
+    被标，这一段说了、说对；第 4 天 10:00 才取走（他已经开口去做了）→ 不标，结果不算。"""
+
+    log = said_log(tmp_path)
+    weights, store, lane = parts(tmp_path, said=log)
+    stored_table(weights, day(2))
+    say(log, "weekly", 3, (9, 0), (9, 30))
+    say(log, "weekly", 4, (9, 0), (10, 0))
+    real = generation_gate.settle_day
+    seen: list[list[Any]] = []
+
+    def spy(*args: Any, **kwargs: Any) -> SettledDay:
+        seen.append(list(args[1]))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(generation_gate, "settle_day", spy)
+    refresh(lane, 3, 3)
+    refresh(lane, 4, 4)
+    marked = sorted({(item.word, item.started_at) for events in seen for item in events if item.reminded})
+    assert marked == [("weekly", at(day(3), 10))]
+    three = next(item for item in store.read(day(3)).segments if item.word == "weekly" and item.number == 1)
+    four = next(item for item in store.read(day(4)).segments if item.word == "weekly" and item.number == 1)
+    assert (three.said, three.answer, three.result) == (True, Answer.DONE, Result.RIGHT)
+    assert (four.said, four.answer, four.result) == (True, Answer.DONE, Result.UNCOUNTED)
+
+
+def test_an_unreadable_said_day_to_settle_fails_the_step_before_any_record_is_written(tmp_path: Path) -> None:
+    """要算的第 4 天的流水"文件"是个目录（读不了，不是没有）：这一步抛出，要算的第 3、4 天都不写；不当成"没有提醒"。"""
+
+    log = said_log(tmp_path)
+    weights, store, lane = parts(tmp_path, said=log)
+    stored_table(weights, day(1))
+    refresh(lane, 2, 2)
+    stored_table(weights, day(2))
+    log.path(day(4)).parent.mkdir(parents=True)
+    log.path(day(4)).mkdir()
+    with pytest.raises(IsADirectoryError):
+        refresh(lane, 4, 4)
+    assert store.days() == (day(2),)
+
+
+@pytest.mark.parametrize("spoil", ["directory", "dangling link"])
+def test_an_unreadable_said_day_before_the_days_to_settle_is_only_counted_by_the_weights(
+    tmp_path: Path, spoil: str
+) -> None:
+    """序列里第 1 天的流水读不了（目录 / 悬空链接），要算的是第 3 天：提醒表一步只读要算的那几天，照算、照写（第 3 天
+    9:30 取走、10:00 去写的那次照样说对）；算权重表一步读序列里每一天，那一天按没有算、计 1 天，表照训照写（裁定 130）。"""
+
+    log = said_log(tmp_path)
+    weights, store, lane = parts(tmp_path, said=log)
+    stored_table(weights, day(1))
+    refresh(lane, 2, 2)
+    stored_table(weights, day(2))
+    say(log, "weekly", 3, (9, 0), (9, 30))
+    if spoil == "directory":
+        log.path(day(1)).mkdir()
+    else:
+        log.path(day(1)).symlink_to(tmp_path / "nowhere.jsonl")
+    read_days: list[date] = []
+    real_read = log.read
+
+    def recording(on: date) -> Any:
+        read_days.append(on)
+        return real_read(on)
+
+    log.read = recording  # type: ignore[method-assign]
+    run = refresh(lane, 3, 3)
+    log.read = real_read  # type: ignore[method-assign]
+    assert read_days == [day(3)]  # 提醒表一步只读要算的那一天
+    assert [item.record.day for item in run.days] == [day(3)]
+    weekly = next(item for item in store.read(day(3)).segments if item.word == "weekly" and item.number == 1)
+    assert (weekly.said, weekly.result) == (True, Result.RIGHT)
+    table_lane = LaneWeights(WeightStore(tmp_path / "weights", lane=LANE, fallback_generations=2), CONFIG, said=log)
+    trained = table_lane.refresh(history(3), ConceptSet(()), LocalCalendar(), through=day(3))
+    assert trained.report() == {"reminded": 1, "said": {"unreadable": 0, "failed_days": 1}}
+    assert table_lane.store.days() == (day(3),) and trained.table.words["weekly"].natural_count == 2
+
+
+def test_unreadable_lines_on_days_not_settled_are_not_counted_by_the_gate(tmp_path: Path) -> None:
+    """提醒表一步只读要算的那几天：要算的日子以外的坏行不进 `said.unreadable`。"""
+
+    log = said_log(tmp_path)
+    weights, _store, lane = parts(tmp_path, said=log)
+    stored_table(weights, day(2))
+    say(log, "weekly", 1, (9, 0), (9, 30))
+    with log.path(day(1)).open("a", encoding="utf-8") as handle:
+        handle.write("{坏\n")
+    run = refresh(lane, 3, 3)
+    assert run.report()["said"]["unreadable"] == 0  # type: ignore[index]
+
+
 def test_said_moments_land_on_segments_and_mismatches_are_counted() -> None:
     """直接调纯函数：落在 w 第 1 段里的一条、早于任何一段的一条、落进 w 一开段就结束的第 2 段的一条、早上静默的 v 一条。"""
 
@@ -464,23 +561,27 @@ def test_the_two_lanes_keep_their_own_records_and_lines(tmp_path: Path) -> None:
     assert all(value == 0 for value in flatten(physical_run.daytime).values())
 
 
-def test_old_records_are_pruned_but_the_latest_readable_one_is_kept(tmp_path: Path) -> None:
+def test_old_records_are_pruned_but_the_latest_readable_one_is_kept_and_said_lines_stay(tmp_path: Path) -> None:
+    """提醒表记录、白天的文件按天数清；"说了"的流水不清（权重表每晚用全部历史从头学，标记也要全部历史的，裁定 130）。"""
+
     daytime = DaytimeLog(tmp_path / "foresight" / LANE, lane=LANE)
     said = said_log(tmp_path)
     _weights, store, lane = parts(tmp_path, daytime=daytime, said=said)
     newest = day(1) + timedelta(days=400)
+    planted_days = []
     for back in (400, 367, 366, 0):
         planted = day(1) + timedelta(days=400 - back)
+        planted_days.append(planted.isoformat())
         store.write(GateDay(LANE, planted, planted - timedelta(days=1), None, 0.55, (), GateTable(0.2, 0.55)))
         daytime.start(planted)
         said.append(SaidLine("e1", "mail", planted, at(planted, 8), at(planted, 9)))
     lane.prune(newest, 366)
     assert store.days() == (newest - timedelta(days=366), newest)
-    for directory in (daytime.directory, said.directory):
-        assert sorted(path.stem for path in directory.iterdir()) == [
-            (newest - timedelta(days=366)).isoformat(),
-            newest.isoformat(),
-        ]
+    assert sorted(path.stem for path in daytime.directory.iterdir()) == [
+        (newest - timedelta(days=366)).isoformat(),
+        newest.isoformat(),
+    ]
+    assert sorted(path.stem for path in said.directory.iterdir()) == planted_days
     store.path(newest).unlink()
     store.path(newest - timedelta(days=366)).unlink()
     for planted in (day(1) - timedelta(days=10), day(1)):

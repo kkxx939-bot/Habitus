@@ -293,6 +293,32 @@ def test_a_written_generation_prunes_all_four_kinds_even_when_the_gate_step_fail
     }
 
 
+def test_a_written_generation_keeps_said_lines_older_than_the_kept_days(tmp_path: Path) -> None:
+    """流水（"说了"）不按天数清（裁定 130）：这一代写成以后，早于保留天数的流水还在，提醒表记录、白天判的文件照清。"""
+
+    from habitus.runtime.foresight_said import SaidLog
+    from habitus.runtime.generation_gate import LaneGate
+
+    weights = WeightStore(tmp_path / "scene", lane="session", fallback_generations=2)
+    gate = GateStore(tmp_path / "scene", lane="session")
+    daytime = DaytimeLog(tmp_path / "foresight" / "session", lane="session")
+    said = SaidLog(tmp_path / "foresight" / "session", lane="session")
+    site, run = wired_with_weights(
+        tmp_path, gate=LaneGate(weights, gate, GATE_CONFIG, RULES, daytime=daytime, said=said)
+    )
+    publish_step_day(site)
+    files = _old_files(tmp_path, gate, daytime, run.marks)
+    stale, fresh_day = TODAY - timedelta(days=20), TODAY - timedelta(days=2)
+    kept = {"said_stale": said.path(stale), "said_fresh": said.path(fresh_day)}
+    for path in kept.values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+    result = asyncio.run(runner(run, tmp_path, settings=GenerationSettings(kept_days=10)).look())
+    assert result is not None and result.complete
+    assert {name: path.exists() for name, path in files.items()} == {name: name.endswith("_fresh") for name in files}
+    assert all(path.exists() for path in kept.values())
+
+
 def test_a_generation_that_is_not_written_prunes_nothing(tmp_path: Path) -> None:
     run, gate, daytime = _with_gate(tmp_path)
 

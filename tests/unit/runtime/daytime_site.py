@@ -40,13 +40,23 @@ HOST = "claude-code"
 
 
 class DaytimeSite:
-    """一份装好的运行时；``record`` 让一轮经会话 lane 正常记下（选词按 ``pick`` 答）。``gate`` 是 ``scene.gate`` 的覆盖项。"""
+    """一份装好的运行时；``record`` 让一轮经会话 lane 正常记下（选词按 ``pick`` 答）。``gate`` 是 ``scene.gate`` 的覆盖项，
+    ``weights`` 是 ``scene.weights`` 的覆盖项；``foresight`` 是预测层开不开（默认开）。"""
 
-    def __init__(self, tmp_path: Path, *, gate: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        gate: dict[str, Any] | None = None,
+        weights: dict[str, Any] | None = None,
+        foresight: bool = True,
+    ) -> None:
         def edit(raw: dict[str, Any]) -> None:
-            raw["foresight"] = {"enabled": True}
+            raw["foresight"] = {"enabled": foresight}
             if gate is not None:
                 raw["scene"]["gate"] = dict(gate)
+            if weights is not None:
+                raw["scene"]["weights"] = {**raw["scene"].get("weights", {}), **weights}
 
         self.tmp_path = tmp_path
         self.site = Site(tmp_path, edit=edit)

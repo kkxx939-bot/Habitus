@@ -1,5 +1,5 @@
 """提醒"说了"的流水（裁定 129）：``<foresight_root>/<lane>/said/<那一天>.jsonl``，一行一条 JSON（键排序、带版本号），只往后加；
-读回时读不出的行（形状、版本、时刻、``day`` 和文件名不一致、半行）另数、不算失败；没有文件是"没有"；按天清。"""
+读回时读不出的行（形状、版本、时刻、``day`` 和文件名不一致、半行）另数、不算失败；没有文件是"没有"；不按天清（裁定 130）。"""
 
 from __future__ import annotations
 
@@ -61,6 +61,32 @@ def test_no_file_means_nothing_said(tmp_path: Path) -> None:
     assert not (tmp_path / "foresight").exists()
 
 
+def test_a_dangling_link_is_unreadable_not_missing(tmp_path: Path) -> None:
+    """那一天的文件项在、却指向不存在的地方：读不了，往上抛，不当成"没有"（裁定 130）。"""
+
+    log = log_of(tmp_path)
+    log.directory.mkdir(parents=True)
+    log.path(DAY).symlink_to(tmp_path / "nowhere.jsonl")
+    with pytest.raises(FileNotFoundError):
+        log.read(DAY)
+
+
+@pytest.mark.parametrize("spoil", ["dangling link", "file"])
+def test_a_said_directory_that_is_not_a_directory_is_unreadable_not_missing(tmp_path: Path, spoil: str) -> None:
+    """``said/`` 这一项在、却是指向不存在处的链接或一个普通文件：每一天都读不了，往上抛，不当成"没有"（裁定 130）；
+    ``said/`` 不存在仍是"没有"。"""
+
+    log = log_of(tmp_path)
+    log.root.mkdir(parents=True)
+    assert not log.read(DAY).found
+    if spoil == "dangling link":
+        log.directory.symlink_to(tmp_path / "nowhere")
+    else:
+        log.directory.write_text("", encoding="utf-8")
+    with pytest.raises(OSError):
+        log.read(DAY)
+
+
 @pytest.mark.parametrize(
     "spoil",
     [
@@ -110,17 +136,3 @@ def test_a_line_checks_its_own_values(tmp_path: Path) -> None:
         SaidLine("e1", "s-k0002", DAY, at("9:00").replace(tzinfo=None), at("9:05"))
     with pytest.raises(ForesightError, match="timezone"):
         SaidLine("e1", "s-k0002", DAY, at("9:00"), at("9:05").replace(tzinfo=None))
-
-
-def test_old_days_are_pruned_by_day(tmp_path: Path) -> None:
-    log = log_of(tmp_path)
-    assert log.prune(DAY, 3) == 0  # 目录还不存在
-    for back in (5, 4, 3, 0):
-        log.append(a_line(1, day=DAY - timedelta(days=back)))
-    (log.directory / "notes.txt").write_text("别的文件不动", encoding="utf-8")
-    assert log.prune(DAY, 3) == 2
-    assert sorted(path.name for path in log.directory.iterdir()) == [
-        "2026-03-18.jsonl",
-        "2026-03-21.jsonl",
-        "notes.txt",
-    ]
