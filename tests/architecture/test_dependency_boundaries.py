@@ -731,7 +731,7 @@ def test_foresight_only_reads_the_derived_trees() -> None:
     ]
     assert upstream == []
     # 组合根伸进行为侧写侧内部（融合存储、归约）的只有三处：行为管线的组装、会话 lane 的口、没落树判断的只读读法
-    # （``runtime/unsealed.py``：白天记到线读带着词的判断、换代报告数没落树的空白）。它只许拿"哪些判断还没归约"这一个
+    # （``runtime/unsealed.py``：白天判读带着词的判断、换代报告数没落树的空白）。它只许拿"哪些判断还没归约"这一个
     # 事实（``reduction.pending``）与账本，不许自己并链、解析记录——那是在组合根里重抄归约的算法。
     runtime_root = SRC / "runtime"
     inside_behavior = sorted(
@@ -766,7 +766,7 @@ def _runtime_imports(path: Path) -> tuple[set[str], set[str]]:
 
 
 def test_the_daytime_hook_and_the_scene_assembly_do_not_reach_each_other_in_a_cycle() -> None:
-    """白天记到线的口（``runtime/daytime_gate.py``）由行为侧的装配在顶层 import；它要的语义树根、权重表的数与门禁的规矩在叶子
+    """白天判的口（``runtime/daytime_gate.py``）由行为侧的装配在顶层 import；它要的语义树根、权重表的数与门禁的规矩在叶子
     模块 ``runtime/generation_weights.py`` 里，不经语义树的装配（``runtime.scene`` 又 import 行为侧的装配）。所以口的文件里没有
     函数里的 import，runtime 的 import 图（顶层与函数里的都算）里没有经过它的环。
 

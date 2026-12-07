@@ -9,7 +9,7 @@ This page explains how Habitus is built, at the level that changes rarely. Exact
 Habitus is one local process, `habitus-server`, plus thin plugins inside each coding agent (the "host"). Everything the plugins send arrives as a conversation transcript. Two consumers read the same transcript:
 
 - **Memory**: distills who you are, how you like things done, the named things you work with and the tools you use, and hands them back to the agent when you speak.
-- **Behavior and prediction** (off by default): records one behavior per turn, learns each day how likely each behavior is at each moment, keeps a nightly reminder table (your own line and which behaviors may be reminded), and records when that likelihood reaches the line. Saying it to you as a reminder is not built yet.
+- **Behavior and prediction** (off by default): records one behavior per turn, learns each day how likely each behavior is at each moment, keeps a nightly reminder table (your own line and which behaviors may be reminded), and, when a behavior's likelihood reaches the line during the day, decides whether it may be said; what may be said goes into the reminder outlet, and the agent asks you on your next message. Reminders need the prediction layer (`foresight.enabled`), which is off by default.
 
 ```mermaid
 flowchart TD
@@ -27,9 +27,10 @@ flowchart TD
   LOOP -->|"once a day"| GEN
   GEN --> TABLES[("Weight tables")]
   GEN --> RECORDS[("Habit and relation cards<br/>records only")]
-  TABLES --> DAY["Daytime line reached<br/>recorded, not said"]
+  TABLES --> DAY["Daytime gate<br/>may it be said?"]
   LANE -->|"each recorded turn"| DAY
-  OUT["Reminder outlet<br/>nothing writes to it yet"] -->|"claimed on your next message"| HOST
+  DAY -->|"what may be said"| OUT
+  OUT["Reminder outlet"] -->|"claimed on your next message"| HOST
 ```
 
 Only one kind of model is used anywhere: a chat model, through either the OpenAI Chat Completions or the Anthropic Messages protocol. There is no embedding model, vector index or reranker ([ruling 110](rulings/README.md#ruling-110)).
@@ -104,9 +105,9 @@ Once a day, when there is no completion mark for today yet, every day up to yest
 
 ## Prediction and reminders
 
-- **What exists today.** During the day, every time the session lane records a turn, it checks each word's open stretch against the latest weight table and the line of the latest reminder table from before that day, and appends one line the first time that stretch reaches the line ([rulings 119](rulings/README.md#ruling-119), [128](rulings/README.md#ruling-128)). This is **recorded, not said**: nothing is shown to you or the agent, and the gate is not asked whether to speak. The next day's generation reconciles these lines with the reminder table it computes for that day. This runs only when both the semantic tree and the prediction layer (`foresight.enabled`) are on, and only for the session lane.
-- **Reminder outlet.** A host can claim reminders on your next message (`POST /api/v1/reminders/claim`), and the agent would ask you with the host's own question tool. Nothing writes to the outlet yet, so the list is always empty; nothing reads back whether a question was asked or what you answered.
-- **Not built yet.** Saying it out loud as a reminder (the gate deciding during the day, writing to the outlet, a record of what was said) and using a model to predict.
+- **What exists today.** During the day, every time the session lane records a turn, it checks each word's open stretch against the latest weight table and the latest reminder table from before that day (its line and whether each behavior is reminding or silent). The first time a stretch reaches the line, the gate decides whether it may be said (done often enough before, not said today already, not silent) and one line with that verdict is appended ([rulings 119](rulings/README.md#ruling-119), [128](rulings/README.md#ruling-128), [129](rulings/README.md#ruling-129)). What may be said goes into the reminder outlet as the existing sentence for that word ("该写周报了"), held until the end of that day and taken back when it should no longer be said (you did it, or it was already said today). This runs only when both the semantic tree and the prediction layer (`foresight.enabled`, off by default) are on, and only for the session lane.
+- **Reminder outlet.** A host claims reminders on your next message (`POST /api/v1/reminders/claim`), and the agent asks you with the host's own question tool. Whichever session claims a reminder first keeps it; no other session gets it. Being claimed is what counts as "said": the outlet appends a line to a per-day log, and the next night's generation reads it to book said right, said wrong, going silent and resuming. Nothing reads back whether the question was actually asked or what you answered.
+- **Not built yet.** Turning a word into a better-worded question, telling apart reminders acted on because of the reminder, and using a model to predict.
 
 ## Worked example: the weekly report on Thursday afternoon
 

@@ -21,7 +21,7 @@
 
 | 改这些 | 先读 |
 |---|---|
-| `habitus/behavior`、`scene`、`foresight`、`series`、`temporal`、`conditions`；`habitus/runtime/` 里的 generation、scene、foresight、model_queue、习惯卡片、关系卡片、各支的归约循环（`behavior_loop.py`）、量空当（`session_lane.py`）、白天记到线（`daytime_*`）、没落树判断的读法（`unsealed.py`）、按日子清文件（`dated_files.py`） | `docs/agents/behavior-scene-foresight.md` |
+| `habitus/behavior`、`scene`、`foresight`、`series`、`temporal`、`conditions`；`habitus/runtime/` 里的 generation、scene、foresight、model_queue、习惯卡片、关系卡片、各支的归约循环（`behavior_loop.py`）、量空当（`session_lane.py`）、白天判（`daytime_*`）、没落树判断的读法（`unsealed.py`）、按日子清文件（`dated_files.py`） | `docs/agents/behavior-scene-foresight.md` |
 | `habitus/runtime/` 其余部分（Worker、租约、锁顺序、启停） | `docs/agents/runtime.md` |
 | `habitus/config/`，或给任何领域加可调参数 | `docs/agents/config.md` |
 | `habitus/model_client/`，或任何调用模型、处理结构化输出的代码 | `docs/agents/model-client.md` |

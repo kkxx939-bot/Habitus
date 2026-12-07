@@ -1,7 +1,7 @@
-"""白天记到线的一行和第二天的对账（裁定 128，纯函数）：白天记下的每一条，在晚上算的那一天的记录里找同一个词"开段不晚于
+"""白天判的一行和第二天的对账（裁定 128、129，纯函数）：白天记下的每一条，在晚上算的那一天的记录里找同一个词"开段不晚于
 白天看到的时刻"的最后一段（``gate_facts.landing``，和"说了"落段同一个函数；这里喂的是看到的时刻），按它落在哪一段数，不按
 同一刻对；"晚上到线"是那一段按上一晚的线有到线的时刻；晚上到了线、没有任何一条落进去的段分"一开就结束的"和别的；白天用的
-权重表、提醒表和晚上那一份不一样的另数。读写记录文件不在这里（``runtime.daytime_log``）。"""
+权重表、提醒表和晚上那一份不一样的另数；对账不读白天的判定。读写记录文件不在这里（``runtime.daytime_log``）。"""
 
 from __future__ import annotations
 
@@ -13,13 +13,14 @@ from typing import Any
 
 from habitus.scene.weights.gate_day import GateDay, GateEntry
 from habitus.scene.weights.gate_facts import landing
+from habitus.scene.weights.gate_model import Verdict
 from habitus.scene.weights.model import Answer
 
 
 @dataclass(frozen=True)
 class DaytimeLine:
-    """白天记下的一条：看到的时刻、这一轮的 key 与判断编号、词、那一天、段号、第一次到线的那一刻与把握、过没过门禁第 1 关、
-    用的权重表的截止日、用的提醒表记录的日子（起步表是 ``None``）。"""
+    """白天记下的一条：看到的时刻、这一轮的 key 与判断编号、词、那一天、段号、第一次到线的那一刻与把握、这一段第一次到线
+    那一轮门禁的判定（"说"或挡在第几关；不是"写没写进出口"）、用的权重表的截止日、用的提醒表记录的日子（起步表是 ``None``）。"""
 
     seen_at: datetime
     key: str
@@ -29,7 +30,7 @@ class DaytimeLine:
     segment: int
     reached_at: datetime
     confidence: float
-    enough: bool
+    verdict: Verdict
     table_through: date
     gate_day: date | None
 

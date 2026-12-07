@@ -693,6 +693,27 @@ def test_the_outlet_and_the_session_gate_share_the_said_directory_only_with_fore
     assert session_gate.said is not outlet.said["session"]
 
 
+@pytest.mark.parametrize("foresight", [True, False])
+def test_the_daytime_hook_publishes_into_the_outlet_the_claim_reads(tmp_path: Path, foresight: bool) -> None:
+    """白天判的口（裁定 129）写的出口就是 ``components.outlet``——取口用的那一个，同一把锁串起写清单和取；开关关着时没有口、
+    不建出口，组装不碰盘。"""
+
+    from habitus.behavior.fusion.lanes.session.lane import NoTurnRecorded
+    from habitus.runtime.daytime_gate import DaytimeGate
+
+    runtime = _fully_enabled_runtime(tmp_path, foresight=foresight)
+    branches = runtime.components.behavior
+    assert branches is not None
+    hook = branches.session_lane.turn_recorded
+    assert not runtime.config.storage_root.exists()
+    if not foresight:
+        assert runtime.components.outlet is None and isinstance(hook, NoTurnRecorded)
+        return
+    assert isinstance(hook, DaytimeGate) and hook.outlet is runtime.components.outlet
+    assert hook.said.directory == runtime.config.foresight_root / "session" / "said"
+    assert hook.kinds is branches.session.kind_store
+
+
 def test_each_branch_hands_its_reduction_and_fusion_the_parameters_that_have_defaults(tmp_path: Path) -> None:
     """装一支时那几个有默认值、漏传了也不报错的参数，逐个看拿到的是组合根给的那一份：观测者是包过这一支的 ``LaneObserver``；
     封口视界、sweep 租约、物理一支的上限用了不是默认值的配置，漏传就会退回默认值；写锁配置、脏日日志漏传就是 None；会话

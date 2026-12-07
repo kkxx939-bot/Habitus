@@ -550,10 +550,12 @@ def _session_lane(
     outlet: ReminderOutlet | None,
 ) -> SessionLane:
     """会话一支的融合：描述、选词两次调用；"这一轮记下来了"的口（裁定 119）随构造器交进去，读没落树的判断用这一支的判断存储与
-    消费账本，时钟是这一支记判断那一个。``outlet`` 是组合根造的那一个提醒出口（预测层没开是 None），现在还不交给口。"""
+    消费账本，时钟是这一支记判断那一个。``outlet`` 是组合根造的那一个提醒出口（预测层没开是 None），交给口写清单（裁定 129）。"""
 
     worded = WordedFromJudgements(recorder.judgements, ledger)
-    daytime = build_daytime_gate(settings, calendar, tree=tree, kinds=kinds, unsealed=worded, clock=recorder.clock)
+    daytime = build_daytime_gate(
+        settings, calendar, tree=tree, kinds=kinds, unsealed=worded, outlet=outlet, clock=recorder.clock
+    )
     return SessionLane(
         SessionTurnDescriber(structured_chat, zone=recorder.zone, config=config),
         recorder,

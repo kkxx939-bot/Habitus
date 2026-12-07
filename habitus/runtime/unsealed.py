@@ -1,7 +1,7 @@
 """还没归约的判断的只读读法（跨包的桥，所以住在组合根）：判断存储里尚未归约的（存储里有且账本里没有，``reduction.pending_judgements``
 ——归约每轮第一步用的同一个函数）。桥上一个判断都不发明、不问模型。
 
-- 白天记到线（裁定 119、128）的 ``WordedFromJudgements.worded``：还没归约、判断上带着选词结果的可读判断，只交普通值，不剔除、
+- 白天判（裁定 119、128、129）的 ``WordedFromJudgements.worded``：还没归约、判断上带着选词结果的可读判断，只交普通值，不剔除、
   不换算、不认词（那几条规矩在 ``series.reader``，这里不抄第二份）。行为侧装会话一支时就造。
 - 换代的 ``unreduced_gaps``：截止日之前还没归约的空判断条数（换代触发的第四条与报告都读它，裁定 121）。
 
@@ -18,7 +18,7 @@ from habitus.behavior.reduction.pending import pending_judgements
 
 
 class WordedFromJudgements:
-    """白天记到线读没落树的判断：判断存储 + 消费账本，不问模型。"""
+    """白天判读没落树的判断：判断存储 + 消费账本，不问模型。"""
 
     def __init__(self, judgements: BehaviorJudgementStore, ledger: BehaviorReductionLedger) -> None:
         self.judgements = judgements

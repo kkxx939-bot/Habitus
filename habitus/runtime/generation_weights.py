@@ -2,7 +2,7 @@
 这条 lane 的权重表 → 写盘。算法全在 ``scene.weights``，这里只取材料、调用、落盘。
 
 一支的语义树根（``scene_branch_root``）、算权重表的数（``weights_config``）与门禁的规矩（``gate_rules``）也在这里：换代
-（``runtime.scene``）和白天记到线的口（``runtime.daytime_gate``，行为侧装会话一支时造）都要，这个文件不 import 组合根的别处，两边
+（``runtime.scene``）和白天判的口（``runtime.daytime_gate``，行为侧装会话一支时造）都要，这个文件不 import 组合根的别处，两边
 从它取不成环。"""
 
 from __future__ import annotations

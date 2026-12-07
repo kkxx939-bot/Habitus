@@ -22,7 +22,7 @@ OpenCode 与 pi 是进程内插件：它们在各自的事件上（OpenCode 的 
 
 ### 召回与提醒的注入
 
-你说一句话时，插件先确认服务兼容（API 版本 `1.0`、支持这个会话协议、具备 `conversation_cursor`、`flush`、`recall`、`remember`、`remember_idempotency_v1` 五个特性）并且服务的召回已就绪（`/ready` 结果里的 `recall_ready`：只是记忆写入侧停住，例如有 Job 失败或在等模型恢复时，它仍为 true，召回照常），再调召回；服务有 `reminders_v1` 特性（只在预测层开着时公布）时，再取到期的提醒（一次最多 3 条，可配；插件要的条数超过本地服务的 `foresight.outlet_claim_limit` 时，本地服务按自己的上限给）；服务现在还不产生提醒，取回来的总是空的。子代理的"一句话"是主 agent 写的任务，它的结果已经回到主会话的转写里：子代理的会话不召回、不取提醒，也不送进记忆（Codex 的子线程从 rollout 开头的 `session_meta` 认，Claude Code 认 `agent_id`，OpenCode 与 DeepSeek Harness 认父会话）。非交互会话同样跳过：Claude Code 的 `claude -p` 与 Agent SDK 会话（hook 进程环境里 `CLAUDE_CODE_ENTRYPOINT` 以 `sdk-` 开头）、Codex 的 `codex exec` 会话（rollout 开头 `session_meta.source` 为 `exec`），不召回、不取提醒、不送转写，也不留会话状态。
+你说一句话时，插件先确认服务兼容（API 版本 `1.0`、支持这个会话协议、具备 `conversation_cursor`、`flush`、`recall`、`remember`、`remember_idempotency_v1` 五个特性）并且服务的召回已就绪（`/ready` 结果里的 `recall_ready`：只是记忆写入侧停住，例如有 Job 失败或在等模型恢复时，它仍为 true，召回照常），再调召回；服务有 `reminders_v1` 特性（只在预测层开着时公布）时，再取到期的提醒（一次最多 3 条，可配；插件要的条数超过本地服务的 `foresight.outlet_claim_limit` 时，本地服务按自己的上限给）；提醒只来自会话 lane，而且要自己打开预测层（`foresight.enabled`，默认关；关着时服务不公布 `reminders_v1`，插件不来取）；被一个会话取走的提醒不再给别的会话。子代理的"一句话"是主 agent 写的任务，它的结果已经回到主会话的转写里：子代理的会话不召回、不取提醒，也不送进记忆（Codex 的子线程从 rollout 开头的 `session_meta` 认，Claude Code 认 `agent_id`，OpenCode 与 DeepSeek Harness 认父会话）。非交互会话同样跳过：Claude Code 的 `claude -p` 与 Agent SDK 会话（hook 进程环境里 `CLAUDE_CODE_ENTRYPOINT` 以 `sdk-` 开头）、Codex 的 `codex exec` 会话（rollout 开头 `session_meta.source` 为 `exec`），不召回、不取提醒、不送转写，也不留会话状态。
 
 这一路有一个总预算（默认 20 秒，`HABITUS_PLUGIN_PROMPT_BUDGET_MS`），给召回留出足够时间、也保证整个 hook 在宿主给的 30 秒内结束；服务没有响应时这一轮什么都不注入，你的话照常交给 agent。取提醒出错只丢掉提醒，召回到的记忆照样注入。
 

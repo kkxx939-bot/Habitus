@@ -15,7 +15,7 @@
 | `POST /api/v1/memory/flush` | 把这段对话已送的部分封段 |
 | `POST /api/v1/memory/recall` | 召回记忆 |
 | `GET /api/v1/memory/tree`、`GET /api/v1/memory/document` | 浏览记忆树、读一条记忆 |
-| `POST /api/v1/reminders/claim` | 宿主取到期的提醒（只给有提问工具的宿主）。现在还没有东西产生提醒，取到的总是空清单 |
+| `POST /api/v1/reminders/claim` | 宿主取到期的提醒（只给有提问工具的宿主）。只有会话 lane 产生提醒，而且要打开预测层（`foresight.enabled`，默认关；关着时取到的总是空清单）：默认一件事一天最多一条（`scene.gate.daily_limit`），挂到那一天结束；被一个会话取走以后别的会话取不到 |
 | `GET /api/v1/memory/jobs`、`/memory/jobs/failed`、`/memory/jobs/{序号}` | 记忆写入任务的状态（`/memory/jobs/failed`：重试用完判了失败的任务有几条，以及最早的若干条，条数由 `limit` 定，1–100，默认 50）；`/memory/jobs` 与 `/memory/jobs/{序号}` 必带查询参数 `conversation_id`（1–240 个 UTF-8 字节，所有带 `conversation_id` 的接口同一上限，超了回 400 `INVALID_ARGUMENT`）与 `started_on`（日期），缺了回 400 `INVALID_ARGUMENT` |
 | `POST /api/v1/operations/memory/jobs/{序号}/retry` | 运维：重试失败的写入任务；必带查询参数 `conversation_id`、`started_on`，请求体 `{"expected_version": <version>}`，四个值都取自 `GET /memory/jobs/failed` 返回的 `jobs` 里的一条 |
 | `GET /api/v1/operations/audit` | 运维：最近的审计事件 |

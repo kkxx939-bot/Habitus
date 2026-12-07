@@ -1,5 +1,6 @@
-"""白天记到线的文件（裁定 128）和第二天的对账：``<foresight_root>/<lane>/gate/<那一天>.jsonl``，一行一条、键排序、只往后
-加、每行带版本号（``gate_day`` 许 ``null``：用的是起步表）；读回时读不出的行另数、不算失败。对账按"落在晚上算的哪一段里"对
+"""白天判的文件（裁定 128、129）和第二天的对账：``<foresight_root>/<lane>/gate/<那一天>.jsonl``，一行一条、键排序、只往后
+加、每行带版本号（``habitus.daytime_gate/v2``；``verdict`` 是这一段第一次到线那一轮的判定，``gate_day`` 许 ``null``：用的是
+起步表）；读回时读不出的行（含 v1 的旧行）另数、不算失败。对账按"落在晚上算的哪一段里"对
 （找同一个词开段不晚于白天看到的时刻的最后一段），不按同一刻对；"事后到线"看那一段的 ``reached_at``；白天用的提醒表和这一晚
 接的那份不一样的另数（``other_gate``）。"""
 
@@ -15,7 +16,7 @@ from habitus.runtime.daytime_log import DAYTIME_SCHEMA, DaytimeLog
 from habitus.scene.weights import Answer
 from habitus.scene.weights.daytime import DaytimeLine, empty_reconciliation, reconcile
 from habitus.scene.weights.gate_day import GateDay, GateEntry
-from habitus.scene.weights.gate_model import Bucket, GateTable
+from habitus.scene.weights.gate_model import Bucket, GateTable, Verdict
 
 CST = timezone(timedelta(hours=8))
 DAY = date(2026, 3, 2)
@@ -39,6 +40,7 @@ def a_line(
     reached: str = "8:00",
     through: date = DAY - timedelta(1),
     gate_day: date | None = _UNSET,
+    verdict: Verdict = Verdict.SAY,
 ) -> DaytimeLine:
     return DaytimeLine(
         seen_at=at(seen),
@@ -49,7 +51,7 @@ def a_line(
         segment=segment,
         reached_at=at(reached),
         confidence=0.7,
-        enough=True,
+        verdict=verdict,
         table_through=through,
         gate_day=PREVIOUS if gate_day is _UNSET else gate_day,
     )
@@ -95,9 +97,19 @@ def test_lines_are_appended_and_read_back_after_a_restart(tmp_path: Path) -> Non
     assert payload["schema"] == DAYTIME_SCHEMA
     assert first == json.dumps(payload, ensure_ascii=False, sort_keys=True)
     assert set(payload) == {
-        "schema", "seen_at", "key", "judgement_id", "word", "day", "segment", "reached_at", "confidence", "enough",
+        "schema", "seen_at", "key", "judgement_id", "word", "day", "segment", "reached_at", "confidence", "verdict",
         "table_through", "gate_day",
     }  # fmt: skip
+    assert DAYTIME_SCHEMA == "habitus.daytime_gate/v2" and payload["verdict"] == "说"
+
+
+@pytest.mark.parametrize("verdict", list(Verdict))
+def test_every_verdict_is_written_in_chinese_and_read_back(tmp_path: Path, verdict: Verdict) -> None:
+    log = DaytimeLog(tmp_path / "root", lane="session")
+    log.append(a_line(verdict=verdict))
+
+    assert json.loads(log.path(DAY).read_text(encoding="utf-8"))["verdict"] == verdict.value
+    assert log.read(DAY).lines == (a_line(verdict=verdict),)
 
 
 def test_a_line_made_with_the_starting_table_has_no_gate_day(tmp_path: Path) -> None:
@@ -123,6 +135,10 @@ def test_a_missing_file_an_empty_file_and_bad_lines(tmp_path: Path) -> None:
     null_elsewhere = json.dumps({**json.loads(good), "table_through": None})
     bad_gate_day = json.dumps({**json.loads(good), "gate_day": 3})
     old_field = json.dumps({**json.loads(good), "kind": "x"})
+    v1 = {key: value for key, value in json.loads(good).items() if key != "verdict"}
+    old_v1 = json.dumps({**v1, "schema": "habitus.daytime_gate/v1", "enough": True}, sort_keys=True)
+    unknown_verdict = json.dumps({**json.loads(good), "verdict": "第5关"})
+    verdict_not_text = json.dumps({**json.loads(good), "verdict": True})
     with path.open("a", encoding="utf-8") as handle:
         for raw in (
             '{"半行',
@@ -133,13 +149,16 @@ def test_a_missing_file_an_empty_file_and_bad_lines(tmp_path: Path) -> None:
             null_elsewhere,
             bad_gate_day,
             old_field,
+            old_v1,
+            unknown_verdict,
+            verdict_not_text,
         ):
             handle.write(raw + "\n")
     log.append(a_line(segment=2))
 
     read = log.read(DAY)
     assert [line.segment for line in read.lines] == [1, 2]
-    assert read.unreadable == 8
+    assert read.unreadable == 11
 
 
 def test_old_days_are_pruned(tmp_path: Path) -> None:

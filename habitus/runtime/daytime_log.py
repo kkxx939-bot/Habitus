@@ -1,7 +1,9 @@
-"""白天记到线的记录文件（裁定 119、128）：``<foresight_root>/<lane>/gate/<那一天>.jsonl``，一行一条 JSON（键排序、带版本号），
+"""白天判的记录文件（裁定 119、128、129）：``<foresight_root>/<lane>/gate/<那一天>.jsonl``，一行一条 JSON（键排序、带版本号），
 ``O_APPEND`` 一次写一行，不加跨进程锁、不 fsync（照模型队列流水）；口那一天第一次真的去看时就建出来（一条都没记也有一个空
 文件），没有文件的日子对账都是 0。读回时读不出的行另数、不算失败；换代写成以后按 ``scene.generation_kept_days`` 清
-（``LaneGate.prune``）。白天的文件只往后加，第二天不改写。一行的值对象与对账在 ``scene.weights.daytime``。
+（``LaneGate.prune``）。白天的文件只往后加，第二天不改写。一行的值对象与对账在 ``scene.weights.daytime``。版本
+``habitus.daytime_gate/v2``：一行带这一段第一次到线那一轮的判定 ``verdict``（"说""第1关""第2关""第4关""第3关"，中文原样）；
+v1 的旧行读成"读不出"，不迁移。
 """
 
 from __future__ import annotations
@@ -18,8 +20,9 @@ from habitus.config import HabitusConfig
 from habitus.infrastructure.store.filesystem import ensure_real_directory, require_safe_artifact_path
 from habitus.runtime.dated_files import prune_dated
 from habitus.scene.weights.daytime import DaytimeLine
+from habitus.scene.weights.gate_model import Verdict
 
-DAYTIME_SCHEMA = "habitus.daytime_gate/v1"
+DAYTIME_SCHEMA = "habitus.daytime_gate/v2"
 DAYTIME_DIRECTORY = "gate"
 _SUFFIX = ".jsonl"
 #: 一行里每个键和它的 JSON 类型（``float`` 也收整数，``int`` 不收布尔）。
@@ -33,7 +36,7 @@ _SHAPE: Mapping[str, type] = {
     "segment": int,
     "reached_at": str,
     "confidence": float,
-    "enough": bool,
+    "verdict": str,
     "table_through": str,
     "gate_day": str,
 }
@@ -51,7 +54,7 @@ class DaytimeRead:
 
 
 class DaytimeLog:
-    """一支白天记到线的文件（``root`` 是 ``<foresight_root>/<lane>``）。"""
+    """一支白天判的文件（``root`` 是 ``<foresight_root>/<lane>``）。"""
 
     def __init__(self, root: str | Path, *, lane: str) -> None:
         self.root = Path(root)
@@ -108,7 +111,7 @@ class DaytimeLog:
 
 
 def daytime_log_of(config: HabitusConfig, lane: str) -> DaytimeLog:
-    """一支白天记到线的文件，住这一支的预测根下。"""
+    """一支白天判的文件，住这一支的预测根下。"""
 
     return DaytimeLog(config.foresight_root / lane, lane=lane)
 
@@ -124,7 +127,7 @@ def _encode(line: DaytimeLine) -> dict[str, object]:
         "segment": line.segment,
         "reached_at": line.reached_at.isoformat(),
         "confidence": line.confidence,
-        "enough": line.enough,
+        "verdict": line.verdict.value,
         "table_through": line.table_through.isoformat(),
         "gate_day": None if line.gate_day is None else line.gate_day.isoformat(),
     }
@@ -164,7 +167,7 @@ def _decode(raw: str) -> DaytimeLine | None:
             segment=payload["segment"],
             reached_at=reached_at,
             confidence=float(payload["confidence"]),
-            enough=payload["enough"],
+            verdict=Verdict(payload["verdict"]),
             table_through=date.fromisoformat(payload["table_through"]),
             gate_day=None if payload["gate_day"] is None else date.fromisoformat(payload["gate_day"]),
         )

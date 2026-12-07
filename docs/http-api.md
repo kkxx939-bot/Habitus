@@ -15,7 +15,7 @@ Success responses are `{"status":"ok","result":…,"request_id":…}`; errors ar
 | `POST /api/v1/memory/flush` | Seal what has been sent for a conversation |
 | `POST /api/v1/memory/recall` | Recall memories |
 | `GET /api/v1/memory/tree`, `GET /api/v1/memory/document` | Browse the memory tree, read one memory |
-| `POST /api/v1/reminders/claim` | A host fetches due reminders (only hosts that have a question tool). Nothing produces reminders yet, so the list is always empty |
+| `POST /api/v1/reminders/claim` | A host fetches due reminders (only hosts that have a question tool). Only the session lane produces them, and only with the prediction layer turned on (`foresight.enabled`, off by default; otherwise the list is always empty): by default at most one a day per behavior (`scene.gate.daily_limit`), each held until the end of that day; once claimed, no other session gets it |
 | `GET /api/v1/memory/jobs`, `/memory/jobs/failed`, `/memory/jobs/{sequence}` | Status of memory write jobs (`/memory/jobs/failed`: how many jobs failed after their retries ran out, and the oldest of them, up to `limit`, 1–100, default 50); `/memory/jobs` and `/memory/jobs/{sequence}` require the query parameters `conversation_id` (1–240 UTF-8 bytes, the same limit on every endpoint that takes one; longer is a 400 `INVALID_ARGUMENT`) and `started_on` (a date), otherwise 400 `INVALID_ARGUMENT` |
 | `POST /api/v1/operations/memory/jobs/{sequence}/retry` | Operations: retry a failed write job; requires the query parameters `conversation_id` and `started_on` and the body `{"expected_version": <version>}`, all four values taken from an entry of `jobs` returned by `GET /memory/jobs/failed` |
 | `GET /api/v1/operations/audit` | Operations: recent audit events |

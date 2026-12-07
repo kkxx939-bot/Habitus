@@ -158,7 +158,7 @@ def lane_weights(config: HabitusConfig, lane: str) -> LaneWeights:
 
 def lane_gate(config: HabitusConfig, lane: str) -> LaneGate:
     """一支的提醒表（裁定 128）：记录存在这一支的语义树根下（``<scene_root>/<lane>/gate/<lane>/``），和权重表读同一个根；
-    门禁的规矩从 ``scene.gate`` 抄。开了预测层的会话一支另接白天记到线的文件（``<foresight_root>/<lane>/gate/``，这一步
+    门禁的规矩从 ``scene.gate`` 抄。开了预测层的会话一支另接白天判的文件（``<foresight_root>/<lane>/gate/``，这一步
     顺带对账）和"说了"的流水（``<foresight_root>/<lane>/said/``，出口写、这里读，裁定 129）。这几样都由换代在这一代写成以后
     按 ``scene.generation_kept_days`` 清（裁定 122）。"""
 

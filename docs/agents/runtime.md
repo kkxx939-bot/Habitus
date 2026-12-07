@@ -6,7 +6,7 @@
 
 - `habitus/runtime/` 是唯一组合根：消费已校验的配置，构造并共享 `ModelClient`、Conversation、Agent SearchService、Memory Editor、语义刷新、MemoryJob Runner；组装行为侧两支（会话、物理）、语义树换代与预测层；管理 MemoryWorker、LifecycleWorker、各支的归约循环（量空当、归约、换代都在里面）与模型队列 Worker 的初始化、启动、停止和关闭。
 - runtime 里另外只住三类东西：
-  - 跨包的桥：会话源 ↔ 会话 lane、没落树判断的只读读法（`runtime/unsealed.py`：白天记到线读带着词的判断的 `WordedFromJudgements`、换代报告数没落树空白的 `unreduced_gaps`）、提醒出口、会话一支量空当写「未观测」的那一块（`runtime/session_lane.py` 的 `UnwatchedGauge`）、会话 lane "这一轮记下来了"的口的实现（`runtime/daytime_gate.py`，行为侧装会话一支时造、随 lane 的构造器交进去；记录文件在 `runtime/daytime_log.py`，对账的纯函数在 `scene/weights/daytime.py`，裁定 119、128）、闲置封存与它对会话源的释放。
+  - 跨包的桥：会话源 ↔ 会话 lane、没落树判断的只读读法（`runtime/unsealed.py`：白天判读带着词的判断的 `WordedFromJudgements`、换代报告数没落树空白的 `unreduced_gaps`）、提醒出口、会话一支量空当写「未观测」的那一块（`runtime/session_lane.py` 的 `UnwatchedGauge`）、会话 lane "这一轮记下来了"的口的实现（白天判：`runtime/daytime_gate.py`，到了线用门禁判、能说的写进提醒出口，行为侧装会话一支时造，出口和词表状态从它的构造器收，它再随 lane 的构造器交进去；记录文件在 `runtime/daytime_log.py`，对账的纯函数在 `scene/weights/daytime.py`，裁定 119、128、129）、闲置封存与它对会话源的释放。
   - 预测层的落盘与编排：`foresight` 包不碰 infrastructure、不读 `series.reader`；出口传输状态的读写在 `runtime/foresight_*`。
   - 语义树各步的编排（`runtime/scene_*`），换代的触发、先后、完成标记、两把锁和观测（`runtime/generation*`、`runtime/scene_lock.py`），各支的归约循环（`runtime/behavior_loop.py`），模型队列（`runtime/model_queue*`）。
 - 判法、规则、算法一律放在各自领域包的纯函数里，runtime 只取材料、调用、落盘。`model_client/`、`pre/`、`memory/`、`infrastructure/`、`foundation/` 不得反向导入 `runtime`（架构测试 `test_domain_packages_never_import_top_level_runtime` 守着）。
@@ -48,5 +48,5 @@
 ## 观测
 
 - 每代一个 span、每步一个子 span，模型队列每项一个 span；写指标与 INFO 日志。span 属性只放计数、固定枚举与受控原因码。span 交给 `SpanSink`（`runtime/generation_trace.py`）：开了 OTLP 时进 OTel，不落本地文件；模型队列一项调了几次模型靠它数（裁定 122）。
-- 每代写报告文件，没写成的也写。报告含换代时各类还欠几项；用户派生的文字只留本地报告，不进 span。这一代写成以后按 `scene.generation_kept_days` 清完成标记、报告、提醒表记录、白天记到线的文件与"说了"的流水（裁定 122、129；最晚一份读得出的提醒表记录不删，裁定 128）。
+- 每代写报告文件，没写成的也写。报告含换代时各类还欠几项；用户派生的文字只留本地报告，不进 span。这一代写成以后按 `scene.generation_kept_days` 清完成标记、报告、提醒表记录、白天判的文件与"说了"的流水（裁定 122、129；最晚一份读得出的提醒表记录不删，裁定 128）。
 - 健康面读：换代的最近结果、卡住的日子、日期回退、下一次重试时刻与最新完成标记；模型队列的循环存活、积压与跨过换代的欠账；对话模型的熔断（`model_chat`，唯一的模型能力；开着时写出给人看的原因）；长期记忆跳过的段；系统时区与配置时区的偏移。

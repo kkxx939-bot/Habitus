@@ -174,7 +174,7 @@ def _require_layer_dependencies(config: HabitusConfig) -> None:
             "config.scene is enabled but config.behavior.primary_subject is empty; "
             "the semantic layer reads sealed days of the behaviour tree and has no input without it"
         )
-    # 预测层（提醒出口、白天记到线的口）读语义树那一支的权重表与换代的产物。
+    # 预测层（提醒出口、白天判的口）读语义树那一支的权重表与换代的产物。
     # 语义树没开就没有这些——同一类配置自相矛盾，硬拒。
     if config.foresight.enabled and not config.scene.enabled:
         raise ConfigError(
