@@ -1,4 +1,4 @@
-"""``scene.weights``：权重表的步子、遍数、离上次的分档，关系卡片上两边各列几样、出现过几段才列。类型在 YAML 加载时查
+"""``scene.weights``：权重表的步子、遍数、离上次的分档、被提醒才做的段学不学，关系卡片上两边各列几样、出现过几段才列。类型在 YAML 加载时查
 （遍数只收整数、分档只收整数列表），取值在配置层查；不写这一组用默认值；``example.yaml`` 列出每一项。"""
 
 from __future__ import annotations
@@ -41,6 +41,9 @@ def test_without_the_group_the_defaults_apply() -> None:
         ("day_progress_quantiles", [0.5, "0.75"]),
         ("day_progress_min_days", 14.0),
         ("day_progress_min_days", True),
+        ("learn_reminded", 1),
+        ("learn_reminded", "true"),
+        ("learn_reminded", None),
     ],
 )
 def test_wrong_types_are_refused_when_the_yaml_is_loaded(field: str, value: object) -> None:
@@ -138,3 +141,17 @@ def test_the_composition_root_copies_the_day_progress_keys_into_the_weights_conf
         (0.25, 0.8),
         20,
     )
+
+
+def test_learning_reminded_segments_defaults_to_on_and_the_composition_root_copies_it(tmp_path: Path) -> None:
+    """裁定 130：被提醒才做的段权重表照常当"做了"学，开关 ``scene.weights.learn_reminded`` 默认开着。"""
+
+    from habitus.runtime.generation_weights import weights_config
+
+    assert SceneConfig.from_mapping({"enabled": True}).weights.learn_reminded is True
+    assert SceneConfig.from_mapping({"weights": {"learn_reminded": False}}).weights.learn_reminded is False
+    payload = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
+    payload["storage"]["root"] = str(tmp_path / "data")
+    assert weights_config(HabitusConfig.from_mapping(payload)).learn_reminded is True
+    payload.setdefault("scene", {})["weights"] = {"learn_reminded": False}
+    assert weights_config(HabitusConfig.from_mapping(payload)).learn_reminded is False

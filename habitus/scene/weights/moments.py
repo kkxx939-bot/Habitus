@@ -5,10 +5,12 @@
 - 给一个词切段时，它自己、它的下级、没选上词的事用并好的一次；别的词按没并的每一条算（日子、算不算下级都跟它所在那一次）。
 - 一件事做完的那一刻是它的最后所见；晚于当天下一件事的开始（两件交叠）时取它自己的开始。
 - 一天开始那一刻（当天第一件事的开始）开第 1 段，在场的是一天开始就有的那几样；不是这个词的事做完，"今天做过它"在这一段
-  第一次出现；这个词自然做完，这一段做了；被提醒才做的、下级做了，这一段不知道；两种都在做完那一刻开下一段，新段只有
-  "自己今天做过"那一样。当天结束是全部的事最后所见里最晚的那一刻，最后一段到这时还没做就是没做（扣掉看不到的时段以后
-  一点在场的时间都不剩是不知道）。
-- 一个词第一次自然发生的那天之前不切段；那一天到第一次自己做完为止的段也不要（留下的段号、"今天已经做了几次"不重排）。
+  第一次出现；这个词自然做完，这一段做了；被提醒才做的，开关 ``learn_reminded`` 开着是做了、关着是不知道（段上的事实
+  ``reminded`` 都为真，裁定 130）；下级做了，这一段不知道；几种都在做完那一刻开下一段，新段只有"自己今天做过"那一样。
+  当天结束是全部的事最后所见里最晚的那一刻，最后一段到这时还没做就是没做（扣掉看不到的时段以后一点在场的时间都不剩是
+  不知道）。
+- 一个词第一次自然发生的那天之前不切段；那一天到第一次自然做完为止的段也不要（被提醒才做的不算；留下的段号、"今天已经
+  做了几次"不重排）。
 - 没选上词的事不切段、不当信息，只算进一天开始、当天结束和交叠判断里的"下一件"。
 - 今天过了多少（``progress``，裁定 125）：给了这一代的边界时，一段里到此为止各时刻钟点的最大值不低于某条边界，"今天过了 …"
   就在这一刻新出现（排在这一刻原有的新信息后面）；挂在已有的时刻上，不新开时刻，每段从头判。边界只从调用方给的那一份来。
@@ -206,12 +208,18 @@ class _DayCutter:
     def seen(self, signal: Signal) -> bool:
         return bool(self.moments) and signal in self.moments[-1].present
 
-    def close(self, at: datetime | None, answer: Answer | None) -> None:
+    def close(self, at: datetime | None, answer: Answer | None, reminded: bool = False) -> None:
         assert self.started_at is not None
         number = len(self.done) + 1
         self.done.append(
-            Segment(self.word, self.day, number, self.started_at, at, answer, tuple(self.moments), self.count)
+            Segment(self.word, self.day, number, self.started_at, at, answer, tuple(self.moments), self.count, reminded)
         )
+
+
+def ends_segment(word: str, item: Occurrence) -> bool:
+    """``item`` 结束 ``word`` 的一段：它自己做的，或它的下级做的。"""
+
+    return item.word == word or word in item.parents
 
 
 def cut_word_day(
@@ -228,7 +236,7 @@ def cut_word_day(
     """``ordered``：这条 lane 这一天（到此刻为止）并好的事，已按当天的顺序排。``closed`` 为假时最后一段不结束（白天读）。
     ``bounds``：这一天用的那张表的"今天过了多少"边界（训练时是正在训练的那张），``None`` 时不加那几样。
 
-    今天是这个词第一次自然发生的那天（``prior`` 里还没有）时，到第一次自己做完为止的段不要。
+    今天是这个词第一次自然发生的那天（``prior`` 里还没有）时，到第一次自然做完为止的段不要。
     """
 
     if not ordered:
@@ -242,9 +250,10 @@ def cut_word_day(
     for item, finish in zip(ordered, finish_moments(ordered), strict=True):
         if item.word is None:
             continue
-        if item.word == word or word in item.parents:
-            natural = item.word == word and not item.reminded
-            cutter.close(item.started_at, Answer.DONE if natural else Answer.UNKNOWN)
+        if ends_segment(word, item):
+            reminded = item.word == word and item.reminded
+            learned = item.word == word and (not item.reminded or config.learn_reminded)
+            cutter.close(item.started_at, Answer.DONE if learned else Answer.UNKNOWN, reminded)
             cutter.count += 1
             cutter.open(finish, item.started_at, None)
         elif not cutter.seen((TODAY_DID, item.word)):
@@ -256,7 +265,9 @@ def cut_word_day(
     else:
         cutter.close(None, None)
     if first_day:
-        first = next(index for index, item in enumerate(cutter.done) if item.answer is Answer.DONE)
+        first = next(
+            index for index, item in enumerate(cutter.done) if item.answer is Answer.DONE and not item.reminded
+        )
         return tuple(cutter.done[first + 1 :])
     return tuple(cutter.done)
 
@@ -329,6 +340,7 @@ __all__ = [
     "cut_word_day",
     "day_occurrences",
     "day_order",
+    "ends_segment",
     "finish_moments",
     "merge_events",
     "opening_signals",

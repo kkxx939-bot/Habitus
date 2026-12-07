@@ -90,7 +90,14 @@ class LaneGate:
     def refresh(
         self, series: EventSeries, concepts: ConceptSet, calendar: DayTypeCalendar, *, yesterday: date
     ) -> GateRun:
-        history = lane_history(series, lane=self.store.lane, parents=parents_of(concepts), calendar=calendar)
+        history = lane_history(
+            series,
+            lane=self.store.lane,
+            parents=parents_of(concepts),
+            calendar=calendar,
+            said={},
+            window_seconds=self.config.merge_window_seconds,
+        )
         # TODO(BHV-PHYSICAL-LATE-001): 某一天的提醒表算完以后才送到的物理数据不会让那一天的记录重算。
         latest = self.store.latest()
         day = yesterday if latest is None else min(latest.day + timedelta(days=1), yesterday)

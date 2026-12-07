@@ -1,9 +1,11 @@
 """切出来的段 + 那天的权重表 → 门禁"一段的事实"（裁定 128）。全仓库只有这一处做这个转换。
 
 - 表里有的词每一段出一条事实：自然做过几次取这张表的；每个时刻的把握 = ``entry.confidence(那一刻在场的)``，全部时刻、不压缩；
-  答案原样用 ``Segment.answer``。表里没有的词只数段数。
+  答案：段上的事实 ``Segment.reminded`` 为真（他被提醒才做了）给"做了"，不看开关；否则原样用 ``Segment.answer``（裁定 130）。
+  表里没有的词只数段数。
 - "说了"从外面给进来：``{词: [(到线时刻, 被取走的时刻), …]}``。落段只看到线时刻：落到这件事"开段不晚于它的最后一段"
-  （``landing``）；落不进任何一段、落进一开段就结束的段、同一段落进的第二条起，都不挂到段上，数进 ``unplaced``。
+  （``landing``）；落不进任何一段、落进一开段就结束的段、同一段落进的第二条起，都不挂到段上，数进 ``unplaced``
+  （``place_said``，标"被提醒才做的"用同一份）。
 - 被取走的时刻只用来定"说了的时候他已经开始做了"（裁定 129）：落进的那一段答案是做了、取走的时刻不早于这一段的结束（他开始
   做的那一刻）。两个时刻同一台机器的钟，只在这里比；门禁的算法只收这个事实。
 - 挂上了的每一段交出落进来的那条的到线时刻（``reached``），一天怎么算拿它和晚上算出的到线时刻比。
@@ -51,23 +53,26 @@ def _fact(entry: WordEntry, segment: Segment) -> GateSegment:
         number=segment.number,
         opened_at=segment.started_at,
         ended_at=segment.ended_at,
-        answer=segment.answer,
+        answer=Answer.DONE if segment.reminded else segment.answer,
         natural_count=entry.natural_count,
         moments=gate_moments(entry, segment),
         said=False,
     )
 
 
-def _place(facts: Sequence[GateSegment], said: Sequence[SaidMoment]) -> tuple[dict[int, SaidMoment], int]:
-    """一件事的"说了"按到线时刻落到哪几段（段号 → 落进来的那一条），和挂不上的条数。"""
+def place_said(
+    spans: Sequence[tuple[int, datetime, datetime]], said: Sequence[SaidMoment]
+) -> tuple[dict[int, SaidMoment], int]:
+    """一件事的"说了"按到线时刻落到哪几段（段号 → 落进来的那一条），和挂不上的条数。``spans`` 是这件事这一天已结束的
+    各段 (段号, 开段, 结束)；``said`` 按流水的先后。晚上算账和标"被提醒才做的"（``reminded``）都只用这一份。"""
 
-    by_number = {item.number: item for item in facts}
-    spans = [(item.number, item.opened_at) for item in facts]
+    ends = {number: (opened_at, ended_at) for number, opened_at, ended_at in spans}
+    opened = [(number, opened_at) for number, opened_at, _ in spans]
     placed: dict[int, SaidMoment] = {}
     unplaced = 0
     for moment in said:
-        number = landing(spans, moment[0])
-        if number is None or number in placed or by_number[number].opened_at >= by_number[number].ended_at:
+        number = landing(opened, moment[0])
+        if number is None or number in placed or ends[number][0] >= ends[number][1]:
             unplaced += 1
             continue
         placed[number] = moment
@@ -99,7 +104,8 @@ def gate_facts_of_day(
     unplaced = 0
     reached: dict[tuple[str, int], datetime] = {}
     for word, moments in said.items():
-        placed, missed = _place(by_word.get(word, ()), moments)
+        spans = [(item.number, item.opened_at, item.ended_at) for item in by_word.get(word, ())]
+        placed, missed = place_said(spans, moments)
         unplaced += missed
         reached.update({(word, number): moment[0] for number, moment in placed.items()})
         by_word[word] = [_with_said(item, placed.get(item.number)) for item in by_word.get(word, ())]
@@ -107,4 +113,4 @@ def gate_facts_of_day(
     return DayFacts(tuple(ordered), unlisted, unplaced, reached)
 
 
-__all__ = ["DayFacts", "gate_facts_of_day", "gate_moments", "landing"]
+__all__ = ["DayFacts", "gate_facts_of_day", "gate_moments", "landing", "place_said"]

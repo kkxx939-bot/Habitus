@@ -28,7 +28,8 @@ def scene_branch_root(config: HabitusConfig, lane: str) -> Path:
 
 
 def weights_config(config: HabitusConfig) -> WeightsConfig:
-    """算权重表的数：步子、遍数、分档、"今天过了多少"的三个键从 ``scene.weights`` 抄，并成一次的窗口从 ``temporal`` 抄（和复现同一把尺子）。"""
+    """算权重表的数：步子、遍数、分档、"今天过了多少"的三个键、被提醒才做的段学不学从 ``scene.weights`` 抄，并成一次的窗口
+    从 ``temporal`` 抄（和复现同一把尺子）。"""
 
     weights = config.scene.weights
     return WeightsConfig(
@@ -39,6 +40,7 @@ def weights_config(config: HabitusConfig) -> WeightsConfig:
         day_progress=weights.day_progress,
         day_progress_quantiles=weights.day_progress_quantiles,
         day_progress_min_days=weights.day_progress_min_days,
+        learn_reminded=weights.learn_reminded,
     )
 
 
@@ -83,7 +85,14 @@ class LaneWeights:
         """用 ``through``（含）以前的全部历史从头训练出这一代的表，整张写盘。"""
 
         parents: Mapping[str, tuple[str, ...]] = parents_of(concepts)
-        history = lane_history(series, lane=self.store.lane, parents=parents, calendar=calendar)
+        history = lane_history(
+            series,
+            lane=self.store.lane,
+            parents=parents,
+            calendar=calendar,
+            said={},
+            window_seconds=self.config.merge_window_seconds,
+        )
         table = train_table(history, self.config, through=through)
         self.store.write(table)
         return table

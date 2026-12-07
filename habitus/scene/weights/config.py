@@ -19,6 +19,9 @@ class WeightsConfig:
 
     ``day_progress`` 是"今天过了多少"的总开关；``day_progress_quantiles`` 是几条边界各取做完钟点的哪个分位（从小到大、不重复、
     都在 0 和 1 之间）；``day_progress_min_days`` 是截止日以前至少几个有事的日子才有边界（裁定 125）。
+
+    ``learn_reminded``：被提醒才做的那一段答案给"做了"、照常学；假时给"不知道"、不学。段的边界、段号、段上的事实
+    ``Segment.reminded`` 不随它变（裁定 130）。
     """
 
     step: float
@@ -28,6 +31,7 @@ class WeightsConfig:
     day_progress: bool
     day_progress_quantiles: tuple[float, ...]
     day_progress_min_days: int
+    learn_reminded: bool
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "gap_bands", tuple(self.gap_bands))

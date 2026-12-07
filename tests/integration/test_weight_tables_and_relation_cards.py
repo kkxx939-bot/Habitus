@@ -97,8 +97,16 @@ def _expected(runtime, today: date):  # type: ignore[no-untyped-def]
         day_progress=weights.day_progress,
         day_progress_quantiles=weights.day_progress_quantiles,
         day_progress_min_days=weights.day_progress_min_days,
+        learn_reminded=weights.learn_reminded,
     )
-    history = lane_history(series, lane="session", parents=parents, calendar=calendar)
+    history = lane_history(
+        series,
+        lane="session",
+        parents=parents,
+        calendar=calendar,
+        said={},
+        window_seconds=config.temporal.merge_window_seconds,
+    )
     return train_table(history, settings, through=today - timedelta(days=1))
 
 

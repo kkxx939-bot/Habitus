@@ -43,6 +43,7 @@ CONFIG = WeightsConfig(
     day_progress=True,
     day_progress_quantiles=(0.5, 0.75, 0.9),
     day_progress_min_days=14,
+    learn_reminded=True,
 )
 HALF, THREE_QUARTERS, NINE_TENTHS = (DAY_PASSED, "一半"), (DAY_PASSED, "四分之三"), (DAY_PASSED, "九成")
 THREE = [HALF, THREE_QUARTERS, NINE_TENTHS]

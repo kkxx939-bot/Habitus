@@ -82,7 +82,8 @@ def _input(prefix: str) -> tuple[LaneHistory, WeightsConfig]:
 
 
 def settings_of(setting: dict[str, Any]) -> WeightsConfig:
-    """对照 input 里的"配置"→ ``WeightsConfig``；没有"今天过了多少"那几个键的（``off_`` 两份）是关掉的。"""
+    """对照 input 里的"配置"→ ``WeightsConfig``；没有"今天过了多少"那几个键的（``off_`` 两份）是关掉的。参考算法不学被提醒
+    才做的段，所以 ``learn_reminded`` 是假（裁定 130）。"""
 
     assert setting["隔多久分档"] == "A9六档"
     on = setting.get("今天过了多少", False)
@@ -94,6 +95,7 @@ def settings_of(setting: dict[str, Any]) -> WeightsConfig:
         day_progress=on,
         day_progress_quantiles=tuple(setting.get("今天过了多少的分位", (0.5, 0.75, 0.9))),
         day_progress_min_days=setting.get("今天过了多少至少几天", 14),
+        learn_reminded=False,
     )
 
 

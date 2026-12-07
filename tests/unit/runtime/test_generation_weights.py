@@ -36,6 +36,7 @@ CONFIG = WeightsConfig(
     day_progress=True,
     day_progress_quantiles=(0.5, 0.75, 0.9),
     day_progress_min_days=14,
+    learn_reminded=True,
 )
 YESTERDAY = TODAY - timedelta(days=1)
 

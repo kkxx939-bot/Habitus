@@ -30,6 +30,8 @@ class SceneWeightsConfig:
     day_progress: bool = True
     day_progress_quantiles: tuple[float, ...] = (0.5, 0.75, 0.9)
     day_progress_min_days: int = 14
+    # 被提醒才做的那一段照常当"做了"学（裁定 130）；关掉时那一段"不知道"、不学。
+    learn_reminded: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "gap_bands", tuple(self.gap_bands))

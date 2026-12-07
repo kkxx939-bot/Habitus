@@ -3,9 +3,11 @@
 
 - 每一天 d 用 d 以前的事现训一张截止 d−1 的表（第一天没有能训的，不算）。
 - 事实这一层：段号、开段、结束、自然做过几次相等；时刻先压成"比前面所有时刻都高"的那些，时刻相等、把握差不超过 1e-9；答案相同。
-  表里没有的词仓库不列，只数段数。``mixed_`` 那份只比这一层：夹具里被提醒才做的记"做了"，仓库这一步给"不知道"，恰好 13 段不同。
-- 链这一层（只跑无前缀那份）：从起步表起一天一天 ``settle_day``，开关关着那份不给"说了"，开着的两份把夹具里说了的段按
-  ``{词: [到线时刻]}`` 喂进去；每段的账、到线的时刻和把握、记录里这一天的线、今晚的线（相等）、状态、目标逐晚相同。
+  表里没有的词仓库不列，只数段数。``mixed_`` 那份夹具里有 13 段被提醒才做的，记"做了"；门禁的答案对这种段也给"做了"
+  （裁定 130），所以和别的段一样逐个相同。参考算法不学被提醒才做的段，所以现训的表用 ``learn_reminded`` 假
+  （``settings_of``）；开关真没有外部对照。
+- 链这一层（两份都跑）：从起步表起一天一天 ``settle_day``，开关关着那份不给"说了"，开着的两份把夹具里说了的段按
+  ``{词: [(到线时刻, 到线时刻)]}`` 喂进去；每段的账、到线的时刻和把握、记录里这一天的线、今晚的线（相等）、状态、目标逐晚相同。
 - 推到真实下游（只跑无前缀、开关关着那份）：夹具的事转成序列记录，经真的 ``WeightStore``、``GateStore``、``LaneGate.refresh``
   一代一代跑（第 g 天先写截止 g−1 的表、再算昨天），从盘上读回每天的记录，和直接一天一天调 ``settle_day`` 的逐项相同。
 """
@@ -230,12 +232,14 @@ def test_the_facts_match_the_reference_segment_by_segment(prefix: str) -> None:
     first = len(by_day[FIRST_DAY])
     name = prefix or "input"
     print(f"{name}: 比了 {compared} 段，表里没有 {unlisted} 段，第一天 {first} 段，答案不同 {len(answers)} 段")
+    assert answers == []
     if prefix == "":
-        assert (compared, unlisted, first, answers) == (7694, 74, 29, [])
+        assert (compared, unlisted, first) == (7694, 74, 29)
         assert compared + unlisted + first == 7797
     else:
-        assert len(answers) == 13
-        assert sorted(answers) == reminded
+        assert compared == 643
+        # 被提醒才做的段（夹具记"做了"）门禁的答案也是"做了"（裁定 130），不再是这一层唯一的不同
+        assert len(reminded) == 13
 
 
 # ── 链这一层 ─────────────────────────────────────────────────────────
@@ -303,9 +307,13 @@ def _night_mismatches(day: date, settled: Any, expected: Mapping[str, Any]) -> l
     return wrong
 
 
+#: 每份对照的晚数、段数（第一天没有表，不算）。
+CHAIN_SIZES = {"": (72, 7694), "mixed_": (27, 643)}
+
+
+@pytest.mark.parametrize("prefix", ["", "mixed_"])
 @pytest.mark.parametrize("name", ["gate_expected_off", "gate_expected", "gate_expected_alt"])
-def test_the_chain_matches_the_reference_night_by_night(name: str) -> None:
-    prefix = ""
+def test_the_chain_matches_the_reference_night_by_night(prefix: str, name: str) -> None:
     expected = _load(f"{prefix}{name}.json.gz")
     rules = _rules(expected["配置"])
     inputs = _rows_by_day(_load(f"{prefix}gate_segments.json.gz")["段"])
@@ -329,8 +337,8 @@ def test_the_chain_matches_the_reference_night_by_night(name: str) -> None:
         segments += len(settled.record.segments)
         last, previous = settled.record.table, day
     assert wrong == []
-    print(f"{name}: 比了 {nights} 晚、{segments} 段，喂进去的说了 {said_total} 条")
-    assert nights == 72 and segments == 7694
+    print(f"{prefix}{name}: 比了 {nights} 晚、{segments} 段，喂进去的说了 {said_total} 条")
+    assert (nights, segments) == CHAIN_SIZES[prefix]
     assert said_total == sum(1 for row in expected["段"] if row["说了"])
 
 

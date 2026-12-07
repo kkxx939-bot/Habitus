@@ -46,6 +46,7 @@ CONFIG = WeightsConfig(
     day_progress=True,
     day_progress_quantiles=(0.5, 0.75, 0.9),
     day_progress_min_days=14,
+    learn_reminded=False,
 )
 #: 前一天（``D0``）自己做过一次时 D1 一天开始那几样。
 D1_OPENING = [("自己昨天做过",), ("自己离上次", "昨天"), ("周几", "周一"), ("日型", "工作日"), ("几号", "2")]
@@ -87,7 +88,11 @@ def lane(
 ) -> LaneHistory:
     cutoff = max(item.day for item in records) + timedelta(days=1)
     found = series(list(records), cutoff=cutoff, gaps=list(gaps))
-    events = events_of(found.records, parents=parents or {})
+    # 生产上序列记录的 reminded 不进事（裁定 130，由 lane_history 按"说了"现标）；这里直接抄到事上，测切段的规矩
+    events = tuple(
+        replace(event, reminded=item.reminded and item.classified)
+        for event, item in zip(events_of(found.records, parents=parents or {}), found.records, strict=True)
+    )
     days = {event.day for event in events}
     return LaneHistory(
         lane=LANE,
@@ -608,6 +613,7 @@ def test_config_rejects_bad_values() -> None:
             "day_progress": True,
             "day_progress_quantiles": (0.5, 0.75, 0.9),
             "day_progress_min_days": 14,
+            "learn_reminded": False,
         } | bad
         with pytest.raises(WeightsError):
             WeightsConfig(**values)  # type: ignore[arg-type]

@@ -33,6 +33,7 @@ class Event:
 
     ``word`` 是 ``None`` 的是没选上词的事（「表外」「待定」）：不切段、不当信息，只算进一天开始、当天结束和交叠判断。
     ``parents``：这件事对哪些上级词算"下级做了"（调用方给的，已经只剩在用的上级）。
+    ``reminded``：被提醒才做的；生产上只由 ``lane_history`` 按"说了"现标（``reminded.mark_reminded``，裁定 130）。
     """
 
     word: str | None
@@ -217,6 +218,7 @@ class Segment:
     """一个词某一天的一段。``ended_at``、``answer`` 在这一段还没结束时（白天读）是 ``None``。
 
     ``done_before``：开这一段时今天已经切了几次段（自己做的、被提醒的、下级做了的都算）。
+    ``reminded``：这一段以他被提醒才做这件事结束（只有这个词自己直接的那一次才可能为真，不看开关；裁定 130）。
     """
 
     word: str
@@ -227,6 +229,7 @@ class Segment:
     answer: Answer | None
     moments: tuple[Moment, ...]
     done_before: int
+    reminded: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "moments", tuple(self.moments))
@@ -234,6 +237,8 @@ class Segment:
             raise WeightsError("a segment has at least one moment")
         if (self.ended_at is None) != (self.answer is None):
             raise WeightsError("a segment ends exactly when it has an answer")
+        if self.reminded and self.ended_at is None:
+            raise WeightsError("only a segment that has ended can end with a reminded occurrence")
 
     @property
     def signals(self) -> tuple[Signal, ...]:

@@ -1,4 +1,5 @@
-"""切出来的段 + 那天的权重表 → 门禁"一段的事实"（裁定 128）：每个时刻的把握、自然做过几次、答案、表里没有的词只数段数；
+"""切出来的段 + 那天的权重表 → 门禁"一段的事实"（裁定 128、130）：每个时刻的把握、自然做过几次、答案（被提醒才做的段是
+"做了"）、表里没有的词只数段数；
 "说了"按到线时刻落到这件事"开段不晚于它的最后一段"，落不进、落进一开段就结束的段、同一段落进第二条的都数进 ``unplaced``。
 
 造的一天（线以外的数不重要）：A 8:00、w 10:00（一开始就做完）、B 11:00。w 切成两段：第 1 段 8:00–10:00 做了，第 2 段
@@ -9,7 +10,10 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+
+import pytest
 
 from habitus.scene.weights import (
     Answer,
@@ -36,6 +40,7 @@ CONFIG = WeightsConfig(
     day_progress=True,
     day_progress_quantiles=(0.5, 0.75, 0.9),
     day_progress_min_days=14,
+    learn_reminded=True,
 )
 #: 常数项 1.0 的把握（≈ 0.731），不低于起步的线 0.55。
 HIGH = 1.0 / (1.0 + math.exp(-1.0))
@@ -152,13 +157,20 @@ def test_the_segment_fields_come_from_the_cut_and_the_count_from_that_days_table
     assert (found.segments[1].opened_at, found.segments[1].ended_at) == (T("10:00"), T("11:00"))
 
 
-def test_the_answer_is_the_segment_answer_so_reminded_and_below_done_stay_unknown() -> None:
-    reminded = facts(table(entry("w")), [E("A", "8:00"), E("w", "10:00", reminded=True), E("B", "11:00")])
-    assert reminded.segments[0].answer is Answer.UNKNOWN
-    below = facts(
-        table(entry("w")),
-        [E("A", "8:00"), E("c", "9:00", "9:10", parents=("w",)), E("B", "10:20")],
-    )
+@pytest.mark.parametrize("learn", [True, False])
+def test_a_reminded_segment_is_done_for_the_gate_whatever_the_switch_and_below_done_stays_unknown(learn: bool) -> None:
+    """裁定 130：门禁的"做了"不管有没有被提醒——段上的事实 ``reminded`` 为真就给"做了"，开关两种取值都一样；下级做了的段
+    仍是段的答案"不知道"。"""
+
+    config = replace(CONFIG, learn_reminded=learn)
+    weights = table(entry("w"))
+    events = [E("A", "8:00"), E("w", "10:00", reminded=True), E("B", "11:00")]
+    cut = cut_day(weights, events, CALENDAR, (), config)
+    assert (cut["w"][0].answer, cut["w"][0].reminded) == (Answer.DONE if learn else Answer.UNKNOWN, True)
+    reminded = gate_facts_of_day(weights, cut, {})
+    assert reminded.segments[0].answer is Answer.DONE
+    below_events = [E("A", "8:00"), E("c", "9:00", "9:10", parents=("w",)), E("B", "10:20")]
+    below = gate_facts_of_day(weights, cut_day(weights, below_events, CALENDAR, (), config), {})
     assert below.segments[0].answer is Answer.UNKNOWN
     assert (below.segments[0].opened_at, below.segments[0].ended_at) == (T("8:00"), T("9:00"))
 
@@ -268,8 +280,10 @@ def test_a_segment_he_never_did_is_not_after_start_however_late_it_is_taken() ->
 
 
 def test_a_segment_with_an_unknown_answer_is_not_after_start() -> None:
-    events = [E("A", "8:00"), E("w", "10:00", reminded=True), E("B", "11:00")]
-    found = facts(table(entry("w")), events, {"w": [(T("9:00"), T("10:30"))]})
+    """下级 c 9:00 开始做（9:10 做完），w 的第 1 段被它结束、答案不知道；10:30 才取走也不是这一格。"""
+
+    events = [E("A", "8:00"), E("c", "9:00", "9:10", parents=("w",)), E("B", "11:00")]
+    found = facts(table(entry("w")), events, {"w": [(T("8:30"), T("10:30"))]})
     assert found.segments[0].answer is Answer.UNKNOWN
     assert _flags(found) == {1: False}
 
