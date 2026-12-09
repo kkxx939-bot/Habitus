@@ -61,6 +61,13 @@ async function temporaryRoot(t) {
 test("the reminder block is wrapped like the memory block and stripped by the same receipts", () => {
   const instruction = renderReminderInstruction([REMINDER], "request_user_input");
   assert.match(instruction, /不是用户说的话/);
+  // 办完再问：先办完这一轮的事，这一轮要办的就是这件事或已经做了的不问
+  assert.match(instruction, /先照常办完用户这一轮让你做的事/);
+  assert.match(instruction, /对下面这件事/);
+  assert.match(instruction, /① 用户这一轮让你做的事里，包不包含这一件？/);
+  assert.match(instruction, /② 这一轮里你有没有已经做了这一件？/);
+  assert.match(instruction, /③ ①②都是"没有"吗？是，就要在回复的最后用 request_user_input 问他这一件/);
+  assert.equal(instruction.includes("在做任何别的事之前"), false);
   assert.match(instruction, /request_user_input/);
   assert.match(instruction, /『周四下午你一般会写周报，这周的还没写。』/);
   assert.match(instruction, /现在就做 \/ 这次不用 \/ 知道了 \/ 已经做过了/);
@@ -77,10 +84,23 @@ test("the reminder block is wrapped like the memory block and stripped by the sa
   assert.equal(stripped.removed, true);
   assert.equal(stripped.value, "他说的话\n\n\n后面的话");
   assert.throws(() => createContextInjection("x", "3".repeat(32), "habitus-other"), /unknown/);
-  // 两条提醒：一件一问、按顺序
+  // 两条提醒：一件一件看、按顺序
   const two = renderReminderInstruction([REMINDER, { ...REMINDER, request_id: "e2", text: "账还没对。" }], "AskUserQuestion");
-  assert.match(two, /这 2 件事（一件一问，按顺序）/);
+  assert.match(two, /这 2 件事（一件一件看，按顺序）/);
   assert.match(two, /2\. 『账还没对。』/);
+  // 措辞是对着真实模型对照定下的，整段逐字钉住（一条 / 两条 / 没给工具名）
+  const body = (what, tool) => [
+    `Habitus 的提醒，不是用户说的话。先照常办完用户这一轮让你做的事。全部办完以后，对下面${what}，每一件依次回答：`,
+    "① 用户这一轮让你做的事里，包不包含这一件？",
+    "② 这一轮里你有没有已经做了这一件？",
+    `③ ①②都是"没有"吗？是，就要在回复的最后用 ${tool} 问他这一件；不是，这一件不问。除了①②这两种情况，都要问。`,
+    "每一件单独回答，不因为另一件而跳过。题目原样用这句话、给下面列出的全部选项、允许他自己填别的话。他怎么答你都不用另外处理，系统自己会记。",
+  ].join("\n");
+  const first = "1. 『周四下午你一般会写周报，这周的还没写。』\n   选项：现在就做 / 这次不用 / 知道了 / 已经做过了";
+  const second = "2. 『账还没对。』\n   选项：现在就做 / 这次不用 / 知道了 / 已经做过了";
+  assert.equal(instruction, `${body("这件事", "request_user_input")}\n${first}`);
+  assert.equal(two, `${body("这 2 件事（一件一件看，按顺序）", "AskUserQuestion")}\n${first}\n${second}`);
+  assert.equal(renderReminderInstruction([REMINDER]), `${body("这件事", "向用户提问的工具")}\n${first}`);
 });
 
 test("claiming asks the service with the conversation identity, dedupes repeats and is silent on failure", async (t) => {

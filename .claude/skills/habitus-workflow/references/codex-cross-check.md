@@ -15,14 +15,14 @@
 
 ```bash
 codex exec \
-  -m gpt-5.6-terra \
+  -m gpt-6.2-sol \
   -s read-only \
   -C /Users/gulf/PycharmProjects/Habitus \
   -o <scratch>/workflow/<日期>-<范围>/codex-report.md \
   - < <scratch>/workflow/<日期>-<范围>/codex-prompt.md
 ```
 
-- 模型用 `gpt-5.6-terra`（中档、均衡；用户 2026-11-02 定：太弱的模型看不出效果），**不开 fast**。`~/.codex/config.toml` 里的默认 `gpt-6.1-sol` 在当前 ChatGPT 账号下报 `model_not_found`，所以必须显式写 `-m`。codex 用不了时见下一节，不等。
+- 模型用 `gpt-6.2-sol`（用户 2026-12-07 定：只要调用 codex 都用它，尤其是异源模型审核），**不开 fast**。`~/.codex/config.toml` 里的默认 `gpt-6.1-sol` 在当前 ChatGPT 账号下报 `model_not_found`，所以必须显式写 `-m`。codex 用不了时见下一节，不等。
 - `-s read-only`：保证它不改任何文件。
 
 ## codex 用不了的时候：立刻换，不卡住

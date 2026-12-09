@@ -95,8 +95,8 @@ class SceneGateConfig:
         for name in ("target", "start", "floor", "ceiling", "step"):
             if not math.isfinite(getattr(self, name)):
                 raise ValueError(f"scene.gate.{name} must be a finite number")
-        if not 1 <= self.min_occurrences <= 100_000:
-            raise ValueError("scene.gate.min_occurrences must be an integer between 1 and 100000")
+        if self.min_occurrences < 0:
+            raise ValueError("scene.gate.min_occurrences cannot be negative")
         if self.target not in _GATE_TARGETS:
             raise ValueError("scene.gate.target must be one of 0.15, 0.2, 0.25")
         if not 0.0 < self.floor:

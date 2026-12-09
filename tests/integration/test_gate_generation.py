@@ -152,7 +152,7 @@ def test_three_generations_write_gate_records_equal_to_the_pure_function(tmp_pat
             counted = tally([direct])
             assert {key: report[key] for key in counted} == {
                 **counted,
-                "said": {**counted["said"], "unreadable": 0, "no_table": 0},
+                "said": {**counted["said"], "unreadable": 0, "failed_days": 0, "no_table": 0},
             }
             assert report["days"] == {"count": 1, "first": day.isoformat(), "last": day.isoformat()}
             text = json.dumps(flatten(report), ensure_ascii=False)

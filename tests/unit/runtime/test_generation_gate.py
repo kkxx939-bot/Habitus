@@ -5,8 +5,8 @@
   一份，一份都没有用起步表；没有权重表的日子不算不写，线和状态原样带到下一天；按天数清旧的、最晚一份读得出的不删。
 - "说了"（裁定 129）：接了流水就读那一天的 ``{词: [(到线, 取走)]}`` 交给 ``settle_day``，补算几天每天读各自的；读不出的行
   数进 ``said.unreadable``；没算的日子里流水的行数进 ``said.no_table``；没接流水交空的。切段用的事按同一份流水标出被提醒
-  才做的（裁定 130，和算权重表一步同一份读法，只读要算的那几天）；要算的某一天读不了这一步抛出、不写，更早的日子读不了
-  不碍事；流水不按天数清。
+  才做的（裁定 130，和算权重表一步同一份读法，只读要算的那几天）；要算的某一天整份读不了那一天按没有"说了"算、照算照写，
+  天数进 ``said.failed_days``，更早的日子读不了不碍事；流水不按天数清。
 - 换代里这一步：排在算权重表之后、关系卡片之前；第一代跳过、写明原因；序列为空不跑；语义树没交出概念集降级；出错降级，
   后面的步和完成标记照常；报告里只有数。
 
@@ -342,6 +342,7 @@ def test_without_a_said_log_nothing_said_is_handed_in(tmp_path: Path, monkeypatc
         "after_start": 0,
         "shifted": 0,
         "unreadable": 0,
+        "failed_days": 0,
         "no_table": 0,
     }
 
@@ -362,7 +363,15 @@ def test_a_said_line_lands_on_its_segment_and_the_record_follows_the_answer(tmp_
     assert weekly.said and weekly.answer is Answer.DONE and weekly.result is Result.UNCOUNTED and not weekly.counted
     assert [key for key, item in by_key.items() if item.said] == [("mail", 2), ("weekly", 1)]
     said = run.report()["said"]
-    assert said == {"unplaced": 0, "mismatched": 1, "after_start": 1, "shifted": 1, "unreadable": 0, "no_table": 0}
+    assert said == {
+        "unplaced": 0,
+        "mismatched": 1,
+        "after_start": 1,
+        "shifted": 1,
+        "unreadable": 0,
+        "failed_days": 0,
+        "no_table": 0,
+    }
 
 
 def test_filling_several_days_reads_each_days_own_said_lines(tmp_path: Path) -> None:
@@ -461,19 +470,63 @@ def test_the_history_the_gate_settles_on_marks_what_was_reminded(
     assert (four.said, four.answer, four.result) == (True, Answer.DONE, Result.UNCOUNTED)
 
 
-def test_an_unreadable_said_day_to_settle_fails_the_step_before_any_record_is_written(tmp_path: Path) -> None:
-    """要算的第 4 天的流水"文件"是个目录（读不了，不是没有）：这一步抛出，要算的第 3、4 天都不写；不当成"没有提醒"。"""
+def three_days_with_the_middle_said_day(tmp_path: Path, spoil: str | None) -> tuple[GateStore, LaneGate, GateRun]:
+    """要算第 3、4、5 天：第 3、5 天的流水各有一条；第 4 天的流水按 ``spoil`` 是目录、悬空链接，或没有文件（None）。"""
 
     log = said_log(tmp_path)
     weights, store, lane = parts(tmp_path, said=log)
     stored_table(weights, day(1))
     refresh(lane, 2, 2)
     stored_table(weights, day(2))
-    log.path(day(4)).parent.mkdir(parents=True)
-    log.path(day(4)).mkdir()
-    with pytest.raises(IsADirectoryError):
-        refresh(lane, 4, 4)
-    assert store.days() == (day(2),)
+    say(log, "mail", 3, (8, 10), (8, 12))
+    say(log, "weekly", 5, (9, 0), (9, 30))
+    if spoil == "directory":
+        log.path(day(4)).mkdir()
+    elif spoil == "dangling link":
+        log.path(day(4)).symlink_to(tmp_path / "nowhere.jsonl")
+    return store, lane, refresh(lane, 5, 5)
+
+
+@pytest.mark.parametrize("spoil", ["directory", "dangling link"])
+def test_an_unreadable_said_day_to_settle_counts_as_nothing_said_and_is_counted(tmp_path: Path, spoil: str) -> None:
+    """要算的第 4 天的流水读不了（目录 / 悬空链接，不是没有）：三天都算、都写；第 4 天按没有"说了"算，和那一天没有文件
+    逐字节相同（前后两天也是）；读不了的天数进 ``said.failed_days``（裁定 130）。"""
+
+    store, _lane, run = three_days_with_the_middle_said_day(tmp_path / "spoiled", spoil)
+    clean_store, _clean, clean = three_days_with_the_middle_said_day(tmp_path / "clean", None)
+    assert [item.record.day for item in run.days] == [day(3), day(4), day(5)]
+    assert not any(item.said for item in store.read(day(4)).segments)
+    assert [(item.word, item.number) for item in store.read(day(3)).segments if item.said] == [("mail", 2)]
+    assert [(item.word, item.number) for item in store.read(day(5)).segments if item.said] == [("weekly", 1)]
+    for number in (3, 4, 5):
+        assert store.path(day(number)).read_bytes() == clean_store.path(day(number)).read_bytes()
+    assert run.report()["said"]["failed_days"] == 1  # type: ignore[index]
+    assert clean.report()["said"]["failed_days"] == 0  # type: ignore[index]
+    assert {**run.report(), "said": None} == {**clean.report(), "said": None}
+
+
+@pytest.mark.parametrize("spoil", ["directory", "dangling link"])
+def test_the_next_generation_after_an_unreadable_said_day_does_not_come_back_to_it(tmp_path: Path, spoil: str) -> None:
+    """第 4 天读不了、照算照写以后，下一代从最晚一份（第 5 天）的后一天接着算：不再读第 4 天、不抛，数是 0。"""
+
+    store, lane, _run = three_days_with_the_middle_said_day(tmp_path, spoil)
+    stored_table(lane.weights, day(5))
+    log = lane.said
+    assert log is not None
+    read_days: list[date] = []
+    real_read = log.read
+
+    def recording(on: date) -> Any:
+        read_days.append(on)
+        return real_read(on)
+
+    log.read = recording  # type: ignore[method-assign]
+    run = refresh(lane, 6, 6)
+    log.read = real_read  # type: ignore[method-assign]
+    assert read_days == [day(6)]
+    assert [item.record.day for item in run.days] == [day(6)]
+    assert run.report()["said"]["failed_days"] == 0  # type: ignore[index]
+    assert store.days()[-4:] == (day(3), day(4), day(5), day(6))
 
 
 @pytest.mark.parametrize("spoil", ["directory", "dangling link"])
@@ -597,7 +650,7 @@ def test_the_report_holds_only_numbers_and_dates(tmp_path: Path) -> None:
     report = run.report()
     counted = tally(run.days)
     assert {key: report[key] for key in counted if key != "said"} == {k: v for k, v in counted.items() if k != "said"}
-    assert report["said"] == {**counted["said"], "unreadable": 0, "no_table": 0}
+    assert report["said"] == {**counted["said"], "unreadable": 0, "failed_days": 0, "no_table": 0}
     for key, value in flatten(report).items():
         assert isinstance(value, int | float) or key in {"days.first", "days.last"}, (key, value)
         assert "mail" not in key and "weekly" not in key and "今天做过" not in key

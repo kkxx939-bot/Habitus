@@ -47,6 +47,8 @@ def test_daily_limit_may_be_null_for_no_limit() -> None:
         ("min_occurrences", 0.5),
         ("min_occurrences", 5.0),
         ("min_occurrences", False),
+        ("min_occurrences", True),
+        ("min_occurrences", 1.5),
         ("misses_to_silence", 1.5),
         ("hits_to_resume", True),
         ("daily_limit", 1.0),
@@ -67,7 +69,7 @@ def test_wrong_types_are_refused_when_the_yaml_is_loaded(field: str, value: obje
         ({"floor": 0.6}, "floor"),
         ({"ceiling": 1.0}, "ceiling"),
         ({"step": -0.01}, "step"),
-        ({"min_occurrences": 0}, "min_occurrences"),
+        ({"min_occurrences": -1}, "min_occurrences"),
         ({"misses_to_silence": 0}, "misses_to_silence"),
         ({"daily_limit": 0}, "daily_limit"),
     ],
@@ -75,6 +77,22 @@ def test_wrong_types_are_refused_when_the_yaml_is_loaded(field: str, value: obje
 def test_bad_values_are_refused(changes: dict[str, object], field: str) -> None:
     with pytest.raises(ConfigError, match=f"scene.gate.{field}"):
         SceneConfig.from_mapping({"gate": changes})
+
+
+@pytest.mark.parametrize("value", [0, 200_000])
+def test_min_occurrences_takes_any_integer_from_zero_up(value: int) -> None:
+    """第 1 关的门槛许 0（不设门槛），没有上限；负数、布尔、小数照样拒。"""
+
+    assert SceneConfig.from_mapping({"gate": {"min_occurrences": value}}).gate.min_occurrences == value
+
+
+def test_min_occurrences_zero_loads_through_the_whole_config_and_reaches_the_gate_rules(tmp_path: Path) -> None:
+    from habitus.runtime.generation_weights import gate_rules
+
+    payload = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
+    payload["storage"]["root"] = str(tmp_path / "data")
+    payload["scene"] = {"gate": {"min_occurrences": 0}}
+    assert gate_rules(HabitusConfig.from_mapping(payload)).min_occurrences == 0
 
 
 def test_nan_and_infinity_from_yaml_are_refused() -> None:

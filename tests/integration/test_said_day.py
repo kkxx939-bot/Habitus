@@ -191,7 +191,7 @@ def test_one_day_moment_by_moment_said_right_and_said_after_he_started(world: Wo
     assert record.table.line == pytest.approx(moved(0.55, True))
     assert record.table.gate_of(WEEKLY) == WordGate(Mode.REMIND, 0, 0)
     assert world.said_report(first) == {
-        "unplaced": 0, "mismatched": 0, "after_start": 0, "shifted": 0, "unreadable": 0, "no_table": 0,
+        "unplaced": 0, "mismatched": 0, "after_start": 0, "shifted": 0, "unreadable": 0, "failed_days": 0, "no_table": 0,
     }  # fmt: skip
     assert list(world.site.claimed()) == [request_id(d)]  # 还没有人清扫
     world.turn(e, "14:00", "14:15", OTHER)
@@ -269,6 +269,7 @@ def test_several_days_through_the_real_runtime(world: World) -> None:
             "after_start": 1 if done is None else 0,
             "shifted": 0,
             "unreadable": 0,
+            "failed_days": 0,
             "no_table": 0,
         }, what
         # 其余的段（他做完以后新开的那一段）在线下：不进线、不动状态

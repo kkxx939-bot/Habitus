@@ -175,7 +175,9 @@ def test_daytime_uses_last_nights_state_whatever_happened_earlier_today() -> Non
     assert tonight.words["a"] == gate(SILENT, 2, 0)
 
 
-def test_silent_resumes_tonight_and_later_segments_that_day_do_not_count() -> None:
+def test_silent_resumes_tonight_and_later_segments_that_day_move_the_line_but_their_result_is_uncounted() -> None:
+    """静默里连对两次当晚恢复：恢复以后那天的段结果不算（``UNCOUNTED``），进线照上（``counted`` 仍为真）。"""
+
     last_night = table(a=gate(SILENT, 2, 0))
     segments = [seg(D, "a", 1, DONE, [0.6]), seg(D, "a", 2, DONE, [0.6]), seg(D, "a", 3, NOT_DONE, [0.6])]
     records, tonight = replay_day_by_key(FINAL, last_night, segments)

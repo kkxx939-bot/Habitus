@@ -12,8 +12,9 @@
   只读这一代要算的那几天：切段用的事按它标出被提醒才做的（``lane_history``；某一天哪一次被标只看那一天的事和那一天的
   "说了"，``settle_day`` 只切开始在要算那一天的那些次，所以这几天的流水就够，标出的和算权重表一步同一批），要算的那一天的
   ``{词: [(到线时刻, 取走时刻), …]}`` 交给 ``settle_day``；补算几天每天用各自那一天的；没接、或那一天没有文件就是空的；要算的
-  某一天读不了往上抛，一天都不写。要算的那几天里读不出的行数进报告 ``said.unreadable``；没有能用的权重表、那一天不算的，那一天
-  流水里读得出的行数进 ``said.no_table``（不回头补算）。那一天算完以后才进流水的不处理。
+  某一天整份读不了也按空的算、照算照写（别的日子不受影响），天数进报告 ``said.failed_days``——不然一个坏文件会让这一步每一代
+  停在同一天。要算的那几天里读不出的行数进报告 ``said.unreadable``；没有能用的权重表、那一天不算的，那一天流水里读得出的
+  行数进 ``said.no_table``（不回头补算）。那一天算完以后才进流水的不处理。
 - 对账：算出的每一天顺带读那一天白天判的文件（``daytime``，组合根注入；没接、或那一天没有白天的文件，数都是 0），按落在
   晚上算的哪一段对，几天的数加在一起进这一步的报告（``daytime``）；白天的文件不改写。
 - 按天数清：白天的文件和提醒表记录一起清（``prune``），由换代在这一代写成以后调（``runtime.generation_runner``），这一步不清；
@@ -45,7 +46,7 @@ from habitus.series import EventSeries
 @dataclass(frozen=True)
 class GateRun:
     """这一代算出来的：算了的每一天、没有表的日子、用了更早的表的日子，这几天白天记的到线对账的数，"说了"的流水里读不出的
-    行数和没算的日子里的行数。"""
+    行数、没算的日子里的行数和要算的日子里整份读不了的天数。"""
 
     days: tuple[SettledDay, ...]
     no_table_days: tuple[date, ...]
@@ -53,13 +54,19 @@ class GateRun:
     daytime: dict[str, Any] = field(default_factory=empty_reconciliation)
     said_unreadable: int = 0
     said_no_table: int = 0
+    said_failed_days: int = 0
 
     def report(self) -> dict[str, object]:
         """这一步的报告：只有数与日子，不带词和信息的文字（进本地报告，也压平进 span）。"""
 
         computed = [item.record.day for item in self.days]
         counted = tally(self.days)
-        said = {**counted["said"], "unreadable": self.said_unreadable, "no_table": self.said_no_table}
+        said = {
+            **counted["said"],
+            "unreadable": self.said_unreadable,
+            "failed_days": self.said_failed_days,
+            "no_table": self.said_no_table,
+        }
         return {
             "days": {
                 "count": len(computed),
@@ -101,7 +108,6 @@ class LaneGate:
         first = yesterday if latest is None else min(latest.day + timedelta(days=1), yesterday)
         days = [first + timedelta(days=offset) for offset in range((yesterday - first).days + 1)]
         said = read_said(self.said, days)
-        said.require(days)  # 记录写了就不回头重算：要算的某一天读不了，不能拿"没有"去记账
         history = lane_history(
             series,
             lane=self.store.lane,
@@ -126,7 +132,15 @@ class LaneGate:
                 settled.append(one)
                 reconciled = add_reconciliation(reconciled, self._reconcile(one.record))
                 last, previous = one.record.table, day
-        return GateRun(tuple(settled), tuple(missing), tuple(earlier), reconciled, said.unreadable_on(days), no_table)
+        return GateRun(
+            tuple(settled),
+            tuple(missing),
+            tuple(earlier),
+            reconciled,
+            said.unreadable_on(days),
+            no_table,
+            len(said.failed),
+        )
 
     def _settle(
         self,

@@ -360,7 +360,7 @@ workflow:
 #   kinds_active_min_days: 2           # 一个词在几个不同的本地日被直接选中，下一次换代起在用
 #   kinds_active_cap: 100              # 每条 lane 在用的词最多几个；满了够条件的词等着、不挤别人
 #   kinds_recent_records: 8            # 会话 lane 选词给模型看这条 lane 最近几条成了记录的轮
-#   kinds_recent_same_conversation: 3  # 再加同一会话最近几条（去重、按时间排）
+#   kinds_recent_same_conversation: 10 # 再加这场对话最近几条成了记录的轮（上限，防提示词变长；去重、按时间排）
 #   kinds_earlier_turns: 3             # 这场对话里之前最多几轮给模型作上文
 #   kinds_earlier_chars: 600           # 之前每一轮的材料截几字
 #   kinds_prompt_max_steps: 12         # 物理 lane 选词时每条最多列几步
@@ -399,7 +399,7 @@ workflow:
 #     day_progress_min_days: 14          # 截止日以前有事的日子不到这么多天时没有边界（正整数）
 #     learn_reminded: true               # 被提醒才做的那一段照常当"做了"学；false = 那一段"不知道"、不学（门禁的"做了"不受它影响）
 #   gate:                                # 门禁：每晚算一张提醒表（这个人的线、每件事提醒还是静默），白天从日子早于那一天的最晚一份取线和状态判能不能说（预测层开着时，能说的写进提醒出口）
-#     min_occurrences: 5                 # 这个词今天以前自然做过几次才过第 1 关（正整数）
+#     min_occurrences: 5                 # 这个词今天以前自然做过几次才过第 1 关（不小于 0 的整数，0 = 不设门槛）
 #     target: 0.2                        # 说错不超过几成，三档 0.15 / 0.2 / 0.25，手动换档改这里（重启后下一晚起用，线接着当前的值走）
 #     start: 0.55                        # 线的起步值（还没有提醒表时用它）
 #     floor: 0.5                         # 线的下限（0 < floor ≤ start ≤ ceiling < 1）

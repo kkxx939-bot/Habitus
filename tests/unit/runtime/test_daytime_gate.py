@@ -1,4 +1,4 @@
-"""白天判（裁定 128、129）：每记下一轮，对表里每个词看它还开着的那一段现在有没有第一次到线；到了线就用门禁判（第 1 → 2 → 4
+"""白天判（裁定 128、129）：每记下一轮，对表里每个词看它还开着的那一段此刻在不在线上（他正在做的不看）；在线上就用门禁判（第 1 → 2 → 4
 → 3 关），这一段今天还没记过就落一行（带判定）；判成"说"的整份写进出口（这一支此刻该挂着的全部，没有也发一份空的）。线和
 状态取日子早于那一天的最晚一份提醒表记录，没有就用起步的线 0.55、全是"提醒"；"今天已经占了几次"数"说了"的流水。
 表手工造，钟点是那一天的本地时刻；z = 1.0 时把握约 0.731，z = 0 时 0.5，z = −1 时约 0.269。"""
@@ -75,7 +75,7 @@ def test_a_word_at_the_line_from_the_start_of_the_day(site: DaytimeSite) -> None
     site.record(at("8:00"), at("8:05"), A)
 
     (line,) = site.lines()
-    assert (line["word"], line["reached_at"]) == (W, at("8:00").isoformat())
+    assert (line["word"], line["reached_at"]) == (W, at("8:05").isoformat())  # 此刻在线上：这一段最后一个时刻
 
 
 # ── 线从哪一份提醒表来 ────────────────────────────────────────────────
@@ -192,8 +192,9 @@ def test_until_it_is_claimed_each_turn_rewrites_the_same_request(site: DaytimeSi
 
     site.record(at("9:00"), at("9:05"), B)
 
-    assert site.rows() == before
-    assert len(site.lines()) == 1  # 这一段只在第一次到线那一轮记一行
+    # 同一条（身份、话、时限不变），形成时刻跟着这一段最后一个时刻走
+    assert site.rows() == [{**before[0], "formed_at": at("9:05").isoformat()}]
+    assert len(site.lines()) == 1  # 这一段只在第一次被看到此刻在线上那一轮记一行
 
 
 def test_once_claimed_the_next_turn_hits_the_daily_limit_and_no_other_session_gets_it(site: DaytimeSite) -> None:
@@ -420,10 +421,13 @@ def test_the_word_itself_just_done_opens_a_new_segment_over_the_line(site: Dayti
     site.record(at("8:00"), at("8:05"), A)
 
     site.record(at("10:00"), at("10:20"), W)
+    assert [line["segment"] for line in site.of(W)] == [1]  # 他正在做：这一轮不记
+
+    site.record(at("11:00"), at("11:10"), B)  # W 10:00 开始的，过了 45 分钟
 
     first, second = site.of(W)
     assert first["segment"] == 1
-    assert (second["reached_at"], second["segment"]) == (at("10:20").isoformat(), 2)
+    assert (second["reached_at"], second["segment"]) == (at("11:10").isoformat(), 2)
 
 
 def test_a_segment_is_recorded_once(site: DaytimeSite) -> None:
@@ -444,7 +448,7 @@ def test_a_first_turn_without_a_word_still_starts_the_day(site: DaytimeSite) -> 
     turn, _outcome = site.record(at("8:00"), at("8:05"), A)
 
     (line,) = site.lines()
-    assert (line["reached_at"], line["key"]) == (at("7:50").isoformat(), turn.key)
+    assert (line["reached_at"], line["key"]) == (at("8:05").isoformat(), turn.key)
 
 
 def test_a_late_turn_that_started_earlier_does_not_record_the_segment_again(site: DaytimeSite) -> None:
@@ -475,9 +479,10 @@ def test_after_a_restart_a_recorded_segment_is_not_recorded_again(tmp_path: Path
 def test_the_same_word_done_twice_within_the_window_stays_one_segment(site: DaytimeSite) -> None:
     site.table(entry(W, bias=1.0))
     site.record(at("9:00"), at("9:05"), W)
-    assert [line["segment"] for line in site.of(W)] == [2]
-
     site.record(at("9:30"), at("9:35"), W)
+    assert site.of(W) == []  # 他正在做：这两轮都不记
+
+    site.record(at("10:30"), at("10:35"), A)  # 最后一次 9:30 开始，过了 45 分钟
 
     assert [line["segment"] for line in site.of(W)] == [2]
 

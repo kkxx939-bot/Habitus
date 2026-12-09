@@ -1,5 +1,6 @@
-"""白天判（裁定 119、128、129）：会话一支每记下一轮，当场看一遍表里每个词还开着的那一段现在有没有第一次到线；到了线就用
-门禁判（``judge_open_segment``），这一段今天还没记过就落一行（``runtime.daytime_log``，带判定）；判成"说"的整份写进提醒出口。
+"""白天判（裁定 119、128、129）：会话一支每记下一轮，当场看一遍表里每个词还开着的那一段此刻在不在线上；在线上、他又没在
+做这件事，就用门禁判（``judge_open_segment``），这一段今天还没记过就落一行（``runtime.daytime_log``，带判定）；判成"说"的
+整份写进提醒出口。
 
 那一刻怎么算（"那一天"是这一轮开口那一刻换成本地时区以后的日子）：
 1. 选上的不是真的词（「表外」「待定」「续话」「非事件」）：什么都不做。
@@ -10,14 +11,16 @@
 3. 拼出这一支那一天和前一天的事：先读还没落树的判断（桥 ``worded``），再读树（``SeriesReader.read_days``，不走缓存）；
    ``chain_digest`` 在树上已经有的判断丢掉（树上的为准），在转成序列记录之前丢。读的时候出错（正赶上归约在删判断）整个重来
    一次。上下级用盘上的概念集，和换代同一个 ``parents_of``。
-4. 每个词还开着的那一段（``scene.weights.open_segments``），每个时刻的把握和晚上同一个口（``gate_facts.gate_moments``），第一次
-   到线用门禁的 ``first_reach``（第 1 关不过的段 ``judge_open_segment`` 不给到线时刻，所以先找）；没到线这个词什么都不做。到了
-   线就判：自然做过几次取表里的，"今天已经占了几次"是这一支"说了"的流水里那一天、这个词的行数（挂在出口里没被取走的不数）。
+4. 每个词还开着的那一段（``scene.weights.open_segments``），每个时刻的把握和晚上同一个口（``gate_facts.gate_moments``）。此刻
+   在线上才算到线：只拿这一段最后一个时刻交给门禁的 ``first_reach``（第 1 关不过的段 ``judge_open_segment`` 不给到线时刻，所以
+   先找），更早的时刻到过线不算；不在线上这个词什么都不做。他正在做的也什么都不做：这个词自己或它的下级在那两天的事里有一条
+   开始在此刻往前 ``merge_window_seconds`` 秒之内（``gate.doing_now``）。剩下的就判：自然做过几次取表里的，"今天已经占了
+   几次"是这一支"说了"的流水里那一天、这个词的行数（挂在出口里没被取走的不数）。
 5. 这一段（那一天、词、段号）今天已经记过就不再记；"记过哪些段"在进程里，某一天第一次用到时从那一天的文件里读回来。一行的
-   判定是这一段第一次到线那一轮的，不是"写没写进出口"。
+   到线时刻、把握和判定是这一段第一次被看到此刻在线上（他又没在做）那一轮的，不是"写没写进出口"。
 6. 这一支此刻该挂着的全部：判成"说"、流水里没有一行落进这一段（到线时刻不早于这一段的开段）、词表里取得到这个活着的词的，
    各出一条——身份 ``<lane>.<那一天 YYYYMMDD>.<词>.<今天第几条>``（流水里已有的行数 + 1）、话是现成的提醒句
-   ``reminder_sentence``、时限是那一天结束（下一天本地零点）、形成时刻是到线的那一刻。整份交给 ``ReminderOutlet.publish``，
+   ``reminder_sentence``、时限是那一天结束（下一天本地零点）、形成时刻是这一段最后一个时刻。整份交给 ``ReminderOutlet.publish``，
    一条都没有也发一份空的（收回上一轮挂着、这一轮不该挂的）。口的钟换成本地日子不是那一天（前一天晚到的一轮）时不发。流水
    在出口的锁外读：读到 0 以后那一条刚被取走、口又发出同一个身份时，取走记录认得它，别的会话拿不到，下一轮读到 1 就收回。
 
@@ -49,7 +52,7 @@ from habitus.runtime.scene_vocabulary import kind_resolution
 from habitus.scene.concepts.store import ConceptStore
 from habitus.scene.weights import Event, WeightsConfig, WeightTable, day_calendar, events_of, open_segments
 from habitus.scene.weights.daytime import DaytimeLine
-from habitus.scene.weights.gate import first_reach, judge_open_segment
+from habitus.scene.weights.gate import doing_now, first_reach, judge_open_segment
 from habitus.scene.weights.gate_facts import gate_moments
 from habitus.scene.weights.gate_model import GateRules, GateTable, Verdict, starting_table
 from habitus.scene.weights.gate_store import GateStore
@@ -84,7 +87,7 @@ def today_events(
 
 @dataclass(frozen=True)
 class _Say:
-    """这一轮判成"说"、要挂进出口的一条：词、今天第几条、到线的那一刻。"""
+    """这一轮判成"说"、要挂进出口的一条：词、今天第几条、到线的那一刻（这一段最后一个时刻）。"""
 
     word: str
     number: int
@@ -159,17 +162,17 @@ class DaytimeGate:
         if table is None or table.through >= day:
             return
         done = self._done(day)
-        segments = open_segments(
-            table, self._events(day, material.parents), day_calendar(day, self.calendar), self.config
-        )
+        events = self._events(day, material.parents)
+        segments = open_segments(table, events, day_calendar(day, self.calendar), self.config)
         said = self.said.read(day).lines
         seen_at = self.clock()
         says: list[_Say] = []
         for word in sorted(segments):
             segment, entry = segments[word], table.words[word]
-            moments = gate_moments(entry, segment)
+            # 此刻在线上才算到线：只看这一段最后一个时刻
+            moments = gate_moments(entry, segment)[-1:]
             reached = first_reach(moments, material.gate.line)
-            if reached is None:
+            if reached is None or doing_now(events, word, seen_at, self.config.merge_window_seconds):
                 continue
             taken = [line for line in said if line.word == word]
             verdict = judge_open_segment(
