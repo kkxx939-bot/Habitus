@@ -11,6 +11,7 @@
 - 没有待定池、每晚新增、定期拆改和迁移。
 - 节点转在用、退出、删除在换代里数，纯计数，不调模型。
 - 词表文件（`kinds.state.json`、`kinds.md`）在这一支树外的 `behavior/<lane>/`，不是树上的节点。
+- 会话 lane 选词的【最近的记录】（裁定 132）：每一轮现读这一轮开口那一天往前共 `kinds.recent_days` 天的记录（先读没落树的判断、再一天一天读树，按树上这几天全部事件的 `chain_digest` 去重，词不换算），按开口时刻对上 `<behavior_root>/session/pick_turns/<本地日子>.jsonl`（`habitus.pick_turn/v1`，每一轮选词时加一行：开口时刻、是哪场对话、他说的前 `kinds.said_stored_chars` 个字）取原话和对话，对不上的不列；小文件早于"日子 − `recent_days`"的整份删。读口、写口是 `picker.py` 里的 Protocol，实现在 `runtime/pick_records.py`，只有会话一支给。树或小文件某一天读不出跳过这一天、写日志计数，这一轮照常选词。【这场对话里之前的几轮】仍只在进程里。
 
 ## 范围与原料
 

@@ -83,6 +83,9 @@ class BehaviorConfig:
     kinds_active_cap: int | None = None
     kinds_recent_records: int | None = None
     kinds_recent_same_conversation: int | None = None
+    kinds_recent_days: int | None = None
+    kinds_said_stored_chars: int | None = None
+    kinds_said_shown_chars: int | None = None
     kinds_earlier_turns: int | None = None
     kinds_earlier_chars: int | None = None
     kinds_prompt_max_steps: int | None = None

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from habitus.behavior.kinds.calls import KindModelCaller
 from habitus.behavior.kinds.ids import Lane
-from habitus.behavior.kinds.pick.picker import WordPicker
+from habitus.behavior.kinds.pick.picker import RecentRecords, TurnNotes, WordPicker
 from habitus.behavior.kinds.store import BehaviorKindStore
 from habitus.behavior.kinds.words import initial_words
 from habitus.infrastructure.store.contracts.lock import LockStore
@@ -31,16 +31,24 @@ def vocabulary_store(lane: Lane, root: Path, domain: BehaviorDomainConfigs, lock
 
 
 def vocabulary_picker(
-    chat: StructuredChatClient, lane: Lane, store: BehaviorKindStore, domain: BehaviorDomainConfigs
+    chat: StructuredChatClient,
+    lane: Lane,
+    store: BehaviorKindStore,
+    domain: BehaviorDomainConfigs,
+    *,
+    ports: tuple[RecentRecords, TurnNotes] | None = None,
 ) -> WordPicker:
     """这一支的选词器：答复结构不合格时带着错误重问 ``pick_retries`` 次（另起一个结构化客户端，只换重问次数）；两支的选词器
-    都拿这一支的词表状态（每一条现读、写新节点）。"""
+    都拿这一支的词表状态（每一条现读、写新节点）；【最近的记录】的读口、写口只有会话一支给（``runtime.pick_records``，裁定 132）。"""
 
     kinds = domain.kinds
     picking = StructuredChatClient(
         chat.client, allow_json_repair=chat.allow_json_repair, validation_retries=kinds.pick_retries
     )
-    return WordPicker(KindModelCaller(picking, config=kinds), initial_words(lane), state=store)
+    records, notes = ports if ports is not None else (None, None)
+    return WordPicker(
+        KindModelCaller(picking, config=kinds), initial_words(lane), state=store, records=records, notes=notes
+    )
 
 
 __all__ = ["vocabulary_picker", "vocabulary_store"]

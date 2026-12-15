@@ -72,6 +72,7 @@ from habitus.model_client import MODEL_UNAVAILABLE, ModelUnreachable, Structured
 from habitus.runtime.behavior_kinds import vocabulary_picker, vocabulary_store
 from habitus.runtime.daytime_gate import build_daytime_gate
 from habitus.runtime.foresight_outlet import ReminderOutlet
+from habitus.runtime.pick_records import session_pick_ports
 from habitus.runtime.unsealed import WordedFromJudgements
 
 
@@ -335,9 +336,9 @@ def _build_branch(
         settled=source_settled if lane is Lane.SESSION else None,
     )
     tree = BehaviorTree(config.tree_root, lane=lane.value, tree_config=domain.tree, document_config=domain.document)
-    # 选词器拿组合根造好的这一支词表状态（``runtime.behavior_kinds``；模型只经 KindModelCaller 一个触点）
-    picker = vocabulary_picker(structured_chat, lane, kind_store, domain)
     reduction_ledger = BehaviorReductionLedger(root / "reduction")
+    ports = session_pick_ports(lane, root, WordedFromJudgements(judgements, reduction_ledger), tree, config, domain)
+    picker = vocabulary_picker(structured_chat, lane, kind_store, domain, ports=ports)  # 裁定 101、132
     # 重试的堆只在有换代时建（换代随语义树开）：没人来试的堆只会一直满着
     backlog = RetryBacklogStore(root, max_items=behavior_config.retry_backlog_max) if config.scene.enabled else None
     reduction_runner = _reduction_runner(

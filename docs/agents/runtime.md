@@ -6,7 +6,7 @@
 
 - `habitus/runtime/` 是唯一组合根：消费已校验的配置，构造并共享 `ModelClient`、Conversation、Agent SearchService、Memory Editor、语义刷新、MemoryJob Runner；组装行为侧两支（会话、物理）、语义树换代与预测层；管理 MemoryWorker、LifecycleWorker、各支的归约循环（量空当、归约、换代都在里面）与模型队列 Worker 的初始化、启动、停止和关闭。
 - runtime 里另外只住三类东西：
-  - 跨包的桥：会话源 ↔ 会话 lane、没落树判断的只读读法（`runtime/unsealed.py`：白天判读带着词的判断的 `WordedFromJudgements`、换代报告数没落树空白的 `unreduced_gaps`）、提醒出口、会话一支量空当写「未观测」的那一块（`runtime/session_lane.py` 的 `UnwatchedGauge`）、会话 lane "这一轮记下来了"的口的实现（白天判：`runtime/daytime_gate.py`，到了线用门禁判、能说的写进提醒出口，行为侧装会话一支时造，出口和词表状态从它的构造器收，它再随 lane 的构造器交进去；记录文件在 `runtime/daytime_log.py`，对账的纯函数在 `scene/weights/daytime.py`，裁定 119、128、129）、闲置封存与它对会话源的释放。
+  - 跨包的桥：会话源 ↔ 会话 lane、没落树判断的只读读法（`runtime/unsealed.py`：白天判读带着词的判断的 `WordedFromJudgements`、换代报告数没落树空白的 `unreduced_gaps`）、提醒出口、会话一支量空当写「未观测」的那一块（`runtime/session_lane.py` 的 `UnwatchedGauge`）、会话 lane "这一轮记下来了"的口的实现（白天判：`runtime/daytime_gate.py`，到了线用门禁判、能说的写进提醒出口，行为侧装会话一支时造，出口和词表状态从它的构造器收，它再随 lane 的构造器交进去；记录文件在 `runtime/daytime_log.py`，对账的纯函数在 `scene/weights/daytime.py`，裁定 119、128、129）、闲置封存与它对会话源的释放；会话一支选词【最近的记录】的读口与写口（`runtime/pick_records.py`：没落树的判断 + 这一支的树，对上按天过期的小文件，裁定 132）。
   - 预测层的落盘与编排：`foresight` 包不碰 infrastructure、不读 `series.reader`；出口传输状态的读写在 `runtime/foresight_*`。
   - 语义树各步的编排（`runtime/scene_*`），换代的触发、先后、完成标记、两把锁和观测（`runtime/generation*`、`runtime/scene_lock.py`），各支的归约循环（`runtime/behavior_loop.py`），模型队列（`runtime/model_queue*`）。
 - 判法、规则、算法一律放在各自领域包的纯函数里，runtime 只取材料、调用、落盘。`model_client/`、`pre/`、`memory/`、`infrastructure/`、`foundation/` 不得反向导入 `runtime`（架构测试 `test_domain_packages_never_import_top_level_runtime` 守着）。

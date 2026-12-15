@@ -131,7 +131,10 @@ def test_4_earlier_turns_still_show_only_the_last_three_turns(site: Site) -> Non
     assert all(text in earlier for text in said[2:])
 
 
-def test_5_records_are_dropped_together_with_the_conversation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_5_records_stay_after_the_conversation_is_dropped_from_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 裁定 132：【最近的记录】从树上读，不再随进程里丢掉的会话一起丢；进程里只剩【之前的几轮】随会话丢
     monkeypatch.setattr("habitus.behavior.kinds.pick.picker._MAX_CONVERSATIONS", 2)
     site = Site(tmp_path, behavior={"kinds_recent_records": 0})
     try:
@@ -139,7 +142,9 @@ def test_5_records_are_dropped_together_with_the_conversation(tmp_path: Path, mo
         site.record("conv-2", at(DAY, 12, 1), "第二场对话写方案", Word("s-k0004"))
         site.record("conv-3", at(DAY, 12, 2), "第三场对话写报告", Word("s-k0005"))
         site.record("conv-1", at(DAY, 12, 3), "回到第一场接着写", Word("s-k0002"))
-        assert mine_lines(last_pick(site)) == ["（还没有）"]
+        text = last_pick(site)
+        assert mine_lines(text) == ["1. 04-13 12:00 他说「第一场对话写周报」→ 写周报"]
+        assert section(text, EARLIER) == ["（这场对话里之前没有别的轮）"]
     finally:
         site.close()
 

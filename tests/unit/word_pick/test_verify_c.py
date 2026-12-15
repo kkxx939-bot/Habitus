@@ -407,9 +407,6 @@ def _records_block(text: str) -> list[str]:
     return block
 
 
-@pytest.mark.xfail(
-    strict=True, reason="阶段 C 发现：最近的记录只在进程里记，重启之后为空（续话接不上重启前的记录），见报告"
-)
 def test_recent_records_survive_a_restart(tmp_path: Path) -> None:
     first = Site(tmp_path)
     try:

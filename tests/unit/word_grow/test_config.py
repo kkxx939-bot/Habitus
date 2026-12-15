@@ -18,8 +18,17 @@ from tests.unit.word_pick.site import EXAMPLE_CONFIG, config
 
 BASELINE = HERE / "baseline_example.yaml.txt"
 NAME_CHARS, SLOTS, EXIT_DAYS, LEVELS = "6", "5", "20", "3"
-#: 那份拷贝之后别的改动加的键（不属于这一步）：复现窗口的配置（预测重做片 2a）；「未观测」的容差（裁定 121）。
-LATER = frozenset({("temporal", "recent_days"), ("behavior", "unwatched_tolerance_seconds")})
+#: 那份拷贝之后别的改动加的键（不属于这一步）：复现窗口的配置（预测重做片 2a）；「未观测」的容差（裁定 121）；选词的【最近的记录】
+#: 往回看几天、原话存与给看几个字（裁定 132）。
+LATER = frozenset(
+    {
+        ("temporal", "recent_days"),
+        ("behavior", "unwatched_tolerance_seconds"),
+        ("behavior", "kinds_recent_days"),
+        ("behavior", "kinds_said_stored_chars"),
+        ("behavior", "kinds_said_shown_chars"),
+    }
+)
 
 
 def added() -> dict[tuple[str, str], str]:

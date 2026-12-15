@@ -16,14 +16,18 @@
 次数是 ``pick_retries``；用尽记「待定」，不硬归。这一份内容被拦、输入超长抛 ``KindModelOutputError``（调用方按错误处理），
 模型整个用不了的原样抛出。
 
-会话 lane 的上文（最近的记录、这场对话里之前的几轮）只在进程里记（材料用完不存，裁定 33），重启之后从空开始，
-拿不到就少给。
+会话 lane 的上文（裁定 132）：
+
+- 【最近的记录】每一轮现读（``RecentRecords``，组合根从没落树的判断和树上的事件读，按开口时刻对上行为这边按天过期的小文件里
+  "是哪场对话"和他说的那一段，对不上的不列）；这里只按口径挑：开始早于这一轮、是词或「表外」，这一支最近 ``recent_records``
+  条加这场对话最近 ``recent_same_conversation`` 条，去重、分两段。每一轮选词时经 ``TurnNotes`` 写一行（他说的那一段截到
+  ``said_stored_chars`` 个字），清单里显示前 ``said_shown_chars`` 个字。
+- 【这场对话里之前的几轮】只在进程里记（材料用完不存，裁定 33），重启之后从空开始，拿不到就少给。
 """
 
 from __future__ import annotations
 
 import asyncio
-import bisect
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -68,13 +72,44 @@ class VocabularyState(Protocol):
 
 
 @dataclass(frozen=True)
+class PastRecord:
+    """最近的一条记录（读口交回的普通值）：开口时刻（带本地偏移）、是哪场对话、他说的那一段、词（原样，没换算）。"""
+
+    at: datetime
+    conversation: str
+    said: str
+    token: str
+
+
+class RecentRecords(Protocol):
+    """读最近的记录：``at`` 这一轮开口那一天往前几天里的全部记录（实现在组合根；读不出的部分它自己报出、少交）。"""
+
+    def recent(self, at: datetime) -> Sequence[PastRecord]: ...
+
+
+class TurnNotes(Protocol):
+    """写这一轮的那一行：开口时刻、是哪场对话、他说的那一段（实现在组合根；写不成它自己报出，不抛）。"""
+
+    def note(self, *, at: datetime, conversation: str, said: str) -> None: ...
+
+
+class _NoRecords:
+    """没接读口、写口时（物理一支、单测）：没有最近的记录，也不写。"""
+
+    def recent(self, at: datetime) -> Sequence[PastRecord]:
+        return ()
+
+    def note(self, *, at: datetime, conversation: str, said: str) -> None:
+        return None
+
+
+@dataclass(frozen=True)
 class _Seen:
-    """进程里记着的一轮：哪个会话、什么时候、给模型看的材料、选成了什么（没成记录的是 None）。"""
+    """进程里记着的一轮（给【之前的几轮】）：哪个会话、什么时候、给模型看的材料。"""
 
     conversation: str
     at: datetime
     material: str
-    token: str | None
 
 
 _SLOT: dict[str, Any] = {
@@ -146,24 +181,30 @@ def _word_token(vocabulary: Vocabulary, pick: object) -> str:
 
 class WordPicker:
     """一条 lane 的选词器。``vocabulary`` 是这条 lane 的初始词表（定 lane 用）；``state`` 是词表状态的存储（每一条从它读此刻的
-    词表、把新节点写进去；两条 lane 都给）。"""
+    词表、把新节点写进去；两条 lane 都给）；``records``、``notes`` 是【最近的记录】的读口与写口（只有会话 lane 给）。"""
 
     def __init__(
-        self, caller: KindModelCaller, vocabulary: Vocabulary, *, state: VocabularyState | None = None
+        self,
+        caller: KindModelCaller,
+        vocabulary: Vocabulary,
+        *,
+        state: VocabularyState | None = None,
+        records: RecentRecords | None = None,
+        notes: TurnNotes | None = None,
     ) -> None:
         if state is not None and state.lane is not vocabulary.lane:
             raise ValueError("the vocabulary state belongs to another lane")
         self.caller = caller
         self.vocabulary = vocabulary
         self.state = state
+        self.records: RecentRecords = records if records is not None else _NoRecords()
+        self.notes: TurnNotes = notes if notes is not None else _NoRecords()
         self.config = caller.config
         lane = vocabulary.lane
         self._not_event, self._continued = not_event_token(lane), continued_token(lane)
         self._missing, self._pending = missing_token(lane), pending_token(lane)
-        # 最近的若干轮（会话 lane 的上文）：只在进程里
-        self._seen: deque[_Seen] = deque(maxlen=max(64, 4 * self.config.recent_records))
-        self._by_conversation: dict[str, deque[_Seen]] = {}  # 每场对话最近几轮（不管选成了什么），给【之前的几轮】
-        self._records_by_conversation: dict[str, list[_Seen]] = {}  # 每场对话按时刻最近几条成了记录的轮
+        # 每场对话最近几轮（不管选成了什么），给【之前的几轮】，只在进程里
+        self._by_conversation: dict[str, deque[_Seen]] = {}
 
     async def pick_turn(self, *, conversation: str, at: datetime, material: str) -> str:
         """会话 lane 的一轮：``material`` 是给"描述这一轮"的同一份材料，``at`` 是他开口的时刻（本地时刻；新节点"哪一刻写的"、
@@ -172,15 +213,16 @@ class WordPicker:
         if self.state is None:
             raise ValueError("the session picker needs the vocabulary state")
         vocabulary = self.state.read()
-        listed = self._records(conversation, at)
+        listed = self._records(await asyncio.to_thread(self.records.recent, at), conversation, at)
         # 编号连着排：先这场对话里的，再别的对话里的（两段各按时间）；continues 按这个顺序换回记录
-        records = [seen for seen in listed if seen.conversation == conversation]
+        records = [past for past in listed if past.conversation == conversation]
         mine_count = len(records)
-        records += [seen for seen in listed if seen.conversation != conversation]
+        records += [past for past in listed if past.conversation != conversation]
         earlier = self._earlier(conversation, at)
+        shown = self.config.said_shown_chars
         lines = [
-            f"{number}. {seen.at:%m-%d %H:%M} 他说「{_said(seen.material)}」→ {_display(vocabulary, seen.token)}"
-            for number, seen in enumerate(records, start=1)
+            f"{number}. {past.at:%m-%d %H:%M} 他说「{past.said[:shown]}」→ {_display(vocabulary, past.token)}"
+            for number, past in enumerate(records, start=1)
         ]
 
         def validate(parsed: object) -> str | tuple[ClassId, tuple[Proposal, ...]]:
@@ -213,7 +255,9 @@ class WordPicker:
             validator=validate,
         )
         token = answer if isinstance(answer, str) else str(await self._settle(*answer, at=at))
-        self._remember(_Seen(conversation, at, material, token))
+        self._remember(_Seen(conversation, at, material))
+        said = _said(material)[: self.config.said_stored_chars]
+        await asyncio.to_thread(self.notes.note, at=at, conversation=conversation, said=said)
         return token
 
     async def _settle(self, picked: ClassId, proposals: tuple[Proposal, ...], *, at: datetime) -> ClassId:
@@ -274,21 +318,23 @@ class WordPicker:
                 return self._pending  # 重问用尽仍不合格：记「待定」，不硬归
             raise
 
-    def _records(self, conversation: str, at: datetime) -> list[_Seen]:
-        """这条 lane 上这一轮之前最近 ``recent_records`` 条成了记录的轮，加这场对话这一轮之前最近
-        ``recent_same_conversation`` 条成了记录的轮，去重、按时间排。"""
+    def _records(self, found: Sequence[PastRecord], conversation: str, at: datetime) -> list[PastRecord]:
+        """读口交回的记录里，这条 lane 上这一轮之前最近 ``recent_records`` 条词或「表外」，加这场对话这一轮之前最近
+        ``recent_same_conversation`` 条，去重、按时间排（按开口时刻取：晚到的一轮挤不掉时刻更新的记录）。"""
 
-        def before(seen: _Seen) -> bool:
-            return seen.at < at
-
-        # 按时刻取最近的（重试堆补回的一轮处理得晚、时刻却早，不能挤掉时刻更新的记录）
+        # 按时刻比（换成 UTC 的时间戳）：同一时区对象下夏令时回拨的那一小时按钟面比会排错
         recent = sorted(
-            (seen for seen in self._seen if before(seen) and self._became_record(seen)), key=lambda seen: seen.at
+            (
+                past
+                for past in found
+                if past.at.timestamp() < at.timestamp() and (is_word(past.token) or past.token == self._missing)
+            ),
+            key=lambda past: past.at.timestamp(),
         )
-        mine = sorted(filter(before, self._records_by_conversation.get(conversation, ())), key=lambda seen: seen.at)
-        chosen = {id(seen): seen for seen in [*_tail(recent, self.config.recent_records)]}
-        chosen.update({id(seen): seen for seen in _tail(mine, self.config.recent_same_conversation)})
-        return sorted(chosen.values(), key=lambda seen: seen.at)
+        mine = [past for past in recent if past.conversation == conversation]
+        chosen = {id(past): past for past in _tail(recent, self.config.recent_records)}
+        chosen.update({id(past): past for past in _tail(mine, self.config.recent_same_conversation)})
+        return sorted(chosen.values(), key=lambda past: past.at.timestamp())
 
     def _earlier(self, conversation: str, at: datetime) -> list[str]:
         """这场对话里这一轮之前的几轮（最多 ``earlier_turns`` 轮，每轮材料截 ``earlier_chars`` 字）。"""
@@ -301,31 +347,17 @@ class WordPicker:
             for seen in _tail(before, self.config.earlier_turns)
         ]
 
-    def _became_record(self, seen: _Seen) -> bool:
-        """成了记录 = 选了词或「表外」。"""
-
-        return seen.token is not None and (is_word(seen.token) or seen.token == self._missing)
-
     def _remember(self, seen: _Seen) -> None:
-        self._seen.append(seen)
         turns = self._by_conversation.pop(seen.conversation, None)
         if turns is None:
             turns = deque(maxlen=max(self.config.earlier_turns, 1))
         turns.append(seen)
         self._by_conversation[seen.conversation] = turns  # 最近用到的会话排到最后
-        records = self._records_by_conversation.pop(seen.conversation, [])
-        if self._became_record(seen):
-            # 和上面是同一个对象（_records 按 id() 去重）；按时刻插入、丢时刻最早的，晚到的一轮挤不掉时刻更新的记录
-            bisect.insort(records, seen, key=lambda item: item.at)
-            del records[: max(len(records) - self.config.recent_same_conversation, 0)]
-        self._records_by_conversation[seen.conversation] = records
         while len(self._by_conversation) > _MAX_CONVERSATIONS:
-            oldest = next(iter(self._by_conversation))
-            del self._by_conversation[oldest]
-            self._records_by_conversation.pop(oldest, None)
+            del self._by_conversation[next(iter(self._by_conversation))]
 
 
-#: 进程里最多记几个会话的上文（保护闸；超出时丢最久没用到的会话）。
+#: 进程里最多记几个会话的【之前的几轮】（保护闸；超出时丢最久没用到的会话）。
 _MAX_CONVERSATIONS = 256
 
 
@@ -339,14 +371,14 @@ def _display(vocabulary: Vocabulary, token: str | None) -> str:
     return "（表里没有）"
 
 
-def _tail(items: list[_Seen], count: int) -> list[_Seen]:
+def _tail(items: list[T], count: int) -> list[T]:
     return items[-count:] if count > 0 else []
 
 
 def _said(material: str) -> str:
-    """他当时说的第一句的前 60 字（材料第一行去掉"他说："）。"""
+    """他当时说的那一段：材料第一行去掉"他说："（存、显示各截多少字由调用方定）。"""
 
-    return material.splitlines()[0].removeprefix("他说：")[:60] if material else ""
+    return material.splitlines()[0].removeprefix("他说：") if material else ""
 
 
-__all__ = ["WordPicker"]
+__all__ = ["PastRecord", "RecentRecords", "TurnNotes", "WordPicker"]

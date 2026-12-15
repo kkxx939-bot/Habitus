@@ -361,6 +361,9 @@ workflow:
 #   kinds_active_cap: 100              # 每条 lane 在用的词最多几个；满了够条件的词等着、不挤别人
 #   kinds_recent_records: 8            # 会话 lane 选词给模型看这条 lane 最近几条成了记录的轮
 #   kinds_recent_same_conversation: 10 # 再加这场对话最近几条成了记录的轮（上限，防提示词变长；去重、按时间排）
+#   kinds_recent_days: 2               # 这两样只看这一轮开口那一天往前共几天（含当天）的记录
+#   kinds_said_stored_chars: 200       # 每轮选词时在行为这边按天的小文件里存他说的前几个字（比往回看的天数多留一天就删）
+#   kinds_said_shown_chars: 60         # 最近的记录每条给模型看他说的前几个字（不超过上一项）
 #   kinds_earlier_turns: 3             # 这场对话里之前最多几轮给模型作上文
 #   kinds_earlier_chars: 600           # 之前每一轮的材料截几字
 #   kinds_prompt_max_steps: 12         # 物理 lane 选词时每条最多列几步

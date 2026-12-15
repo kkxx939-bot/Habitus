@@ -87,7 +87,19 @@ def test_c21_d2_a_candidate_not_picked_for_twenty_days_is_deleted_and_leaves_a_m
     assert _deleted_mark(site, grown(1), WRITE_DOC, d(5, 3))
 
 
-def test_c22_a_deleted_nodes_record_reads_as_its_parent_and_the_tree_file_is_untouched(site: GrowSite) -> None:
+def test_c22_a_deleted_nodes_record_reads_as_its_parent_and_the_tree_file_is_untouched(tmp_path: Path) -> None:
+    # 【最近的记录】只看往回几天（裁定 132）：往回看 21 天，20 天前那条才还在清单里
+    def look_back(raw: dict[str, Any]) -> None:
+        raw["behavior"]["kinds_recent_days"] = 21
+
+    site = GrowSite(tmp_path, edit=look_back)
+    try:
+        _c22(site)
+    finally:
+        site.close()
+
+
+def _c22(site: GrowSite) -> None:
     _grow_x(site, at(d(4, 13), 9))
     path = site.occurrence_path(at(d(4, 13), 9))
     original = path.read_bytes()
