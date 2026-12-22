@@ -72,6 +72,14 @@ class VocabularyState(Protocol):
 
 
 @dataclass(frozen=True)
+class TurnPickResult:
+    """会话 lane 一轮选词的瞬态结果：落盘的 ``kind_token``，以及选「续话」时指向的那条最近记录的原始 ``token``（不落盘）。"""
+
+    kind_token: str
+    continued_token: str | None = None
+
+
+@dataclass(frozen=True)
 class PastRecord:
     """最近的一条记录（读口交回的普通值）：开口时刻（带本地偏移）、是哪场对话、他说的那一段、词（原样，没换算）。"""
 
@@ -210,6 +218,11 @@ class WordPicker:
         """会话 lane 的一轮：``material`` 是给"描述这一轮"的同一份材料，``at`` 是他开口的时刻（本地时刻；新节点"哪一刻写的"、
         "最后被选中"记它）。"""
 
+        return (await self.pick_turn_with_continued(conversation=conversation, at=at, material=material)).kind_token
+
+    async def pick_turn_with_continued(self, *, conversation: str, at: datetime, material: str) -> TurnPickResult:
+        """同 ``pick_turn``，但在答复为 ``continue`` 时一并带出所续那条最近记录的原始 ``token``（不改变落盘结果、无实例可变态）。"""
+
         if self.state is None:
             raise ValueError("the session picker needs the vocabulary state")
         vocabulary = self.state.read()
@@ -225,28 +238,8 @@ class WordPicker:
             for number, past in enumerate(records, start=1)
         ]
 
-        def validate(parsed: object) -> str | tuple[ClassId, tuple[Proposal, ...]]:
-            if not isinstance(parsed, Mapping) or set(parsed) != {"pick", "continues", "new"}:
-                raise ValueError("字段必须正好是 pick、continues、new")
-            pick, continues = parsed["pick"], parsed["continues"]
-            proposals = _proposals(parsed["new"])
-            if isinstance(pick, str) and proposals:
-                raise ValueError("pick 不是词编号时 new 必须是 null")
-            if isinstance(pick, str):
-                if pick not in SESSION_FIXED:
-                    raise ValueError(f"pick 是字符串时只能是 {list(SESSION_FIXED)}，实际 {pick!r}")
-                if pick == CONTINUE:
-                    if isinstance(continues, bool) or not isinstance(continues, int):
-                        raise ValueError("pick 为 continue 时 continues 必须是整数记录编号")
-                    if not 1 <= continues <= len(records):
-                        raise ValueError(f"continues 编号 {continues} 不在【最近的记录】里")
-                    return self._continued
-                if continues is not None:
-                    raise ValueError("pick 不是 continue 时 continues 必须是 null")
-                return self._not_event if pick == NONE else self._missing
-            if continues is not None:
-                raise ValueError("pick 是词编号时 continues 必须是 null")
-            return ClassId.parse(_word_token(vocabulary, pick)), proposals
+        def validate(parsed: object) -> TurnPickResult | tuple[ClassId, tuple[Proposal, ...]]:
+            return self._validate_turn(parsed, vocabulary, records)
 
         answer = await self._ask(
             system=session_system(vocabulary),
@@ -254,11 +247,41 @@ class WordPicker:
             schema=_schema(SESSION_FIXED, continues=True),
             validator=validate,
         )
-        token = answer if isinstance(answer, str) else str(await self._settle(*answer, at=at))
+        if isinstance(answer, TurnPickResult):
+            result = answer
+        elif isinstance(answer, str):
+            result = TurnPickResult(answer)
+        else:
+            result = TurnPickResult(str(await self._settle(*answer, at=at)))
         self._remember(_Seen(conversation, at, material))
         said = _said(material)[: self.config.said_stored_chars]
         await asyncio.to_thread(self.notes.note, at=at, conversation=conversation, said=said)
-        return token
+        return result
+
+    def _validate_turn(
+        self, parsed: object, vocabulary: Vocabulary, records: Sequence[PastRecord]
+    ) -> TurnPickResult | tuple[ClassId, tuple[Proposal, ...]]:
+        if not isinstance(parsed, Mapping) or set(parsed) != {"pick", "continues", "new"}:
+            raise ValueError("字段必须正好是 pick、continues、new")
+        pick, continues = parsed["pick"], parsed["continues"]
+        proposals = _proposals(parsed["new"])
+        if isinstance(pick, str) and proposals:
+            raise ValueError("pick 不是词编号时 new 必须是 null")
+        if isinstance(pick, str):
+            if pick not in SESSION_FIXED:
+                raise ValueError(f"pick 是字符串时只能是 {list(SESSION_FIXED)}，实际 {pick!r}")
+            if pick == CONTINUE:
+                if isinstance(continues, bool) or not isinstance(continues, int):
+                    raise ValueError("pick 为 continue 时 continues 必须是整数记录编号")
+                if not 1 <= continues <= len(records):
+                    raise ValueError(f"continues 编号 {continues} 不在【最近的记录】里")
+                return TurnPickResult(self._continued, records[continues - 1].token)
+            if continues is not None:
+                raise ValueError("pick 不是 continue 时 continues 必须是 null")
+            return TurnPickResult(self._not_event if pick == NONE else self._missing)
+        if continues is not None:
+            raise ValueError("pick 是词编号时 continues 必须是 null")
+        return ClassId.parse(_word_token(vocabulary, pick)), proposals
 
     async def _settle(self, picked: ClassId, proposals: tuple[Proposal, ...], *, at: datetime) -> ClassId:
         """把选中的词与新节点收进此刻的词表状态（读、改、写回）；返回记录最终挂的节点。选中的是初始词、又没有新节点时不碰盘。
@@ -381,4 +404,4 @@ def _said(material: str) -> str:
     return material.splitlines()[0].removeprefix("他说：") if material else ""
 
 
-__all__ = ["PastRecord", "RecentRecords", "TurnNotes", "WordPicker"]
+__all__ = ["PastRecord", "RecentRecords", "TurnNotes", "TurnPickResult", "WordPicker"]

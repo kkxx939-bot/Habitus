@@ -14,7 +14,7 @@ from habitus.behavior.fusion.lanes.session.config import SessionLaneConfig
 from habitus.behavior.fusion.lanes.session.lane import SessionLane, TurnDisposition, TurnHandler, TurnOutcome
 from habitus.behavior.fusion.lanes.session.material import render_turn, split_turns
 from habitus.behavior.fusion.lanes.session.model import SessionMessage, SessionMessageRole, SessionTurn
-from habitus.behavior.fusion.lanes.session.picking import NOTICE_DESCRIPTION, TurnPicker
+from habitus.behavior.fusion.lanes.session.picking import NOTICE_DESCRIPTION, TurnPick, TurnPicker
 from habitus.behavior.fusion.lanes.session.prompt import (
     SESSION_PROMPT_VERSION,
     SESSION_SYSTEM_PROMPT,
@@ -57,6 +57,7 @@ __all__ = [
     "TurnDisposition",
     "TurnHandler",
     "TurnOutcome",
+    "TurnPick",
     "TurnPicker",
     "UnwatchedVerdict",
     "assemble_description",

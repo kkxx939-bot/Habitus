@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from habitus.behavior.fusion.lanes.session import SessionMessageRole, TurnDisposition, TurnHandler
+from habitus.behavior.kinds.pick.picker import TurnPickResult
 from habitus.behavior.model import BehaviorKind
 from habitus.behavior.retry import RetryCause, RetryKind
 from habitus.model_client import ModelAuthenticationError, ModelContentSafetyError
@@ -126,6 +127,102 @@ def test_c3_continue_lands_a_continuation_outside_the_series_and_leaves_the_reco
     # 续话有自己的跳过原因，不混成「非事件」或撞车重复
     assert skipped.reason not in (SkipReason.NOT_EVENT, SkipReason.DUPLICATE)
     assert site.router.count("pick") == 2
+
+
+def test_c3b_pick_turn_with_continued_returns_exact_target_without_changing_stored_judgement(site: Site) -> None:
+    """``pick_turn_with_continued`` 精确带出所续记录的原始 token，而落盘判断与原树记录逐字节不变。"""
+
+    site.record("conv-c3b", at(DAY, 9), "帮我写一份项目方案", Word("s-k0004"))
+    site.record("conv-c3b", at(DAY, 9, 10), "帮我给猫预约绝育手术", MISSING)
+    (first_addr,) = [
+        addr
+        for addr in site.session.tree.list_addresses(BehaviorKind.OCCURRENCE)
+        if site.session.tree.read(addr).fields["kind_token"] == "s-k0004"
+    ]
+    original_bytes = site.session.tree.path_for(first_addr).read_bytes()
+
+    # 1. 直接调 WordPicker.pick_turn_with_continued / pick_turn
+    site.router.picks.append(Continue(said="帮我写一份项目方案"))
+    direct = asyncio.run(
+        site.session.picker.pick_turn_with_continued(
+            conversation="conv-c3b", at=at(DAY, 9, 20), material="他说：接着改方案"
+        )
+    )
+    assert direct == TurnPickResult("s-续话", "s-k0004")
+    site.router.picks.append(Continue(said="帮我给猫预约绝育手术"))
+    missing_cont = asyncio.run(
+        site.session.picker.pick_turn_with_continued(
+            conversation="conv-c3b", at=at(DAY, 9, 25), material="他说：预约改时间"
+        )
+    )
+    assert missing_cont == TurnPickResult("s-续话", "s-表外")
+    site.router.picks.append(NONE)
+    plain = asyncio.run(
+        site.session.picker.pick_turn(conversation="conv-c3b", at=at(DAY, 9, 28), material="他说：好的谢谢")
+    )
+    assert plain == "s-非事件"
+
+    # 2. 经 SessionLane 消费：outcome 携带瞬态 continued_token，落盘判断绝不持久化该字段，原树文件逐字节不变
+    site.router.picks.append(Continue(said="帮我写一份项目方案"))
+    turn = site.turn("conv-c3b", at(DAY, 9, 35), "把方案第三节再展开一点")
+    (outcome,) = site.consume(turn)
+    assert outcome.disposition is TurnDisposition.RECORDED
+    assert (outcome.kind_token, outcome.continued_token) == ("s-续话", "s-k0004")
+    stored = [item for item in site.session.judgements.list() if item["judgement_id"] == outcome.judgement_id]
+    assert len(stored) == 1
+    assert stored[0]["kind_token"] == "s-续话" and "continued_token" not in stored[0]
+    assert site.session.tree.path_for(first_addr).read_bytes() == original_bytes
+
+
+def test_c3c_two_interleaved_picks_on_one_picker_each_return_their_own_continued_target(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同一个 ``WordPicker`` 上两轮并发选词、模型答复交错回来（先问的后答）：各自带出自己续的那一条，不串。"""
+
+    site.record("conv-a", at(DAY, 9), "帮我写一份项目方案", Word("s-k0004"))
+    site.record("conv-b", at(DAY, 9, 10), "帮我写一份本周周报", Word("s-k0002"))
+    router = site.router
+    original_pick, original_complete = router._pick, router.complete_async
+    in_flight = peak = 0
+    finished: list[str] = []
+
+    def by_turn(text: str) -> str | BaseException:
+        target = "帮我写一份项目方案" if "接着改方案" in text else "帮我写一份本周周报"
+        router.picks.insert(0, Continue(said=target))
+        return original_pick(text)
+
+    async def interleaved(prepared):  # type: ignore[no-untyped-def]
+        nonlocal in_flight, peak
+        text = "\n".join(message.content or "" for message in prepared.request.messages)
+        first = "接着改方案" in text
+        in_flight += 1
+        peak = max(peak, in_flight)
+        try:
+            await asyncio.sleep(0.05 if first else 0)  # 先问的那一轮后答
+            return await original_complete(prepared)
+        finally:
+            in_flight -= 1
+            finished.append("a" if first else "b")
+
+    monkeypatch.setattr(router, "_pick", by_turn)
+    monkeypatch.setattr(router, "complete_async", interleaved)
+    picker = site.session.picker
+
+    async def both() -> list[TurnPickResult]:
+        return list(
+            await asyncio.gather(
+                picker.pick_turn_with_continued(conversation="conv-a", at=at(DAY, 9, 30), material="他说：接着改方案"),
+                picker.pick_turn_with_continued(
+                    conversation="conv-b", at=at(DAY, 9, 31), material="他说：周报还差最后一段"
+                ),
+            )
+        )
+
+    first, second = asyncio.run(both())
+
+    assert peak == 2 and finished == ["b", "a"]
+    assert first == TurnPickResult("s-续话", "s-k0004")
+    assert second == TurnPickResult("s-续话", "s-k0002")
 
 
 # ── C4 / C6 / C7 / C8：不合格就重问 ────────────────────────────────────────

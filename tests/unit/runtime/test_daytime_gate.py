@@ -8,16 +8,25 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import os
 import threading
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from habitus.behavior.kinds.ids import Lane, continued_token, missing_token, not_event_token, pending_token
+from habitus.behavior.fusion.lanes.session import SessionMessage, SessionMessageRole, split_turns
+from habitus.behavior.kinds.ids import ClassId, Lane, continued_token, missing_token, not_event_token, pending_token
+from habitus.behavior.kinds.model import DeletedWord
+from habitus.runtime import daytime_gate
 from habitus.runtime.foresight_outlet import OpenRequest
-from habitus.scene.weights import WordEntry
+from habitus.scene.concepts.model import ConceptDefinition, ConceptOrigin, ConceptRole, ConceptSource
+from habitus.scene.concepts.store import SYNCED_FILENAME
+from habitus.scene.weights import WeightTable, WordEntry
+from habitus.scene.weights.document import encode_table
 from habitus.scene.weights.gate_model import Mode, WordGate
 from tests.unit.runtime.daytime_site import (
     DAY,
@@ -35,7 +44,7 @@ from tests.unit.runtime.daytime_site import (
     at,
     entry,
 )
-from tests.unit.word_pick.site import Continue
+from tests.unit.word_pick.site import Continue, Raw
 
 HIGH = 1 / (1 + math.exp(-1.0))  # z = 1.0
 
@@ -442,13 +451,16 @@ def test_a_segment_is_recorded_once(site: DaytimeSite) -> None:
 
 def test_a_first_turn_without_a_word_still_starts_the_day(site: DaytimeSite) -> None:
     site.table(entry(W, bias=1.0))
-    site.record(at("7:50"), at("7:55"), MISSING)
-    assert site.lines() == []
-
-    turn, _outcome = site.record(at("8:00"), at("8:05"), A)
-
+    first_turn, _ = site.record(at("7:50"), at("7:55"), MISSING)
     (line,) = site.lines()
-    assert (line["reached_at"], line["key"]) == (at("8:05").isoformat(), turn.key)
+    assert (line["reached_at"], line["key"]) == (at("7:50").isoformat(), first_turn.key)
+    assert [(row["kind_token"], row["formed_at"]) for row in site.rows()] == [(W, at("7:50").isoformat())]
+
+    # 下一轮真词进来：第 1 段已经记过不重记，清单形成时刻跟着更新
+    site.record(at("8:00"), at("8:05"), A)
+
+    assert len(site.lines()) == 1
+    assert [(row["kind_token"], row["formed_at"]) for row in site.rows()] == [(W, at("8:05").isoformat())]
 
 
 def test_a_late_turn_that_started_earlier_does_not_record_the_segment_again(site: DaytimeSite) -> None:
@@ -487,15 +499,24 @@ def test_the_same_word_done_twice_within_the_window_stays_one_segment(site: Dayt
     assert [line["segment"] for line in site.of(W)] == [2]
 
 
-def test_turns_without_a_real_word_and_retried_turns_record_nothing(site: DaytimeSite) -> None:
-    site.table(entry(W, bias=1.0))
-    site.record(at("8:00"), at("8:05"), MISSING)
-    site.record(at("8:02"), at("8:04"), NONE, conversation="conv-n")
-    site.script(Continue(number=1))
-    asyncio.run(site.lane.consume((site.turn("conv-a", at("8:10"), at("8:15")),)))
-    # 出错的一轮（描述两次都不是 JSON），重试成功
+def test_notice_error_and_retried_turns_still_do_not_call_the_hook(site: DaytimeSite) -> None:
+    """通知轮、落「错误」、重试成功仍不经 ``turn_recorded`` 回调，不写行也不碰出口。"""
+
     from tests.unit.word_pick.site import Raw
 
+    site.table(entry(W, bias=1.0))
+    # 1. 后台通知轮（只有通知、没有他说的话）
+    (notice,) = split_turns(
+        "conv-notice",
+        (
+            SessionMessage(0, at("8:00"), SessionMessageRole.PROMPT, "<task-notification>done</task-notification>"),
+            SessionMessage(1, at("8:01"), SessionMessageRole.COMPLETION, "任务完成了。"),
+        ),
+    )
+    (notice_outcome,) = asyncio.run(site.lane.consume((notice,)))
+    assert notice_outcome.disposition.value == "recorded"
+
+    # 2. 出错的一轮（描述两次都不是 JSON）以及之后的重试成功
     site.router.describes += [Raw("不是 JSON"), Raw("还不是 JSON")]
     failing = site.turn("conv-a", at("8:20"), at("8:25"))
     (error,) = asyncio.run(site.lane.consume((failing,)))
@@ -504,7 +525,7 @@ def test_turns_without_a_real_word_and_retried_turns_record_nothing(site: Daytim
     retried = asyncio.run(site.lane.retry(failing))
     assert retried.disposition.value == "recorded"
 
-    assert site.lines() == []
+    assert site.lines() == [] and not site.path().exists() and not site.open_path().exists()
 
 
 @pytest.mark.parametrize(
@@ -516,10 +537,13 @@ def test_turns_without_a_real_word_and_retried_turns_record_nothing(site: Daytim
         not_event_token(Lane.SESSION),
     ],
 )
-def test_the_hook_does_nothing_for_a_marker(site: DaytimeSite, token: str) -> None:
+def test_the_hook_refreshes_for_every_marker_token(site: DaytimeSite, token: str) -> None:
     site.table(entry(W, bias=1.0))
     site.record(at("8:00"), at("8:05"), MISSING)
+    site.claim("c1", at("8:06"))
+    assert [row["request_id"] for row in site.rows()] == [ID1]
 
+    site.hook.clock = lambda: at("8:16")
     asyncio.run(
         site.hook.recorded(
             key="conv-x#0-1",
@@ -531,7 +555,618 @@ def test_the_hook_does_nothing_for_a_marker(site: DaytimeSite, token: str) -> No
         )
     )
 
+    assert site.rows() == []  # 任何占位标记轮次都能刷新并收回已领走的挂单
+
+
+# ── B1：无词轮次刷新出口与缓存/并发加固 ──────────────────────────────────
+
+
+@pytest.mark.parametrize("follow", [Continue(number=1), NONE, MISSING], ids=["continue", "none", "missing"])
+def test_claimed_request_is_retracted_immediately_by_a_non_word_turn(site: DaytimeSite, follow: object) -> None:
+    _say(site)
+    site.claim("c1", at("8:10"))
+    assert [row["request_id"] for row in site.rows()] == [ID1]
+
+    site.record(at("8:20"), at("8:25"), follow)
+
+    assert site.rows() == []
+
+
+def test_expired_doing_now_hangs_immediately_on_a_non_word_turn(site: DaytimeSite) -> None:
+    site.table(entry(W, bias=1.0))
+    site.record(at("10:00"), at("10:05"), W)
+    assert site.rows() == [] and site.of(W) == []
+
+    # 过了 45 分钟窗口，仅来一轮「非事件」也立刻刷新并挂出 W
+    site.record(at("10:55"), at("11:00"), NONE)
+
+    assert [row["kind_token"] for row in site.rows()] == [W]
+    assert [line["verdict"] for line in site.of(W)] == ["说"]
+
+
+def test_first_turn_not_event_publishes_empty_list_without_writing_lines(site: DaytimeSite) -> None:
+    site.table(entry(W, bias=1.0))
+    stale = OpenRequest("session.20260302.s-k0005.9", W, "该写报告了", at("23:00"), at("6:00"), 1, DAY, "session")
+    site.outlet.publish("session", [stale], now=at("6:00"))
+    assert len(site.rows()) == 1
+
+    site.record(at("8:00"), at("8:05"), NONE)
+
     assert site.lines() == []
+    assert site.path().exists() and site.path().read_text(encoding="utf-8") == ""
+    assert site.open_path().exists() and site.rows() == []
+
+
+# ── B2-2：续话短期活跃态、精确目标、异常时间戳、缓存失效与取消并发 ──────────
+
+
+def test_continuous_continue_turns_keep_doing_now_active_beyond_window(site: DaytimeSite) -> None:
+    site.table(entry(W, bias=1.0))
+    site.record(at("10:00"), at("10:05"), W, said="帮我起草第一版报告")
+    assert site.rows() == [] and site.of(W) == []
+
+    site.record(at("10:25"), at("10:30"), Continue(said="帮我起草第一版报告"))
+    assert site.rows() == [] and site.of(W) == []
+
+    # 此时距原始 W(10:00-10:05) 已超过 45 分钟，但再次续话仍保持活跃，不误提醒
+    site.record(at("10:55"), at("11:00"), Continue(said="帮我起草第一版报告"))
+    assert site.rows() == [] and site.of(W) == []
+
+    # 紧接着一轮别的事（距上次续话结束 11:00 仅 25 分钟）：仍不误提醒
+    site.record(at("11:20"), at("11:25"), B)
+    assert site.rows() == [] and site.of(W) == []
+
+    # 超过上次续话结束 45 分钟后经无词轮次立即挂出
+    site.record(at("11:50"), at("11:55"), NONE)
+    assert [row["kind_token"] for row in site.rows()] == [W]
+
+
+def test_continue_suppresses_only_its_target_word_without_suppressing_others(site: DaytimeSite) -> None:
+    site.table(entry(W, bias=1.0), entry(V, bias=1.0))
+    site.record(at("10:00"), at("10:05"), W, said="写报告第一段")
+    site.record(at("10:06"), at("10:10"), V, said="写总结第二段")
+    assert site.rows() == []
+
+    # 11:00 时 W 和 V 的原始记录都已超 45 分钟；续话指向 W → 只抑制 W，V 照常挂出
+    site.record(at("10:55"), at("11:00"), Continue(said="写报告第一段"))
+
+    assert [row["kind_token"] for row in site.rows()] == [V]
+    assert site.of(W) == []
+    assert [line["segment"] for line in site.of(V)] == [1, 2]
+
+
+def test_continue_pointing_to_missing_creates_no_active_span(site: DaytimeSite) -> None:
+    site.table(entry(W, bias=1.0))
+    site.record(at("10:00"), at("10:05"), MISSING, said="给猫预约绝育")
+    site.claim("c1", at("10:06"))
+
+    site.record(at("10:10"), at("10:15"), Continue(said="给猫预约绝育"))
+
+    assert site.hook._active == []
+    assert site.rows() == []
+
+
+def test_continue_pointing_to_a_deleted_word_resolves_to_its_live_parent(site: DaytimeSite) -> None:
+    site.table(entry(W, bias=1.0))
+    gone_id = ClassId(Lane.SESSION, 9001)
+    site.session.kind_store.update(
+        lambda vocab: replace(
+            vocab,
+            deleted=(*vocab.deleted, DeletedWord(id=gone_id, parent=ClassId.parse(W), deleted_on=YESTERDAY)),
+        )
+    )
+    site.record(at("8:00"), at("8:05"), A)
+    site.claim("c1", at("8:06"))
+    site.record(at("9:00"), at("9:05"), W)
+
+    # 10:00 时原始 W 已超窗口，但续话指向已删词 gone_id（上级是 W）→ 换算到 W 并抑制第 2 段
+    site.hook.clock = lambda: at("10:05")
+    asyncio.run(
+        site.hook.recorded(
+            key="conv-del#1",
+            conversation="conv-del",
+            kind_token=continued_token(Lane.SESSION),
+            instructed_at=at("10:00"),
+            completed_at=at("10:04"),
+            judgement_id="d" * 64,
+            continued_token=str(gone_id),
+        )
+    )
+
+    assert [line["segment"] for line in site.of(W)] == [1]
+    assert site.rows() == []
+
+
+def test_active_span_with_invalid_or_future_timestamps_is_rejected(
+    site: DaytimeSite, caplog: pytest.LogCaptureFixture
+) -> None:
+    site.table(entry(W, bias=1.0))
+    site.record(at("8:00"), at("8:05"), B)
+    assert [row["kind_token"] for row in site.rows()] == [W]
+
+    seen = at("9:05")
+    site.hook.clock = lambda: seen
+    bad_pairs = [
+        (at("9:04"), at("9:00")),  # completed_at < instructed_at
+        (at("9:10"), at("9:15")),  # instructed_at > seen_at（未来时间）
+        (at("9:00"), at("12:00")),  # completed_at > seen_at（未来结束）
+    ]
+    with caplog.at_level(logging.WARNING, logger="habitus.daytime_gate"):
+        for index, (start, end) in enumerate(bad_pairs):
+            asyncio.run(
+                site.hook.recorded(
+                    key=f"bad-ts#{index}",
+                    conversation="conv-bad",
+                    kind_token=continued_token(Lane.SESSION),
+                    instructed_at=start,
+                    completed_at=end,
+                    judgement_id=f"{index}" * 64,
+                    continued_token=W,
+                )
+            )
+
+    assert site.hook._active == []
+    assert len([record for record in caplog.records if record.name == "habitus.daytime_gate"]) == 3
+    # 未来时间戳没有污染活跃态，W 仍然正常挂出
+    assert [row["kind_token"] for row in site.rows()] == [W]
+
+
+def test_same_day_rewrites_of_weights_gate_and_concepts_invalidate_cache_immediately(site: DaytimeSite) -> None:
+    # 1. 同日重写权重表（同一 cutoff=YESTERDAY）
+    site.table(entry(W, bias=-1.0), through=YESTERDAY)
+    site.record(at("8:00"), at("8:05"), A)
+    assert site.rows() == []
+
+    site.table(entry(W, bias=1.0), through=YESTERDAY)
+    site.record(at("8:10"), at("8:15"), B)
+    assert [row["kind_token"] for row in site.rows()] == [W]
+
+    # 2. 同日重写提醒表（同一 day=YESTERDAY，抬高门禁线）
+    site.gate(YESTERDAY, 0.50)
+    site.record(at("8:20"), at("8:25"), C)
+    assert [row["kind_token"] for row in site.rows()] == [W]
+
+    site.gate(YESTERDAY, 0.95)
+    site.record(at("8:30"), at("8:35"), C)
+    assert site.rows() == []
+
+    # 3. 恢复门禁线并先写入无上下级关系的两个概念，再同日覆写 W 的概念把 A 纳入下级并更新词表版本
+    site.gate(YESTERDAY, 0.50)
+    site.hook.concepts.write(
+        ConceptDefinition(
+            name=A,
+            definition="写周报",
+            role=ConceptRole.BEHAVIOR,
+            source=ConceptSource(ConceptOrigin.VOCABULARY),
+            created_at=at("0:00"),
+            classes=(A,),
+            lane="session",
+            title="写周报",
+        )
+    )
+    site.hook.concepts.write(
+        ConceptDefinition(
+            name=W,
+            definition="写各类报告",
+            role=ConceptRole.BEHAVIOR,
+            source=ConceptSource(ConceptOrigin.VOCABULARY),
+            created_at=at("0:00"),
+            classes=(W,),
+            lane="session",
+            title="写报告",
+        )
+    )
+    site.hook.concepts.write_synced_version(1)
+    site.record(at("9:30"), at("9:35"), A)
+    assert [row["kind_token"] for row in site.rows()] == [W]  # 此时 A 还不是 W 的下级
+
+    site.hook.concepts.write(
+        ConceptDefinition(
+            name=W,
+            definition="写各类报告",
+            role=ConceptRole.BEHAVIOR,
+            source=ConceptSource(ConceptOrigin.VOCABULARY),
+            created_at=at("0:00"),
+            classes=(W, A),
+            lane="session",
+            title="写报告",
+        )
+    )
+    site.hook.concepts.write_synced_version(2)
+    site.record(at("9:40"), at("9:45"), B)  # A 9:30-9:35 仍在 45 分钟窗口内，已成为 W 的下级 → 抑制 W
+    assert site.rows() == []
+
+
+def flat(bias: float, last: date) -> WordEntry:
+    """W 只有偏置；``last`` 是表里它最近一次做的那一天（表的截止日不早于它）。"""
+
+    return WordEntry(W, bias, {}, {}, 20, 1.0, last, (last,), last - timedelta(30))
+
+
+def concept(word: str, classes: tuple[str, ...], title: str) -> ConceptDefinition:
+    return ConceptDefinition(
+        name=word,
+        definition=title,
+        role=ConceptRole.BEHAVIOR,
+        source=ConceptSource(ConceptOrigin.VOCABULARY),
+        created_at=at("0:00"),
+        classes=classes,
+        lane="session",
+        title=title,
+    )
+
+
+def test_rewriting_the_weight_table_fallen_back_to_invalidates_the_cache(site: DaytimeSite) -> None:
+    older = YESTERDAY - timedelta(days=1)
+    site.table(flat(-1.0, older), through=older)
+    site.table(entry(W, bias=1.0), through=YESTERDAY)
+    store = site.hook.weights
+    store.path(YESTERDAY).write_text("{broken", encoding="utf-8")  # 最新一张坏了：退到前一代
+    site.record(at("8:00"), at("8:05"), A)
+    assert site.rows() == []
+
+    rewritten = WeightTable("session", older, 0.1, 10, {W: flat(1.0, older)}, None)
+    store.path(older).write_text(encode_table(rewritten), encoding="utf-8")  # 退到的那一张被重写
+    site.record(at("8:10"), at("8:15"), B)
+
+    assert [row["kind_token"] for row in site.rows()] == [W]
+
+
+def test_rewriting_the_gate_record_fallen_back_to_invalidates_the_cache(site: DaytimeSite) -> None:
+    older = YESTERDAY - timedelta(days=1)
+    site.table(entry(W, bias=1.0))  # 把握约 0.731
+    site.gate(older, 0.95)
+    site.gate(YESTERDAY, 0.5)
+    site.hook.gate.path(YESTERDAY).write_text("{broken", encoding="utf-8")  # 最新一份坏了：退到前一份
+    site.record(at("8:00"), at("8:05"), A)
+    assert site.rows() == []
+
+    site.gate(older, 0.5)  # 退到的那一份被重写
+    site.record(at("8:10"), at("8:15"), B)
+
+    assert [row["kind_token"] for row in site.rows()] == [W]
+
+
+def test_rewriting_only_a_concept_file_invalidates_the_cache(site: DaytimeSite) -> None:
+    site.table(entry(W, bias=1.0))
+    concepts = site.hook.concepts
+    concepts.write(concept(A, (A,), "写周报"))
+    concepts.write(concept(W, (W,), "写报告"))
+    version = concepts.directory / SYNCED_FILENAME
+    before = version.read_bytes() if version.exists() else None
+    site.record(at("9:30"), at("9:35"), A)
+    assert [row["kind_token"] for row in site.rows()] == [W]  # A 还不是 W 的下级
+
+    concepts.write(concept(W, (W, A), "写报告"))  # 只改概念文件
+    site.record(at("9:40"), at("9:45"), B)
+
+    assert (version.read_bytes() if version.exists() else None) == before
+    assert site.rows() == []  # A 9:30 开始、仍在窗口内，已是 W 的下级
+
+
+def test_without_a_concepts_fingerprint_the_cache_is_not_trusted(
+    site: DaytimeSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site.table(entry(W, bias=1.0))
+    concepts = site.hook.concepts
+    original = concepts.read_all
+    reads: list[int] = []
+
+    def counted() -> Any:
+        reads.append(1)
+        return original()
+
+    monkeypatch.setattr(daytime_gate, "_concepts_fingerprint", lambda _directory: None)
+    monkeypatch.setattr(concepts, "read_all", counted)
+    site.record(at("8:00"), at("8:05"), A)
+    site.record(at("8:10"), at("8:15"), B)
+
+    assert len(reads) == 2
+
+
+def test_a_table_file_that_cannot_be_stat_is_read_again_on_every_turn(
+    site: DaytimeSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site.table(entry(W, bias=1.0))
+    site.gate(YESTERDAY, 0.5)
+    hook = site.hook
+    reads = {"weights": 0, "gate": 0}
+    weights_latest, gate_latest = hook.weights.latest, hook.gate.latest
+
+    def weights_counted(*args: Any, **kwargs: Any) -> Any:
+        reads["weights"] += 1
+        return weights_latest(*args, **kwargs)
+
+    def gate_counted(*args: Any, **kwargs: Any) -> Any:
+        reads["gate"] += 1
+        return gate_latest(*args, **kwargs)
+
+    broken = hook.weights.path(YESTERDAY)
+
+    def lstat(path: Any) -> Any:
+        if Path(path) == broken:
+            raise OSError("stat failed")
+        return os.lstat(path)
+
+    monkeypatch.setattr(hook.weights, "latest", weights_counted)
+    monkeypatch.setattr(hook.gate, "latest", gate_counted)
+    with monkeypatch.context() as patch:
+        patch.setattr(daytime_gate, "os", SimpleNamespace(lstat=lstat, scandir=os.scandir))
+        site.record(at("8:00"), at("8:05"), A)
+        site.record(at("8:10"), at("8:15"), B)
+        assert reads == {"weights": 2, "gate": 2}  # 两轮都不信缓存
+        assert [item[1] for item in hook._material.marker[1]] == [-1]
+
+    site.record(at("8:20"), at("8:25"), C)
+    site.record(at("8:30"), at("8:35"), C)
+    assert reads == {"weights": 3, "gate": 3}  # 取得到指纹以后：重读一次，下一轮命中缓存
+
+
+def test_a_look_crossing_midnight_while_reading_does_not_publish_the_day_before(
+    site: DaytimeSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _say(site)
+    hung = site.rows()
+    outlet = site.hook.outlet
+    original = outlet.publish
+    published: list[object] = []
+
+    def spy(*args: Any, **kwargs: Any) -> int:
+        published.append(kwargs.get("now"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(outlet, "publish", spy)
+    moments = [at("23:59") + timedelta(seconds=59), at("0:00", DAY + timedelta(days=1)) + timedelta(seconds=1)]
+    site.hook.clock = lambda: moments.pop(0) if len(moments) > 1 else moments[0]  # 读完表已过午夜
+    asyncio.run(
+        site.hook.recorded(
+            key="conv-late#0-1",
+            conversation="conv-late",
+            kind_token=not_event_token(Lane.SESSION),
+            instructed_at=at("23:50"),
+            completed_at=at("23:59"),
+            judgement_id="n" * 64,
+        )
+    )
+
+    assert published == []
+    assert site.rows() == hung
+
+
+def test_the_clock_read_after_the_tables_expires_spans_writes_the_line_and_publishes(
+    site: DaytimeSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site.table(entry(W, bias=1.0))
+    hook = site.hook
+    hook._note_active("conv-w#0", continued_token(Lane.SESSION), W, at("8:55"), at("9:00"), at("9:00"))
+    site.record(at("9:01"), at("9:05"), B)
+    assert site.of(W) == [] and site.rows() == []  # 续话 9:00 结束，还在窗口内
+    original = hook.outlet.publish
+    published: list[object] = []
+
+    def spy(*args: Any, **kwargs: Any) -> int:
+        published.append(kwargs.get("now"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(hook.outlet, "publish", spy)
+    moments = [at("9:30"), at("9:50")]
+    hook.clock = lambda: moments.pop(0) if len(moments) > 1 else moments[0]  # 读盘期间钟从 9:30 走到 9:50
+    asyncio.run(
+        hook.recorded(
+            key="conv-n#0-1",
+            conversation="conv-n",
+            kind_token=not_event_token(Lane.SESSION),
+            instructed_at=at("9:20"),
+            completed_at=at("9:29"),
+            judgement_id="n" * 64,
+        )
+    )
+
+    assert hook._active == []  # 按 9:50 过期（按 9:30 还在窗口内）
+    (line,) = site.of(W)
+    assert datetime.fromisoformat(line["seen_at"]) == at("9:50") and line["key"] == "conv-n#0-1"
+    assert published == [at("9:50")]
+    assert [row["kind_token"] for row in site.rows()] == [W]
+
+
+def test_one_look_resolves_the_vocabulary_once_for_the_tree_the_unsealed_and_active_spans(
+    site: DaytimeSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site.table(entry(W, bias=1.0))
+    site.record(at("8:00"), at("8:05"), A, said="写周报")
+    site.reduce()  # A 那一轮真的落了树
+    site.record(at("9:00"), at("9:05"), W, said="写报告第一段")  # 这一轮还没落树
+    reader = site.hook.reader
+    original_kinds, original_read_days = reader.kinds, reader.read_days
+    original_today, original_spans = daytime_gate.today_events, daytime_gate._active_spans
+    taken: list[object] = []
+    used: dict[str, Any] = {}
+
+    def kinds() -> Any:
+        resolution = original_kinds()
+        taken.append(resolution)  # 读树里再取也算在内
+        return resolution
+
+    def read_days(days: Any, **kwargs: Any) -> Any:
+        found = original_read_days(days, **kwargs)
+        used["tree"], used["on_tree"] = kwargs.get("resolve"), found[0].records
+        return found
+
+    def today(rows: Any, *args: Any, **kwargs: Any) -> Any:
+        used["unsealed"], used["rows"] = kwargs["resolve"], rows
+        return original_today(rows, *args, **kwargs)
+
+    def spans(active: Any, parents: Any, **kwargs: Any) -> Any:
+        used["active"], used["spans"] = kwargs["resolve"], list(active)
+        return original_spans(active, parents, **kwargs)
+
+    monkeypatch.setattr(reader, "kinds", kinds)
+    monkeypatch.setattr(reader, "read_days", read_days)
+    monkeypatch.setattr(daytime_gate, "today_events", today)
+    monkeypatch.setattr(daytime_gate, "_active_spans", spans)
+
+    site.record(at("9:55"), at("10:00"), Continue(said="写报告第一段"))
+
+    assert len(taken) == 1  # 整轮只取一次
+    assert used["tree"] is taken[0] and used["unsealed"] is taken[0] and used["active"] is taken[0]
+    assert [record.kind_token for record in used["on_tree"]] == [A]  # 树上真有记录
+    assert W in {row["kind_token"] for row in used["rows"]}  # 还没落树的 W 那一轮
+    assert [item.word for item in used["spans"]] == [W]  # 续话指向 W
+    assert site.rows() == []  # W 9:05 结束已过窗口，靠续话仍算在做
+
+
+def test_many_continued_turns_of_one_word_do_not_push_out_another_word(site: DaytimeSite) -> None:
+    site.table(entry(W, bias=1.0), entry(V, bias=1.0))
+    site.record(at("8:00"), at("8:05"), B)
+    assert sorted(row["kind_token"] for row in site.rows()) == sorted([V, W])
+    hook, marker = site.hook, continued_token(Lane.SESSION)
+    hook._note_active("conv-v#0", marker, V, at("9:48"), at("9:50"), at("9:50"))  # V：距 10:00 十分钟
+    for index in range(300):  # W：300 轮更新的续话
+        start = at("9:51") + timedelta(seconds=index)
+        hook._note_active(f"conv-w#{index}", marker, W, start, start + timedelta(seconds=1), at("10:00"))
+
+    assert len(hook._active) <= 256
+    assert sorted(item.word for item in hook._active) == sorted([V, W])  # 同一个词只占一条
+    assert [item.last_seen for item in hook._active if item.word == W] == [at("9:56")]
+
+    hook.clock = lambda: at("10:00")
+    asyncio.run(
+        hook.recorded(
+            key="conv-x#0-1",
+            conversation="conv-x",
+            kind_token=not_event_token(Lane.SESSION),
+            instructed_at=at("9:58"),
+            completed_at=at("9:59"),
+            judgement_id="x" * 64,
+        )
+    )
+
+    assert V in {item.word for item in hook._active}
+    assert site.rows() == []  # V 经续话活跃区间仍算在做，W 也是：都收回
+
+
+def test_a_late_older_span_of_the_same_word_does_not_replace_the_newer_one(site: DaytimeSite) -> None:
+    hook, marker = site.hook, continued_token(Lane.SESSION)
+    hook._note_active("conv-w#1", marker, W, at("9:40"), at("9:50"), at("10:00"))
+    hook._note_active("conv-w#0", marker, W, at("9:20"), at("9:30"), at("10:00"))  # 晚到的旧区间
+    hook._note_active("conv-w#2", marker, W, at("9:45"), at("9:50"), at("10:00"))  # 一样晚、开始更晚
+
+    assert [(item.started_at, item.last_seen) for item in hook._active] == [(at("9:40"), at("9:50"))]
+
+
+def test_a_continued_child_without_its_own_concept_still_holds_back_its_parent(site: DaytimeSite) -> None:
+    site.table(entry(W, bias=1.0))
+    site.hook.concepts.write(concept(W, (W, A), "写报告"))  # A 只被 W 管着，没有自己的概念
+    site.record(at("9:00"), at("9:05"), A, said="写周报第一段")
+    assert [row["kind_token"] for row in site.rows()] == [W]  # 事件里 A 没有上级，照挂
+
+    # 10:05 时 A 的事已过窗口；续话指向 A，按管着它的 W 压住 W
+    site.record(at("10:00"), at("10:05"), Continue(said="写周报第一段"))
+
+    assert site.rows() == []
+    material = site.hook._material
+    assert A not in material.parents and material.active_parents[A] == (W,)
+    events = site.hook._events(DAY, material.parents, resolve=None)
+    assert [event.parents for event in events if event.word == A] == [()]  # 事件的上下级不变
+
+
+def test_a_pick_ending_pending_after_asking_again_takes_back_a_claimed_request(site: DaytimeSite) -> None:
+    _say(site)
+    site.claim("c1", at("8:10"))
+    assert [row["request_id"] for row in site.rows()] == [ID1]
+    asked = site.router.count("pick")
+
+    site.router.picks.extend([Raw("我觉得是写报告"), Raw("{坏的")])
+    _turn, outcome = site.record(at("8:20"), at("8:25"), Raw("还是不对"))
+
+    assert site.router.count("pick") == asked + 3  # 重问用尽
+    assert (outcome.disposition.value, outcome.kind_token) == ("recorded", pending_token(Lane.SESSION))
+    assert site.rows() == []
+
+
+def test_cancellation_never_allows_two_look_threads_to_overlap(
+    site: DaytimeSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site.table(entry(W, bias=1.0))
+    site.record(at("8:00"), at("8:05"), A)
+    entered = threading.Event()
+    release = threading.Event()
+    counter_lock = threading.Lock()
+    in_flight = 0
+    max_in_flight = 0
+    calls = 0
+    original_publish = site.hook.outlet.publish
+
+    def guarded_publish(*args: Any, **kwargs: Any) -> int:
+        nonlocal in_flight, max_in_flight, calls
+        with counter_lock:
+            calls += 1
+            call_no = calls
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+        try:
+            if call_no == 1:
+                entered.set()
+                assert release.wait(timeout=5)
+            return original_publish(*args, **kwargs)
+        finally:
+            with counter_lock:
+                in_flight -= 1
+
+    monkeypatch.setattr(site.hook.outlet, "publish", guarded_publish)
+    site.hook.clock = lambda: at("8:20")
+
+    async def scenario() -> None:
+        first = asyncio.create_task(
+            site.hook.recorded(
+                key="cancel#1",
+                conversation="conv-c",
+                kind_token=not_event_token(Lane.SESSION),
+                instructed_at=at("8:10"),
+                completed_at=at("8:15"),
+                judgement_id="1" * 64,
+            )
+        )
+        await asyncio.to_thread(entered.wait, 5)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        second = asyncio.create_task(
+            site.hook.recorded(
+                key="cancel#2",
+                conversation="conv-c",
+                kind_token=not_event_token(Lane.SESSION),
+                instructed_at=at("8:16"),
+                completed_at=at("8:18"),
+                judgement_id="2" * 64,
+            )
+        )
+        await asyncio.sleep(0.05)
+        assert max_in_flight == 1
+        release.set()
+        await second
+
+    asyncio.run(scenario())
+    assert calls == 2 and max_in_flight == 1
+
+
+def test_active_span_never_enters_open_segments_or_mutates_events(site: DaytimeSite) -> None:
+    """``ActiveSpan`` 只用于 ``doing_now``，绝不混进 ``open_segments``，也不会改变任何判断与事件。"""
+
+    # W 只有在今天真的出现过 A 事件时才会到线
+    site.table(rising())
+    site.record(at("23:00", YESTERDAY), at("23:05", YESTERDAY), A, said="昨天写周报")
+    site.reduce()
+
+    # 今天只有 B 和一条续话指向昨天 A 的轮次：A 只登记为 ActiveSpan，绝不能触发 ("今天做过", A) 让 W 到线
+    site.record(at("8:00"), at("8:05"), B)
+    _turn, outcome = site.record(at("8:10"), at("8:15"), Continue(said="昨天写周报"))
+
+    assert (outcome.kind_token, outcome.continued_token) == ("s-续话", A)
+    assert len(site.hook._active) == 1 and site.hook._active[0].word == A
+    assert site.lines() == [] and site.rows() == []
+    stored = [item for item in site.session.judgements.list() if item["judgement_id"] == outcome.judgement_id]
+    assert len(stored) == 1 and stored[0]["kind_token"] == "s-续话" and "continued_token" not in stored[0]
 
 
 def test_an_unexpected_error_in_the_hook_leaves_the_turn_recorded(
@@ -586,8 +1221,8 @@ def test_reduction_between_the_two_reads_loses_nothing(site: DaytimeSite, monkey
     reader = site.hook.reader
     original = reader.read_days
 
-    def then_reduce(days: Any) -> Any:
-        found = original(days)
+    def then_reduce(days: Any, **kwargs: Any) -> Any:
+        found = original(days, **kwargs)
         asyncio.run(site.session.reduction_runner.run_once())
         return found
 

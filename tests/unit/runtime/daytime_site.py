@@ -108,12 +108,13 @@ class DaytimeSite:
         *,
         conversation: str = "conv-a",
         seen_at: datetime | None = None,
+        said: str = "帮我办一件事",
     ) -> Any:
         """一轮经正常的路记下；``pick`` 是词的编号，或替身的一种答法（不给是「表外」，``NONE`` 是「非事件」）。``seen_at`` 是口的
         钟（不给是这一轮结束后 30 秒）。"""
 
         self.script(MISSING if pick is None else pick)
-        turn = self.turn(conversation, start, end)
+        turn = self.turn(conversation, start, end, said=said)
         if hasattr(self.hook, "clock"):
             # 真实的轮结束以后才到：白天"看到的时刻"取这一轮结束后 30 秒（运行时默认是墙上的钟）
             seen = seen_at if seen_at is not None else end + timedelta(seconds=30)

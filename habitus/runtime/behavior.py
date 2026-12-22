@@ -43,6 +43,7 @@ from habitus.behavior.fusion.lanes.session import (
     SessionTurnDescriber,
     SessionTurnRecorder,
     TurnHandler,
+    TurnPick,
 )
 from habitus.behavior.kinds.calls import KindModelOutputError
 from habitus.behavior.kinds.config import BehaviorKindConfig
@@ -574,11 +575,12 @@ class _SessionPicks:
     def __init__(self, picker: WordPicker) -> None:
         self.picker = picker
 
-    async def pick_turn(self, *, conversation: str, at: datetime, material: str) -> str:
+    async def pick_turn(self, *, conversation: str, at: datetime, material: str) -> TurnPick:
         try:
-            return await self.picker.pick_turn(conversation=conversation, at=at, material=material)
+            picked = await self.picker.pick_turn_with_continued(conversation=conversation, at=at, material=material)
         except KindModelOutputError as exc:
             raise BehaviorFusionRefusedError(str(exc)) from exc.__cause__
+        return TurnPick(picked.kind_token, picked.continued_token)
 
 
 def _utc_now() -> datetime:

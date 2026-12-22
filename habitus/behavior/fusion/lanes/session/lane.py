@@ -38,7 +38,7 @@ from typing import Protocol
 from habitus.behavior.fusion.errors import BehaviorFusionError
 from habitus.behavior.fusion.lanes.session.material import question_calls, render_turn, without_answered
 from habitus.behavior.fusion.lanes.session.model import SessionTurn, decode_turn, encode_turn
-from habitus.behavior.fusion.lanes.session.picking import NOTICE_DESCRIPTION, TurnPicker
+from habitus.behavior.fusion.lanes.session.picking import NOTICE_DESCRIPTION, TurnPick, TurnPicker
 from habitus.behavior.fusion.lanes.session.recorder import SessionTurnRecorder
 from habitus.behavior.fusion.lanes.session.reminders import NoReminders, ReminderFeedback, ReminderResponse
 from habitus.behavior.fusion.lanes.session.service import (
@@ -85,6 +85,8 @@ class TurnOutcome:
     validation_attempts: int = 0
     #: 这一轮选上的词（选词的原样，没换算；只有这次描述、选词、记成的那一轮带）。
     kind_token: str | None = None
+    #: 这一轮选「续话」时指向的那条最近记录的原始标记（瞬态，不落盘）。
+    continued_token: str | None = None
 
 
 class TurnRecorded(Protocol):
@@ -99,6 +101,7 @@ class TurnRecorded(Protocol):
         instructed_at: datetime,
         completed_at: datetime,
         judgement_id: str,
+        continued_token: str | None = None,
     ) -> None: ...
 
 
@@ -114,6 +117,7 @@ class NoTurnRecorded:
         instructed_at: datetime,
         completed_at: datetime,
         judgement_id: str,
+        continued_token: str | None = None,
     ) -> None:
         return None
 
@@ -123,6 +127,17 @@ async def _announce(recorded: TurnRecorded, outcome: TurnOutcome) -> None:
 
     turn = outcome.turn
     assert outcome.kind_token is not None and outcome.judgement_id is not None
+    # 只有「续话」才带 continued_token：普通轮不传这个关键字，没加这个参数的旧实现照常可用
+    if outcome.continued_token is None:
+        await recorded.recorded(
+            key=turn.key,
+            conversation=turn.identity,
+            kind_token=outcome.kind_token,
+            instructed_at=turn.instructed_at,
+            completed_at=turn.completed_at,
+            judgement_id=outcome.judgement_id,
+        )
+        return
     await recorded.recorded(
         key=turn.key,
         conversation=turn.identity,
@@ -130,6 +145,7 @@ async def _announce(recorded: TurnRecorded, outcome: TurnOutcome) -> None:
         instructed_at=turn.instructed_at,
         completed_at=turn.completed_at,
         judgement_id=outcome.judgement_id,
+        continued_token=outcome.continued_token,
     )
 
 
@@ -282,11 +298,14 @@ class SessionLane:
         shown = without_answered(turn, answered)
         described = await self.describer.describe(shown, pending)
         # 选词用同一份材料（出口已记过回话的提问同样剔掉）；失败照描述失败的路走，这一轮什么都还没落
-        kind_token = await self.picker.pick_turn(
+        picked = await self.picker.pick_turn(
             conversation=turn.identity,
             # 本地时刻：会话源的消息时刻归一成 UTC，上文里给模型看的时刻要是他所在地的
             at=turn.instructed_at.astimezone(self.recorder.zone),
             material=render_turn(shown, config=self.describer.config),
+        )
+        kind_token, continued_token = (
+            (picked.kind_token, picked.continued_token) if isinstance(picked, TurnPick) else (picked, None)
         )
         judgement_id = await asyncio.to_thread(
             self.recorder.record,
@@ -299,7 +318,9 @@ class SessionLane:
         for number, polarity in described.description.responses:
             response = ReminderResponse(pending[number - 1].reminder_id, polarity)
             await asyncio.to_thread(self.reminders.respond, turn.key, response, at=turn.last_said_at)
-        return TurnOutcome(turn, TurnDisposition.RECORDED, judgement_id, described.validation_attempts, kind_token)
+        return TurnOutcome(
+            turn, TurnDisposition.RECORDED, judgement_id, described.validation_attempts, kind_token, continued_token
+        )
 
     async def _notice(self, turn: SessionTurn, sources: tuple[str, ...]) -> TurnOutcome:
         """后台通知轮：不调模型，写一条代码给的「非事件」判断（后台任务回来不算一件事）。"""

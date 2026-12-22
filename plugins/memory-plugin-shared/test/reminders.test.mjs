@@ -130,6 +130,36 @@ test("claiming asks the service with the conversation identity, dedupes repeats 
   assert.deepEqual(await core.claimReminders(adapter(), { session_id: "thread-1", prompt: "" }), []);
 });
 
+test("a batch containing a fresh reminder alongside a previously claimed one dedupes the old and injects the new", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const fresh = {
+    ...REMINDER,
+    request_id: "e2",
+    kind: "对账",
+    text: "下午该对账了。",
+    claimed_at: "2026-10-22T15:57:10+08:00",
+  };
+  let round = 0;
+  const remote = service({
+    claim: () => {
+      round += 1;
+      return { ok: true, result: { reminders: round === 1 ? [REMINDER] : [fresh, REMINDER] } };
+    },
+  });
+  const core = new PluginCore({ stateRoot, timeoutMs: 1000, reminderClaimLimit: 3 }, { service: remote });
+  const input = { session_id: "mixed-batch", prompt: "帮我看看" };
+
+  assert.deepEqual((await core.claimReminders(adapter(), input)).map((item) => item.request_id), ["e1"]);
+  // 服务端同批返回 [新条 e2, 旧条 e1(claimed_at 相同)]：去重旧条，仅注入新条 e2
+  assert.deepEqual((await core.claimReminders(adapter(), input)).map((item) => item.request_id), ["e2"]);
+  assert.deepEqual(await core.claimReminders(adapter(), input), []);
+  const state = await readState(stateRoot, "codex", "mixed-batch");
+  assert.deepEqual(state.remindersClaimed, [
+    { request_id: "e1", claimed_at: REMINDER.claimed_at },
+    { request_id: "e2", claimed_at: fresh.claimed_at },
+  ]);
+});
+
 test("a service without reminders_v1 is never asked for reminders", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const remote = service({ features: FEATURES });

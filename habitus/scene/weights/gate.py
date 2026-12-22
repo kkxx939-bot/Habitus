@@ -1,7 +1,7 @@
 """门禁（裁定 127）：到了线的提醒里哪些可以说出口。两个纯函数，线和每件事的状态只在晚上变。
 
 - ``judge_open_segment``：白天，一段还开着的段到此刻为止能不能说。用昨晚的表，不看答案；按 1 → 2 → 4 → 3 的次序查。
-- ``doing_now``：白天，这个词此刻是不是他正在做的（自己或下级刚开始过），正在做的不挂。
+- ``doing_now``：白天，这个词此刻是不是他正在做的（自己或下级仍在进行或刚结束在窗口内），正在做的不挂。
 - ``settle_gate_day``：晚上，拿当天每一段的事实（含"说了"）按 (词, 段号) 记账、走状态，最后一起挪线、一晚只夹一次。
   说了的段以事实为准，不重判门禁；一开段就结束的段什么都不动。说了、做了、但取走时他已经开始做了（裁定 129）：占一次，
   结果不算、不进线、不动状态。
@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from habitus.scene.weights.gate_model import (
@@ -26,7 +27,31 @@ from habitus.scene.weights.gate_model import (
     Verdict,
     WordGate,
 )
-from habitus.scene.weights.model import Answer, Event, WeightsError
+from habitus.scene.weights.model import Answer, Event, WeightsError, require_aware
+
+
+@dataclass(frozen=True)
+class ActiveSpan:
+    """白天正在进行的活跃区间（不进事件序列与切段，只供 ``doing_now`` 判定）。"""
+
+    word: str
+    started_at: datetime
+    last_seen: datetime
+    parents: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "parents", tuple(self.parents))
+        require_aware("started_at", self.started_at)
+        require_aware("last_seen", self.last_seen)
+        if not self.word:
+            raise WeightsError("word must be non-empty text")
+        # 换成 UTC 比真实先后：同一 ZoneInfo 下按钟面比会误判夏令时回拨那一小时
+        if self.last_seen.astimezone(UTC) < self.started_at.astimezone(UTC):
+            raise WeightsError("last_seen cannot precede started_at")
+        if any(not parent for parent in self.parents) or len(set(self.parents)) != len(self.parents):
+            raise WeightsError("parents must be distinct non-empty words")
+        if self.word in self.parents:
+            raise WeightsError("an active span cannot be its own parent")
 
 
 def first_reach(moments: Sequence[GateMoment], line: float) -> GateMoment | None:
@@ -38,19 +63,30 @@ def first_reach(moments: Sequence[GateMoment], line: float) -> GateMoment | None
     return None
 
 
-def doing_now(events: Iterable[Event], word: str, now: datetime, window_seconds: int) -> bool:
-    """白天判的"他正在做"：这个词自己、或它的下级（``parents`` 里有它）有一条事的开始时刻在 ``now`` 往前 ``window_seconds``
-    秒之内（两头都含，和并成一次的窗口同一个口径；开始晚于此刻的不算）。按开始时刻比，不按最后所见；换成 UTC 再减，夏令时
-    回拨那一小时也按真实经过的秒数算。"""
+def _is_active(item: Event | ActiveSpan, word: str, moment: datetime, window_seconds: int) -> bool:
+    if item.word != word and word not in item.parents:
+        return False
+    if item.started_at.astimezone(UTC) > moment:
+        return False
+    return (moment - item.last_seen.astimezone(UTC)).total_seconds() <= window_seconds
+
+
+def doing_now(
+    events: Iterable[Event],
+    word: str,
+    now: datetime,
+    window_seconds: int,
+    *,
+    active: Iterable[ActiveSpan] = (),
+) -> bool:
+    """白天判的"他正在做"（裁定 131）：这个词自己、或它的下级（``parents`` 里有它）在 ``events`` 或 ``active`` 里有一条
+    此刻已经开始（``started_at <= now``）且最后所见距 ``now`` 不超过 ``window_seconds`` 秒（两头都含，覆盖进行中与刚结束在
+    窗口内；未来开始的不算）。统一换成 UTC 算真实经过的秒数，夏令时回拨那一小时也按真实秒数算。"""
 
     moment = now.astimezone(UTC)
-    for event in events:
-        if event.word != word and word not in event.parents:
-            continue
-        age = (moment - event.started_at.astimezone(UTC)).total_seconds()
-        if 0 <= age <= window_seconds:
-            return True
-    return False
+    return any(_is_active(event, word, moment, window_seconds) for event in events) or any(
+        _is_active(span, word, moment, window_seconds) for span in active
+    )
 
 
 def _at_limit(rules: GateRules, taken: int) -> bool:
@@ -189,4 +225,4 @@ def settle_gate_day(rules: GateRules, last_night: GateTable, segments: Iterable[
     return GateNight(accounts, GateTable(target=rules.target, line=night.line(), words=night.words))
 
 
-__all__ = ["doing_now", "first_reach", "judge_open_segment", "settle_gate_day"]
+__all__ = ["ActiveSpan", "doing_now", "first_reach", "judge_open_segment", "settle_gate_day"]

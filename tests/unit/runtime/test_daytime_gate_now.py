@@ -14,7 +14,7 @@ import pytest
 from habitus.runtime import daytime_gate
 from habitus.scene.weights import WordEntry
 from habitus.scene.weights.gate_model import Mode, WordGate
-from tests.unit.runtime.daytime_site import DAY, MISSING, TODAY_DID, YESTERDAY, A, B, C, DaytimeSite, W, at, entry
+from tests.unit.runtime.daytime_site import MISSING, TODAY_DID, YESTERDAY, A, B, C, DaytimeSite, W, at, entry
 
 ID1 = "session.20260302.s-k0005.1"
 
@@ -188,9 +188,28 @@ def test_7_a_silent_word_is_recorded_and_not_hung(site: DaytimeSite) -> None:
     assert site.rows() == []
 
 
-def test_7_a_turn_without_a_real_word_does_nothing(site: DaytimeSite) -> None:
+def test_7_a_first_turn_of_missing_or_pending_opens_and_hangs_immediately(site: DaytimeSite) -> None:
     site.table(entry(W, bias=1.0))
+
     site.record(at("8:00"), at("8:05"), MISSING)
 
-    assert site.lines() == [] and site.rows() == []
-    assert not site.path(DAY).exists()
+    (line,) = site.of(W)
+    assert (line["segment"], line["verdict"], line["reached_at"]) == (1, "说", at("8:00").isoformat())
+    assert [(row["kind_token"], row["formed_at"]) for row in site.rows()] == [(W, at("8:00").isoformat())]
+
+
+def test_7_a_first_turn_of_pending_opens_and_hangs_immediately(tmp_path: Path) -> None:
+    from tests.unit.word_pick.site import Raw
+
+    site = DaytimeSite(tmp_path)
+    try:
+        site.table(entry(W, bias=1.0))
+        site.router.picks.extend([Raw("不是 JSON"), Raw("还是坏的")])
+
+        site.record(at("8:00"), at("8:05"), Raw("第三次还坏"))
+
+        (line,) = site.of(W)
+        assert (line["segment"], line["verdict"], line["reached_at"]) == (1, "说", at("8:00").isoformat())
+        assert [(row["kind_token"], row["formed_at"]) for row in site.rows()] == [(W, at("8:00").isoformat())]
+    finally:
+        site.close()

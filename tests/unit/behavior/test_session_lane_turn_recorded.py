@@ -14,7 +14,7 @@ import pytest
 from habitus.behavior.fusion.lanes.session import split_turns
 from habitus.behavior.fusion.lanes.session.lane import NoTurnRecorded, SessionLane, TurnDisposition
 from habitus.foundation.lifecycle import DeterministicFailure
-from tests.unit.behavior.session_fixtures import Stores, at, description, lane, prompt, reply
+from tests.unit.behavior.session_fixtures import FixedPicker, Stores, at, description, lane, prompt, reply
 
 CONVERSATION = "conv-hook"
 
@@ -47,6 +47,7 @@ def test_a_described_turn_hands_over_plain_facts_once(tmp_path: Path) -> None:
 
     assert outcome.disposition is TurnDisposition.RECORDED
     assert outcome.kind_token == "s-k0001"
+    assert outcome.continued_token is None
     assert spy.calls == [
         {
             "key": turn.key,
@@ -56,10 +57,73 @@ def test_a_described_turn_hands_over_plain_facts_once(tmp_path: Path) -> None:
             "completed_at": turn.completed_at,
             "judgement_id": outcome.judgement_id,
         }
-    ]
+    ]  # 普通轮不传 continued_token
     assert spy.calls[0]["completed_at"] == at(3)  # 这一轮最后一条消息的时刻，不是他最后一次开口
     for value in spy.calls[0].values():
-        assert isinstance(value, str | datetime)
+        assert value is None or isinstance(value, str | datetime)
+
+
+def test_a_continued_turn_passes_its_transient_target_without_persisting_it(tmp_path: Path) -> None:
+    stores = Stores(tmp_path)
+    spy = Spy()
+    session, _provider = lane(
+        stores, [description()], turn_recorded=spy, picker=FixedPicker("s-续话", continued_token="s-k0005")
+    )
+    turn = one_turn(prompt(0, "接着刚才那份报告改"), reply(1, "改好了。", minutes=2))
+
+    (outcome,) = asyncio.run(session.consume((turn,)))
+
+    assert outcome.disposition is TurnDisposition.RECORDED
+    assert (outcome.kind_token, outcome.continued_token) == ("s-续话", "s-k0005")
+    assert spy.calls[0]["kind_token"] == "s-续话"
+    assert spy.calls[0]["continued_token"] == "s-k0005"
+    (stored,) = stores.judgements.list()
+    assert stored["kind_token"] == "s-续话"
+    assert "continued_token" not in stored
+
+
+class SixArgumentHook:
+    """没有 ``continued_token`` 参数的旧实现。"""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def recorded(
+        self,
+        *,
+        key: str,
+        conversation: str,
+        kind_token: str,
+        instructed_at: datetime,
+        completed_at: datetime,
+        judgement_id: str,
+    ) -> None:
+        self.calls.append({"key": key, "kind_token": kind_token, "judgement_id": judgement_id})
+
+
+def test_an_old_six_argument_hook_still_works_on_an_ordinary_turn(tmp_path: Path) -> None:
+    stores = Stores(tmp_path)
+    hook = SixArgumentHook()
+    session, _provider = lane(stores, [description()], turn_recorded=hook)
+    turn = one_turn(prompt(0, "统计一下代码行数"), reply(1, "一共一万行。"))
+
+    (outcome,) = asyncio.run(session.consume((turn,)))
+
+    assert outcome.disposition is TurnDisposition.RECORDED
+    assert hook.calls == [{"key": turn.key, "kind_token": "s-k0001", "judgement_id": outcome.judgement_id}]
+
+
+def test_a_continued_turn_hands_the_target_to_the_hook_as_a_keyword(tmp_path: Path) -> None:
+    stores = Stores(tmp_path)
+    spy = Spy()
+    session, _provider = lane(
+        stores, [description()], turn_recorded=spy, picker=FixedPicker("s-续话", continued_token="s-k0003")
+    )
+    turn = one_turn(prompt(0, "接着刚才那份总结写"), reply(1, "写好了。"))
+
+    (outcome,) = asyncio.run(session.consume((turn,)))
+
+    assert spy.calls == [{**_facts(turn, "s-续话", str(outcome.judgement_id)), "continued_token": "s-k0003"}]
 
 
 def test_without_a_hook_the_lane_runs_on_the_do_nothing_default(tmp_path: Path) -> None:
@@ -70,7 +134,7 @@ def test_without_a_hook_the_lane_runs_on_the_do_nothing_default(tmp_path: Path) 
     assert isinstance(session.turn_recorded, NoTurnRecorded)
     (outcome,) = asyncio.run(session.consume((turn,)))
     assert outcome.disposition is TurnDisposition.RECORDED
-    assert asyncio.run(NoTurnRecorded().recorded(**_facts(turn, "s-k0001", "j"))) is None
+    assert asyncio.run(NoTurnRecorded().recorded(**_facts(turn, "s-k0001", "j"), continued_token="s-k0002")) is None
 
 
 def _facts(turn: Any, token: str, judgement_id: str) -> dict[str, Any]:

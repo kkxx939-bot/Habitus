@@ -8,6 +8,7 @@ lane 只认这个形状；实现（词表包里的选词器）由组合根注入
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
@@ -21,11 +22,19 @@ NOTICE_DESCRIPTION = TurnDescription(
 )
 
 
+@dataclass(frozen=True)
+class TurnPick:
+    """一轮选词的瞬态结果：落盘的 ``kind_token``，以及选「续话」时指向的那条最近记录的原始标记（不落盘）。"""
+
+    kind_token: str
+    continued_token: str | None = None
+
+
 class TurnPicker(Protocol):
-    async def pick_turn(self, *, conversation: str, at: datetime, material: str) -> str:
-        """这一轮的选词结果（词编号或占位标记）。``conversation`` 是会话的归一身份，``at`` 是他开口的时刻，``material``
-        是给"描述这一轮"的那份材料。"""
+    async def pick_turn(self, *, conversation: str, at: datetime, material: str) -> str | TurnPick:
+        """这一轮的选词结果（词编号或占位标记，或带「续话」目标的 ``TurnPick``）。``conversation`` 是会话的归一身份，
+        ``at`` 是他开口的时刻，``material`` 是给"描述这一轮"的那份材料。"""
         ...
 
 
-__all__ = ["NOTICE_DESCRIPTION", "TurnPicker"]
+__all__ = ["NOTICE_DESCRIPTION", "TurnPick", "TurnPicker"]

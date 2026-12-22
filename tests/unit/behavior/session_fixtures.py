@@ -16,6 +16,7 @@ from habitus.behavior.fusion.lanes.session import (
     SessionMessageRole,
     SessionTurnDescriber,
     SessionTurnRecorder,
+    TurnPick,
 )
 from habitus.behavior.observation import BehaviorObservationStore
 from habitus.behavior.retry import RetryBacklogStore
@@ -123,21 +124,33 @@ def client(
 class FixedPicker:
     """会话 lane 的选词口替身：每轮都选同一个词，记下调了几次（这些测试管的是"描述这一轮"，选词另有测试）。"""
 
-    def __init__(self, token: str = "s-k0001") -> None:
+    def __init__(self, token: str = "s-k0001", *, continued_token: str | None = None) -> None:
         self.token = token
+        self.continued_token = continued_token
         self.calls = 0
 
-    async def pick_turn(self, *, conversation: str, at: datetime, material: str) -> str:
+    async def pick_turn(self, *, conversation: str, at: datetime, material: str) -> str | TurnPick:
         self.calls += 1
+        if self.continued_token is not None:
+            return TurnPick(self.token, self.continued_token)
         return self.token
 
 
 def lane(
-    stores: Stores, bodies: list[dict[str, Any]], *, config: SessionLaneConfig | None = None, turn_recorded: Any = None
+    stores: Stores,
+    bodies: list[dict[str, Any]],
+    *,
+    config: SessionLaneConfig | None = None,
+    turn_recorded: Any = None,
+    picker: Any = None,
 ) -> tuple[SessionLane, ScriptedProvider]:
     chat, provider = client(bodies)
     describer = SessionTurnDescriber(chat, zone=ZONE, config=config)
     built = SessionLane(
-        describer, stores.recorder(), picker=FixedPicker(), backlog=stores.backlog, turn_recorded=turn_recorded
+        describer,
+        stores.recorder(),
+        picker=FixedPicker() if picker is None else picker,
+        backlog=stores.backlog,
+        turn_recorded=turn_recorded,
     )
     return built, provider

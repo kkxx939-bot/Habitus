@@ -92,16 +92,20 @@ class SeriesReader:
             self.tree.uri_for,
         )
 
-    def read_days(self, days: Collection[date]) -> tuple[EventSeries, frozenset[str]]:
+    def read_days(
+        self, days: Collection[date], *, resolve: Callable[[str], str] | None = None
+    ) -> tuple[EventSeries, frozenset[str]]:
         """这几天的事件读成序列记录（截止日是最晚那天的后一天），和这几天全部事件文档（被跳过的也算）的 ``chain_digest``。
-        每次直接读树：不用、不改按天缓存，不碰脏日日志和水位，不读空白。"""
+        每次直接读树：不用、不改按天缓存，不碰脏日日志和水位，不读空白。``resolve`` 给了就用它换算（调用方一轮里别处也用
+        同一版），不给按此刻的词表现取一次。"""
 
         wanted = sorted(set(days))
         if not wanted:
             raise SeriesError("read_days needs at least one day")
         documents = [document for day in wanted for document in self.tree.read_day(BehaviorKind.OCCURRENCE, day)]
         chains = frozenset(_text(document.fields.get("chain_digest"), "chain_digest") for document in documents)
-        resolve = None if self.kinds is None else self.kinds()
+        if resolve is None:
+            resolve = None if self.kinds is None else self.kinds()
         return _assemble(documents, (), wanted[-1] + timedelta(days=1), resolve, self.tree.uri_for), chains
 
     def _forget_dirty_days(self) -> None:
