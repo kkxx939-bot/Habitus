@@ -1,5 +1,6 @@
-"""提醒"说了"的流水（裁定 129）：``<foresight_root>/<lane>/said/<那一天>.jsonl``，提醒被宿主取走时由出口加一行（哪条请求、哪件事、
-哪一天、到线的时刻、取走的时刻），换代的"算权重表""提醒表"两步只读它（``runtime.said_days``，裁定 130）。
+"""提醒"说了"的流水（裁定 129、133）：``<foresight_root>/<lane>/said/<那一天>.jsonl``，转写里实证 agent 用宿主的提问工具把提醒摆到
+他面前以后由出口加一行（哪条请求、哪件事、哪一天、到线的时刻、问出口的时刻），换代的"算权重表""提醒表"两步只读它
+（``runtime.said_days``，裁定 130）。
 
 一行一条 JSON（键排序、带版本号），``O_APPEND`` 一次写一行，不加跨进程锁、不 fsync（照白天判的文件）；只往后加，第二天
 不改写。读回时读不出的行（形状、版本、时刻、``day`` 和文件名不一致、写了半行）另数、不算失败；没有文件是"没有"。不按天数清
@@ -68,17 +69,11 @@ class SaidLog:
 
     def append(self, line: SaidLine) -> None:
         data = (json.dumps(_encode(line), ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-        self.root.mkdir(parents=True, exist_ok=True)
-        ensure_real_directory(self.directory, artifact_root=self.root)
-        path = require_safe_artifact_path(self.root, self.path(line.day), label="said lines")
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(path, flags, 0o600)
-        try:
-            os.write(descriptor, data)
-        finally:
-            os.close(descriptor)
+        append_line(self.root, self.path(line.day), data, label="said lines")
 
     def read(self, day: date) -> SaidRead:
+        """同一天里同一个 ``request_id`` 只留第一次出现的那一行（重复的行不算读不出）。"""
+
         path = self.path(day)
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -87,6 +82,7 @@ class SaidLog:
                 raise  # 那一天的文件项或 said 目录项在、却指向不存在的地方：读不了，不是"没有"
             return SaidRead((), 0, False)
         lines: list[SaidLine] = []
+        seen: set[str] = set()
         unreadable = 0
         for raw in text.splitlines():
             if not raw.strip():
@@ -94,9 +90,26 @@ class SaidLog:
             line = _decode(raw)
             if line is None or line.day != day:
                 unreadable += 1
-            else:
+            elif line.request_id not in seen:
+                seen.add(line.request_id)
                 lines.append(line)
         return SaidRead(tuple(lines), unreadable, True)
+
+
+def append_line(root: Path, path: Path, data: bytes, *, label: str) -> None:
+    """往 ``root`` 下的一个只追加文件里一次写一行（``O_APPEND``、不 fsync）；只写进半行时抛 ``OSError``。"""
+
+    root.mkdir(parents=True, exist_ok=True)
+    ensure_real_directory(path.parent, artifact_root=root)
+    target = require_safe_artifact_path(root, path, label=label)
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(target, flags, 0o600)
+    try:
+        written = os.write(descriptor, data)
+    finally:
+        os.close(descriptor)
+    if written < len(data):
+        raise OSError(f"{label}: only {written} of {len(data)} bytes were written to {path.name}")
 
 
 def said_log_of(config: HabitusConfig, lane: str) -> SaidLog:
@@ -139,4 +152,4 @@ def _decode(raw: str) -> SaidLine | None:
         return None
 
 
-__all__ = ["SAID_DIRECTORY", "SAID_SCHEMA", "SaidLine", "SaidLog", "SaidRead", "said_log_of"]
+__all__ = ["SAID_DIRECTORY", "SAID_SCHEMA", "SaidLine", "SaidLog", "SaidRead", "append_line", "said_log_of"]

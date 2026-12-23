@@ -17,8 +17,10 @@ from typing import Any
 import pytest
 
 from habitus.behavior.fusion.lanes.session.lane import NoTurnRecorded
+from habitus.behavior.fusion.lanes.session.reminders import NoReminders, ScopedReminderFeedback
 from habitus.runtime import pipeline_assembly
 from habitus.runtime.daytime_gate import DaytimeGate
+from habitus.runtime.session_lane import _OutletReminderFeedback
 from habitus.runtime.unsealed import WordedFromJudgements
 from tests.unit.runtime.daytime_site import DAY, MISSING, A, DaytimeSite, W, at, entry
 from tests.unit.word_pick.site import Site
@@ -33,9 +35,15 @@ def site(tmp_path: Path) -> Any:
 
 def test_with_foresight_and_scene_on_only_the_session_lane_carries_the_real_hook(site: DaytimeSite) -> None:
     branches = site.site.branches
+    outlet = site.runtime.components.outlet
 
     assert isinstance(branches.session_lane.turn_recorded, DaytimeGate)
     assert not hasattr(branches.physical_lane, "turn_recorded")
+    assert isinstance(branches.session_lane.reminders, _OutletReminderFeedback)
+    assert isinstance(branches.session_lane.reminders, ScopedReminderFeedback)
+    assert not isinstance(branches.session_lane.reminders, NoReminders)
+    assert branches.session_lane.reminders.outlet is outlet
+    assert site.runtime.components.conversation.behavior_session_consumer.observe_envelope is not None
 
 
 def test_the_hook_and_the_generations_share_one_calendar(site: DaytimeSite) -> None:
@@ -68,6 +76,8 @@ def test_with_only_the_scene_on_the_session_lane_runs_the_do_nothing_default(tmp
     built = Site(tmp_path)
     try:
         assert isinstance(built.branches.session_lane.turn_recorded, NoTurnRecorded)
+        assert isinstance(built.branches.session_lane.reminders, NoReminders)
+        assert built.runtime.components.conversation.behavior_session_consumer.observe_envelope is None
     finally:
         built.close()
 

@@ -180,7 +180,7 @@ test("a failed reminder claim still injects the recalled memory", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20, reminderClaimLimit: 3 };
   const core = new PluginCore(config, { service: fakeService({ context: "用户偏好简洁回答。" }) });
-  core.claimReminders = async () => { throw new Error("state lock timed out"); };
+  core.claimReminderInjection = async () => { throw new Error("state lock timed out"); };
   const hooks = await HabitusMemoryPlugin({ client: {} }, { config, core });
   const output = { message: { id: "msg_1", sessionID: "ses_1" }, parts: [{ type: "text", text: "帮我看看" }] };
   await hooks["chat.message"]({ sessionID: "ses_1", messageID: "msg_1" }, output);

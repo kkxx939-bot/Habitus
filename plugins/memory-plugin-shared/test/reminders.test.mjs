@@ -551,3 +551,180 @@ test("blocks injected while the transcript keeps failing to read are all strippe
   assert.doesNotMatch(sent, /habitus-memory-context|habitus-reminder|MEM-|REM-/);
   assert.equal((await readState(stateRoot, "codex", "s16")).injectionReceipts.length, 32);
 });
+
+// 领取提醒之后，去重键与注入回执在拼好块之后一次写盘：拼块出错什么都不记，下一轮同一条（租约内 claimed_at 不变）照样注入
+function promptService(claim) {
+  return {
+    capabilities: async () => ({ ok: true, status: 200, result: { api_version: "1.0", protocols: ["codex_rollout"], features: [...FEATURES, "reminders_v1"] } }),
+    ready: async () => ({ ok: true, status: 200, result: { ready: true, recall_ready: true, status: "healthy" } }),
+    recall: async () => ({ ok: true, status: 200, result: { context: "" } }),
+    claimReminders: async () => ({ ok: true, status: 200, result: { reminders: claim() } }),
+  };
+}
+
+const renderReminder = (reminders) => createContextInjection(renderReminderInstruction(reminders, "request_user_input"), undefined, "habitus-reminder");
+
+test("a reminder block that fails to render records nothing, so the same reminder is injected next turn", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const config = { stateRoot, timeoutMs: 1000, promptBudgetMs: 5000, reminderTimeoutMs: 500, operationLogMaxBytes: 1 << 20, operationLogKeep: 2 };
+  const core = new PluginCore(config, { service: promptService(() => [REMINDER]) });
+  const input = { session_id: "render-fails", prompt: "你好" };
+  await core.recordInjection(adapter(), input, { nonce: "a".repeat(32), digest: "b".repeat(64) });
+  const before = await readState(stateRoot, "codex", "render-fails");
+  await assert.rejects(core.claimReminderInjection(adapter(), input, core.beginPrompt(), () => { throw new Error("render failed"); }), /render failed/);
+  const after = await readState(stateRoot, "codex", "render-fails");
+  assert.equal(after.remindersClaimed, undefined);
+  assert.deepEqual(after.injectionReceipts, before.injectionReceipts);
+  const injection = await core.claimReminderInjection(adapter(), input, core.beginPrompt(), renderReminder);
+  assert.match(injection, /^<habitus-reminder receipt=/);
+  assert.deepEqual((await readState(stateRoot, "codex", "render-fails")).remindersClaimed, [{ request_id: "e1", claimed_at: REMINDER.claimed_at }]);
+
+  // 经 promptInjection：服务第一轮给的提醒拼不出块（没带选项），只丢这一轮的提醒、记一笔日志；同一条第二轮带齐了照样注入
+  let round = 0;
+  const flaky = new PluginCore(config, { service: promptService(() => {
+    round += 1;
+    const { options: _options, ...bare } = REMINDER;
+    return [round === 1 ? bare : REMINDER];
+  }) });
+  const say = () => promptInjection(flaky, adapter(), { session_id: "render-flaky", prompt: "你好" }, { config, hook: "user-prompt" });
+  assert.equal(await say(), "");
+  const untouched = await readState(stateRoot, "codex", "render-flaky");
+  assert.equal(untouched.remindersClaimed, undefined);
+  assert.deepEqual(untouched.injectionReceipts, []);
+  assert.ok((await operations(stateRoot)).some((item) => item.stage === "claim_reminders" && item.status === "error"));
+  assert.match(await say(), /^<habitus-reminder receipt=/);
+  const committed = await readState(stateRoot, "codex", "render-flaky");
+  assert.deepEqual(committed.remindersClaimed, [{ request_id: "e1", claimed_at: REMINDER.claimed_at }]);
+  assert.equal(committed.injectionReceipts.length, 1);
+});
+
+test("two concurrent prompts holding the same claimed reminder commit and inject it only once", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const config = { stateRoot, timeoutMs: 1000, promptBudgetMs: 5000, reminderTimeoutMs: 500, operationLogMaxBytes: 1 << 20, operationLogKeep: 2 };
+  const core = new PluginCore(config, { service: promptService(() => [REMINDER]) });
+  const say = () => promptInjection(core, adapter(), { session_id: "race", prompt: "你好" }, { config, hook: "user-prompt" });
+  const injections = await Promise.all([say(), say()]);
+  assert.equal(injections.filter((value) => /<habitus-reminder receipt=/.test(value)).length, 1);
+  assert.equal(injections.filter((value) => value === "").length, 1);
+  const state = await readState(stateRoot, "codex", "race");
+  assert.deepEqual(state.remindersClaimed, [{ request_id: "e1", claimed_at: REMINDER.claimed_at }]);
+  assert.equal(state.injectionReceipts.length, 1);
+
+  // 直接并发提交同一批：只拼一次块、只有一个拿到结果
+  let rendered = 0;
+  const render = (reminders) => { rendered += 1; return renderReminder(reminders); };
+  const input = { session_id: "race-commit", prompt: "你好" };
+  const results = await Promise.all([
+    core.commitClaimedReminders(adapter(), input, [REMINDER], render),
+    core.commitClaimedReminders(adapter(), input, [REMINDER], render),
+  ]);
+  assert.equal(rendered, 1);
+  assert.equal(results.filter((value) => value == null).length, 1);
+  const kept = (await readState(stateRoot, "codex", "race-commit")).remindersClaimed;
+  assert.equal(kept.filter((item) => item.request_id === "e1" && item.claimed_at === REMINDER.claimed_at).length, 1);
+});
+
+test("a committed reminder writes its dedupe key and its receipt together, matching the injected block", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const core = new PluginCore({ stateRoot, timeoutMs: 1000, reminderClaimLimit: 3 }, { service: service() });
+  const input = { session_id: "commit-1", prompt: "你好" };
+  const second = { ...REMINDER, request_id: "e2", text: "账还没对。" };
+  let seenWhileRendering = null;
+  const committed = await core.commitClaimedReminders(adapter(), input, [REMINDER, second], async (fresh) => {
+    seenWhileRendering = await readState(stateRoot, "codex", "commit-1");
+    return renderReminder(fresh);
+  });
+  // 拼块时盘上两样都还没有；提交之后两样同时在
+  assert.equal(seenWhileRendering.remindersClaimed, undefined);
+  assert.deepEqual(seenWhileRendering.injectionReceipts, []);
+  assert.deepEqual(committed.fresh.map((item) => item.request_id), ["e1", "e2"]);
+  const state = await readState(stateRoot, "codex", "commit-1");
+  assert.deepEqual(state.remindersClaimed, [
+    { request_id: "e1", claimed_at: REMINDER.claimed_at },
+    { request_id: "e2", claimed_at: REMINDER.claimed_at },
+  ]);
+  assert.deepEqual(state.injectionReceipts, [committed.receipt]);
+  assert.equal(committed.injection.startsWith(`<habitus-reminder receipt="${committed.receipt.nonce}">`), true);
+  assert.deepEqual(stripInjectionReceipts(`前\n${committed.injection}\n后`, state.injectionReceipts), { value: "前\n\n后", removed: true });
+  // 再提交同一批：都注入过了，不拼块、不写盘
+  const again = await core.commitClaimedReminders(adapter(), input, [REMINDER, second], () => { throw new Error("must not render"); });
+  assert.equal(again, null);
+  assert.deepEqual(await readState(stateRoot, "codex", "commit-1"), state);
+  // 读转写一直失败期间回执不截断，与 recordInjection 同一规则
+  await core.recordInjection(adapter(), input, committed.receipt);
+  assert.deepEqual((await readState(stateRoot, "codex", "commit-1")).injectionReceipts, [committed.receipt]);
+});
+
+test("duplicate reminders inside one response batch are deduplicated and injected once", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const second = { ...REMINDER, request_id: "e2", text: "账还没对。" };
+  const core = new PluginCore(
+    { stateRoot, timeoutMs: 1000, promptBudgetMs: 5000, reminderTimeoutMs: 500, reminderClaimLimit: 3 },
+    { service: promptService(() => [REMINDER, { ...REMINDER }, second]) },
+  );
+  const input = { session_id: "batch-dup", prompt: "你好" };
+  let seenFresh = null;
+  const injection = await core.claimReminderInjection(adapter(), input, core.beginPrompt(), (fresh) => {
+    seenFresh = fresh;
+    return renderReminder(fresh);
+  });
+  assert.match(injection, /^<habitus-reminder receipt=/);
+  assert.deepEqual(seenFresh.map((item) => item.request_id), ["e1", "e2"]);
+  const state = await readState(stateRoot, "codex", "batch-dup");
+  assert.deepEqual(state.remindersClaimed, [
+    { request_id: "e1", claimed_at: REMINDER.claimed_at },
+    { request_id: "e2", claimed_at: second.claimed_at },
+  ]);
+  assert.equal(state.injectionReceipts.length, 1);
+});
+
+test("waiting for the session lock past the prompt budget skips rendering and writes nothing", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const config = { stateRoot, timeoutMs: 1000, promptBudgetMs: 120, reminderTimeoutMs: 60 };
+  const core = new PluginCore(config, { service: promptService(() => [REMINDER]) });
+  const input = { session_id: "lock-timeout", prompt: "你好" };
+  let rendered = 0;
+  // 先拿到一把别的调用正在占着的会话锁，等 commitClaimedReminders 拿到锁时预算已经耗尽
+  let releaseLock;
+  const lockHeld = new Promise((resolve) => { releaseLock = resolve; });
+  let enteredLock;
+  const lockReady = new Promise((resolve) => { enteredLock = resolve; });
+  const holder = core.commitClaimedReminders(adapter(), input, [{ ...REMINDER, request_id: "e0" }], async (fresh) => {
+    enteredLock();
+    await lockHeld;
+    return renderReminder(fresh);
+  });
+  await lockReady;
+  const turn = core.beginPrompt();
+  const waiter = core.commitClaimedReminders(adapter(), input, [REMINDER], (fresh) => {
+    rendered += 1;
+    return renderReminder(fresh);
+  }, turn);
+  await new Promise((resolve) => setTimeout(resolve, 160));
+  releaseLock();
+  await holder;
+  const result = await waiter;
+  assert.equal(result, null);
+  assert.equal(rendered, 0);
+  assert.ok(turn.failures.some((item) => item.stage === "claim_reminders" && item.reason === "prompt_budget_exhausted"));
+  const state = await readState(stateRoot, "codex", "lock-timeout");
+  assert.deepEqual(state.remindersClaimed, [{ request_id: "e0", claimed_at: REMINDER.claimed_at }]);
+  assert.equal(state.injectionReceipts.length, 1);
+});
+
+test("exhausting the prompt budget during async rendering skips writing state and returns null", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const config = { stateRoot, timeoutMs: 1000, promptBudgetMs: 80, reminderTimeoutMs: 40 };
+  const core = new PluginCore(config, { service: promptService(() => [REMINDER]) });
+  const input = { session_id: "render-timeout", prompt: "你好" };
+  const turn = core.beginPrompt();
+  const result = await core.commitClaimedReminders(adapter(), input, [REMINDER], async (fresh) => {
+    await new Promise((resolve) => setTimeout(resolve, 110));
+    return renderReminder(fresh);
+  }, turn);
+  assert.equal(result, null);
+  assert.ok(turn.failures.some((item) => item.stage === "claim_reminders" && item.reason === "prompt_budget_exhausted"));
+  const state = await readState(stateRoot, "codex", "render-timeout");
+  assert.equal(state.remindersClaimed, undefined);
+  assert.deepEqual(state.injectionReceipts, []);
+});

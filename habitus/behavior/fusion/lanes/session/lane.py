@@ -36,11 +36,28 @@ from enum import Enum
 from typing import Protocol
 
 from habitus.behavior.fusion.errors import BehaviorFusionError
-from habitus.behavior.fusion.lanes.session.material import question_calls, render_turn, without_answered
-from habitus.behavior.fusion.lanes.session.model import SessionTurn, decode_turn, encode_turn
+from habitus.behavior.fusion.lanes.session.material import (
+    ANSWERED_LABEL,
+    question_calls,
+    render_turn,
+    without_answered,
+)
+from habitus.behavior.fusion.lanes.session.model import (
+    SessionMessageRole,
+    SessionTurn,
+    decode_turn,
+    encode_turn,
+)
 from habitus.behavior.fusion.lanes.session.picking import NOTICE_DESCRIPTION, TurnPick, TurnPicker
 from habitus.behavior.fusion.lanes.session.recorder import SessionTurnRecorder
-from habitus.behavior.fusion.lanes.session.reminders import NoReminders, ReminderFeedback, ReminderResponse
+from habitus.behavior.fusion.lanes.session.reminders import (
+    AnsweredQuestion,
+    NoReminders,
+    PendingReminder,
+    ReminderFeedback,
+    ReminderResponse,
+    ScopedReminderFeedback,
+)
 from habitus.behavior.fusion.lanes.session.service import (
     CONTENT_REFUSED,
     DESCRIBE_INVALID,
@@ -230,11 +247,13 @@ class SessionLane:
         if not turn.answered:
             return TurnOutcome(turn, TurnDisposition.UNANSWERED)
         if self.recorder.is_recorded(turn, covered):
+            await asyncio.to_thread(_settle_recorded, self.reminders, self.recorder, self.tree, turn)
             return TurnOutcome(turn, TurnDisposition.ALREADY_RECORDED)
         try:
             interrupted = await asyncio.to_thread(self.recorder.interrupted, turn)
             if interrupted is not None:
                 judgement_id = await asyncio.to_thread(self.recorder.resume, turn, interrupted, sources=sources)
+                await asyncio.to_thread(_settle_interrupted, self.reminders, turn.key, interrupted.unreadable)
                 resumed = TurnDisposition.ERROR if interrupted.unreadable else TurnDisposition.ALREADY_RECORDED
                 return TurnOutcome(turn, resumed, judgement_id)
             if turn.notice_only:
@@ -253,17 +272,24 @@ class SessionLane:
         await _announce(self.turn_recorded, outcome)
         return outcome
 
-    async def retry(self, turn: SessionTurn) -> TurnOutcome:
+    async def retry(self, turn: SessionTurn, *, commit: bool = True) -> TurnOutcome:
         """重试堆里的一轮（模型队列就近重试，裁定 97）：不看写没写过（它已经落了「错误」，覆盖记录
         会说"写过了"），再描述、选词一次，补一条判断。上一次重试写到一半就断了的（可读判断落了、还没归约），接着写完、不重问模型。
+        经重试编排调时传 ``commit=False``，只暂存不立刻提交，等归约后 ``retried`` 确认落成再提交（封口撤回零泄漏）。
         失败就撤回这一次写下的（``withdraw``），错误照样抛给调用方（它按"模型用不了 / 内容不合格 / 确定性失败"计数）。"""
 
+        if await asyncio.to_thread(_on_tree, self.tree, self.recorder, turn):
+            if commit:
+                await asyncio.to_thread(_commit_pending_staged, self.reminders, turn.key)
+            return TurnOutcome(turn, TurnDisposition.ALREADY_RECORDED)
         unfinished = await asyncio.to_thread(self.recorder.readable_unfinished, turn)
         if unfinished is not None:
             judgement_id = await asyncio.to_thread(self.recorder.resume, turn, unfinished)
+            if commit:
+                await asyncio.to_thread(_commit_pending_staged, self.reminders, turn.key)
             return TurnOutcome(turn, TurnDisposition.RECORDED, judgement_id)
         try:
-            return await self._describe(turn, ())
+            return await self._describe(turn, (), commit=commit)
         except Exception:
             # 被杀 / 取消（BaseException）不撤：留给下一次接着写完；上一次中途被杀剩下的由重试编排撤回（``abandon``）
             await asyncio.to_thread(self.withdraw, turn)
@@ -271,42 +297,41 @@ class SessionLane:
 
     def retried(self, turn: SessionTurn) -> bool:
         """``retry`` 写回的这一轮还在不在：落了树（这一支那天有一条从这一轮开口那一刻开始的行为），或判断还在存储里、凭据
-        也在（等归约）。写回途中被同时跑的归约释放了凭据的，那条判断落不了树、只剩原来那段「错误」——不算补回。
-        没给树就只认判断存储。"""
+        也在（等归约）；确认补回后顺手幂等提交该轮暂存的提醒反馈。没给树就只认判断存储。"""
 
-        if self.recorder.readable_pending(turn):
-            return True
-        if self.tree is None:
-            return False
-        return any(
-            address.started_at == turn.instructed_at
-            for address in self.tree.list_day_addresses(BehaviorKind.OCCURRENCE, _local_day(turn, self.recorder))
-        )
+        found = self.recorder.readable_pending(turn) or _on_tree(self.tree, self.recorder, turn)
+        if found:
+            _commit_pending_staged(self.reminders, turn.key)
+        return found
 
     def withdraw(self, turn: SessionTurn) -> None:
         """撤回这一轮写到一半的重试，回到重试之前的样子（原「错误」不动）：重试失败时、上一次中途被杀剩下的那一项丢弃时。"""
 
+        _discard_staged(self.reminders, turn.key)
         self.recorder.withdraw(turn)
 
-    async def _describe(self, turn: SessionTurn, sources: tuple[str, ...]) -> TurnOutcome:
-        # 一轮 = 宿主的一轮：提醒可能就在这一轮里问出口、他也在这一轮里作答，所以按他在这一轮里最后一次开口时还开着的算——
-        # 那之前问出口的都在、那时还没过最晚时限的都在（不按这一轮结束：一轮跑二十分钟，最晚时限可能落在中间，他是在时限前
-        # 回的）；出口已按固定选项写过回话、关掉的不再带。回话的时刻也记那一刻。出口已按固定选项写过回话的那次提问本身（调用与
-        # 作答）也不给模型看：它已经记好了，留着只会被配到别的开着的提醒上、或写成这一轮做的事
-        pending = await asyncio.to_thread(self.reminders.open, turn.last_said_at)
-        answered = await asyncio.to_thread(self.reminders.answered, question_calls(turn), turn.last_said_at)
+    async def _describe(self, turn: SessionTurn, sources: tuple[str, ...], *, commit: bool = True) -> TurnOutcome:
+        # 先按固定选项逐题剔除出口已经记过回话的那几题，再按剩下真正人话的最后时刻取这场会话还开着的提醒（裁定 133）：
+        # 问出口之前说的话不会被当成回应后来才问的提醒；模型判出的回应在落判断之前按轮整组替换暂存，落盘后幂等提交防崩盘漏记
+        answered = await asyncio.to_thread(
+            _answered_in, self.reminders, question_calls(turn), turn.last_said_at, turn.identity
+        )
         shown = without_answered(turn, answered)
+        open_at = _spoken_at(shown)
+        pending = (
+            () if open_at is None else await asyncio.to_thread(_open_reminders, self.reminders, open_at, turn.identity)
+        )
         described = await self.describer.describe(shown, pending)
-        # 选词用同一份材料（出口已记过回话的提问同样剔掉）；失败照描述失败的路走，这一轮什么都还没落
         picked = await self.picker.pick_turn(
             conversation=turn.identity,
-            # 本地时刻：会话源的消息时刻归一成 UTC，上文里给模型看的时刻要是他所在地的
             at=turn.instructed_at.astimezone(self.recorder.zone),
             material=render_turn(shown, config=self.describer.config),
         )
         kind_token, continued_token = (
             (picked.kind_token, picked.continued_token) if isinstance(picked, TurnPick) else (picked, None)
         )
+        resolved = tuple(ReminderResponse(pending[n - 1].reminder_id, p) for n, p in described.description.responses)
+        await asyncio.to_thread(_stage_or_clear, self.reminders, turn.key, resolved, open_at)
         judgement_id = await asyncio.to_thread(
             self.recorder.record,
             turn,
@@ -315,9 +340,8 @@ class SessionLane:
             validation_attempts=described.validation_attempts,
             sources=sources,
         )
-        for number, polarity in described.description.responses:
-            response = ReminderResponse(pending[number - 1].reminder_id, polarity)
-            await asyncio.to_thread(self.reminders.respond, turn.key, response, at=turn.last_said_at)
+        if commit and resolved and open_at is not None:
+            await asyncio.to_thread(_commit_responses, self.reminders, turn.key, resolved, open_at)
         return TurnOutcome(
             turn, TurnDisposition.RECORDED, judgement_id, described.validation_attempts, kind_token, continued_token
         )
@@ -336,8 +360,9 @@ class SessionLane:
         return TurnOutcome(turn, TurnDisposition.RECORDED, judgement_id)
 
     async def _error(self, turn: SessionTurn, cause: RetryCause, sources: tuple[str, ...]) -> TurnOutcome:
-        """先落「错误」（下游不等它），再把这一轮放进重试堆；堆满了就只是「错误」。"""
+        """先丢掉可能残留的暂存反馈，再落「错误」（下游不等它），把这一轮放进重试堆；堆满了就只是「错误」。"""
 
+        await asyncio.to_thread(_discard_staged, self.reminders, turn.key)
         failed = await asyncio.to_thread(self.recorder.record_error, turn, sources=sources)
         await asyncio.to_thread(self._keep, turn, cause)
         return TurnOutcome(turn, TurnDisposition.ERROR, failed)
@@ -358,13 +383,16 @@ class SessionLane:
                 outcomes.append(TurnOutcome(turn, TurnDisposition.UNANSWERED))
                 continue
             if self.recorder.is_recorded(turn, covered) or self._landed(turn):
+                _settle_recorded(self.reminders, self.recorder, self.tree, turn)
                 outcomes.append(TurnOutcome(turn, TurnDisposition.ALREADY_RECORDED))
                 continue
             interrupted = self.recorder.interrupted(turn)
             if interrupted is not None:
                 judgement_id = self.recorder.resume(turn, interrupted)
+                _settle_interrupted(self.reminders, turn.key, interrupted.unreadable)
                 outcomes.append(TurnOutcome(turn, TurnDisposition.ALREADY_RECORDED, judgement_id))
                 continue
+            _discard_staged(self.reminders, turn.key)
             failed = self.recorder.record_error(turn)
             self._keep(turn, RetryCause.DAMAGED)
             outcomes.append(TurnOutcome(turn, TurnDisposition.ERROR, failed))
@@ -393,6 +421,96 @@ def _local_day(turn: SessionTurn, recorder: SessionTurnRecorder) -> date:
     return turn.instructed_at.astimezone(recorder.zone).date()
 
 
+def _spoken_at(turn: SessionTurn) -> datetime | None:
+    """剔掉已按固定选项处理过的作答以后，这一轮里真正的人话最后一次开口的时刻；整轮没有真正人话给 None。"""
+
+    prompts = [
+        item.occurred_at
+        for idx, item in enumerate(turn.messages)
+        if item.role is SessionMessageRole.PROMPT
+        and not (idx == 0 and (turn.woken or item.content.strip() == ANSWERED_LABEL))
+    ]
+    return max(prompts) if prompts else None
+
+
+def _open_reminders(reminders: ReminderFeedback, at: datetime, conversation_id: str) -> tuple[PendingReminder, ...]:
+    if isinstance(reminders, ScopedReminderFeedback):
+        return reminders.open_for(at, conversation_id)
+    return reminders.open(at)
+
+
+def _answered_in(
+    reminders: ReminderFeedback, calls: frozenset[str], at: datetime, conversation_id: str
+) -> frozenset[str] | frozenset[AnsweredQuestion]:
+    if isinstance(reminders, ScopedReminderFeedback):
+        return reminders.answered_questions(calls, at, conversation_id)
+    return reminders.answered(calls, at)
+
+
+def _stage_or_clear(
+    reminders: ReminderFeedback, turn_key: str, responses: tuple[ReminderResponse, ...], at: datetime | None
+) -> None:
+    if isinstance(reminders, ScopedReminderFeedback):
+        if responses and at is not None:
+            reminders.stage(turn_key, responses, at=at)
+        else:
+            reminders.discard_staged(turn_key)
+
+
+def _on_tree(tree: BehaviorTree | None, recorder: SessionTurnRecorder, turn: SessionTurn) -> bool:
+    """这一轮是不是已经归约落成树上的一条可读行为（不含空白与未落树判断）。"""
+
+    return tree is not None and any(
+        address.started_at == turn.instructed_at
+        for address in tree.list_day_addresses(BehaviorKind.OCCURRENCE, _local_day(turn, recorder))
+    )
+
+
+def _readable_recorded(recorder: SessionTurnRecorder, tree: BehaviorTree | None, turn: SessionTurn) -> bool:
+    """这一轮已经落盘的是不是可读判断（拒绝「错误」判断与树上的空白 ``GAP``）。"""
+
+    written = recorder._written(turn)
+    if written:
+        return any(item["behavior"] is not None for item in written)
+    return True if tree is None else _on_tree(tree, recorder, turn)
+
+
+def _settle_recorded(
+    reminders: ReminderFeedback, recorder: SessionTurnRecorder, tree: BehaviorTree | None, turn: SessionTurn
+) -> None:
+    if _readable_recorded(recorder, tree, turn):
+        _commit_pending_staged(reminders, turn.key)
+    else:
+        _discard_staged(reminders, turn.key)
+
+
+def _commit_responses(
+    reminders: ReminderFeedback, turn_key: str, responses: tuple[ReminderResponse, ...], at: datetime
+) -> None:
+    if isinstance(reminders, ScopedReminderFeedback):
+        reminders.commit_staged(turn_key)
+        return
+    for response in responses:
+        reminders.respond(turn_key, response, at=at)
+
+
+def _commit_pending_staged(reminders: ReminderFeedback, turn_key: str) -> None:
+    if isinstance(reminders, ScopedReminderFeedback):
+        reminders.commit_staged(turn_key)
+
+
+def _discard_staged(reminders: ReminderFeedback, turn_key: str) -> None:
+    if isinstance(reminders, ScopedReminderFeedback):
+        reminders.discard_staged(turn_key)
+
+
+def _settle_interrupted(reminders: ReminderFeedback, turn_key: str, unreadable: bool) -> None:
+    if unreadable:
+        _discard_staged(reminders, turn_key)
+    else:
+        _commit_pending_staged(reminders, turn_key)
+
+
 def _retry_item(turn: SessionTurn, cause: RetryCause, recorder: SessionTurnRecorder) -> RetryItem:
     """这一轮放进重试堆的那一项（按开口那天进堆，裁定 68）。"""
 
@@ -418,7 +536,7 @@ class TurnHandler:
         except BehaviorFusionError:
             return Attempt.DETERMINISTIC
         try:
-            await self.lane.retry(turn)
+            await self.lane.retry(turn, commit=False)
         except RETRY_DETERMINISTIC:
             return Attempt.DETERMINISTIC
         except RETRY_UNAVAILABLE:

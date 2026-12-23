@@ -99,6 +99,39 @@ function deliveryLimits(capabilities) {
   return { limit: maxRequestBytes(capabilities), parts: hasFeature(capabilities, REMEMBER_PARTS_FEATURE) };
 }
 
+// 会话状态的注入回执里加一条：按 nonce（老回执只有 digest）去重；读转写一直失败（captureFailure）时一条不丢，平时只留最近几条
+function appendReceipt(state, receipt) {
+  const unique = new Map(state.injectionReceipts.map((item) => [item.nonce || item.digest, item]));
+  unique.set(receipt.nonce, receipt);
+  const receipts = [...unique.values()];
+  return state.captureFailure == null ? receipts.slice(-INJECTION_RECEIPTS_KEPT) : receipts;
+}
+
+// 一条提醒的去重键：同一会话在租约内重取会拿回同一条（claimed_at 不变），放回后再取到 claimed_at 就变了
+function reminderKey(item) {
+  return `${item.request_id}@${item.claimed_at}`;
+}
+
+// 这一批里会话状态还没记下去重键的（注入过的不再注入，同批重复条目也只收第一次，免得 agent 重复问）
+function unclaimedReminders(state, usable) {
+  const seen = new Set((state.remindersClaimed || []).map(reminderKey));
+  const fresh = [];
+  for (const item of usable) {
+    const key = reminderKey(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    fresh.push(item);
+  }
+  return fresh;
+}
+
+function appendClaimed(state, fresh) {
+  return [
+    ...(state.remindersClaimed || []),
+    ...fresh.map((item) => ({ request_id: item.request_id, claimed_at: item.claimed_at })),
+  ].slice(-CLAIMED_REMINDERS_KEPT);
+}
+
 function occurredAt(input) {
   const candidate = input?.timestamp || input?.occurred_at;
   const parsed = candidate == null ? new Date() : new Date(candidate);
@@ -280,17 +313,69 @@ export class PluginCore {
     return typeof response.result?.context === "string" ? response.result.context : "";
   }
 
-  async claimReminders(adapterValue, input, turn = null) {
-    // 只在 UserPromptSubmit 取（裁定 64 第 9 条）；失败、超时、服务没这个特性一律当这一轮没有提醒。
-    // 同一会话在租约内重取会拿回自己手里那几条（claimed_at 不变）：注入过的不再注入，免得 agent 每轮都问一遍。
+  // 领取提醒并拼成注入块（没有就是空串）：拉取之后，去重、拼块、记下去重键与回执在同一次加锁里一次写盘（commitClaimedReminders）。
+  // renderBlock(fresh) 给出 { injection, receipt }
+  async claimReminderInjection(adapterValue, input, turn, renderBlock) {
     const adapter = requireHostAdapter(adapterValue);
+    const usable = await this.#fetchReminders(adapter, input, turn);
+    if (usable.length === 0) return "";
+    const committed = await this.commitClaimedReminders(adapter, input, usable, renderBlock, turn);
+    return committed?.injection ?? "";
+  }
+
+  // 在同一次加锁里：先核对等锁之后是否还有预算，再按会话状态里记下的去重键筛出没注入过的，交给 renderBlock 拼块，
+  // 最后把去重键与回执一次写进会话状态。都注入过了或预算耗尽返回 null、不写盘；renderBlock 抛错时什么都不写、异常往上抛
+  async commitClaimedReminders(adapterValue, input, usable, renderBlock, turn = null) {
+    const adapter = requireHostAdapter(adapterValue);
+    return this.#locked(adapter, input, async (current) => {
+      if (turn?.end && this.#remaining(turn.end, this.config.reminderTimeoutMs) === 0) {
+        return failed(turn, "claim_reminders", "prompt_budget_exhausted", "no time left for committing reminders", null);
+      }
+      const fresh = unclaimedReminders(current, usable);
+      if (fresh.length === 0) return null;
+      const block = await renderBlock(fresh);
+      if (typeof block?.injection !== "string" || !block.injection) throw new Error("reminder injection is empty");
+      const receipt = requireInjectionReceipt(block.receipt);
+      if (turn?.end && this.#remaining(turn.end, this.config.reminderTimeoutMs) === 0) {
+        return failed(turn, "claim_reminders", "prompt_budget_exhausted", "no time left for committing reminders", null);
+      }
+      const remindersClaimed = appendClaimed(current, fresh);
+      const injectionReceipts = appendReceipt(current, receipt);
+      await writeState(this.config.stateRoot, adapter.host, current.nativeSessionId, { ...current, remindersClaimed, injectionReceipts });
+      return { fresh, injection: block.injection, receipt };
+    });
+  }
+
+  // 只领取、记下去重键，返回没注入过的提醒，不拼注入块也不记回执。要注入给 agent 的走 claimReminderInjection
+  async claimReminders(adapterValue, input, turn = null) {
+    const adapter = requireHostAdapter(adapterValue);
+    const usable = await this.#fetchReminders(adapter, input, turn);
+    if (usable.length === 0) return [];
+    return this.#locked(adapter, input, async (current) => {
+      if (turn?.end && this.#remaining(turn.end, this.config.reminderTimeoutMs) === 0) {
+        return failed(turn, "claim_reminders", "prompt_budget_exhausted", "no time left for committing reminders", []);
+      }
+      const fresh = unclaimedReminders(current, usable);
+      if (fresh.length === 0) return [];
+      const remindersClaimed = appendClaimed(current, fresh);
+      await writeState(this.config.stateRoot, adapter.host, current.nativeSessionId, { ...current, remindersClaimed });
+      return fresh;
+    });
+  }
+
+  // 向服务拉这一轮的提醒，返回形状可用的那些（还没去重）。只在 UserPromptSubmit 取（裁定 64 第 9 条）；
+  // 失败、超时、服务没这个特性一律当这一轮没有提醒
+  async #fetchReminders(adapter, input, turn) {
     if (!adapter.prompt(input)) return [];
     const compatibility = await this.#compatible(adapter, turn);
     if (!compatibility.ok) return failed(turn, "claim_reminders", compatibility.reason, compatibility.error, []);
     if (!hasFeature(compatibility.capabilities, REMINDERS_FEATURE)) return [];
-    const timeoutMs = this.#remaining(turn?.end, this.config.reminderTimeoutMs);
-    if (timeoutMs === 0) return failed(turn, "claim_reminders", "prompt_budget_exhausted", "no time left for claiming reminders", []);
+    const exhausted = () => failed(turn, "claim_reminders", "prompt_budget_exhausted", "no time left for claiming reminders", []);
+    if (this.#remaining(turn?.end, this.config.reminderTimeoutMs) === 0) return exhausted();
     const state = await this.#locked(adapter, input, (value) => value);
+    // 等会话锁也花预算：拿到锁之后再量一次剩多少
+    const timeoutMs = this.#remaining(turn?.end, this.config.reminderTimeoutMs);
+    if (timeoutMs === 0) return exhausted();
     const response = await this.service.claimReminders({
       host: adapter.host,
       session: state.conversationId,
@@ -301,32 +386,16 @@ export class PluginCore {
       return failed(turn, "claim_reminders", requestFailure(response), failureDetail(response), [], response.retryable !== false);
     }
     const reminders = Array.isArray(response.result?.reminders) ? response.result.reminders : [];
-    const usable = reminders.filter((item) => (
+    return reminders.filter((item) => (
       item && typeof item.request_id === "string" && typeof item.text === "string" && typeof item.claimed_at === "string"
     ));
-    if (usable.length === 0) return [];
-    return this.#locked(adapter, input, async (current) => {
-      const seen = new Set((current.remindersClaimed || []).map((item) => `${item.request_id}@${item.claimed_at}`));
-      const fresh = usable.filter((item) => !seen.has(`${item.request_id}@${item.claimed_at}`));
-      if (fresh.length === 0) return [];
-      const remindersClaimed = [
-        ...(current.remindersClaimed || []),
-        ...fresh.map((item) => ({ request_id: item.request_id, claimed_at: item.claimed_at })),
-      ].slice(-CLAIMED_REMINDERS_KEPT);
-      await writeState(this.config.stateRoot, adapter.host, current.nativeSessionId, { ...current, remindersClaimed });
-      return fresh;
-    });
   }
 
   async recordInjection(adapterValue, input, receiptValue) {
     const adapter = requireHostAdapter(adapterValue);
     const receipt = requireInjectionReceipt(receiptValue);
     return this.#locked(adapter, input, async (state) => {
-      const unique = new Map(state.injectionReceipts.map((item) => [item.nonce || item.digest, item]));
-      unique.set(receipt.nonce, receipt);
-      const receipts = [...unique.values()];
-      const injectionReceipts = state.captureFailure == null ? receipts.slice(-INJECTION_RECEIPTS_KEPT) : receipts;
-      const updated = { ...state, injectionReceipts };
+      const updated = { ...state, injectionReceipts: appendReceipt(state, receipt) };
       await writeState(this.config.stateRoot, adapter.host, state.nativeSessionId, updated);
       return updated;
     });

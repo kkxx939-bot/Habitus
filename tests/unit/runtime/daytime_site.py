@@ -13,6 +13,10 @@ from pathlib import Path
 from typing import Any
 
 from habitus.behavior.fusion.lanes.session import SessionMessage, SessionMessageRole, split_turns
+from habitus.conversation.source import ConversationSourceEnvelope, conversation_source_request_digest
+from habitus.foundation.integrity import canonical_digest
+from habitus.pre.conversation import ConversationAdapterContext, ConversationAdapterRegistry
+from habitus.runtime.foresight_outlet import OPTIONS
 from habitus.runtime.generation_weights import scene_branch_root
 from habitus.scene.weights import WeightTable, WordEntry
 from habitus.scene.weights.gate_day import GateDay
@@ -157,6 +161,96 @@ class DaytimeSite:
         moment = server if server is not None else at
         self.outlet.clock = lambda: moment
         return self.outlet.claim(HOST, session, at, 3)
+
+    def ask(
+        self,
+        session: str,
+        text: str,
+        asked_at: datetime,
+        *,
+        answer: str = "知道了",
+        call_id: str | None = None,
+        server: datetime | None = None,
+    ) -> int:
+        """按真实 ``claude_code`` 转写走一遍 ``observe_envelope``，实证 agent 用提问工具摆出提醒（裁定 133）。"""
+
+        call = call_id or f"ask-{int(asked_at.timestamp())}"
+        answered_at = asked_at + timedelta(seconds=1)
+        records = [
+            {
+                "type": "user",
+                "timestamp": (asked_at - timedelta(seconds=1)).isoformat(),
+                "message": {"role": "user", "content": "帮我看看"},
+            },
+            {
+                "type": "assistant",
+                "timestamp": asked_at.isoformat(),
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": call,
+                            "name": "AskUserQuestion",
+                            "input": {
+                                "questions": [
+                                    {
+                                        "question": text,
+                                        "options": [{"label": option} for option in OPTIONS],
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                },
+            },
+            {
+                "type": "user",
+                "timestamp": answered_at.isoformat(),
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": call,
+                            "content": f'Your questions have been answered: "{text}"="{answer}"',
+                        }
+                    ],
+                },
+            },
+            {
+                "type": "assistant",
+                "timestamp": (answered_at + timedelta(seconds=1)).isoformat(),
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "好的。"}]},
+            },
+        ]
+        registry = ConversationAdapterRegistry.with_builtins()
+        adapted = registry.adapt(
+            "claude_code", {"records": records}, ConversationAdapterContext(session, 0, asked_at)
+        )
+        started_on = asked_at.date()
+        digest = conversation_source_request_digest(
+            conversation_id=session,
+            started_on=started_on,
+            protocol="claude_code",
+            batch=adapted.batch,
+            after_turn=adapted.after_turn,
+            omit_tool_call_ids=frozenset(),
+        )
+        envelope = ConversationSourceEnvelope.create(
+            conversation_id=session,
+            started_on=started_on,
+            protocol="claude_code",
+            batch=adapted.batch,
+            after_turn=adapted.after_turn,
+            omit_tool_call_ids=frozenset(),
+            delivery_id=canonical_digest(f"{session}:{call}:{asked_at.isoformat()}"),
+            request_digest=digest,
+            recorded_at=answered_at,
+        )
+        moment = server if server is not None else answered_at
+        self.outlet.clock = lambda: moment
+        return int(self.outlet.observe_envelope(envelope, registry=registry))
 
     def claimed(self) -> dict[str, dict[str, Any]]:
         return dict(self.outlet.store.claims())

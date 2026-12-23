@@ -45,7 +45,7 @@ def day_of(index: int) -> date:
 
 
 def request_id(day: date, number: int = 1) -> str:
-    return f"session.{day:%Y%m%d}.{WEEKLY}.{number}"
+    return f"session.{day:%Y%m%d}.{WEEKLY}.r{number}"
 
 
 def moved(line: float, *done: bool) -> float:
@@ -93,6 +93,18 @@ class World:
         moment = at(day, host_clock)
         return self.site.claim(
             f"{conversation}-{day.isoformat()}", moment, server=None if server is None else at(day, server)
+        )
+
+    def ask(
+        self, day: date, asked_clock: str, conversation: str = "c1", *, answer: str = "知道了", server: str | None = None
+    ) -> int:
+        moment = at(day, asked_clock)
+        return self.site.ask(
+            f"{conversation}-{day.isoformat()}",
+            SENTENCE,
+            moment,
+            answer=answer,
+            server=None if server is None else at(day, server),
         )
 
     def night(self, today: date, clock: str = "1:00") -> Any:
@@ -156,14 +168,18 @@ def test_one_day_moment_by_moment_said_right_and_said_after_he_started(world: Wo
             "level": 1,
             "day": d.isoformat(),
             "lane": "session",
+            "daily_limit": 1,
         }
     ]
-    # 09:05 他在 c1 敲一句话，插件召回以后（宿主的钟 09:05:03）来取
+    # 09:05 他在 c1 敲一句话，插件召回以后（宿主的钟 09:05:03）来取：领取本身不写"说了"
     (got,) = world.claim(d, "9:05:03")
     assert (got.request_id, got.text, got.claimed_at) == (request_id(d), SENTENCE, at(d, "9:05:03"))
     assert got.lease_until == at(d, "9:35:03")
     (claim,) = world.site.claimed().values()
     assert claim["holder"]["session"] == f"c1-{d.isoformat()}"
+    assert world.site.said(d) == []
+    # 09:05:10 agent 真用提问工具问出提醒：这才按问出口的时刻补写"说了"的流水（裁定 133）
+    assert world.ask(d, "9:05:10") == 1
     assert world.site.said(d) == [
         {
             "schema": "habitus.said/v1",
@@ -171,7 +187,7 @@ def test_one_day_moment_by_moment_said_right_and_said_after_he_started(world: Wo
             "word": WEEKLY,
             "day": d.isoformat(),
             "reached_at": at(d, "9:00").isoformat(),
-            "claimed_at": at(d, "9:05:03").isoformat(),
+            "claimed_at": at(d, "9:05:10").isoformat(),
         }
     ]
     # 那一轮（09:05–09:19，不是写周报）记下：今天已经占了 1 次 → 第4关，清单空
@@ -193,15 +209,16 @@ def test_one_day_moment_by_moment_said_right_and_said_after_he_started(world: Wo
     assert world.said_report(first) == {
         "unplaced": 0, "mismatched": 0, "after_start": 0, "shifted": 0, "unreadable": 0, "failed_days": 0, "no_table": 0,
     }  # fmt: skip
-    assert list(world.site.claimed()) == [request_id(d)]  # 还没有人清扫
+    assert list(world.site.claimed()) == [request_id(d)]  # 补证窗（24h）内仍保留关联记录
     world.turn(e, "14:00", "14:15", OTHER)
-    assert request_id(d) not in world.site.claimed()  # 口发清单时按服务端的钟清扫：过了 d 的时限，删了
+    assert request_id(d) in world.site.claimed()  # 还在 d 的 24h 补证窗内，但不可再发、不再开放
     assert [(row["request_id"], row["formed_at"]) for row in world.site.rows()] == [
         (request_id(e), at(e, "14:15").isoformat())
     ]
-    # 14:30:00 他在 c1 敲"帮我写周报"；插件召回以后 14:30:03 来取 → 拿到、问了
-    (got,) = world.claim(e, "14:30:03")
+    # 14:25:00 他在 c1 提前领走，14:30:00 已经开始写周报，14:35:00 agent 才问出口 → 真实展示晚于开做（不算、不标 reminded）
+    (got,) = world.claim(e, "14:25:00")
     assert got.request_id == request_id(e)
+    assert world.ask(e, "14:35:00") == 1
     # 这一轮（开口 14:30:00、最后一条 14:50）记下：写周报第 1 段在 14:30:00 结束；今天占了 1 次 → 清单空
     world.turn(e, "14:30", "14:50", WEEKLY)
     assert world.site.rows() == []
@@ -237,12 +254,14 @@ def test_several_days_through_the_real_runtime(world: World) -> None:
             world.turn(d, "14:00", "14:15", OTHER)
             assert [row["request_id"] for row in world.site.rows()] == [request_id(d)]
             assert [item.text for item in world.claim(d, "14:30:03")] == [SENTENCE]
+            assert world.ask(d, "14:30:10") == 1
             world.turn(d, "14:30", "14:50", WEEKLY)
         else:
             world.turn(d, "8:30", "9:00", OTHER)
             if verdict == "说":
                 assert [row["request_id"] for row in world.site.rows()] == [request_id(d)]
                 assert [item.text for item in world.claim(d, "9:05:03")] == [SENTENCE]
+                assert world.ask(d, "9:05:10") == 1
             else:
                 assert world.site.rows() == []  # 第3关：不写进出口
             if done:
@@ -287,11 +306,13 @@ def test_a_late_morning_uses_the_older_record_then_the_new_one(world: World) -> 
             world.night(d)
         world.turn(d, "8:30", "9:00", OTHER)
         assert len(world.claim(d, "9:05:03")) == 1
+        assert world.ask(d, "9:05:10") == 1
     world.site.reduce()
     # 第三天 09:00 开机：盘上最晚的提醒表是第一天那份
     world.turn(three, "8:58", "9:00", OTHER)
     assert world.verdicts(three) == [(1, "说", one.isoformat())]
     assert [item.request_id for item in world.claim(three, "9:05:03")] == [request_id(three)]
+    assert world.ask(three, "9:05:10") == 1
     world.night(three, "9:15")
     assert world.record(two).table.gate_of(WEEKLY) == WordGate(Mode.SILENT, 2, 0)
     world.turn(three, "14:00", "14:10", OTHER)
@@ -324,22 +345,24 @@ def _two_days(world: World) -> tuple[Any, Any]:
     world.turn(d, "8:30", "9:00", OTHER)
     if on:
         assert [item.request_id for item in world.claim(d, "9:05:03")] == [request_id(d)]
+        assert world.ask(d, "9:05:10") == 1
     else:
-        log.append(SaidLine(request_id(d), WEEKLY, d, at(d, "9:00"), at(d, "9:05:03")))
+        log.append(SaidLine(request_id(d), WEEKLY, d, at(d, "9:00"), at(d, "9:05:10")))
     world.turn(d, "9:05", "9:19", OTHER)
     world.turn(d, "10:00", "10:40", WEEKLY)
     first = world.night(e)
     world.turn(e, "14:00", "14:15", OTHER)
     if on:
         assert [item.request_id for item in world.claim(e, "14:30:03")] == [request_id(e)]
+        assert world.ask(e, "14:30:10") == 1
     else:
-        log.append(SaidLine(request_id(e), WEEKLY, e, at(e, "14:15"), at(e, "14:30:03")))
+        log.append(SaidLine(request_id(e), WEEKLY, e, at(e, "14:15"), at(e, "14:30:10")))
     world.turn(e, "14:30", "14:50", WEEKLY)
     second = world.night(e + timedelta(days=1))
     assert [(line["reached_at"], line["claimed_at"]) for line in world.site.said(d) + world.site.said(e)] == [
-        (at(d, "9:00").isoformat(), at(d, "9:05:03").isoformat()),
-        (at(e, "14:15").isoformat(), at(e, "14:30:03").isoformat()),
-    ]  # 取走的那一轮开始在 09:05:00、14:30:00：取走都晚它 3 秒
+        (at(d, "9:00").isoformat(), at(d, "9:05:10").isoformat()),
+        (at(e, "14:15").isoformat(), at(e, "14:30:10").isoformat()),
+    ]  # 问出口时刻在 09:05:10、14:30:10：第二天晚于 14:30:00 开做
     return first, second
 
 
@@ -386,3 +409,54 @@ def test_a_reminder_taken_before_he_starts_is_marked_through_the_real_runtime(tm
     finally:
         for world in worlds.values():
             world.close()
+
+
+def test_claimed_without_ask_writes_no_said_and_never_pollutes_night_gate(world: World) -> None:
+    """裁定 133：宿主只领走（``claim``）但转写从未实证问出（无 ``ask``），不写 ``SaidLine``，夜间门禁不判「说了/说错」、
+    不累加连错静默，权重表也不标 ``reminded``；超 24 小时补证窗后清扫才记 ``expired``。"""
+
+    import json
+
+    from habitus.runtime.foresight_feedback import RETENTION, FeedbackLog
+
+    # 连续两天都只领未问、且他当天也没做写周报：若被误当「说了」会在第 2 晚连错 2 次进静默
+    for index in range(2):
+        d = day_of(index)
+        if index:
+            world.night(d)
+        world.turn(d, "8:30", "9:00", OTHER)
+        assert [row["request_id"] for row in world.site.rows()] == [request_id(d)]
+        assert [item.request_id for item in world.claim(d, "9:05:03")] == [request_id(d)]
+        assert world.site.said(d) == []  # 只领未问绝不写 SaidLine
+        result = world.night(d + timedelta(days=1))
+        record = world.record(d)
+        segment = _first(record)
+        assert (segment.said, segment.bucket.value, segment.result.value) == (False, "提醒没说", "不算")
+        assert record.table.gate_of(WEEKLY) == WordGate(Mode.REMIND, 0, 0)  # 绝不累错进静默
+        assert _weights_report(result)["reminded"] == 0
+        assert world.said_report(result) == {
+            "unplaced": 0,
+            "mismatched": 0,
+            "after_start": 0,
+            "shifted": 0,
+            "unreadable": 0,
+            "failed_days": 0,
+            "no_table": 0,
+        }
+
+    # 第 3 天：只领未问但之后他自己做了写周报 → 自然完成，不标 reminded
+    d2 = day_of(2)
+    world.turn(d2, "8:30", "9:00", OTHER)
+    assert [item.request_id for item in world.claim(d2, "9:05:03")] == [request_id(d2)]
+    world.turn(d2, "10:00", "10:30", WEEKLY)
+    res2 = world.night(day_of(3))
+    assert world.site.said(d2) == []
+    assert _first(world.record(d2)).said is False
+    assert _weights_report(res2)["reminded"] == 0
+
+    # 过了第 1 天的 deadline + 24h 补证窗，清扫写出 expired 审计事件
+    d0 = day_of(0)
+    world.site.outlet.sweep(at(d0 + timedelta(days=1), "0:00") + RETENTION)
+    fb_path = FeedbackLog(world.config.foresight_root / "session", lane="session").path(d0)
+    events = [json.loads(line) for line in fb_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any(ev["event"] == "expired" and ev["request_id"] == request_id(d0) for ev in events)

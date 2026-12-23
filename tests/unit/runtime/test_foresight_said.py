@@ -136,3 +136,21 @@ def test_a_line_checks_its_own_values(tmp_path: Path) -> None:
         SaidLine("e1", "s-k0002", DAY, at("9:00").replace(tzinfo=None), at("9:05"))
     with pytest.raises(ForesightError, match="timezone"):
         SaidLine("e1", "s-k0002", DAY, at("9:00"), at("9:05").replace(tzinfo=None))
+
+
+def test_duplicate_request_ids_keep_first_line_and_short_write_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import habitus.runtime.foresight_said as module
+
+    log = log_of(tmp_path)
+    first = a_line(1)
+    second = SaidLine(first.request_id, first.word, first.day, first.reached_at, at("9:20"))
+    log.append(first)
+    log.append(second)
+    read = log.read(DAY)
+    assert read.lines == (first,) and read.unreadable == 0
+
+    monkeypatch.setattr(module.os, "write", lambda _fd, data: len(data) // 2)
+    with pytest.raises(OSError, match="only"):
+        log.append(a_line(2, word="s-k0009"))

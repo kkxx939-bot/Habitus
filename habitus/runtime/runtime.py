@@ -346,9 +346,7 @@ class Runtime:
     async def claim_reminders(
         self, *, host: str, session: str, at: datetime, limit: int
     ) -> tuple[ClaimedReminder, ...]:
-        """提醒出口的取口：宿主在他敲一句话时来取此刻可取的提醒（带租约）。预测层没开就是空。
-        ``limit`` 是正整数；超过 ``config.foresight.outlet_claim_limit`` 的按这个上限取（宿主那边的上限各自配，不因为配得大就一条都取不到）。
-        ``at`` 由宿主给、带时区。同步的文件读写下沉线程。"""
+        """提醒出口取口（裁定 64、133）：预测层关闭或有在途 ``BEHAVIOR_SESSION`` 分析任务时返回空（防跨宿主旧快照）。"""
 
         self._require_initialized("reminder claim")
         if at.utcoffset() is None:
@@ -356,7 +354,9 @@ class Runtime:
         if limit < 1:
             raise ValueError("limit must be a positive integer")
         outlet = self.components.outlet
-        if outlet is None:
+        conv = getattr(self.components, "conversation", None)
+        pending = () if conv is None else conv.source_coordinator.pending_deliveries
+        if outlet is None or any(d.consumer is ConversationSourceConsumer.BEHAVIOR_SESSION for d in pending):
             return ()
         capped = min(limit, self.config.foresight.outlet_claim_limit)
         return await asyncio.to_thread(outlet.claim, host, session, at, capped)

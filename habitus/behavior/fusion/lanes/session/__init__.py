@@ -26,10 +26,12 @@ from habitus.behavior.fusion.lanes.session.protocol import SESSION_PROTOCOL
 from habitus.behavior.fusion.lanes.session.recorder import SESSION_FUSION_VERSION, SessionTurnRecorder, session_observer
 from habitus.behavior.fusion.lanes.session.redaction import redact
 from habitus.behavior.fusion.lanes.session.reminders import (
+    AnsweredQuestion,
     NoReminders,
     PendingReminder,
     ReminderFeedback,
     ReminderResponse,
+    ScopedReminderFeedback,
 )
 from habitus.behavior.fusion.lanes.session.service import DescribedTurn, SessionTurnDescriber
 from habitus.behavior.fusion.lanes.session.unwatched import SessionUnwatchedRecorder, UnwatchedVerdict, judge_unwatched
@@ -40,11 +42,13 @@ __all__ = [
     "SESSION_PROMPT_VERSION",
     "SESSION_PROTOCOL",
     "SESSION_SYSTEM_PROMPT",
+    "AnsweredQuestion",
     "DescribedTurn",
     "NoReminders",
     "PendingReminder",
     "ReminderFeedback",
     "ReminderResponse",
+    "ScopedReminderFeedback",
     "SessionLane",
     "SessionLaneConfig",
     "SessionMessage",

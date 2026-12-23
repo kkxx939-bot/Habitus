@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Callable
@@ -27,6 +28,11 @@ from pathlib import Path
 
 from habitus.behavior.fusion.lanes.session import (
     SESSION_FUSION_VERSION,
+    AnsweredQuestion,
+    NoReminders,
+    PendingReminder,
+    ReminderFeedback,
+    ReminderResponse,
     SessionLane,
     SessionLaneConfig,
     SessionMessage,
@@ -67,6 +73,7 @@ from habitus.pre.conversation.messages import (
     ConversationMessageRole,
     ConversationToolResultStatus,
 )
+from habitus.runtime.foresight_outlet import ReminderOutlet
 
 _FINGERPRINT_SCHEMA = "conversation_behavior_session_processor_fingerprint_v1"
 # 子代理的会话不是这个人说的话。
@@ -86,7 +93,18 @@ def answered_question_tools(registry: ConversationAdapterRegistry) -> Callable[[
     return names
 
 
-_BUILTIN_QUESTION_TOOLS = answered_question_tools(ConversationAdapterRegistry.with_builtins())
+def async_question_tools(registry: ConversationAdapterRegistry) -> Callable[[str], frozenset[str]]:
+    """协议 → 那个宿主里作答晚到的提问工具名集合（与 ``question_evidence`` 完全同口径）。"""
+
+    def names(protocol: str) -> frozenset[str]:
+        return frozenset(tool.tool for tool in registry.question_tools(protocol) if tool.replies_later)
+
+    return names
+
+
+_BUILTIN_REGISTRY = ConversationAdapterRegistry.with_builtins()
+_BUILTIN_QUESTION_TOOLS = answered_question_tools(_BUILTIN_REGISTRY)
+_BUILTIN_ASYNC_QUESTION_TOOLS = async_question_tools(_BUILTIN_REGISTRY)
 
 
 #: 会话一支「确知在看到哪一刻」的记号文件（在这一支树外的根下，和这一支别的存储同一个根）。
@@ -233,6 +251,7 @@ def session_turns(
     envelope: ConversationSourceEnvelope,
     *,
     question_tools: tuple[str, ...] | None = None,
+    async_tools: frozenset[str] | None = None,
 ) -> tuple[SessionTurn, ...]:
     """把一份会话源信封拆成一轮一轮。子代理的会话一轮也不出。
 
@@ -241,16 +260,21 @@ def session_turns(
 
     if _SUBAGENT_MARK in envelope.conversation_id:
         return ()
+    later = _BUILTIN_ASYNC_QUESTION_TOOLS(envelope.protocol) if async_tools is None else async_tools
     return split_turns(
         envelope.conversation_id,
-        tuple(_message(item) for item in envelope.batch.messages),
+        tuple(_message(item, later) for item in envelope.batch.messages),
         question_tools=_BUILTIN_QUESTION_TOOLS(envelope.protocol) if question_tools is None else question_tools,
     )
 
 
-def _message(message: ConversationMessage) -> SessionMessage:
+def _message(message: ConversationMessage, async_tools: frozenset[str]) -> SessionMessage:
     content = message.content if isinstance(message.content, str) else canonical_json(message.content)
-    replies = parse_question_replies(content) if message.role is ConversationMessageRole.PROMPT else ()
+    replies = (
+        tuple(reply for reply in parse_question_replies(content) if reply.tool in async_tools)
+        if message.role is ConversationMessageRole.PROMPT and async_tools
+        else ()
+    )
     return SessionMessage(
         sequence=message.sequence,
         occurred_at=message.occurred_at,
@@ -261,7 +285,55 @@ def _message(message: ConversationMessage) -> SessionMessage:
         failed=message.tool_status is ConversationToolResultStatus.ERROR,
         mid_turn=message.mid_turn,
         answers=tuple((reply.call_id, reply.question, reply.answer) for reply in replies),
+        answer_indices=tuple(reply.index for reply in replies),
     )
+
+
+class _OutletReminderFeedback:
+    """提醒出口 → 会话 lane 反馈口的薄桥（裁定 133）：行为侧不认识出口，转换只发生在这座桥上。"""
+
+    def __init__(self, outlet: ReminderOutlet) -> None:
+        self.outlet = outlet
+
+    def open(self, at: datetime) -> tuple[PendingReminder, ...]:
+        return self.open_for(at, "")
+
+    def open_for(self, at: datetime, conversation_id: str) -> tuple[PendingReminder, ...]:
+        return tuple(
+            PendingReminder(reminder_id, asked_at, text, deadline)
+            for reminder_id, asked_at, text, deadline in self.outlet.open_reminders(at, conversation_id=conversation_id)
+        )
+
+    def respond(self, turn: str, response: ReminderResponse, *, at: datetime) -> None:
+        self.outlet.record_response(response.reminder_id, response.polarity, turn_key=turn, at=at)
+
+    def answered(self, calls: frozenset[str], at: datetime) -> frozenset[str]:
+        return frozenset(item.call_id for item in self.answered_questions(calls, at, ""))
+
+    def answered_questions(
+        self, calls: frozenset[str], at: datetime, conversation_id: str
+    ) -> frozenset[AnsweredQuestion]:
+        return frozenset(
+            AnsweredQuestion(call_id, index, question, question_id)
+            for call_id, index, question, question_id in self.outlet.answered_questions(
+                calls, at, conversation_id=conversation_id
+            )
+        )
+
+    def stage(self, turn: str, responses: tuple[ReminderResponse, ...], *, at: datetime) -> None:
+        self.outlet.stage_responses(turn, tuple((item.reminder_id, item.polarity) for item in responses), at=at)
+
+    def commit_staged(self, turn: str) -> None:
+        self.outlet.commit_staged_responses(turn)
+
+    def discard_staged(self, turn: str) -> None:
+        self.outlet.discard_staged_responses(turn)
+
+
+def build_session_reminders(outlet: ReminderOutlet | None) -> ReminderFeedback:
+    """预测层开着时把提醒出口接进会话 lane，关着时给显式空实现。"""
+
+    return NoReminders() if outlet is None else _OutletReminderFeedback(outlet)
 
 
 class BehaviorSessionConsumer:
@@ -279,11 +351,15 @@ class BehaviorSessionConsumer:
         store: BehaviorSessionOutputStore,
         *,
         question_tools: Callable[[str], tuple[str, ...]] = _BUILTIN_QUESTION_TOOLS,
+        async_tools: Callable[[str], frozenset[str]] = _BUILTIN_ASYNC_QUESTION_TOOLS,
+        observe_envelope: Callable[[ConversationSourceEnvelope], None] | None = None,
     ) -> None:
         self.lane = lane
         self.store = store
         self.output_store = store
         self.question_tools = question_tools
+        self.async_tools = async_tools
+        self.observe_envelope = observe_envelope
         config = SessionLaneConfig() if lane is None else lane.describer.config
         # 提示词、材料上限或回执形状变了，同一份源就该算另一种处理结果。
         self.processor_fingerprint = canonical_digest(
@@ -301,7 +377,7 @@ class BehaviorSessionConsumer:
         envelope: ConversationSourceEnvelope,
         lease: ConversationConsumerExecutionLease,
     ) -> ConversationConsumerRunResult:
-        turns = self._turns(envelope)
+        turns = await self._prepare(envelope)
         if isinstance(turns, ConversationConsumerRunResult):
             return turns
         assert self.lane is not None
@@ -318,7 +394,7 @@ class BehaviorSessionConsumer:
     ) -> ConversationConsumerRunResult:
         """重试账放弃了这份源：不再问模型，还没写进树的轮写成没读懂，照常留回执、落终态（信封因此可以释放）。"""
 
-        turns = self._turns(envelope)
+        turns = await self._prepare(envelope)
         if isinstance(turns, ConversationConsumerRunResult):
             return turns
         assert self.lane is not None
@@ -327,14 +403,23 @@ class BehaviorSessionConsumer:
         )
         return await self._receipt(envelope, lease, outcomes)
 
-    def _turns(self, envelope: ConversationSourceEnvelope) -> tuple[SessionTurn, ...] | ConversationConsumerRunResult:
-        """这份源要处理的轮；没有要处理的（行为侧没启用、子代理的会话、没有一轮）给出"跳过"。"""
+    async def _prepare(
+        self, envelope: ConversationSourceEnvelope
+    ) -> tuple[SessionTurn, ...] | ConversationConsumerRunResult:
+        """这份源要处理的轮：行为没开、子代理直接跳过；其余先从原始信封提提醒展示与固定选项证据，再拆轮（避免无完整轮的
+        批首作答或异步作答被 ``SKIP_NO_TURNS`` 吞掉，裁定 133）。"""
 
         if self.lane is None:
             return _skipped(SKIP_BEHAVIOR_DISABLED)
         if _SUBAGENT_MARK in envelope.conversation_id:
             return _skipped(SKIP_SUBAGENT)
-        turns = session_turns(envelope, question_tools=self.question_tools(envelope.protocol))
+        if self.observe_envelope is not None:
+            await asyncio.to_thread(self.observe_envelope, envelope)
+        turns = session_turns(
+            envelope,
+            question_tools=self.question_tools(envelope.protocol),
+            async_tools=self.async_tools(envelope.protocol),
+        )
         return turns if turns else _skipped(SKIP_NO_TURNS)
 
     async def _receipt(
@@ -371,16 +456,28 @@ def session_salvager(
     lane: SessionLane | None,
     *,
     question_tools: Callable[[str], tuple[str, ...]] = _BUILTIN_QUESTION_TOOLS,
+    async_tools: Callable[[str], frozenset[str]] = _BUILTIN_ASYNC_QUESTION_TOOLS,
+    observe_envelope: Callable[[ConversationSourceEnvelope], None] | None = None,
 ) -> Callable[[ConversationSourceEnvelope], None]:
-    """会话源"处理完了没有"的账坏了时由会话源那一侧调（``conversation.source.salvage``）：把这份源拆成轮，交给会话 lane
-    逐轮补救（裁定 67；"写没写过"的判法、那一天收不收都在行为侧）。行为侧没启用就什么都不做。"""
+    """会话源"处理完了没有"的账坏了时由会话源那一侧调（``conversation.source.salvage``）：先提原始信封里的提醒展示与固定
+    作答证据，再把这份源拆成轮交给会话 lane 逐轮补救（裁定 67、133）。行为侧没启用就什么都不做。"""
 
     if lane is None:
         return lambda _envelope: None
     session = lane
 
     def salvage(envelope: ConversationSourceEnvelope) -> None:
-        session.salvage(session_turns(envelope, question_tools=question_tools(envelope.protocol)))
+        if _SUBAGENT_MARK in envelope.conversation_id:
+            return
+        if observe_envelope is not None:
+            observe_envelope(envelope)
+        session.salvage(
+            session_turns(
+                envelope,
+                question_tools=question_tools(envelope.protocol),
+                async_tools=async_tools(envelope.protocol),
+            )
+        )
 
     return salvage
 
@@ -403,6 +500,9 @@ __all__ = [
     "UnwatchedGauge",
     "UnwatchedMark",
     "UnwatchedMarkError",
+    "answered_question_tools",
+    "async_question_tools",
+    "build_session_reminders",
     "session_salvager",
     "session_turns",
     "unwatched_gauge",

@@ -147,7 +147,7 @@ class Router:
         schema = dict(request.response_format.schema) if request.response_format is not None else None
         self.calls.append(Call(kind, name, text, messages, schema))
         if kind == "describe":
-            answer = self._describe()
+            answer = self._describe(schema)
         elif kind == "pick":
             answer = self._pick(text)
         elif kind == "classify":
@@ -158,7 +158,7 @@ class Router:
             raise answer
         return ModelResponse(content=answer, model=self.model, provider=self.provider_name, finish_reason="stop")
 
-    def _describe(self) -> str | BaseException:
+    def _describe(self, schema: dict[str, Any] | None = None) -> str | BaseException:
         self.describe_count += 1
         scripted = self.describes.pop(0) if self.describes else None
         if isinstance(scripted, BaseException):
@@ -166,6 +166,8 @@ class Router:
         if isinstance(scripted, Raw):
             return scripted.text
         body = scripted if isinstance(scripted, dict) else description(f"办事第{self.describe_count}件")
+        if schema is not None and "responses" in schema.get("required", ()) and "responses" not in body:
+            body = {**body, "responses": []}
         return json.dumps(body, ensure_ascii=False)
 
     def _pick(self, text: str) -> str | BaseException:

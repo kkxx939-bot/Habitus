@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -16,7 +15,7 @@ from habitus.scene.weights import WordEntry
 from habitus.scene.weights.gate_model import Mode, WordGate
 from tests.unit.runtime.daytime_site import MISSING, TODAY_DID, YESTERDAY, A, B, C, DaytimeSite, W, at, entry
 
-ID1 = "session.20260302.s-k0005.1"
+ID1 = "session.20260302.s-k0005.r1"
 
 
 @pytest.fixture
@@ -86,7 +85,7 @@ def _w_done_at_ten_unlooked(site: DaytimeSite, monkeypatch: pytest.MonkeyPatch) 
 def test_3_while_he_is_doing_it_nothing_is_hung_or_recorded(site: DaytimeSite, monkeypatch: pytest.MonkeyPatch) -> None:
     _w_done_at_ten_unlooked(site, monkeypatch)
 
-    site.record(at("10:15"), at("10:20"), B)  # 10:20:30 看：W 10:00 开始的，在 45 分钟之内；W 第 2 段最后一个时刻 0.73
+    site.record(at("10:14"), at("10:18"), B)  # 10:18:30 看：W 10:05 结束，在默认 15 分钟 doing_now 窗口内；W 第 2 段 0.73
 
     assert site.of(W) == []
     assert site.rows() == []
@@ -95,13 +94,13 @@ def test_3_while_he_is_doing_it_nothing_is_hung_or_recorded(site: DaytimeSite, m
 def test_4_after_the_window_it_is_hung_formed_at_the_last_moment(site: DaytimeSite) -> None:
     site.table(entry(W, bias=1.0))
     site.record(at("10:00"), at("10:05"), W)
-    site.record(at("10:15"), at("10:20"), B)
+    site.record(at("10:10"), at("10:15"), B)
 
-    site.record(at("10:55"), at("11:00"), C)  # 11:00:30 看：过了窗口
+    site.record(at("10:25"), at("10:30"), C)  # 10:30:30 看：过了默认 15 分钟 doing_now 窗口
 
     (line,) = site.of(W)
-    assert (line["segment"], line["verdict"], line["reached_at"]) == (2, "说", at("11:00").isoformat())
-    assert [(row["kind_token"], row["formed_at"]) for row in site.rows()] == [(W, at("11:00").isoformat())]
+    assert (line["segment"], line["verdict"], line["reached_at"]) == (2, "说", at("10:30").isoformat())
+    assert [(row["kind_token"], row["formed_at"]) for row in site.rows()] == [(W, at("10:30").isoformat())]
 
 
 # ── 5 下级算；窗口配成 0 ──────────────────────────────────────────────────
@@ -140,11 +139,11 @@ def test_5_the_same_turns_without_the_child_relation_hang_the_word(
 
 
 def test_5_with_a_window_of_zero_the_word_just_done_is_hung(site: DaytimeSite) -> None:
-    site.hook.config = replace(site.hook.config, merge_window_seconds=0)
+    site.hook.doing_now_seconds = 0
     site.table(entry(W, bias=1.0))
     site.record(at("10:00"), at("10:05"), W)
 
-    site.record(at("10:15"), at("10:20"), B)
+    site.record(at("10:08"), at("10:10"), B)
 
     assert [row["kind_token"] for row in site.rows()] == [W]
     assert [line["verdict"] for line in site.of(W)] == ["说"]
@@ -170,6 +169,7 @@ def test_7_at_the_daily_limit_the_segment_is_recorded_and_not_hung(site: Daytime
     site.table(rising())
     site.record(at("8:00"), at("8:05"), A)
     site.claim("c1", at("8:10"))
+    site.ask("c1", "该写报告了", at("8:12"))
     site.record(at("10:00"), at("10:20"), W)
 
     site.record(at("11:00"), at("11:10"), A)

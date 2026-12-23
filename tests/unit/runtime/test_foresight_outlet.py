@@ -1,7 +1,8 @@
-"""提醒出口的传输（裁定 64、129）：重写可取清单、按最晚时限取、租约、同一会话重取与续租、取走过的不再给别的会话、时限和租约
-按服务端的钟、取走时先写取走记录再按身份补"说了"的流水、时限后取不到、坏的取走记录清扫掉。
+"""提醒出口的传输与转写实证（裁定 64、129、133）：重写可取清单、按最晚时限取、租约、同一会话重取与续租、取走过的不再给别的
+会话、时限和租约按服务端的钟、领取不写"说了"的流水（只有转写实证问到了才幂等补写）、过了最晚时限立刻停发并保留 24 小时补证
+窗口、坏的取走记录清扫掉。
 
-出口的钟（服务端）由测试注入；``claim`` 的 ``at`` 是宿主的钟，只当取走时刻存下、抄进流水。"""
+出口的钟（服务端）由测试注入；``claim`` 的 ``at`` 是宿主的钟，只当取走时刻存下。"""
 
 from __future__ import annotations
 
@@ -10,8 +11,12 @@ from pathlib import Path
 
 import pytest
 
+from habitus.conversation.source import ConversationSourceEnvelope, conversation_source_request_digest
 from habitus.foresight import ForesightError
+from habitus.foundation.integrity import canonical_digest
 from habitus.foundation.observability import ObservationEvent
+from habitus.pre.conversation import ConversationAdapterContext, ConversationAdapterRegistry
+from habitus.runtime.foresight_feedback import RETENTION
 from habitus.runtime.foresight_outlet import OPTIONS, ClaimedReminder, OpenRequest, ReminderOutlet
 from habitus.runtime.foresight_outlet_store import OutletStore
 from habitus.runtime.foresight_said import SaidLine, SaidLog
@@ -70,6 +75,85 @@ def take(run: ReminderOutlet, session: str, at: datetime, *, server: datetime | 
 
     run.clock.moment = at if server is None else server  # type: ignore[attr-defined]
     return run.claim(host, session, at, 3)
+
+
+def ask_in_claude(
+    run: ReminderOutlet,
+    session: str,
+    text: str,
+    asked_at: datetime,
+    *,
+    answer: str = "知道了",
+    call_id: str = "call_1",
+    server: datetime | None = None,
+) -> int:
+    """用真实 ``claude_code`` 转写走 ``observe_envelope``，实证 agent 把提醒摆到他面前。"""
+
+    answered_at = asked_at + timedelta(seconds=1)
+    records = [
+        {
+            "type": "user",
+            "timestamp": (asked_at - timedelta(seconds=1)).isoformat(),
+            "message": {"role": "user", "content": "帮我看看"},
+        },
+        {
+            "type": "assistant",
+            "timestamp": asked_at.isoformat(),
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": call_id,
+                        "name": "AskUserQuestion",
+                        "input": {"questions": [{"question": text, "options": [{"label": opt} for opt in OPTIONS]}]},
+                    }
+                ],
+            },
+        },
+        {
+            "type": "user",
+            "timestamp": answered_at.isoformat(),
+            "message": {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": call_id,
+                        "content": f'Your questions have been answered: "{text}"="{answer}"',
+                    }
+                ],
+            },
+        },
+        {
+            "type": "assistant",
+            "timestamp": (answered_at + timedelta(seconds=1)).isoformat(),
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "好的。"}]},
+        },
+    ]
+    registry = ConversationAdapterRegistry.with_builtins()
+    adapted = registry.adapt("claude_code", {"records": records}, ConversationAdapterContext(session, 0, asked_at))
+    digest = conversation_source_request_digest(
+        conversation_id=session,
+        started_on=asked_at.date(),
+        protocol="claude_code",
+        batch=adapted.batch,
+        after_turn=adapted.after_turn,
+        omit_tool_call_ids=frozenset(),
+    )
+    envelope = ConversationSourceEnvelope.create(
+        conversation_id=session,
+        started_on=asked_at.date(),
+        protocol="claude_code",
+        batch=adapted.batch,
+        after_turn=adapted.after_turn,
+        omit_tool_call_ids=frozenset(),
+        delivery_id=canonical_digest(f"{session}:{call_id}:{asked_at.isoformat()}"),
+        request_digest=digest,
+        recorded_at=answered_at,
+    )
+    run.clock.moment = answered_at if server is None else server  # type: ignore[attr-defined]
+    return run.observe_envelope(envelope, registry=registry)
 
 
 def said_lines(tmp_path: Path) -> tuple[SaidLine, ...]:
@@ -146,80 +230,71 @@ def test_new_requests_are_not_starved_by_existing_claims_at_limit_one_and_three(
     ]
 
 
-def test_half_batch_said_failure_recovers_missing_said_first_and_keeps_fallback_reclaim(
+def test_asked_said_failure_recovers_idempotently_on_next_sweep_or_claim(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """半批写流水失败后：档 1（已有 claim 缺流水）> 档 2（新单）> 档 3（已有 claim 且有流水）；且同桶只读盘一次。"""
+    """转写实证问到了之后写 ``said`` 流水失败：单事实源保留 ``said_projected=False``，下一次清扫或领取自动补齐且不重复写。"""
 
-    run, _ = outlet(tmp_path)
+    run, recorder = outlet(tmp_path)
     log = run.said["session"]
-    real_append, real_read = log.append, log.read
-    appended: list[str] = []
-    reads = 0
+    real_append = log.append
+    tripped = False
 
-    def fail_second(line: SaidLine) -> None:
-        if line.request_id == "e2" and "e2" not in appended:
-            appended.append("e2")
-            raise OSError("disk full on second line")
+    def fail_once(line: SaidLine) -> None:
+        nonlocal tripped
+        if not tripped:
+            tripped = True
+            raise OSError("disk full on said")
         real_append(line)
 
-    def counted_read(day):  # type: ignore[no-untyped-def]
-        nonlocal reads
-        reads += 1
-        return real_read(day)
-
-    monkeypatch.setattr(log, "append", fail_second)
-    monkeypatch.setattr(log, "read", counted_read)
+    monkeypatch.setattr(log, "append", fail_once)
     t0 = ASKED + timedelta(minutes=10)
     e1 = request("e1", kind="s-k0001", deadline_hours=2)
     e2 = request("e2", kind="s-k0002", deadline_hours=3)
-    e3 = request("e3", kind="s-k0003", deadline_hours=4)
     run.publish("session", [e1, e2], now=t0)
-    with pytest.raises(OSError, match="disk full"):
-        take(run, SESSION, t0)
-    assert set(run.store.claims()) == {"e1", "e2"}
-    assert [line.request_id for line in said_lines(tmp_path)] == ["e1"]
+    assert ids(take(run, SESSION, t0, host="claude-code")) == ["e1", "e2"]
+    assert said_lines(tmp_path) == ()  # 领取本身不写流水
 
-    # 恢复后同批有 e1(档 3)、e2(档 1)、e3(档 2)：先用 limit=1 验证档 1 最优先
-    t1 = t0 + timedelta(minutes=2)
-    run.publish("session", [e1, e2, e3], now=t1)
-    reads = 0
-    run.clock.moment = t1  # type: ignore[attr-defined]
-    (recovered,) = run.claim("codex", SESSION, t1, 1)
-    assert (recovered.request_id, recovered.claimed_at) == ("e2", t0)
-    assert reads == 1  # 分流与 _record_said 共用缓存，同桶只读一次
-    assert [line.request_id for line in said_lines(tmp_path)] == ["e1", "e2"]
+    # 转写实证 e1 已问出（但写 said 第一次失败）：状态已落盘、said_projected 仍假、计入观测
+    assert ask_in_claude(run, SESSION, TEXT, t0 + timedelta(minutes=1), call_id="c1") == 0  # 两请求同文案歧义不误配
 
-    # 再造半批失败，用 limit=3 一次验齐 档 1 -> 档 2 -> 档 3 的完整顺序
-    run2, _ = outlet(tmp_path / "full")
+    # 换不同文案验证单条实证 + 写流水失败后的自动补齐
+    run2, rec2 = outlet(tmp_path / "unique")
     log2 = run2.said["session"]
     real_append2 = log2.append
-    tripped = False
+    tripped2 = False
 
-    def fail_b(line: SaidLine) -> None:
-        nonlocal tripped
-        if line.request_id == "b" and not tripped:
-            tripped = True
-            raise OSError("disk full on b")
+    def fail_once2(line: SaidLine) -> None:
+        nonlocal tripped2
+        if not tripped2:
+            tripped2 = True
+            raise OSError("disk full on e1")
         real_append2(line)
 
-    monkeypatch.setattr(log2, "append", fail_b)
-    ra = request("a", kind="s-k0001", deadline_hours=2)
-    rb = request("b", kind="s-k0002", deadline_hours=3)
-    rc = request("c", kind="s-k0003", deadline_hours=4)
-    run2.publish("session", [ra, rb], now=t0)
-    with pytest.raises(OSError, match="disk full on b"):
-        take(run2, SESSION, t0)
-    run2.publish("session", [ra, rb, rc], now=t1)
-    batch = take(run2, SESSION, t1)
-    assert [(item.request_id, item.claimed_at) for item in batch] == [("b", t0), ("c", t1), ("a", t0)]
-    assert [line.request_id for line in said_log(tmp_path / "full").read(FORMED.date()).lines] == ["a", "b", "c"]
+    monkeypatch.setattr(log2, "append", fail_once2)
+    u1 = OpenRequest("u1", "s-k0001", "该写周报了", FORMED + timedelta(hours=4), FORMED, 1, FORMED.date(), "session")
+    run2.publish("session", [u1], now=t0)
+    take(run2, SESSION, t0, host="claude-code")
+    asked_at = t0 + timedelta(minutes=1)
+    assert ask_in_claude(run2, SESSION, "该写周报了", asked_at, call_id="cu1") == 1
+    assert run2.store.claims()["u1"]["asked"]["said_projected"] is False
+    assert said_log(tmp_path / "unique").read(FORMED.date()).lines == ()
+    assert any(event.operation == "outlet_settle" and event.status.value == "failure" for event in rec2.events)
+
+    # 下一次 sweep 自动补齐流水并把 said_projected 置真，且不再重复写
+    run2.sweep(t0 + timedelta(minutes=2))
+    assert run2.store.claims()["u1"]["asked"]["said_projected"] is True
+    assert said_log(tmp_path / "unique").read(FORMED.date()).lines == (
+        SaidLine("u1", "s-k0001", FORMED.date(), FORMED, asked_at),
+    )
+    run2.sweep(t0 + timedelta(minutes=3))
+    assert len(said_log(tmp_path / "unique").read(FORMED.date()).lines) == 1
+    assert recorder.events is not None
 
 
 def test_unreadable_said_bucket_is_isolated_without_blocking_healthy_buckets(tmp_path) -> None:
     """某个 (lane, day) 的流水读盘抛 OSError 时只隔离该坏桶并记观测，不拖垮健康日或另一支。"""
 
-    # 同支两日：bad_day 的 said 是悬空链接，good_day 健康
     bad_day = FORMED.date()
     good_day = bad_day + timedelta(days=1)
     run, recorder = outlet(tmp_path / "days")
@@ -232,7 +307,7 @@ def test_unreadable_said_bucket_is_isolated_without_blocking_healthy_buckets(tmp
     run.publish("session", [bad_req, good_req], now=now)
     given = take(run, SESSION, now)
     assert ids(given) == ["good1"]
-    assert [line.request_id for line in log.read(good_day).lines] == ["good1"]
+    assert log.read(good_day).lines == ()  # 领取不写流水
     (failed,) = [event for event in recorder.events if event.operation == "outlet_said_read"]
     assert failed.status.value == "failure" and failed.attributes["failed_buckets"] == 1
 
@@ -256,7 +331,7 @@ def test_unreadable_said_bucket_is_isolated_without_blocking_healthy_buckets(tmp
 
 
 def test_a_republished_request_with_another_day_reads_the_bucket_of_its_old_claim(tmp_path) -> None:
-    """同一 ``request_id`` 已被本会话取走（流水在旧那一天），又以另一天重发：分档读旧取走记录那一天的桶；那一桶坏了只隔离
+    """同一 ``request_id`` 已被本会话取走（旧那一天），又以另一天重发：分档读旧取走记录那一天的桶；那一桶坏了只隔离
     这一条，同批健康的新单照常发、不抛。"""
 
     old_day = FORMED.date()
@@ -268,7 +343,7 @@ def test_a_republished_request_with_another_day_reads_the_bucket_of_its_old_clai
     first = OpenRequest("r1", "s-k0001", TEXT, deadline, FORMED, 1, old_day, "session")
     run.publish("session", [first], now=now)
     assert ids(take(run, SESSION, now)) == ["r1"]
-    log.path(old_day).unlink()
+    log.directory.mkdir(parents=True, exist_ok=True)
     log.path(old_day).symlink_to(tmp_path / "missing-target.jsonl")  # 旧那一天的流水坏了
 
     moved = OpenRequest("r1", "s-k0001", TEXT, deadline, FORMED, 1, new_day, "session")
@@ -277,7 +352,6 @@ def test_a_republished_request_with_another_day_reads_the_bucket_of_its_old_clai
     given = take(run, SESSION, now + timedelta(minutes=2))
 
     assert ids(given) == ["g1"]
-    assert [line.request_id for line in log.read(new_day).lines] == ["g1"]
     assert run.store.claims()["r1"]["request"]["day"] == old_day.isoformat()
     (failed,) = [event for event in recorder.events if event.operation == "outlet_said_read"]
     assert failed.attributes["failed_buckets"] == 1
@@ -291,7 +365,8 @@ def test_swept_broken_claim_with_existing_said_is_skipped_and_never_reassigned(t
     e1 = request("e1", kind="s-k0001", deadline_hours=3)
     e2 = request("e2", kind="s-k0002", deadline_hours=4)
     run.publish("session", [e1], now=now)
-    assert ids(take(run, SESSION, now)) == ["e1"]
+    assert ids(take(run, SESSION, now, host="claude-code")) == ["e1"]
+    assert ask_in_claude(run, SESSION, TEXT, now + timedelta(seconds=10)) == 1
     (tmp_path / "outlet" / "claims" / "e1.json").write_text("{broken", encoding="utf-8")
     run.publish("session", [e1, e2], now=now + timedelta(minutes=1))
 
@@ -301,7 +376,7 @@ def test_swept_broken_claim_with_existing_said_is_skipped_and_never_reassigned(t
     assert "e1" not in run.store.claims()
     # 原会话也拿不到被清扫后归属未知的 e1（防止重造新 claimed_at）
     assert take(run, SESSION, now + timedelta(minutes=3)) == ()
-    assert len(said_lines(tmp_path)) == 2
+    assert len(said_lines(tmp_path)) == 1
     orphans = [event for event in recorder.events if event.operation == "outlet_claim_orphan_said"]
     assert len(orphans) == 2 and all(event.attributes["skipped"] == 1 for event in orphans)
 
@@ -318,28 +393,36 @@ def test_nothing_published_means_nothing_to_claim(tmp_path) -> None:
 # ── 取走过的不再给别的会话；取走时记"说了" ─────────────────────────────
 
 
-def test_the_first_claim_writes_the_claim_record_and_one_said_line(tmp_path) -> None:
+def test_the_first_claim_writes_the_claim_record_and_only_asked_writes_said(tmp_path) -> None:
     run, _ = outlet(tmp_path)
     now = ASKED + timedelta(minutes=10)
     run.publish("session", [request()], now=now)
     host_at = now + timedelta(seconds=3)
-    (got,) = take(run, SESSION, host_at, server=now)
+    (got,) = take(run, SESSION, host_at, server=now, host="claude-code")
     assert got.claimed_at == host_at and got.lease_until == now + timedelta(minutes=30)
     assert (tmp_path / "outlet" / "claims" / "e1.json").is_file()
-    assert said_lines(tmp_path) == (SaidLine("e1", "s-k0002", FORMED.date(), FORMED, host_at),)
+    assert said_lines(tmp_path) == ()  # 领取本身不写"说了"
+    asked_at = now + timedelta(seconds=20)
+    assert ask_in_claude(run, SESSION, TEXT, asked_at) == 1
+    assert said_lines(tmp_path) == (SaidLine("e1", "s-k0002", FORMED.date(), FORMED, asked_at),)
 
 
 def test_reclaiming_in_the_same_session_never_adds_a_second_said_line(tmp_path) -> None:
     run, _ = outlet(tmp_path)
     now = ASKED + timedelta(minutes=10)
     run.publish("session", [request()], now=now)
-    (first,) = take(run, SESSION, now)
-    (within,) = take(run, SESSION, now + timedelta(minutes=5))  # 租约内：原样再给
-    (renewed,) = take(run, SESSION, now + timedelta(minutes=31))  # 租约过期：续租
+    (first,) = take(run, SESSION, now, host="claude-code")
+    (within,) = take(run, SESSION, now + timedelta(minutes=5), host="claude-code")  # 租约内：原样再给
+    (renewed,) = take(run, SESSION, now + timedelta(minutes=31), host="claude-code")  # 租约过期：续租
     assert within == first
     assert renewed.claimed_at == first.claimed_at == now  # 续租：宿主按它判是同一次，不再注入
     assert renewed.lease_until == now + timedelta(minutes=61)
-    assert said_lines(tmp_path) == (SaidLine("e1", "s-k0002", FORMED.date(), FORMED, now),)
+    assert said_lines(tmp_path) == ()
+    asked_at = now + timedelta(minutes=32)
+    assert ask_in_claude(run, SESSION, TEXT, asked_at) == 1
+    assert ask_in_claude(run, SESSION, TEXT, asked_at) == 0  # 重放幂等
+    assert said_lines(tmp_path) == (SaidLine("e1", "s-k0002", FORMED.date(), FORMED, asked_at),)
+    assert take(run, SESSION, now + timedelta(minutes=33), host="claude-code") == ()  # 已问出不再发
 
 
 def test_a_claimed_request_is_never_handed_to_another_session(tmp_path) -> None:
@@ -352,10 +435,12 @@ def test_a_claimed_request_is_never_handed_to_another_session(tmp_path) -> None:
     assert take(run, "codex-thread-2", now + timedelta(minutes=31)) == ()  # 租约过期以后也不给
     assert take(run, "claude-s3", now + timedelta(hours=1), host="claude-code") == ()
     assert ids(take(run, SESSION, now + timedelta(hours=1))) == ["e1"]  # 原来的会话续租照旧
-    assert len(said_lines(tmp_path)) == 1
-    # 过了最晚时限谁都取不到，取走记录也清掉；流水留着
+    assert said_lines(tmp_path) == ()
+    # 过了最晚时限谁都取不到，但取走记录在 24h 补证窗内保留；超补证窗才清
     assert take(run, SESSION, item.deadline) == ()
-    assert run.store.claims() == {} and len(said_lines(tmp_path)) == 1
+    assert "e1" in run.store.claims() and run.store.claims()["e1"]["holder"] is None
+    run.sweep(item.deadline + RETENTION)
+    assert run.store.claims() == {}
 
 
 def test_two_sessions_claiming_at_the_same_instant_never_both_get_the_request(tmp_path) -> None:
@@ -379,14 +464,14 @@ def test_two_sessions_claiming_at_the_same_instant_never_both_get_the_request(tm
         for thread in threads:
             thread.join()
         assert len(got["s-0"]) + len(got["s-1"]) == 1, (round_number, got)
-    assert len(said_lines(tmp_path)) == 20
+    assert len(run.store.claims()) == 20 and said_lines(tmp_path) == ()
 
 
 # ── 时限、清扫、租约用服务端的钟 ───────────────────────────────────
 
 
 def test_a_slow_host_clock_cannot_claim_a_request_whose_deadline_passed_on_the_server(tmp_path) -> None:
-    """时限是那一天结束：服务端已过零点、宿主的钟还在前一天 23:58，取不到前一天的；取走记录也按服务端的钟清掉。"""
+    """时限是那一天结束：服务端已过零点、宿主的钟还在前一天 23:58，取不到前一天的；补证窗到期后取走记录按服务端的钟清掉。"""
 
     run, _ = outlet(tmp_path)
     item = request(deadline_hours=10)  # 2026-10-23 00:00
@@ -397,6 +482,8 @@ def test_a_slow_host_clock_cannot_claim_a_request_whose_deadline_passed_on_the_s
     run.publish("session", [item], now=ASKED)
     assert take(run, SESSION, item.deadline - timedelta(minutes=10), server=item.deadline - timedelta(minutes=5))
     assert take(run, SESSION, item.deadline - timedelta(minutes=2), server=midnight) == ()
+    assert run.store.claims()["e1"]["holder"] is None  # 立刻停发，但保留 24h 补证窗
+    run.sweep(item.deadline + RETENTION)
     assert run.store.claims() == {}
 
 
@@ -434,71 +521,45 @@ def test_sweeping_uses_the_server_clock_inside_a_claim(tmp_path) -> None:
 # ── 取走记录和流水之间出错 ──────────────────────────────────────────
 
 
-def test_a_failed_said_write_fails_the_claim_and_the_same_session_fills_the_line_in_next_time(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    run, _ = outlet(tmp_path)
-    log = run.said["session"]
-    real = log.append
-    failures: list[SaidLine] = []
-
-    def once(line: SaidLine) -> None:
-        if not failures:
-            failures.append(line)
-            raise OSError("disk full")
-        real(line)
-
-    monkeypatch.setattr(log, "append", once)
-    now = ASKED + timedelta(minutes=10)
-    run.publish("session", [request()], now=now)
-    with pytest.raises(OSError):
-        take(run, SESSION, now)
-    assert (tmp_path / "outlet" / "claims" / "e1.json").is_file()  # 取走记录先写了
-    assert said_log(tmp_path).read(FORMED.date()).lines == ()
-    assert take(run, "codex-thread-2", now + timedelta(minutes=1)) == ()  # 别的会话拿不到
-    (got,) = take(run, SESSION, now + timedelta(minutes=2))  # 同一会话下一句：拿回原样、补上流水
-    assert got.claimed_at == now
-    assert said_lines(tmp_path) == (SaidLine("e1", "s-k0002", FORMED.date(), FORMED, now),)
-    take(run, SESSION, now + timedelta(minutes=3))
-    assert len(said_lines(tmp_path)) == 1
-
-
-def test_a_claim_written_through_but_lost_on_the_way_is_said_and_gone_once_the_list_is_rewritten(tmp_path) -> None:
-    """两样都写了、宿主没收到：流水有这一行；口下一轮整份重写清单不带它，谁再来取都拿不到（记了说了、人没被问到）。"""
+def test_a_claim_retracted_from_open_still_records_late_asked_evidence(tmp_path) -> None:
+    """取走后清单撤回该请求：后续谁都领不到，但原取走记录保留，晚到转写实证问出后仍能补记"说了"。"""
 
     run, _ = outlet(tmp_path)
     now = ASKED + timedelta(minutes=10)
     run.publish("session", [request()], now=now)
-    take(run, SESSION, now)
+    take(run, SESSION, now, host="claude-code")
     run.publish("session", [], now=now + timedelta(minutes=1))
-    assert take(run, SESSION, now + timedelta(minutes=2)) == ()
+    assert take(run, SESSION, now + timedelta(minutes=2), host="claude-code") == ()
     assert take(run, "codex-thread-2", now + timedelta(minutes=2)) == ()
-    assert len(said_lines(tmp_path)) == 1
+    assert said_lines(tmp_path) == ()  # 还没问出不记"说了"
+    asked_at = now + timedelta(minutes=3)
+    assert ask_in_claude(run, SESSION, TEXT, asked_at) == 1
+    assert said_lines(tmp_path) == (SaidLine("e1", "s-k0002", FORMED.date(), FORMED, asked_at),)
 
 
-def test_said_lines_go_to_the_day_of_the_request_not_the_day_of_the_claim(tmp_path) -> None:
+def test_said_lines_go_to_the_day_of_the_request_not_the_day_of_the_ask(tmp_path) -> None:
     run, _ = outlet(tmp_path)
     item = request(deadline_hours=12)  # 时限在第二天 02:00（只为造这一种情形）
     run.publish("session", [item], now=ASKED)
     after_midnight = datetime(2026, 10, 23, 0, 30, tzinfo=CST)
-    take(run, SESSION, after_midnight)
+    take(run, SESSION, after_midnight, host="claude-code")
+    assert ask_in_claude(run, SESSION, TEXT, after_midnight + timedelta(seconds=5)) == 1
     assert [line.day for line in said_lines(tmp_path)] == [FORMED.date()]
     assert not said_log(tmp_path).path(after_midnight.date()).exists()
 
 
-def test_checking_for_a_said_line_reads_the_requests_day_even_after_the_server_passed_midnight(tmp_path) -> None:
-    """请求的那一天是 D：服务端 D 23:55 第一次取，流水进 D 的文件；同一会话在服务端仍是 D、已过零点（租约内）、租约过期续租时
-    再取，查"记过没有"读的都是 D 的文件，流水不多出第二行。"""
+def test_late_transcript_after_midnight_still_attributes_within_retention(tmp_path) -> None:
+    """请求日 D、时限 D+1 00:00：D 23:59 问出、D+1 00:05 送达转写仍在 24h 补证窗内，照常归属并记入 D 日流水。"""
 
     run, _ = outlet(tmp_path)
-    item = request(deadline_hours=12)  # 时限在 D+1 02:00（只为造这一种情形）
+    item = request(deadline_hours=10)  # D+1 00:00
     run.publish("session", [item], now=ASKED)
     first_at = datetime(2026, 10, 22, 23, 55, tzinfo=CST)
-    take(run, SESSION, first_at)
-    for moment in (first_at + timedelta(minutes=3), first_at + timedelta(minutes=15), first_at + timedelta(minutes=40)):
-        (got,) = take(run, SESSION, moment)
-        assert got.claimed_at == first_at
-    assert said_lines(tmp_path) == (SaidLine("e1", "s-k0002", FORMED.date(), FORMED, first_at),)
+    take(run, SESSION, first_at, host="claude-code")
+    asked_at = datetime(2026, 10, 22, 23, 59, tzinfo=CST)
+    delivered_at = datetime(2026, 10, 23, 0, 5, tzinfo=CST)
+    assert ask_in_claude(run, SESSION, TEXT, asked_at, server=delivered_at) == 1
+    assert said_lines(tmp_path) == (SaidLine("e1", "s-k0002", FORMED.date(), FORMED, asked_at),)
     assert not said_log(tmp_path).path(FORMED.date() + timedelta(days=1)).exists()
 
 

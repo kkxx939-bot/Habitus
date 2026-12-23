@@ -42,6 +42,8 @@ class SessionMessage:
     failed: bool = False
     mid_turn: bool = False
     answers: tuple[tuple[str, str, str], ...] = ()
+    question_index: int | None = None
+    answer_indices: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "role", SessionMessageRole(self.role))
@@ -51,6 +53,10 @@ class SessionMessage:
             raise BehaviorFusionError("session message occurred_at must be timezone-aware")
         if self.answers and self.role is not SessionMessageRole.PROMPT:
             raise BehaviorFusionError("only the person's words can carry answers")
+        if self.answer_indices and len(self.answer_indices) != len(self.answers):
+            raise BehaviorFusionError("answer_indices must match answers length")
+        if self.question_index is not None and self.question_index < 0:
+            raise BehaviorFusionError("question_index must be a non-negative integer")
 
 
 @dataclass(frozen=True)
@@ -139,6 +145,7 @@ def encode_turn(turn: SessionTurn) -> dict[str, Any]:
                 "tool_name": item.tool_name,
                 "tool_call_id": item.tool_call_id,
                 "failed": item.failed,
+                **({} if item.question_index is None else {"question_index": item.question_index}),
             }
             for item in turn.messages
         ],
@@ -165,6 +172,7 @@ def decode_turn(raw: Mapping[str, Any]) -> SessionTurn:
                     tool_name=None if item["tool_name"] is None else str(item["tool_name"]),
                     tool_call_id=None if item["tool_call_id"] is None else str(item["tool_call_id"]),
                     failed=bool(item["failed"]),
+                    question_index=None if item.get("question_index") is None else int(item["question_index"]),
                 )
                 for item in raw["messages"]
             ),

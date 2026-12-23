@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 #: Codex Desktop 的异步作答：agent 用 ``request_user_input_async`` 问完就接着干活，他作答之后以一条用户消息回来，
 #: 标签里是一个 JSON 数组，每题带 ``questionItemId``、``question``、``answer``。
@@ -33,19 +33,22 @@ class QuestionTool:
 
 @dataclass(frozen=True)
 class QuestionReply:
-    """作答消息里的一题：哪次提问调用（``call_id``）的第几题、题目、他的作答。"""
+    """作答消息里的一题：哪次提问调用（``call_id``）的第几题、题目、他的作答、用的提问工具名。``index_explicit`` 为假时
+    ``questionItemId`` 没写题号，只在整条作答只有这一题时按第 0 题收。"""
 
     call_id: str
     index: int
     question: str
     answer: str
+    index_explicit: bool = True
+    tool: str = field(default="", compare=False)
 
 
 def parse_question_replies(content: str) -> tuple[QuestionReply, ...]:
     """``<send_user_message_question_reply>`` 作答消息 → 每一题的作答。会话 lane 与提醒出口都按这一份认。
 
-    形状不对（没有标签、不是 JSON 数组）给空：那条消息照旧当人说的话。某一题没有文字 ``answer``、或 ``questionItemId``
-    认不出提问调用的，那一题不算。
+    形状不对（没有标签、不是 JSON 数组）给空：那条消息照旧当人说的话。某一题没有文字 ``answer``、``questionItemId``
+    认不出提问调用（工具名或 call_id 不是非空文字、题号是负数或布尔），或整条有几题却没写题号的，那一题不算。
     """
 
     body = content.strip()
@@ -65,13 +68,19 @@ def parse_question_replies(content: str) -> tuple[QuestionReply, ...]:
         if not isinstance(item, dict) or not isinstance(answer := item.get("answer"), str):
             continue
         identity = _question_item(item.get("questionItemId"))
-        if identity is not None:
-            found.append(QuestionReply(identity[0], identity[1], str(item.get("question", "")), answer))
+        if identity is None:
+            continue
+        tool, call_id, index = identity
+        if index is None and len(items) != 1:
+            continue  # 几题一起答却没写题号：认不出是哪一题，不按第 0 题猜
+        question = str(item.get("question", ""))
+        found.append(QuestionReply(call_id, 0 if index is None else index, question, answer, index is not None, tool))
     return tuple(found)
 
 
-def _question_item(value: object) -> tuple[str, int] | None:
-    """``questionItemId`` 是一段 JSON 文本：``["request_user_input_async","call_xxx",0]`` —— 工具名、call_id、第几题。"""
+def _question_item(value: object) -> tuple[str, str, int | None] | None:
+    """``questionItemId`` 是一段 JSON 文本：``["request_user_input_async","call_xxx",0]`` —— 工具名、call_id、第几题。
+    没写题号给 ``None``；题号写了却不是非负整数的整题不认。"""
 
     if not isinstance(value, str):
         return None
@@ -79,10 +88,17 @@ def _question_item(value: object) -> tuple[str, int] | None:
         parts = json.loads(value)
     except ValueError:
         return None
-    if not (isinstance(parts, list) and len(parts) >= 2 and isinstance(parts[1], str) and parts[1]):
+    if not (isinstance(parts, list) and len(parts) >= 2):
         return None
-    index = parts[2] if len(parts) >= 3 and isinstance(parts[2], int) and not isinstance(parts[2], bool) else 0
-    return parts[1], index
+    tool, call_id = parts[0], parts[1]
+    if not (isinstance(tool, str) and tool.strip() and isinstance(call_id, str) and call_id):
+        return None
+    if len(parts) < 3:
+        return tool, call_id, None
+    index = parts[2]
+    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+        return None
+    return tool, call_id, index
 
 
 __all__ = ["QUESTION_REPLY_TAG", "QuestionReply", "QuestionTool", "parse_question_replies"]

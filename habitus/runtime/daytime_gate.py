@@ -17,15 +17,15 @@
 4. 每个词还开着的那一段（``scene.weights.open_segments``），每个时刻的把握和晚上同一个口（``gate_facts.gate_moments``）。此刻
    在线上才算到线：只拿这一段最后一个时刻交给门禁的 ``first_reach``（第 1 关不过的段 ``judge_open_segment`` 不给到线时刻，所以
    先找），更早的时刻到过线不算；不在线上这个词什么都不做。他正在做的也什么都不做：这个词自己或它的下级在那两天的事或短期
-   续话活跃区间里有一条已开始且最后所见在此刻往前 ``merge_window_seconds`` 秒之内（``gate.doing_now``）。剩下的就判：自然做过
+   续话活跃区间里有一条已开始且最后所见在此刻往前 ``doing_now_seconds`` 秒之内（``gate.doing_now``，独立于历史合并窗口
+   ``temporal.merge_window_seconds``，默认 ``foresight.doing_now_minutes = 15``）。剩下的就判：自然做过
    几次取表里的，"今天已经占了几次"是这一支"说了"的流水里那一天、这个词的行数（挂在出口里没被取走的不数）。
 5. 这一段（那一天、词、段号）今天已经记过就不再记；"记过哪些段"在进程里，某一天第一次用到时从那一天的文件里读回来。一行的
    到线时刻、把握和判定是这一段第一次被看到此刻在线上（他又没在做）那一轮的，不是"写没写进出口"。
 6. 这一支此刻该挂着的全部：判成"说"、流水里没有一行落进这一段（到线时刻不早于这一段的开段）、词表里取得到这个活着的词的，
-   各出一条——身份 ``<lane>.<那一天 YYYYMMDD>.<词>.<今天第几条>``（流水里已有的行数 + 1）、话是现成的提醒句
-   ``reminder_sentence``、时限是那一天结束（下一天本地零点）、形成时刻是这一段最后一个时刻。整份交给 ``ReminderOutlet.publish``，
-   一条都没有也发一份空的（收回上一轮挂着、这一轮不该挂的）。口的钟换成本地日子不是那一天（前一天晚到的一轮）时不发。流水
-   在出口的锁外读：读到 0 以后那一条刚被取走、口又发出同一个身份时，取走记录认得它，别的会话拿不到，下一轮读到 1 就收回。
+   各出一条机会（带开段时刻、到线时刻、当日上限）交给 ``ReminderOutlet.publish_opportunities``（裁定 133）：由出口在锁内按
+   ``formed_at >= segment_started_at`` 锚定稳定身份（``<lane>.<YYYYMMDD>.<词>.r<序号>`` 或沿用既有领取身份）并按当日名额把关；
+   一条都没有也发一份空的（收回上一轮挂着、这一轮不该挂的）。口的钟换成本地日子不是那一天（前一天晚到的一轮）时不发。
 
 等它做完再处理下一轮：外层 ``asyncio.Lock`` 在事件循环上排队，线程内再用 ``threading.RLock`` 串起状态读写、缓存更新与
 ``outlet.publish``（避免任务取消后两次线程重叠执行）；权重表、概念集、提醒表的缓存记号除日期外纳入盘上相关文件指纹，同日
@@ -52,7 +52,7 @@ from habitus.behavior.tree import BehaviorTree
 from habitus.conditions import DayTypeCalendar
 from habitus.config import HabitusConfig
 from habitus.runtime.daytime_log import DaytimeLog, daytime_log_of
-from habitus.runtime.foresight_outlet import OpenRequest, ReminderOutlet
+from habitus.runtime.foresight_outlet import OpenOpportunity, ReminderOutlet
 from habitus.runtime.foresight_said import SaidLine, SaidLog, said_log_of
 from habitus.runtime.generation_weights import gate_rules, parents_of, scene_branch_root, weights_config
 from habitus.runtime.scene_vocabulary import kind_resolution
@@ -102,11 +102,11 @@ def today_events(
 
 @dataclass(frozen=True)
 class _Say:
-    """这一轮判成"说"、要挂进出口的一条：词、今天第几条、到线的那一刻（这一段最后一个时刻）。"""
+    """这一轮判成"说"、要挂进出口的一条机会：词、到线的那一刻（这一段最后一个时刻）、这一段开段的时刻。"""
 
     word: str
-    number: int
     reached_at: datetime
+    segment_started_at: datetime
 
 
 @dataclass(frozen=True)
@@ -162,12 +162,15 @@ class DaytimeGate:
         kinds: BehaviorKindStore,
         zone: tzinfo,
         clock: Callable[[], datetime],
+        doing_now_seconds: int | None = None,
     ) -> None:
         self.unsealed, self.reader, self.weights, self.concepts = unsealed, reader, weights, concepts
         self.calendar, self.config, self.rules, self.gate, self.log = calendar, config, rules, gate, log
         #: 组合根造的那一个提醒出口（取口用的同一个实例）、这一支"说了"的流水（只读）、这一支的词表状态（只读，取提醒句）。
         self.outlet, self.said, self.kinds = outlet, said, kinds
         self.zone, self.clock = zone, clock
+        #: 白天"正在做"防打扰与续话活跃窗口（秒），默认取自 ``foresight.doing_now_minutes``（独立于历史切段合并窗口）。
+        self.doing_now_seconds = config.merge_window_seconds if doing_now_seconds is None else doing_now_seconds
         self._lock = asyncio.Lock()
         #: 线程内串行锁：包住状态读写、缓存更新与 ``outlet.publish``，防止任务取消后两次 ``_look`` 线程重叠。
         self._state_lock = threading.RLock()
@@ -235,8 +238,8 @@ class DaytimeGate:
             says = self._judge(seen, table, material, segments, events, said, active, done)
             if seen.at.astimezone(self.zone).date() == day:
                 # 前一天晚到的一轮不发：整份重写会用前一天的段清掉今天挂着的
-                requests = _requests(self.kinds, self.said.lane, self.zone, day, says)
-                self.outlet.publish(self.said.lane, requests, now=seen.at)
+                opportunities = _opportunities(self.kinds, self.said.lane, self.zone, day, says, self.rules.daily_limit)
+                self.outlet.publish_opportunities(self.said.lane, opportunities, now=seen.at)
 
     def _judge(
         self,
@@ -257,7 +260,7 @@ class DaytimeGate:
             # 此刻在线上才算到线：只看这一段最后一个时刻
             moments = gate_moments(entry, segment)[-1:]
             reached = first_reach(moments, material.gate.line)
-            if reached is None or doing_now(events, word, seen.at, self.config.merge_window_seconds, active=active):
+            if reached is None or doing_now(events, word, seen.at, self.doing_now_seconds, active=active):
                 continue
             taken = [line for line in said if line.word == word]
             verdict = judge_open_segment(
@@ -281,7 +284,7 @@ class DaytimeGate:
                 )
                 done.add((word, segment.number))
             if verdict is Verdict.SAY and not _said_in(taken, segment.started_at):
-                says.append(_Say(word, len(taken) + 1, reached[0]))
+                says.append(_Say(word, reached[0], segment.started_at))
         return says
 
     def _note_active(
@@ -300,7 +303,7 @@ class DaytimeGate:
             return
         if kind_token != self._continued or continued is None:
             return
-        window = self.config.merge_window_seconds
+        window = self.doing_now_seconds
         record = _continued_record(
             key, continued, instructed_at, completed_at, seen_at, lane=self.said.lane, window=window
         )
@@ -312,7 +315,7 @@ class DaytimeGate:
 
         if seen_at.utcoffset() is None:
             return False
-        cutoff = seen_at.astimezone(UTC) - timedelta(seconds=self.config.merge_window_seconds)
+        cutoff = seen_at.astimezone(UTC) - timedelta(seconds=self.doing_now_seconds)
         self._active = [item for item in self._active if item.last_seen.astimezone(UTC) >= cutoff]
         return True
 
@@ -450,28 +453,32 @@ def _active_spans(
     return tuple(spans)
 
 
-def _requests(kinds: BehaviorKindStore, lane: str, zone: tzinfo, day: date, says: Sequence[_Say]) -> list[OpenRequest]:
-    """这一轮该挂着的全部：每一条的话是这一支词表里这个活着的词的提醒句（裁定 101），取不到（词删了）的这一条不挂。"""
+def _opportunities(
+    kinds: BehaviorKindStore, lane: str, zone: tzinfo, day: date, says: Sequence[_Say], daily_limit: int | None
+) -> list[OpenOpportunity]:
+    """这一轮该挂着的全部机会：每一条的话是这一支词表里这个活着的词的提醒句（裁定 101），取不到（词删了）的不挂；
+    请求身份交给出口在锁内按段锚定并分配（裁定 133）。"""
 
     if not says:
         return []
     vocabulary = kinds.read()
     deadline = datetime.combine(day + timedelta(days=1), time(0), tzinfo=zone)
-    rows: list[OpenRequest] = []
+    rows: list[OpenOpportunity] = []
     for say in says:
         word_id = ClassId.parse(say.word)
         if word_id not in vocabulary:
             continue
         rows.append(
-            OpenRequest(
-                request_id=f"{lane}.{day:%Y%m%d}.{say.word}.{say.number}",
+            OpenOpportunity(
+                lane=lane,
+                day=day,
                 kind_token=say.word,
                 text=reminder_sentence(vocabulary.get(word_id)),
                 deadline=deadline,
                 formed_at=say.reached_at,
+                segment_started_at=say.segment_started_at,
+                daily_limit=daily_limit,
                 level=1,
-                day=day,
-                lane=lane,
             )
         )
     return rows
@@ -549,6 +556,7 @@ def build_daytime_gate(
         kinds=kinds,
         zone=config.locale.zone(),
         clock=clock,
+        doing_now_seconds=config.foresight.doing_now_seconds,
     )
 
 

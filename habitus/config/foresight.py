@@ -11,7 +11,10 @@ from typing import Any
 from habitus.config.loader import construct_config, group_fields
 
 _INT_BOUNDS = (("outlet_claim_limit", 1, 20),)
-_FLOAT_BOUNDS = (("outlet_lease_minutes", 1.0, 1_440.0),)
+_FLOAT_BOUNDS = (
+    ("outlet_lease_minutes", 1.0, 1_440.0),
+    ("doing_now_minutes", 1.0, 180.0),
+)
 _STORE_BOUNDS = (
     ("record_max_bytes", 1_024, 64 * 1024 * 1024),
     ("unreadable_max_paths", 1, 1_000_000),
@@ -46,14 +49,19 @@ class ForesightConfig:
     """预测层是否启用、提醒出口与几道保护闸。开着时会话一支白天判、能说的写进出口（裁定 128、129）。"""
 
     enabled: bool = False
-    # ── 提醒出口（裁定 64）──
-    # 取走的那个会话的租约（不超过这条的最晚时限）：租约内同一会话再来取原样再给，过了再来取是续租。取走过的一律不给别的
-    # 会话，和租约过没过期无关（裁定 129）。
+    # ── 提醒出口（裁定 64、133）──
+    # 取走的那个会话的活跃租约（不超过最晚时限）：租约内锁定原会话；租约过期仍未问出则释放名额并在下轮重签给当前活跃宿主。
     outlet_lease_minutes: float = 30.0
     # 一次取最多给几条（插件来取时带的 limit 不得超过它）。
     outlet_claim_limit: int = 3
+    # 白天判"正在做"（doing_now）与续话短期活跃区间的保护窗口（分钟，独立于历史合并窗口 temporal.merge_window_minutes）。
+    doing_now_minutes: float = 15.0
     # ── 落盘的容量闸 ──
     store: ForesightStoreConfig = field(default_factory=ForesightStoreConfig)
+
+    @property
+    def doing_now_seconds(self) -> int:
+        return round(self.doing_now_minutes * 60)
 
     def __post_init__(self) -> None:
         for name, lower, upper in _INT_BOUNDS:

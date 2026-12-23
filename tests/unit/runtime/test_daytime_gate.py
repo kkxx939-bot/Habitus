@@ -156,7 +156,8 @@ def test_the_verdict_of_a_segment_held_back_by_the_first_gate_is_recorded(site: 
 
 # ── 判成"说"的写进出口（裁定 129）────────────────────────────────────────
 
-ID1 = "session.20260302.s-k0005.1"
+ID1 = "session.20260302.s-k0005.r1"
+ID2 = "session.20260302.s-k0005.r2"
 
 
 def rising(last: date = YESTERDAY, *, word: str = W, natural: int = 20) -> WordEntry:
@@ -190,6 +191,7 @@ def test_a_say_puts_one_request_with_every_field_into_the_outlet(site: DaytimeSi
             "level": 1,
             "day": DAY.isoformat(),
             "lane": "session",
+            "daily_limit": 1,
         }
     ]
     assert site.claimed() == {} and site.said() == []  # 写进出口不是说了
@@ -210,12 +212,16 @@ def test_once_claimed_the_next_turn_hits_the_daily_limit_and_no_other_session_ge
     _say(site)
     (got,) = site.claim("c1", at("8:10"))
     assert (got.request_id, got.text) == (ID1, "该写报告了")
-    assert [(item["request_id"], item["reached_at"]) for item in site.said()] == [(ID1, at("8:05").isoformat())]
+    assert site.said() == []  # 领取本身不写"说了"（裁定 133）
+    assert site.ask("c1", "该写报告了", at("8:12")) == 1
+    assert [(item["request_id"], item["reached_at"], item["claimed_at"]) for item in site.said()] == [
+        (ID1, at("8:05").isoformat(), at("8:12").isoformat())
+    ]
 
     site.record(at("9:00"), at("9:05"), B, conversation="conv-b")
 
     assert site.rows() == []  # 第 4 关：这一轮不该挂它
-    assert list(site.claimed()) == [ID1]  # 取走记录留到时限
+    assert list(site.claimed()) == [ID1]  # 取走记录留到时限 + 补证窗
     assert site.claim("c2", at("9:10")) == ()
     assert site.claim("c1", at("9:11")) == ()  # 清单里没有了，同一会话也不再取到
     assert len(site.said()) == 1
@@ -245,6 +251,7 @@ def test_with_nothing_at_the_line_an_empty_list_is_still_published(site: Daytime
 def test_at_the_daily_limit_a_later_segment_is_recorded_and_not_published(site: DaytimeSite) -> None:
     _say(site)
     site.claim("c1", at("8:10"))
+    site.ask("c1", "该写报告了", at("8:12"))
     site.record(at("10:00"), at("10:20"), W)
 
     site.record(at("11:00"), at("11:10"), A)
@@ -292,6 +299,7 @@ def test_with_two_a_day_a_said_segment_is_not_rewritten_and_the_next_one_gets_th
     try:
         _say(site)
         site.claim("c1", at("8:10"))
+        site.ask("c1", "该写报告了", at("8:12"))
 
         site.record(at("9:00"), at("9:05"), B)
         assert site.rows() == []  # 第 1 段已经说过：仍判"说"，但不再写进出口
@@ -301,7 +309,7 @@ def test_with_two_a_day_a_said_segment_is_not_rewritten_and_the_next_one_gets_th
 
         assert [(line["segment"], line["verdict"]) for line in site.of(W)] == [(1, "说"), (2, "说")]
         assert [(row["request_id"], row["formed_at"]) for row in site.rows()] == [
-            ("session.20260302.s-k0005.2", at("11:10").isoformat())
+            (ID2, at("11:10").isoformat())
         ]
     finally:
         site.close()
@@ -311,6 +319,7 @@ def test_after_a_restart_the_said_log_still_counts(tmp_path: Path) -> None:
     first = DaytimeSite(tmp_path)
     _say(first)
     first.claim("c1", at("8:10"))
+    first.ask("c1", "该写报告了", at("8:12"))
     first.close()
 
     again = DaytimeSite(tmp_path)
@@ -358,7 +367,7 @@ def test_when_a_new_weight_table_changes_the_first_gate_the_list_follows(site: D
 
     site.table(rising(YESTERDAY), through=YESTERDAY)  # 再换一张：又够了
     site.record(at("10:00"), at("10:05"), B)
-    assert [row["request_id"] for row in site.rows()] == [ID1]
+    assert [row["request_id"] for row in site.rows()] == [ID2]  # 未领撤回后再挂，单调分配新号不复用（裁定 133）
     assert [line["verdict"] for line in site.of(W)] == ["说"]
 
 
@@ -403,17 +412,18 @@ def test_a_request_left_hanging_unclaimed_does_not_use_up_the_day(
     site.record(at("11:00"), at("11:10"), A)  # 第 2 段到线
 
     assert [(line["segment"], line["verdict"]) for line in site.of(W)] == [(1, "说"), (2, "说")]
-    assert [(row["request_id"], row["formed_at"]) for row in site.rows()] == [(ID1, at("11:10").isoformat())]
+    assert [(row["request_id"], row["formed_at"]) for row in site.rows()] == [(ID2, at("11:10").isoformat())]
 
 
 def test_another_word_being_claimed_does_not_use_up_this_word(site: DaytimeSite) -> None:
     site.table(rising(), rising(word=V))
     site.record(at("8:00"), at("8:05"), A)
-    other = "session.20260302.s-k0003.1"
+    other = "session.20260302.s-k0003.r1"
     assert [row["request_id"] for row in site.rows()] == [other, ID1]
     site.outlet.clock = lambda: at("8:10")
     (got,) = site.outlet.claim(HOST, "c1", at("8:10"), 1)  # 只取走 V 那一条
     assert got.request_id == other
+    site.ask("c1", got.text, at("8:11"))
 
     site.record(at("9:00"), at("9:05"), B)
 
@@ -541,6 +551,7 @@ def test_the_hook_refreshes_for_every_marker_token(site: DaytimeSite, token: str
     site.table(entry(W, bias=1.0))
     site.record(at("8:00"), at("8:05"), MISSING)
     site.claim("c1", at("8:06"))
+    site.ask("c1", "该写报告了", at("8:07"))
     assert [row["request_id"] for row in site.rows()] == [ID1]
 
     site.hook.clock = lambda: at("8:16")
@@ -555,7 +566,7 @@ def test_the_hook_refreshes_for_every_marker_token(site: DaytimeSite, token: str
         )
     )
 
-    assert site.rows() == []  # 任何占位标记轮次都能刷新并收回已领走的挂单
+    assert site.rows() == []  # 任何占位标记轮次都能刷新并收回已问出的挂单
 
 
 # ── B1：无词轮次刷新出口与缓存/并发加固 ──────────────────────────────────
@@ -565,6 +576,7 @@ def test_the_hook_refreshes_for_every_marker_token(site: DaytimeSite, token: str
 def test_claimed_request_is_retracted_immediately_by_a_non_word_turn(site: DaytimeSite, follow: object) -> None:
     _say(site)
     site.claim("c1", at("8:10"))
+    site.ask("c1", "该写报告了", at("8:12"))
     assert [row["request_id"] for row in site.rows()] == [ID1]
 
     site.record(at("8:20"), at("8:25"), follow)
@@ -605,20 +617,47 @@ def test_continuous_continue_turns_keep_doing_now_active_beyond_window(site: Day
     site.record(at("10:00"), at("10:05"), W, said="帮我起草第一版报告")
     assert site.rows() == [] and site.of(W) == []
 
-    site.record(at("10:25"), at("10:30"), Continue(said="帮我起草第一版报告"))
+    site.record(at("10:12"), at("10:15"), Continue(said="帮我起草第一版报告"))
     assert site.rows() == [] and site.of(W) == []
 
-    # 此时距原始 W(10:00-10:05) 已超过 45 分钟，但再次续话仍保持活跃，不误提醒
-    site.record(at("10:55"), at("11:00"), Continue(said="帮我起草第一版报告"))
+    # 此时距原始 W(10:00-10:05) 已超过默认 15 分钟 doing_now 窗口，但再次续话仍保持活跃，不误提醒
+    site.record(at("10:22"), at("10:25"), Continue(said="帮我起草第一版报告"))
     assert site.rows() == [] and site.of(W) == []
 
-    # 紧接着一轮别的事（距上次续话结束 11:00 仅 25 分钟）：仍不误提醒
-    site.record(at("11:20"), at("11:25"), B)
+    # 紧接着一轮别的事（距上次续话结束 10:25 仅 10 分 30 秒）：仍不误提醒
+    site.record(at("10:32"), at("10:35"), B)
     assert site.rows() == [] and site.of(W) == []
 
-    # 超过上次续话结束 45 分钟后经无词轮次立即挂出
-    site.record(at("11:50"), at("11:55"), NONE)
+    # 超过上次续话结束 15 分钟后经无词轮次立即挂出
+    site.record(at("10:42"), at("10:45"), NONE)
     assert [row["kind_token"] for row in site.rows()] == [W]
+
+
+def test_doing_now_uses_independent_15_min_window_without_changing_45_min_merge(site: DaytimeSite) -> None:
+    """白天 ``doing_now`` 默认使用 ``foresight.doing_now_minutes = 15``，与 ``temporal.merge_window_minutes = 45`` 独立：
+    14 分钟内拦截、17 分钟即解除挂出，而 30 分钟内同类事件仍按 45 分钟合并为同一次（段号不变）。"""
+
+    assert site.hook.doing_now_seconds == 15 * 60
+    assert site.hook.config.merge_window_seconds == 45 * 60
+    site.table(entry(W, bias=1.0))
+    site.record(at("10:00"), at("10:05"), W)
+    assert site.rows() == [] and site.of(W) == []
+
+    # 10:19:30 距 10:05 结束 14 分 30 秒 → 仍在 15 分钟保护期内，拦住
+    site.record(at("10:16"), at("10:19"), B)
+    assert site.rows() == [] and site.of(W) == []
+
+    # 10:22:30 距 10:05 结束 17 分 30 秒 → 超出 15 分钟保护期，立刻挂出第 2 段
+    site.record(at("10:20"), at("10:22"), C)
+    assert [row["kind_token"] for row in site.rows()] == [W]
+    assert [line["segment"] for line in site.of(W)] == [2]
+
+    # 10:30 再做一次 W（距 10:00 开始仅 30 分钟 <= 45 分钟历史合并窗口）：按 45 分钟并入同一次，之后仍是第 2 段而非第 3 段
+    site.record(at("10:30"), at("10:35"), W)
+    assert site.rows() == []
+    site.record(at("10:52"), at("10:55"), NONE)
+    assert [row["kind_token"] for row in site.rows()] == [W]
+    assert [line["segment"] for line in site.of(W)] == [2]
 
 
 def test_continue_suppresses_only_its_target_word_without_suppressing_others(site: DaytimeSite) -> None:
@@ -639,6 +678,7 @@ def test_continue_pointing_to_missing_creates_no_active_span(site: DaytimeSite) 
     site.table(entry(W, bias=1.0))
     site.record(at("10:00"), at("10:05"), MISSING, said="给猫预约绝育")
     site.claim("c1", at("10:06"))
+    site.ask("c1", "该写报告了", at("10:07"))
 
     site.record(at("10:10"), at("10:15"), Continue(said="给猫预约绝育"))
 
@@ -908,14 +948,14 @@ def test_a_look_crossing_midnight_while_reading_does_not_publish_the_day_before(
     _say(site)
     hung = site.rows()
     outlet = site.hook.outlet
-    original = outlet.publish
+    original = outlet.publish_opportunities
     published: list[object] = []
 
     def spy(*args: Any, **kwargs: Any) -> int:
         published.append(kwargs.get("now"))
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(outlet, "publish", spy)
+    monkeypatch.setattr(outlet, "publish_opportunities", spy)
     moments = [at("23:59") + timedelta(seconds=59), at("0:00", DAY + timedelta(days=1)) + timedelta(seconds=1)]
     site.hook.clock = lambda: moments.pop(0) if len(moments) > 1 else moments[0]  # 读完表已过午夜
     asyncio.run(
@@ -941,31 +981,31 @@ def test_the_clock_read_after_the_tables_expires_spans_writes_the_line_and_publi
     hook._note_active("conv-w#0", continued_token(Lane.SESSION), W, at("8:55"), at("9:00"), at("9:00"))
     site.record(at("9:01"), at("9:05"), B)
     assert site.of(W) == [] and site.rows() == []  # 续话 9:00 结束，还在窗口内
-    original = hook.outlet.publish
+    original = hook.outlet.publish_opportunities
     published: list[object] = []
 
     def spy(*args: Any, **kwargs: Any) -> int:
         published.append(kwargs.get("now"))
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(hook.outlet, "publish", spy)
-    moments = [at("9:30"), at("9:50")]
-    hook.clock = lambda: moments.pop(0) if len(moments) > 1 else moments[0]  # 读盘期间钟从 9:30 走到 9:50
+    monkeypatch.setattr(hook.outlet, "publish_opportunities", spy)
+    moments = [at("9:10"), at("9:20")]
+    hook.clock = lambda: moments.pop(0) if len(moments) > 1 else moments[0]  # 读盘期间钟从 9:10 走到 9:20
     asyncio.run(
         hook.recorded(
             key="conv-n#0-1",
             conversation="conv-n",
             kind_token=not_event_token(Lane.SESSION),
-            instructed_at=at("9:20"),
-            completed_at=at("9:29"),
+            instructed_at=at("9:06"),
+            completed_at=at("9:09"),
             judgement_id="n" * 64,
         )
     )
 
-    assert hook._active == []  # 按 9:50 过期（按 9:30 还在窗口内）
+    assert hook._active == []  # 按 9:20 过期（按 9:10 还在 15 分钟窗口内）
     (line,) = site.of(W)
-    assert datetime.fromisoformat(line["seen_at"]) == at("9:50") and line["key"] == "conv-n#0-1"
-    assert published == [at("9:50")]
+    assert datetime.fromisoformat(line["seen_at"]) == at("9:20") and line["key"] == "conv-n#0-1"
+    assert published == [at("9:20")]
     assert [row["kind_token"] for row in site.rows()] == [W]
 
 
@@ -1073,6 +1113,7 @@ def test_a_continued_child_without_its_own_concept_still_holds_back_its_parent(s
 def test_a_pick_ending_pending_after_asking_again_takes_back_a_claimed_request(site: DaytimeSite) -> None:
     _say(site)
     site.claim("c1", at("8:10"))
+    site.ask("c1", "该写报告了", at("8:12"))
     assert [row["request_id"] for row in site.rows()] == [ID1]
     asked = site.router.count("pick")
 
@@ -1095,7 +1136,7 @@ def test_cancellation_never_allows_two_look_threads_to_overlap(
     in_flight = 0
     max_in_flight = 0
     calls = 0
-    original_publish = site.hook.outlet.publish
+    original_publish = site.hook.outlet.publish_opportunities
 
     def guarded_publish(*args: Any, **kwargs: Any) -> int:
         nonlocal in_flight, max_in_flight, calls
@@ -1113,7 +1154,7 @@ def test_cancellation_never_allows_two_look_threads_to_overlap(
             with counter_lock:
                 in_flight -= 1
 
-    monkeypatch.setattr(site.hook.outlet, "publish", guarded_publish)
+    monkeypatch.setattr(site.hook.outlet, "publish_opportunities", guarded_publish)
     site.hook.clock = lambda: at("8:20")
 
     async def scenario() -> None:

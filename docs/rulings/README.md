@@ -1210,7 +1210,7 @@
 
 ## 裁定 61（2026-10-19）· 反馈机制：单元是权重的所有者，说 + 做合判正 / 中 / 负，调多少由 η × s × (y − w) 算
 
-> **部分作废**：随旧预测层（预测重做片 2a）与关系检验（片 2b）删除（2026-11-30）。照旧的只有：会话 lane 对开着的提醒的那个口按第 4、5 条的形状留在 `behavior/` 里（每段会话进融合时带上开着的提醒、回应方向只判那几种），现在没有提醒带进来，会话 lane 用自带的 `NoReminders`。作废：第 1、2、3 条，第 4 条里调权重的部分，第 6 条（单元的部分与语义树的多条件组合），第 7 条（含"组合最多 3 个条件，做配置"）。
+> **部分作废 / 2026-12-22 接回（裁定 133）**：随旧预测层（预测重做片 2a）与关系检验（片 2b）删除（2026-11-30）。照旧的只有：会话 lane 对开着的提醒的那个口按第 4、5 条的形状留在 `behavior/` 里（每段会话进融合时带上开着的提醒、回应方向只判那几种）；自 [裁定 133](#ruling-133) 起预测层开着时该口已从组合根接入提醒出口，仍遵循 `中` 保持开放、`正 / 负 / 已做` 关闭。作废：第 1、2、3 条，第 4 条里调权重的部分，第 6 条（单元的部分与语义树的多条件组合），第 7 条（含"组合最多 3 个条件，做配置"）。
 
 1. **单元是权重的所有者**：进来的边、组合、提醒反馈（一个行为一份）都归单元；出去的不另存，读下游的同一个数；一条边只存一处。账退回成流水，权重每晚从流水重新数（不存参数文件，裁定 56 第 2 条不变）。开口只看单元。
 2. **反馈从影子期开始**：进来的边按"做"从第一条预期起更新；影子期没有"说"。
@@ -1264,7 +1264,7 @@
 
 ## 裁定 64（2026-10-20）· 提醒出口：agent 用宿主的提问工具主动问、带选项，说出口与回复都从转写认；先接 Codex；活性替掉 `reachable`；本地服务自己弹通知存疑放第二步
 
-> **部分作废**：随旧预测层删除（预测重做片 2a，2026-11-30），出口里认提问写「说了」、配提问、记回复（第 1 条后半、第 8 条）、活性与「待取」「不可达」（第 3 条）、第 4 条的活性与配提问相似度、账本的 `via` / `turn`（第 6 条）、第 7 条里递送原因与「说了」的部分、第 9 条，不再适用。出口只留传输，照旧：宿主在 UserPromptSubmit 带租约来取（第 1、10 条）、先接 Codex（第 2 条）、一轮最多几条与租约（第 4 条）、传输状态放 `outlet/`、不进账本（第 7 条）。往出口里写的是会话一支白天判的口（预测层开着时，[裁定 129](#ruling-129) 第 9 条）；物理一支不写。第 4 条租约 30 分钟（不超过最晚时限）照旧，另加两句（[裁定 129](#ruling-129) 第 6、7 条）：被取走过的不再交给别的会话（租约过期以后也不给，只有原来那个会话能续租）；判时限、清扫、算租约用服务端的钟，宿主送来的时刻只当取走时刻。
+> **部分作废 / 2026-12-22 修订（裁定 133）**：随旧预测层删除（预测重做片 2a，2026-11-30），活性与「待取」「不可达」（第 3 条）、第 4 条的活性与配提问相似度、旧账本 `via` / `turn`（第 6 条）、第 7 条里递送原因与旧账本不再适用。照旧：宿主在 UserPromptSubmit 带租约来取（第 1、10 条）、一轮最多几条与 30 分钟租约（第 4 条）、传输状态放 `outlet/`（第 7 条）。第 10 条指令顺序现行采用插件实现的"先办完用户本轮任务，若未覆盖且未做过再于末尾提问"。自 [裁定 133](#ruling-133) 起，按新合同重新启用从转写实证展示与固定选项逐题回执（见裁定 133），不恢复旧账本或相似度配题。
 
 1. **提醒怎么到人**：提醒本质是系统发起的一次对话、人要有答，走宿主本来就有的"agent 停下来问人、给选项、等人答"这个机制。hook 在 SessionStart / UserPromptSubmit 取走提醒，放一条指令块（`<habitus-reminder receipt=…>`，回收时剥掉）让 agent 开工前先用提问工具问：题目 = 预测层写的那句话，选项 = 现在就做 / 这次不用 / 稍后再说，允许自己填。**说出口 = 转写里出现了这次提问**（出口在服务端从送回的转写里认：会话 = 取走时的会话、题目含那句话；`decided_at` = 调用时刻、`text` = 题目原文、`turn` = call_id）；**回复 = 他对这个提问的作答**（会话 lane 现成的 `question_tools` 把作答翻成人说的话开新一轮，桥带着开着的提醒判正 / 中 / 负，方案 30 那一半不改）。之前两版——`systemMessage` 显示一行字、要求 agent 转述——废掉（用户：「一直是在打补丁」）。
    - 已核实（10-20）：Codex CLI 0.147 二进制有 `request_user_input` 与 hook 符号；Codex Desktop 0.162 的真实会话里 agent 用 `request_user_input_async` 问人，作答以 `<send_user_message_question_reply>` 用户消息回来（带 call_id、问题、答案）；Claude Code 是 `AskUserQuestion`。实现第一步先实测 agent 会不会照指令先问、Desktop 跑不跑 hooks。
@@ -1631,7 +1631,7 @@
 
 ## 裁定 91（2026-10-30）· 30 天 case 表定稿、连漏停止节奏接受、v0.11；两处反馈问题要修
 
-> **部分作废**：随旧预测层删除（预测重做片 2a，2026-11-30）。照旧：第 3 条②里"他自己说已经做过了"在会话 lane 的回应方向里单列一种「已做」（那个口留在 `behavior/`，现在没有提醒带进来）。作废：第 1、2、4 条，第 3 条①，第 3 条②里固定选项与记中性的部分。
+> **部分作废 / 2026-12-22 接回（裁定 133）**：随旧预测层删除（预测重做片 2a，2026-11-30）。照旧：第 3 条②里"他自己说已经做过了"在会话 lane 的回应方向里单列一种「已做」；自 [裁定 133](#ruling-133) 起已接通四个固定选项（`现在就做 → 正`、`这次不用 → 负`、`知道了 → 中`、`已经做过了 → 已做`）的逐题回执，其中「已做」关闭提醒反馈层、行为事实仍走正常融合。作废：第 1、2、4 条，第 3 条①。
 
 1. **case 表**按 `37-材料/readme/cases-merged.md` 定稿（来源 `cases-mech/`、`cases-life/`）：一件事一个 case；E9 改为 E9′ 查快递（04-13 起天天、04-27—05-05 停、05-06 回来），原 E9 睡前故事只观察；E7 加长到 05-03—05-05；E8 改为逐条写死的回话表；第 31 天逐时脚本两份合并。数据版本为 **v0.11**（在 v0.10 上照裁定 87 整轮增删）。
 2. **连漏停止节奏接受**（fix-90 实测）：天天做连漏、提醒没问出口时第 1–6 天提醒、第 7 天起影子；每次问出口不回应第 1–3 天提醒、第 4 天停。30 天跑完再看要不要调。
@@ -2958,7 +2958,7 @@ habitus"。这是四个阶段里的最后一个（裁定 109、110、111 之后�
 
 > **部分作废（裁定 131）**：第 9 条"先用 `first_reach` 按上一晚的线找第一次到线"改为只拿这一段最后一个时刻去找（此刻在线上才算到线），并且这个词自己或它的下级刚开始过的这一轮不挂、不记；请求的 `formed_at` 是这一段最后一个时刻，见 [裁定 131](#ruling-131)。
 
-> **部分修订（2026-12-22 第 1 刀 A1 / B1 / B2-2）**：第 6 条出口 `claim` 改为 3 档严格优先级填满 `limit`（档 1 本会话已领但缺流水优先恢复 → 档 2 尚无人领的新请求 → 档 3 本会话已领且已记流水兜底重取，每档内保持 `(deadline, request_id)` 升序），惰性按 `(lane, day)` 读流水并与写流水共用缓存、单桶 `OSError` 隔离并记观测、缺取走记录但流水已有 ID 按归属未知跳过并记观测；第 9 条放开无词轮次刷新出口、纳入文件指纹失效缓存与线程内 `threading.RLock`，并经 `doing_now(..., active=...)` 计入「续话」短期活跃区间。
+> **部分修订（2026-12-22 第 1 刀 A1 / B1 / B2-2；第 2 刀 裁定 133）**：第 6、8、9 条由 [裁定 133](#ruling-133) 进一步修订——`claim()` 不再写入 `SaidLine`，改为仅在转写实证 agent 调用宿主提问工具展示后才按 `request_id` 幂等补写 `habitus.said/v1`（`claimed_at` 落真实提问时刻 `asked_at`）；`request_id` 与 `len(said)` 解耦，由出口按 `formed_at >= segment.started_at` 锚定并分配单调不复用身份；`_hand_out` 改为 2 档（新未领请求优先，不足 `limit` 时回填本会话在途未问出请求）；原第 1 刀 B1 / B2-2（无词轮次刷新、文件指纹缓存、线程内 `RLock`、续话短期活跃区间 `ActiveSpan`）照旧保留。
 
 出处：决定记录 640、647、652、655、658、666、667、676、678、679、680（都在 `90days/` 下，预测重做片 6）；设计 `实验/10-预测层重做/片6/第3步/设计-白天判并写进出口.md`（第一节、3.1–3.6、6.1–6.4）；规格 `实验/10-预测层重做/片6/门禁/规格-门禁.md`（第 24、24a、25 条）。
 
@@ -3059,3 +3059,17 @@ habitus"。这是四个阶段里的最后一个（裁定 109、110、111 之后�
 6. **读不出**：正赶上归约在删判断时整组重读一次（白天判的做法），再不行这一轮只列树上的、写日志、计数；树上某一天、小文件某一天读不出（含不是普通文件）的跳过这一天，写日志、计数；小文件里读不出的行（含坏的 UTF-8）只计数；写一行失败、删旧文件失败写日志、计数。这几种这一轮都照常选词，不落「错误」。
 7. **依据**：给模型看 200 个字量过（300 轮、每轮两遍，`~/Desktop/Habitus/experiments/2026-12-09-选词-清单原话给200字/报告.md`）：两遍选同一个词 137 → 129、两个不同的词 16 → 23，没有量到好处，默认留 60。原话不放事件上：事件建了就不改（[裁定 112](#ruling-112)），字段没法单独过期。
 8. **已知、不处理的**：恢复时同一场对话两份源并发，后一轮可能看到前一轮写了一半又撤掉的记录；同名同刻的两条记录落树前都列、落树后只剩一条；隔了 `recent_days` 天以上的旧对话再来一轮时"这场对话里的"是空的；原话只取第一行；保留期内原话存了两份（会话明细、小文件）；升级后头 `recent_days` 天看不到升级前的记录。
+
+<a id="ruling-133"></a>
+
+## 裁定 133（2026-12-22）· 第 2 刀：`request_id` 稳定机会身份、转写实证展示写 `SaidLine`、`SessionLane` 用户反馈闭环与共享插件原子提交
+
+> 修订 [裁定 61](#ruling-61)、[裁定 64](#ruling-64)、[裁定 91](#ruling-91)、[裁定 129](#ruling-129) 第 6–9 条；[裁定 130](#ruling-130) 的夜间读流水、存量口径与晚到不回头重算照旧。
+
+1. **稳定机会身份、租约过期重签与白天独立 `doing_now` 窗口**（`runtime/daytime_gate.py`、`runtime/foresight_opportunities.py`、`config/foresight.py`）：`DaytimeGate` 不再用 `len(said) + 1` 或会漂移的 `segment.number` 拼 `request_id`，改为把带 `segment.started_at` 与 `daily_limit` 的 `OpenOpportunity` 交给 `ReminderOutlet.publish_opportunities`。出口在同一把 `_lock` 内按 `formed_at >= segment_started_at`（与 `_said_in`、夜间 `gate_facts.py` 同口径）锚定机会：该段已 `asked` 则跳过；同 `(lane, day, word)` 恰有 1 条**仍在 30 分钟活跃租约内**、未 `asked`、未过 `deadline` 的既有 `claim` 落入该段时沿用其原 `request_id` 与冻结内容（平滑兼容同日升级前旧 `.1` 身份及迟到事件重切）；活跃租约内出现 `>1` 条归属歧义时暂停签发替代请求；租约到期仍未 `asked` 即释放名额且不再锁死该段，下一轮按 `<foresight_root>/<lane>/outlet/sequences.json` 与盘上已有身份最大号递增签发新 `<lane>.<YYYYMMDD>.<word>.r<seq>`（永不复用），供当前在用的任意宿主领取。`daily_limit` 计入已确认 `said`（含尚未补写流水的 `asked`）与当前未过期 30 分钟活跃租约内的未 `asked` 领取。白天 `doing_now` 与续话 `ActiveSpan` 改用独立配置 `foresight.doing_now_minutes`（默认 `15.0` 分钟，范围 `1–180`），不再绑定历史事件合并窗口 `temporal.merge_window_minutes`（保持 45 分钟不变）。
+2. **取消“领取即说了”、在途分析避让与取消启发式 `not_asked`**（`runtime/runtime.py`、`runtime/foresight_outlet.py`、`runtime/foresight_claims.py`、`runtime/foresight_feedback.py`）：`Runtime.claim_reminders` 检查 `source_coordinator.pending_deliveries`，若存在在途 `BEHAVIOR_SESSION` 分析任务则直接返回空缓一轮（零阻塞、不受 `MEMORY` 影响，防跨宿主吃到 2–8 秒旧快照）。`claim()` 不再写入 `SaidLine`，只写单事实源状态文件 `claims/<request_id>.json` 并按 2 档优先级发放（全新未领请求优先，不足 `limit` 时回填本会话在途未 `asked` 请求；租约过期同会话仍可续租且保持原 `claimed_at`）。不靠转写缺席或时间戳差猜 `not_asked`；漏斗只记录有证据的事实：`published`（每 `request_id` 首次发布）→ `claimed` → `asked` → `responded(正/中/负/已做)` → 超过 `deadline + 24h` 补证窗仍未 `asked` 的 `expired`。HTTP 保持 `reminders_v1` 与 `POST /api/v1/reminders/claim` 形状不变，不新增 `/injected`。
+3. **单事实源、两步幂等投影与到期/补证分离**（`runtime/foresight_feedback.py`、`runtime/foresight_said.py`）：`claims/<request_id>.json` 为唯一可变状态源（向后兼容老 JSON），带 `said_projected` 与 `pending_events`。任何状态迁移先原子替换写入状态文件，再幂等投影至 `said/<day>.jsonl`（沿用 `habitus.said/v1`，`reached_at = formed_at`，新行 `claimed_at = asked_at`；`SaidLog.append` 检查短写，`SaidLog.read` 按 `request_id` 保留首次出现去重；旧日存量行保留历史口径且不反补 `asked`）及只追加审计流水 `<foresight_root>/<lane>/feedback/<day>.jsonl`（`habitus.reminder_event/v1`，按 `event_id` 去重、不清旧日、不存原始对话全文）。过 `deadline` 立刻停止发放与 `open` 开放提示，但保留关联记录 24 小时供跨午夜晚到转写补证；`publish` 撤回开放清单不删既有 `claim`。
+4. **跨 6 宿主转写实证与严格防误配**（`pre/conversation/question_evidence.py`、`pre/conversation/questions.py`、`runtime/foresight_observe.py`）：在 `ConversationSourceCoordinator.start`（信封入库后、启动异步交付前同步幂等取证，消除 `BehaviorSessionConsumer` 无序并发下的跨批绑定竞态）以及 `BehaviorSessionConsumer.execute`、`abandon` 与 `session_salvager`（disabled / subagent 检查之后、`SKIP_NO_TURNS` 之前）提取证据。覆盖 `codex`（CLI `request_user_input` 用 `question` 字段、Desktop `request_user_input_async` 用 `title` 字段）、`claude-code`、`opencode`、`pi`、`zcode`、`dsh`：仅认协议声明的 `QuestionTool`；一题须同时带 ≥2 个不同固定选项、轻量规范化后完整题文精确等于 `claim.request.text`、且同 `(host, 归一会话身份)` 下未 `asked` 候选唯一（删掉按类名、子串与唯一候选兜底；同会话两条文案完全相同的在途提醒宁可记未知不误配），提问时刻须不早于首次领取（容忍 2 秒截断）且不晚于 `max(deadline, 最近领取时刻) + 30 分钟租约宽限`（兼容临近午夜续领/跨零点问出与宿主时钟略快）。`TOOL_CALL` 与 `TOOL_RESULT`/异步作答跨批到达时暂存 `bindings`；`ERROR` / `CANCELLED` 或 Desktop `{"accepted": false}` 不标 `asked` 也不写 `SaidLine`；固定选项单选且一字不差时映射 `现在就做 → 正`、`这次不用 → 负`、`知道了 → 中`、`已经做过了 → 已做`，多选/自填/混填交模型。加固 `parse_question_replies` 校验工具名、拒绝负索引与多题缺索引。
+5. **接通 `SessionLane.reminders`、逐题剔除与两段式暂存防漏反馈**（`behavior/fusion/lanes/session/{model.py,reminders.py,material.py,lane.py}`、`runtime/session_lane.py`、`runtime/behavior.py`）：组合根通过 `runtime/session_lane.py` 薄桥把出口接入 `SessionLane`（预测层关闭仍为 `NoReminders()`）。`without_answered` 升级为逐题剔除（保留同次调用里的业务题与自由作答题）。`open_for` 限原会话并按历史时点可见（`asked_at <= at < deadline` 且 `closed_at is None or closed_at > at`；`中` 记回执并剔除当轮固定点击，但保持开放供后续自然语言表态，`正 / 负 / 已做` 关闭）；`_describe` 先做固定选项剔除，再以剩余真正人话的最后时刻查 `open_for`，拦截问前发言误配。模型判出的 `responses` 在 `recorder.record()` 前先 `stage`，落盘后以及 `is_recorded` / `resume` / `retry` / `salvage` 恢复路径幂等 `commit_staged`，落错或 `withdraw` 时 `discard_staged`，不改 `BehaviorJudgement` 与 `BehaviorTree`。
+6. **共享插件原子提交去重与剥离回执**（`plugins/memory-plugin-shared/lib/{plugin-core.mjs,hook-runner.mjs}`）：拉取提醒后先校验拿锁后剩余预算，再在单次会话文件锁内复查 `remindersClaimed` 去重（含批内去重与提交前预算复查）、组装 `<habitus-reminder>` 注入块并一次性原子提交 `remindersClaimed` 与 `injectionReceipts`（组装失败不污染去重键），经 `sync.mjs` 同步至全部宿主插件目录。
+7. **已知、不处理的边界**：Codex CLI 与 Claude Code 协议适配器保持既有严格校验，不放开缺少匹配调用的孤儿 `tool_result` 批次（插件切批保证成对送达；DSH 与 Codex Desktop 异步作答支持跨批）；本地小字节单行 `O_APPEND` 不做额外的尾字节 `lseek` 封行与写后二次回读（与既有白天判、流水同口径）；插件先原子写回 `remindersClaimed` 与 `injectionReceipts`、再向宿主 `stdout` 输出注入块（与 `recordInjection` 同序，避免崩溃漏写回执导致 `<habitus-reminder>` 污染转写；极小窗口崩溃仅本轮不重复注入且不写 `SaidLine`，租约到期后释放名额）；同会话同时出现两条文案完全相同的在途提醒时不猜归属；pi 与 Codex Desktop 异步文本通道下若用户点“自己填”并一字不差键入该题提供的固定选项原文按该选项处理（未提供的选项按自由作答交模型）。

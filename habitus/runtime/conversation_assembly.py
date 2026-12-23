@@ -16,6 +16,7 @@ from habitus.conversation import (
     ConversationConsumerStateInspector,
     ConversationSourceConsumer,
     ConversationSourceCoordinator,
+    ConversationSourceEnvelope,
     ConversationSourceLedger,
     ConversationSourceRecovery,
     ConversationSourceReleaser,
@@ -49,9 +50,15 @@ from habitus.model_client import StructuredChatClient
 from habitus.runtime.assembly_shared import AssemblyShared
 from habitus.runtime.behavior import BehaviorBranches
 from habitus.runtime.components import RuntimeConversation
+from habitus.runtime.foresight_outlet import ReminderOutlet
 from habitus.runtime.lifecycle_idle import fully_sealed
 from habitus.runtime.lifecycle_retry import retry_ledger
-from habitus.runtime.session_lane import BehaviorSessionConsumer, answered_question_tools, session_salvager
+from habitus.runtime.session_lane import (
+    BehaviorSessionConsumer,
+    answered_question_tools,
+    async_question_tools,
+    session_salvager,
+)
 
 
 @dataclass(frozen=True)
@@ -214,9 +221,12 @@ def build_source_delivery(
     journal: ConversationMessageJournal,
     behavior: BehaviorBranches | None,
     shared: AssemblyShared,
+    *,
+    outlet: ReminderOutlet | None = None,
 ) -> SourceDelivery:
     source_config = config.conversation.source
-    session_consumer = _session_consumer(stores, behavior, shared)
+    observe = _observe_envelope(outlet, shared, enabled=behavior is not None)
+    session_consumer = _session_consumer(stores, behavior, shared, observe=observe)
     inspector = ConversationConsumerStateInspector(stores.outcomes)
     fence = ConversationConsumerExecutionFence(
         shared.path_lock,
@@ -235,7 +245,7 @@ def build_source_delivery(
         },
         observer=shared.observer,
     )
-    salvage = _salvage(config, behavior, shared)
+    salvage = _salvage(config, behavior, shared, observe=observe)
     recovery = ConversationSourceRecovery(
         stores.sources,
         delivery,
@@ -261,24 +271,51 @@ def build_source_delivery(
         inspector=inspector,
         fence=fence,
         delivery=delivery,
-        coordinator=ConversationSourceCoordinator(stores.sources, delivery),
+        coordinator=ConversationSourceCoordinator(stores.sources, delivery, on_start=observe),
         recovery=recovery,
         releaser=releaser,
     )
 
 
+def _observe_envelope(
+    outlet: ReminderOutlet | None, shared: AssemblyShared, *, enabled: bool
+) -> Callable[[ConversationSourceEnvelope], None] | None:
+    if outlet is None or not enabled:
+        return None
+    target = outlet
+
+    def observe(envelope: ConversationSourceEnvelope) -> None:
+        if ".subagent." in envelope.conversation_id:
+            return
+        target.observe_envelope(envelope, registry=shared.adapters)
+
+    return observe
+
+
 def _session_consumer(
-    stores: SourceStores, behavior: BehaviorBranches | None, shared: AssemblyShared
+    stores: SourceStores,
+    behavior: BehaviorBranches | None,
+    shared: AssemblyShared,
+    *,
+    observe: Callable[[ConversationSourceEnvelope], None] | None = None,
 ) -> BehaviorSessionConsumer:
     # 行为侧没启用时消费者仍要注册（交付层要求名单里每一项都有实现），它把每份源落成"跳过"。
     return BehaviorSessionConsumer(
         None if behavior is None else behavior.session_lane,
         stores.behavior_session_outputs,
         question_tools=answered_question_tools(shared.adapters),
+        async_tools=async_question_tools(shared.adapters),
+        observe_envelope=observe,
     )
 
 
-def _salvage(config: HabitusConfig, behavior: BehaviorBranches | None, shared: AssemblyShared) -> SourceSalvage:
+def _salvage(
+    config: HabitusConfig,
+    behavior: BehaviorBranches | None,
+    shared: AssemblyShared,
+    *,
+    observe: Callable[[ConversationSourceEnvelope], None] | None = None,
+) -> SourceSalvage:
     # 行为侧的账坏了的会话源：逐轮补救（没写过的轮落「没读懂」、进重试的堆，裁定 67、68）
     return SourceSalvage(
         config.conversation_root,
@@ -286,6 +323,8 @@ def _salvage(config: HabitusConfig, behavior: BehaviorBranches | None, shared: A
             ConversationSourceConsumer.BEHAVIOR_SESSION: session_salvager(
                 None if behavior is None else behavior.session_lane,
                 question_tools=answered_question_tools(shared.adapters),
+                async_tools=async_question_tools(shared.adapters),
+                observe_envelope=observe,
             )
         },
     )

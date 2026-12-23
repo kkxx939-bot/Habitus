@@ -335,7 +335,7 @@ class CodexRolloutConversationAdapter:
     host = "codex"
     # CLI 的同步提问；Desktop 的异步提问作答以一条 <send_user_message_question_reply> 用户消息晚来
     question_tools = (
-        QuestionTool("codex", "request_user_input", "title"),
+        QuestionTool("codex", "request_user_input", "question"),
         QuestionTool("codex", "request_user_input_async", "title", replies_later=True),
     )
     # Codex 以 role=user 写进转写、但不是人说的话的上下文消息：会话开头和中途都会写，当成人话会自成一轮、没有回复，
@@ -826,7 +826,7 @@ def _dsh_answers(arguments: Mapping[str, object] | None, result: str) -> str | N
         )
         custom = answer.get("custom")
         if isinstance(custom, str) and custom.strip():
-            labels.append(custom.strip())
+            labels.append(custom.strip() if labels else f"自填：{custom.strip()}")
         lines.append(f'"{titles[answer.get("id")]}"="{"、".join(labels)}"')
     return "\n".join(lines) if lines else None
 

@@ -12,6 +12,7 @@ from tests.integration.test_runtime_assembly import REPOSITORY_ROOT
 #: ``ForesightConfig`` 的全部字段（D2：没有新增的键；旧预测层那些键已删，预测重做片 2a；半衰期预测重做片 2b 删；那一拍的四个键
 #: 裁定 121 删）。
 FIELDS = {
+    "doing_now_minutes",
     "enabled",
     "outlet_claim_limit",
     "outlet_lease_minutes",

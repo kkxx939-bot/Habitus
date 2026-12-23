@@ -35,6 +35,9 @@ def test_a_desktop_reply_names_the_call_the_question_and_the_answer() -> None:
     "content",
     [
         reply_message("call_1"),  # questionItemId 不是 JSON 数组：认不出是哪次提问
+        reply_message('["","call_1",0]'),  # 空工具名不认
+        reply_message('["request_user_input_async","call_1",-1]'),  # 负题号不认
+        reply_message('["request_user_input_async","call_1",true]'),  # 布尔题号不认
         f"{QUESTION_REPLY_TAG}\nnot json\n</send_user_message_question_reply>",
         f"{QUESTION_REPLY_TAG}\n{{\"answer\": \"a\"}}\n</send_user_message_question_reply>",
         "随便一句话",
@@ -42,6 +45,18 @@ def test_a_desktop_reply_names_the_call_the_question_and_the_answer() -> None:
 )
 def test_anything_else_is_not_a_reply(content: str) -> None:
     assert parse_question_replies(content) == ()
+
+
+def test_multi_question_reply_without_explicit_index_is_dropped() -> None:
+    body = json.dumps(
+        [
+            {"questionItemId": '["request_user_input_async","call_1"]', "question": "题1", "answer": "现在就做"},
+            {"questionItemId": '["request_user_input_async","call_1",1]', "question": "题2", "answer": "好的"},
+        ],
+        ensure_ascii=False,
+    )
+    replies = parse_question_replies(f"{QUESTION_REPLY_TAG}\n{body}\n</send_user_message_question_reply>")
+    assert replies == (QuestionReply("call_1", 1, "题2", "好的"),)
 
 
 def _envelope(text: str) -> ConversationSourceEnvelope:

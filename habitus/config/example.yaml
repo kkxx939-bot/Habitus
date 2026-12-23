@@ -439,8 +439,9 @@ workflow:
 # 取走算"说了"，晚上算提醒表时读进来。关着时没有这个口、不建出口，宿主来取是空的。
 # foresight:
 #   enabled: true
-#   outlet_lease_minutes: 30         # 提醒出口：取走的那个会话的租约（不超过最晚时限）：租约内再来取原样再给，过了再来取是续租；取走过的一律不给别的会话
+#   outlet_lease_minutes: 30         # 提醒出口：取走后的活跃租约（分钟，不超过最晚时限）；租约内锁定原会话，过期未问出则释放给当前活跃宿主
 #   outlet_claim_limit: 3            # 宿主一次最多取几条
+#   doing_now_minutes: 15            # 白天判"正在做"拦截与续话活跃窗口（分钟，独立于历史合并 temporal.merge_window_minutes）
 #   store:                           # 落盘的容量闸（运维边界）
 #     record_max_bytes: 1000000          # 出口的一份记录最多多少字节（写入就查，超限的不落盘）
 #     unreadable_max_paths: 1000         # 两次取走之间最多记多少条坏文件路径

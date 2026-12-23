@@ -426,15 +426,20 @@ def test_foresight_carries_the_outlet_and_its_limits_and_needs_the_semantic_laye
 
     config = HabitusConfig.from_mapping(valid_mapping(tmp_path))
     assert config.foresight.enabled is False
+    assert config.foresight.doing_now_minutes == 15.0
+    assert config.foresight.doing_now_seconds == 900
     assert [field.name for field in dataclasses.fields(ForesightConfig)] == [
         "enabled",
         "outlet_lease_minutes",
         "outlet_claim_limit",
+        "doing_now_minutes",
         "store",
     ]
     for field_name, bad in (
         ("outlet_lease_minutes", 0),
         ("outlet_claim_limit", 21),
+        ("doing_now_minutes", 0),
+        ("doing_now_minutes", 181),
     ):
         with pytest.raises(ConfigError, match=f"foresight.{field_name}"):
             ForesightConfig.from_mapping({field_name: bad})

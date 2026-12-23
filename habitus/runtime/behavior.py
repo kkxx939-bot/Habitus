@@ -74,6 +74,7 @@ from habitus.runtime.behavior_kinds import vocabulary_picker, vocabulary_store
 from habitus.runtime.daytime_gate import build_daytime_gate
 from habitus.runtime.foresight_outlet import ReminderOutlet
 from habitus.runtime.pick_records import session_pick_ports
+from habitus.runtime.session_lane import build_session_reminders
 from habitus.runtime.unsealed import WordedFromJudgements
 
 
@@ -551,8 +552,7 @@ def _session_lane(
     ledger: BehaviorReductionLedger,
     outlet: ReminderOutlet | None,
 ) -> SessionLane:
-    """会话一支的融合：描述、选词两次调用；"这一轮记下来了"的口（裁定 119）随构造器交进去，读没落树的判断用这一支的判断存储与
-    消费账本，时钟是这一支记判断那一个。``outlet`` 是组合根造的那一个提醒出口（预测层没开是 None），交给口写清单（裁定 129）。"""
+    """会话一支融合（裁定 119、129、133）：接白天判与提醒反馈口（预测层没开为 None/空实现）。"""
 
     worded = WordedFromJudgements(recorder.judgements, ledger)
     daytime = build_daytime_gate(
@@ -564,13 +564,13 @@ def _session_lane(
         picker=_SessionPicks(picker),
         backlog=backlog,
         tree=tree,
+        reminders=build_session_reminders(outlet),
         turn_recorded=daytime,
     )
 
 
 class _SessionPicks:
-    """会话 lane 的选词口（``TurnPicker``）：选词失败与描述失败走同一条路——这一份被拦、输入超长按确定性失败
-    （``BehaviorFusionRefusedError``，起因是模型那一侧的异常，lane 据它分"内容被拦"），模型用不了原样抛出。"""
+    """会话 lane 的选词口（``TurnPicker``）：内容被拦或超长转确定性失败，模型不可用原样抛出。"""
 
     def __init__(self, picker: WordPicker) -> None:
         self.picker = picker

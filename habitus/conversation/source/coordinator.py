@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine, Iterable, Mapping
+from collections.abc import Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -54,16 +54,21 @@ class ConversationSourceCoordinator:
         self,
         sources: ConversationSourceStore,
         delivery: ConversationConsumerDelivery,
+        *,
+        on_start: Callable[[ConversationSourceEnvelope], None] | None = None,
     ) -> None:
         if delivery.sources is not sources:
             raise ValueError("coordinator and delivery must share the Source Store")
         self.sources = sources
         self.delivery = delivery
+        self._on_start = on_start
         self._tasks: set[asyncio.Task[object]] = set()
         self._task_deliveries: dict[asyncio.Task[object], tuple[ConversationSourcePendingDelivery, ...]] = {}
 
     def start(self, envelope: ConversationSourceEnvelope) -> ConversationSourceDispatchHandle:
         durable = self.sources.put(envelope)
+        if self._on_start is not None:
+            self._on_start(durable)
         loop = asyncio.get_running_loop()
         tasks: dict[ConversationSourceConsumer, asyncio.Task[ConversationConsumerEnsureResult]] = {}
         # 按枚举顺序遍历注册表，保证启动顺序确定，且新增 Consumer 不必改这里。

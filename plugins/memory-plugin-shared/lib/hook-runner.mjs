@@ -119,15 +119,13 @@ export async function promptInjection(core, adapter, input, { config, hook }) {
   const context = await core.recall(adapter, input, turn);
   const prepared = context ? createContextInjection(context) : null;
   if (prepared) await core.recordInjection(adapter, input, prepared.receipt);
-  // 提醒出口（裁定 64）：recall 之后取，取到的拼成指令块、同一套回执包装；取不到当这一轮没有提醒
+  // 提醒出口（裁定 64）：recall 之后取，取到的拼成指令块、同一套回执包装；取不到当这一轮没有提醒。
+  // 去重键与回执在拼好块之后一次记下，拼块出错时这一条下一轮照样注入
   let reminderInjection = "";
   try {
-    const reminders = await core.claimReminders(adapter, input, turn);
-    if (reminders.length > 0) {
-      const block = createContextInjection(renderReminderInstruction(reminders, adapter.questionTool), undefined, REMINDER_TAG);
-      await core.recordInjection(adapter, input, block.receipt);
-      reminderInjection = block.injection;
-    }
+    reminderInjection = await core.claimReminderInjection(adapter, input, turn, (reminders) => (
+      createContextInjection(renderReminderInstruction(reminders, adapter.questionTool), undefined, REMINDER_TAG)
+    ));
   } catch (error) {
     await writeOperationLog(config, adapter, input, {
       hook, stage: "claim_reminders", status: "error", retryable: true, error,

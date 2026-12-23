@@ -143,6 +143,7 @@ scene/weights/document.py
 scene/weights/gate_document.py
 
 # G5 读回落盘：预测
+runtime/foresight_claims.py
 runtime/foresight_files.py
 runtime/foresight_outlet.py
 runtime/foresight_outlet_store.py

@@ -83,7 +83,7 @@ def build_runtime(
         config, behavior, downstream.pipelines, gauge=gauge, observer=shared.observer,
         span_controller=shared.managed_observability,
     )  # fmt: skip
-    delivery = build_source_delivery(config, stores, conversation.journal, behavior, shared)
+    delivery = build_source_delivery(config, stores, conversation.journal, behavior, shared, outlet=outlet)
     components = RuntimeComponents(
         infrastructure=infrastructure,
         models=models,
