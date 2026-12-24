@@ -219,6 +219,14 @@ def test_strict_helpers_reject_loose_types_and_missing_required_fields() -> None
             "live message bound",
         ),
         (
+            lambda p: p["memory"]["search_service"].update(max_recent_messages=40),
+            "leave no room in max_prompt_chars",
+        ),
+        (
+            lambda p: p["memory"]["search_service"].update(max_query_chars=150_000),
+            "leave no room in max_prompt_chars",
+        ),
+        (
             lambda p: p["memory"]["extraction"].update(max_input_tokens=60_000),
             "context_window_tokens",
         ),

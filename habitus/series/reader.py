@@ -36,6 +36,7 @@ from habitus.behavior.schema.vocabulary import PROMPTERS
 from habitus.behavior.tree import BehaviorAddress, BehaviorKind, BehaviorTree
 from habitus.behavior.tree.dirty_days import DirtyDayLog
 from habitus.behavior.uri import BehaviorURI
+from habitus.foundation.intervals import standing_pieces
 from habitus.series.model import (
     EventSeries,
     GapKind,
@@ -146,15 +147,19 @@ def _assemble(
 
     records: list[SeriesRecord] = []
     skipped: list[SkippedRecord] = []
+    recovered: dict[date, set[tuple[datetime, datetime]]] = {}
     for document in occurrences:
         uri = str(uri_of(document.address))
         day = document.address.occurred_on
         counted = _counted(document.fields, day, uri, resolve)
+        started_at = _local(document.fields.get("started_at"), "started_at")
+        last_observed_at = _local(document.fields.get("last_observed_at"), "last_observed_at")
+        recovered.setdefault(day, set()).add((started_at, last_observed_at))
         if isinstance(counted, SkipReason):
             skipped.append(SkippedRecord(uri, day, counted))
             continue
         records.append(counted)
-    # 空白在这里消解一次（``standing_parts``：按天切开、每天那段由那一天的记录判）：之后 temporal、权重表读到的是同一份
+    # 空白在这里消解一次：ERROR 按同起止恢复证据精准作废（含续话/非事件/零长轮，不跨会话误抹），其余走 standing_parts
     starts: dict[date, list[datetime]] = {}
     for record in records:
         starts.setdefault(record.day, []).append(record.started_at)
@@ -163,7 +168,7 @@ def _assemble(
     gaps = [
         part
         for document in gap_documents
-        for part in standing_parts(_gap(document, uri_of), lambda day: starts.get(day, ()))
+        for part in _standing_gap(_gap(document, uri_of), starts, recovered)
         if part.started_at.date() < cutoff
     ]
     return EventSeries(
@@ -172,6 +177,23 @@ def _assemble(
         gaps=tuple(sorted(gaps, key=lambda item: (item.started_at, item.uri))),
         skipped=tuple(sorted(skipped, key=lambda item: (item.day, item.uri))),
     )
+
+
+def _standing_gap(
+    gap: SeriesGap,
+    starts: Mapping[date, Sequence[datetime]],
+    recovered: Mapping[date, Collection[tuple[datetime, datetime]]],
+) -> tuple[SeriesGap, ...]:
+    if gap.kind is GapKind.ERROR:
+        pieces = standing_pieces(
+            gap.started_at,
+            gap.ended_at,
+            voidable=True,
+            starts_on=lambda day: starts.get(day, ()),
+            recovered_on=lambda day: recovered.get(day, ()),
+        )
+        return tuple(SeriesGap(uri=gap.uri, started_at=begin, ended_at=end, kind=gap.kind) for begin, end in pieces)
+    return standing_parts(gap, lambda day: starts.get(day, ()))
 
 
 def unsealed_records(

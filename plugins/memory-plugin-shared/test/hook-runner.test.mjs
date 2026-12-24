@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
+import * as zlib from "node:zlib";
 
 import { encodeSegment } from "../../habitus-memory-dsh/scripts/session-log.mjs";
 import { loadPluginConfig } from "../lib/config.mjs";
@@ -194,7 +195,9 @@ test("a dsh Stop mirrors the session log before reading it, so the turn reaches 
   await drainedByWorker(stateRoot, "dsh");
   const remembered = service.calls.find((call) => call.path === "/api/v1/memory/remember").body;
   assert.equal(remembered.protocol, "dsh");
-  assert.deepEqual(remembered.payload.records.map((record) => record.seq), [1, 2, 3]);
+  assert.equal(remembered.payload.records[0].type, "session");
+  assert.equal(remembered.payload.records[0].cwd, "/w");
+  assert.deepEqual(remembered.payload.records.slice(1).map((record) => record.seq), [1, 2, 3]);
 });
 
 // 子代理的会话不进记忆。各命令 hook 宿主的子代理里每个 hook（前台与后台 worker）都什么都不送、不召回、不留会话状态：
@@ -407,4 +410,44 @@ test("a dsh SessionStart worker retires sessions whose session log is gone, toge
   assert.notEqual(await readState(stateRoot, "dsh", "unsent"), null);
   assert.notEqual(await readState(stateRoot, "dsh", "alive"), null);
   assert.equal(await mirror("alive"), true);
+});
+
+// BUG-06：dsh 前台 UserPromptSubmit 只流式读第 1 行会话头，不解压损坏的第 2 帧也不写镜像；
+// Stop 前后台不会双写重复 seq
+test("a dsh UserPromptSubmit hook only streams line 1 of a zstd log, and Stop never double-mirrors in its worker", { skip: !zlib.zstdCompressSync && "Node without zstd" }, async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const dshHome = join(stateRoot, "dsh");
+  const line = (value) => `${JSON.stringify(value)}\n`;
+  const subDir = join(dshHome, "sessions", "--w--", encodeSegment("dsh-zstd-sub"));
+  await mkdir(subDir, { recursive: true });
+  await writeFile(join(subDir, "session.v2.jsonl.zstd"), Buffer.concat([
+    zlib.zstdCompressSync(Buffer.from(line({ id: "dsh-zstd-sub", createdAt: "2026-10-22T07:00:00Z", cwd: "/w", parentSession: "main" }))),
+    Buffer.from("CORRUPT_SECOND_FRAME_NOT_ZSTD"),
+  ]));
+  const env = { HABITUS_URL: UNREACHABLE, HABITUS_PLUGIN_STATE_DIR: stateRoot, DSH_HOME: dshHome };
+  const promptResult = await runScript("habitus-memory-dsh", "user-prompt.mjs", { session_id: "dsh-zstd-sub", transcript_path: "", prompt: "查一下" }, env);
+  assert.equal(promptResult.code, 0, promptResult.stderr);
+  assert.deepEqual(JSON.parse(promptResult.stdout), {});
+  const ops = await readFile(join(stateRoot, "logs", "operations.jsonl"), "utf8").catch(() => "");
+  assert.equal(ops, "");
+  assert.deepEqual((await readdir(stateRoot)).filter((name) => ["sessions", "outbox", "transcripts"].includes(name)), []);
+
+  // 前台 stop + 后台 worker 连续执行，镜像里每条 seq 只出现一次
+  const mainDir = join(dshHome, "sessions", "--w--", encodeSegment("dsh-dedupe"));
+  await mkdir(mainDir, { recursive: true });
+  await writeFile(join(mainDir, "session.v1.jsonl.zstd"), zlib.zstdCompressSync(Buffer.from([
+    line({ id: "dsh-dedupe", createdAt: "2026-10-22T07:00:00Z", cwd: "/work/dsh" }),
+    line({ type: "turn/start", seq: 1, time: 1792998000001, data: {} }),
+    line({ type: "user/message", seq: 2, time: 1792998000002, data: { text: "你好" } }),
+    line({ type: "turn/end", seq: 3, time: 1792998000003, data: {} }),
+  ].join(""))));
+  const stopResult = await runScript("habitus-memory-dsh", "stop.mjs", { session_id: "dsh-dedupe", transcript_path: "" }, env);
+  assert.equal(stopResult.code, 0, stopResult.stderr);
+  const workerResult = await runScript("habitus-memory-dsh", "stop.mjs", { session_id: "dsh-dedupe", transcript_path: "" }, { ...env, HABITUS_HOOK_WORKER: "1" });
+  assert.equal(workerResult.code, 0, workerResult.stderr);
+  const state = await readState(stateRoot, "dsh", "dsh-dedupe");
+  const mirrorLines = (await readFile(state.transcriptPath, "utf8")).trim().split("\n").map((item) => JSON.parse(item));
+  assert.equal(mirrorLines.filter((item) => item.type === "session").length, 1);
+  assert.equal(mirrorLines[0].cwd, "/work/dsh");
+  assert.deepEqual(mirrorLines.slice(1).map((item) => item.seq), [1, 2, 3]);
 });

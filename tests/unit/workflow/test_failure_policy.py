@@ -7,7 +7,12 @@ import pytest
 
 from habitus.infrastructure.store.contracts import PathLock
 from habitus.memory.conversation import ConversationAddress
-from habitus.memory.editor import MemoryCommitConflictError, MemoryCommitError
+from habitus.memory.editor import (
+    MemoryCommitConflictError,
+    MemoryCommitError,
+    MemoryMutationReadConflictError,
+    MemoryRelationReadConflictError,
+)
 from habitus.memory.editor.extraction import (
     MemoryExtractionCapacityError,
     MemoryExtractionError,
@@ -49,6 +54,9 @@ def wrapped(outer: BaseException, cause: BaseException) -> BaseException:
     [
         (TimeoutError("slow"), RETRY),
         (MemoryCommitConflictError("changed"), RETRY),
+        (MemoryMutationReadConflictError("old memory changed before mutation planning"), RETRY),
+        (wrapped(MemoryMutationReadConflictError("changed"), ValueError("old memory changed")), RETRY),
+        (MemoryRelationReadConflictError("memory changed before relation planning"), RETRY),
         # 写到一半停下：已经写成的留着，整条重做（阶段 3）
         (MemoryCommitError("stopped part-way"), RETRY),
         # 检索、抽取把依赖失败包成自己的 RuntimeError 之后按根因归类

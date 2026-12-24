@@ -59,7 +59,7 @@ from habitus.runtime.consistency import MemoryConsistencyService, MemoryConsiste
 from habitus.runtime.foresight_outlet import ClaimedReminder
 from habitus.runtime.health import RuntimeHealthReport, RuntimeHealthService
 from habitus.runtime.lifecycle import LifecycleWorkerState
-from habitus.runtime.lifecycle_sources import memory_jobs_restored
+from habitus.runtime.lifecycle_sources import claim_deferred, memory_jobs_restored
 from habitus.runtime.pick_workspaces import staged_workspaces
 from habitus.runtime.runtime_jobs import FailedMemoryJobOperations, MemoryJobAbandonResult, MemoryJobRetryResult
 from habitus.runtime.runtime_lifecycle import RuntimeLifecycle, publish_source_delivery_gauges
@@ -347,7 +347,7 @@ class Runtime:
     async def claim_reminders(
         self, *, host: str, session: str, at: datetime, limit: int
     ) -> tuple[ClaimedReminder, ...]:
-        """提醒出口取口（裁定 64、133）：预测层关闭或有在途 ``BEHAVIOR_SESSION`` 分析任务时返回空（防跨宿主旧快照）。"""
+        """提醒出口取口（裁定 64、133）：预测层关闭或本会话有在途 ``BEHAVIOR_SESSION`` 分析时避让并埋点。"""
 
         self._require_initialized("reminder claim")
         if at.utcoffset() is None:
@@ -355,9 +355,9 @@ class Runtime:
         if limit < 1:
             raise ValueError("limit must be a positive integer")
         outlet = self.components.outlet
-        conv = getattr(self.components, "conversation", None)
-        pending = () if conv is None else conv.source_coordinator.pending_deliveries
-        if outlet is None or any(d.consumer is ConversationSourceConsumer.BEHAVIOR_SESSION for d in pending):
+        if outlet is None:
+            return ()
+        if claim_deferred(self.components, host=host, session=session):
             return ()
         capped = min(limit, self.config.foresight.outlet_claim_limit)
         return await asyncio.to_thread(outlet.claim, host, session, at, capped)

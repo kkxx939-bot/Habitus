@@ -87,8 +87,8 @@ class BehaviorLoop(ResidentWorker):
         reduce_error, bugs = await self._reduce()
         if self.generation is not None and gauge_error is None:
             await self.generation.attempt()
-        self._finished = self._clock()
         if gauge_error is None and reduce_error is None:
+            self._finished = self._clock()
             self._succeeded()
         self.last_error = gauge_error or reduce_error or (RuntimeError("; ".join(bugs)[:1_000]) if bugs else None)
 

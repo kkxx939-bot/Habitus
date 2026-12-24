@@ -787,7 +787,7 @@ def test_claude_code_keeps_only_his_words_by_the_host_s_own_marks() -> None:
         ("prompt", "先别跑了", True),  # 叫停之后他补的一句：还在这一轮里（裁定 69）
         ("completion", "已停。", False),
         ("prompt", "<bash-input>npm logi", False),
-        ("prompt", "[system] Return exac", True),
+        ("prompt", "[system] Return exac", False),
         ("completion", "{}", False),
     ]
 
@@ -892,3 +892,298 @@ def test_a_claude_code_compact_summary_is_not_his_words_even_when_marked_sdk() -
             {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "好"}]}},
         ],
     ) == [("prompt", "[system]\n跑一下"), ("completion", "好")]
+
+
+# ── BUG-03：4 宿主 mid_turn、Pi/DSH [host error]、Codex 打断、Claude Code 空白块 ──
+
+
+def test_pi_mid_turn_and_host_error_termination_respecting_context_edit_retries() -> None:
+    records = [
+        {"type": "message", "id": "u1", "timestamp": "2026-10-22T07:00:01Z",
+         "message": {"role": "user", "content": "帮我跑测试", "timestamp": _T}},
+        {"type": "message", "id": "a_retry", "timestamp": "2026-10-22T07:00:02Z",
+         "message": {"role": "assistant", "stopReason": "error", "errorMessage": "rate limit", "content": [], "timestamp": _T + 1000}},
+        {"type": "context_edit", "id": "ce1", "targetId": "a_retry", "replacement": None},
+        {"type": "message", "id": "a1", "timestamp": "2026-10-22T07:00:03Z",
+         "message": {"role": "assistant", "stopReason": "toolUse", "timestamp": _T + 2000,
+                     "content": [{"type": "toolCall", "id": "c1", "name": "bash", "arguments": {"cmd": "pytest"}}]}},
+        {"type": "message", "id": "u2", "timestamp": "2026-10-22T07:00:04Z",
+         "message": {"role": "user", "content": "顺便加 -x", "timestamp": _T + 3000}},
+        {"type": "message", "id": "t1", "timestamp": "2026-10-22T07:00:05Z",
+         "message": {"role": "toolResult", "toolCallId": "c1", "toolName": "bash", "isError": False,
+                     "content": [{"type": "text", "text": "ok"}], "timestamp": _T + 4000}},
+        {"type": "message", "id": "a2", "timestamp": "2026-10-22T07:00:06Z",
+         "message": {"role": "assistant", "stopReason": "error", "errorMessage": "bad key sk-secret1234567890abcd",
+                     "content": [], "timestamp": _T + 5000}},
+        {"type": "message", "id": "u3", "timestamp": "2026-10-22T07:00:07Z",
+         "message": {"role": "user", "content": "新的一轮", "timestamp": _T + 6000}},
+        {"type": "message", "id": "a3", "timestamp": "2026-10-22T07:00:08Z",
+         "message": {"role": "assistant", "stopReason": "length", "content": [], "timestamp": _T + 7000}},
+    ]
+    adapted = ConversationAdapterRegistry.with_builtins().adapt("pi", {"records": records}, context())
+    summary = [(m.role.value, str(m.content), m.mid_turn) for m in adapted.batch.messages]
+    assert summary == [
+        ("prompt", "帮我跑测试", False),
+        ("tool_call", "{'cmd': 'pytest'}", False),
+        ("prompt", "顺便加 -x", True),
+        ("tool_result", "ok", False),
+        ("completion", "[host error] error: bad key [REDACTED]", False),
+        ("prompt", "新的一轮", False),
+        ("completion", "[host error] length", False),
+    ]
+    assert adapted.after_turn
+
+
+@pytest.mark.parametrize("protocol", ["opencode", "zcode"])
+def test_opencode_and_zcode_mark_mid_turn_during_tool_calls_and_clear_on_completion_or_error(protocol: str) -> None:
+    records = [
+        {"info": {"role": "user", "time": {"created": _T}}, "parts": [{"type": "text", "text": "查日志"}]},
+        {"info": {"role": "assistant", "finish": "tool-calls", "time": {"created": _T + 10}},
+         "parts": [
+             {"type": "text", "text": "先查下目录", "time": {"end": _T + 20}},
+             _opencode_tool("c1", 30, 40),
+         ]},
+        {"info": {"role": "user", "time": {"created": _T + 50}}, "parts": [{"type": "text", "text": "只看最近十行"}]},
+        {"info": {"role": "assistant", "finish": "stop", "time": {"created": _T + 60}},
+         "parts": [{"type": "text", "text": "好了", "time": {"end": _T + 70}}]},
+        {"info": {"role": "user", "time": {"created": _T + 80}}, "parts": [{"type": "text", "text": "下一轮"}]},
+        {"info": {"role": "assistant", "finish": "tool-calls", "error": {"name": "TimeoutError"}, "time": {"created": _T + 90}},
+         "parts": []},
+        {"info": {"role": "user", "time": {"created": _T + 100}}, "parts": [{"type": "text", "text": "报错后新轮"}]},
+        {"info": {"role": "assistant", "time": {"created": _T + 110}}, "parts": [{"type": "text", "text": "收到"}]},
+    ]
+    messages = ConversationAdapterRegistry.with_builtins().adapt(protocol, {"records": records}, context()).batch.messages
+    prompts = [(str(m.content), m.mid_turn) for m in messages if m.role is ConversationMessageRole.PROMPT]
+    assert prompts == [("查日志", False), ("只看最近十行", True), ("下一轮", False), ("报错后新轮", False)]
+
+
+def test_dsh_mid_turn_inside_explicit_turn_and_host_error_on_abnormal_end_or_assistant_error() -> None:
+    records = [
+        {"type": "turn/start", "time": _T, "data": {"turn": 1}},
+        {"type": "user/message", "time": _T + 10, "data": {"source": {"kind": "user"}, "content": "开始任务"}},
+        {"type": "assistant/message", "time": _T + 20, "data": {"message": {"content": [{"type": "text", "text": "进行中"}]}}},
+        {"type": "user/message", "time": _T + 30, "data": {"source": {"kind": "user"}, "content": "中途补充"}} ,
+        {"type": "turn/end", "time": _T + 40, "data": {"turn": 1, "reason": "aborted", "message": "api_key=sk-abc1234567890"}},
+        {"type": "turn/start", "time": _T + 50, "data": {"turn": 2}},
+        {"type": "user/message", "time": _T + 60, "data": {"source": {"kind": "user"}, "content": "第二轮"}},
+        {"type": "assistant/message", "time": _T + 70,
+         "data": {"message": {"stopReason": "error", "errorMessage": "quota exceeded", "content": []}}},
+        {"type": "turn/end", "time": _T + 80, "data": {"turn": 2, "reason": "error"}},
+    ]
+    adapted = ConversationAdapterRegistry.with_builtins().adapt("dsh", {"records": records}, context())
+    assert [(m.role.value, str(m.content), m.mid_turn) for m in adapted.batch.messages] == [
+        ("prompt", "开始任务", False),
+        ("completion", "进行中", False),
+        ("prompt", "中途补充", True),
+        ("completion", "[host error] aborted: api_key=[REDACTED]", False),
+        ("prompt", "第二轮", False),
+        ("completion", "[host error] error: quota exceeded", False),
+    ]
+    assert adapted.after_turn
+
+
+def test_codex_turn_aborted_resets_human_in_turn_and_passes_retention_after_turn() -> None:
+    from habitus.behavior.fusion.lanes.session import SessionMessage, SessionMessageRole, split_turns
+    from habitus.memory.conversation.retention import ConversationRetentionPlanner
+
+    records = [
+        {"type": "event_msg", "timestamp": "2026-10-01T00:00:00Z", "payload": {"type": "task_started"}},
+        {"type": "response_item", "timestamp": "2026-10-01T00:00:01Z",
+         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "旧任务被打断"}]}},
+        {"type": "event_msg", "timestamp": "2026-10-01T00:00:02Z", "payload": {"type": "turn_aborted"}},
+        {"type": "response_item", "timestamp": "2026-10-01T00:00:03Z",
+         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<turn_aborted>Esc</turn_aborted>"}]}},
+        {"type": "event_msg", "timestamp": "2026-10-01T00:00:04Z", "payload": {"type": "task_started"}},
+        {"type": "response_item", "timestamp": "2026-10-01T00:00:05Z",
+         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "改做新任务"}]}},
+        {"type": "response_item", "timestamp": "2026-10-01T00:00:06Z",
+         "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "好的，已完成。"}]}},
+    ]
+    adapted = ConversationAdapterRegistry.with_builtins().adapt("codex_rollout", {"records": records}, context())
+    assert [(m.role.value, m.content, m.mid_turn) for m in adapted.batch.messages] == [
+        ("prompt", "旧任务被打断", False),
+        ("prompt", "改做新任务", False),
+        ("completion", "好的，已完成。", False),
+    ]
+    # retention 必须接受双首句 [PROMPT, PROMPT, COMPLETION]，不再抛 400 永久卡死
+    plan = ConversationRetentionPlanner().plan(adapted.batch, after_turn=True, flush=True)
+    assert plan.through_sequence == adapted.batch.messages[-1].sequence
+    # SessionLane 拆成一轮 UNANSWERED + 一轮 ANSWERED，不把被打断的旧任务粘到新轮上
+    lane_msgs = tuple(
+        SessionMessage(m.sequence, m.occurred_at, SessionMessageRole(m.role.value), str(m.content), mid_turn=m.mid_turn)
+        for m in adapted.batch.messages
+    )
+    aborted, active = split_turns("codex-esc", lane_msgs)
+    assert not aborted.answered and aborted.instruction == "旧任务被打断"
+    assert active.answered and active.instruction == "改做新任务"
+
+
+def test_claude_code_skips_blank_text_blocks_and_does_not_glue_pre_tool_interrupted_turn() -> None:
+    from habitus.memory.conversation.retention import ConversationRetentionPlanner
+
+    human = {"origin": {"kind": "human"}, "turnOrigin": "human"}
+    records = [
+        {"type": "user", **human, "timestamp": "2026-10-01T00:00:00Z",
+         "message": {"role": "user", "content": [{"type": "text", "text": ""}, {"type": "text", "text": "\n\n"}]}},
+        {"type": "user", **human, "timestamp": "2026-10-01T00:00:01Z",
+         "message": {"role": "user", "content": "   "}},
+        {"type": "user", **human, "timestamp": "2026-10-01T00:00:02Z",
+         "message": {"role": "user", "content": [{"type": "text", "text": ""}, {"type": "text", "text": "被打断的旧问题"}]}},
+        {"type": "user", "timestamp": "2026-10-01T00:00:03Z",
+         "message": {"role": "user", "content": "[Request interrupted by user]"}},
+        {"type": "user", **human, "timestamp": "2026-10-01T00:00:04Z",
+         "message": {"role": "user", "content": "换个新问题"}},
+        {"type": "assistant", "timestamp": "2026-10-01T00:00:05Z",
+         "message": {"role": "assistant", "content": [{"type": "text", "text": "  \n "}, {"type": "text", "text": "回答新问题"}]}},
+    ]
+    adapted = ConversationAdapterRegistry.with_builtins().adapt("claude_code", {"records": records}, context())
+    assert [(m.role.value, m.content, m.mid_turn) for m in adapted.batch.messages] == [
+        ("prompt", "被打断的旧问题", False),
+        ("prompt", "换个新问题", False),
+        ("completion", "回答新问题", False),
+    ]
+    plan = ConversationRetentionPlanner().plan(adapted.batch, after_turn=True, flush=True)
+    assert plan.through_sequence == adapted.batch.messages[-1].sequence
+
+
+# ── BUG-15①：Codex # AGENTS.md instructions 过滤收紧 ─────────────────────────
+
+
+def test_codex_agents_md_filter_skips_only_exact_host_injected_wrapper() -> None:
+    host_injected = "# AGENTS.md instructions for /repo/app\n\n<INSTRUCTIONS>\nUse ruff.\n</INSTRUCTIONS>\n"
+    copied_with_task = (
+        "# AGENTS.md instructions for /repo/app\n\n<INSTRUCTIONS>\nUse ruff.\n</INSTRUCTIONS>\n"
+        "请把上面的规则改成强制运行 pyright。"
+    )
+    plain_mention = "# AGENTS.md instructions 里提到的依赖边界需要补测试"
+    records = [
+        {"type": "event_msg", "timestamp": "2026-10-01T00:00:00Z", "payload": {"type": "task_started"}},
+        {"type": "response_item", "timestamp": "2026-10-01T00:00:01Z",
+         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": host_injected}]}},
+        {"type": "response_item", "timestamp": "2026-10-01T00:00:02Z",
+         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": copied_with_task}]}},
+        {"type": "response_item", "timestamp": "2026-10-01T00:00:03Z",
+         "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "改好了。"}]}},
+        {"type": "event_msg", "timestamp": "2026-10-01T00:00:04Z", "payload": {"type": "task_started"}},
+        {"type": "response_item", "timestamp": "2026-10-01T00:00:05Z",
+         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": plain_mention}]}},
+        {"type": "response_item", "timestamp": "2026-10-01T00:00:06Z",
+         "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "已补齐。"}]}},
+    ]
+    assert _spoken("codex_rollout", records) == [
+        ("prompt", copied_with_task),
+        ("completion", "改好了。"),
+        ("prompt", plain_mention),
+        ("completion", "已补齐。"),
+    ]
+
+
+# ── BUG-18：Pi / DSH 纯媒体工具结果保留占位元数据 ───────────────────────────
+
+
+@pytest.mark.parametrize("protocol", ["pi", "dsh"])
+def test_pi_and_dsh_pure_media_tool_results_preserve_metadata_and_identity(protocol: str) -> None:
+    import base64
+    import hashlib
+
+    from habitus.memory.conversation import ConversationToolResultReducer
+    from habitus.pre.conversation.media import describe_media_only
+    from habitus.pre.conversation.messages import ConversationToolResultContentMode
+
+    raw_bytes = b"\x89PNG\r\n\x1a\n" + b"image-payload" * 40
+    b64 = base64.b64encode(raw_bytes).decode("ascii")
+    raw_block = (
+        [{"type": "image", "mimeType": "image/png", "data": b64}]
+        if protocol == "pi"
+        else [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}}]
+    )
+    plugin_block = [
+        {
+            "type": "image",
+            "media_type": "image/png",
+            "omitted_bytes": len(b64.encode("utf-8")),
+            "omitted_sha256": hashlib.sha256(b64.encode("utf-8")).hexdigest(),
+        }
+    ]
+
+    def build_records(media_content: object) -> list[dict[str, object]]:
+        if protocol == "pi":
+            return [
+                {"type": "message", "message": {"role": "user", "content": "截个图", "timestamp": _T}},
+                {"type": "message", "message": {"role": "assistant", "stopReason": "toolUse", "timestamp": _T + 1,
+                 "content": [{"type": "toolCall", "id": "c1", "name": "screenshot", "arguments": {}}]}},
+                {"type": "message", "message": {"role": "toolResult", "toolCallId": "c1", "toolName": "screenshot",
+                 "isError": False, "content": media_content, "timestamp": _T + 2}},
+                {"type": "message", "message": {"role": "assistant", "stopReason": "stop", "timestamp": _T + 3,
+                 "content": [{"type": "text", "text": "已截图。"}]}},
+            ]
+        return [
+            {"type": "turn/start", "time": _T, "data": {"turn": 1}},
+            {"type": "user/message", "time": _T + 1, "data": {"source": {"kind": "user"}, "content": "截个图"}},
+            {"type": "assistant/message", "time": _T + 2,
+             "data": {"message": {"content": [{"type": "tool-call", "id": "c1", "name": "screenshot", "arguments": {}}]}}},
+            {"type": "tool/result", "time": _T + 3,
+             "data": {"message": {"toolCallId": "c1", "isError": False, "content": media_content}}},
+            {"type": "assistant/message", "time": _T + 4,
+             "data": {"message": {"content": [{"type": "text", "text": "已截图。"}]}}},
+            {"type": "turn/end", "time": _T + 5, "data": {"turn": 1, "reason": "completed"}},
+        ]
+
+    registry = ConversationAdapterRegistry.with_builtins()
+    raw_msg = registry.adapt(protocol, {"records": build_records(raw_block)}, context()).batch.messages[2]
+    plugin_msg = registry.adapt(protocol, {"records": build_records(plugin_block)}, context()).batch.messages[2]
+    assert raw_msg.content != "" and plugin_msg.content != ""
+    assert describe_media_only(raw_msg.content) is not None
+    assert describe_media_only(plugin_msg.content) is not None
+    assert raw_msg.message_id == plugin_msg.message_id
+
+    reduced = ConversationToolResultReducer().reduce(raw_msg)
+    assert reduced.content_mode is ConversationToolResultContentMode.OMITTED
+    assert "image/png" in str(reduced.content)
+
+
+# ── BUG-07 端到端：通用 OpenAI / Anthropic >=3 轮批次穿过 split_turns 全保留 ───
+
+
+@pytest.mark.parametrize(
+    ("protocol", "payload"),
+    [
+        (
+            "openai_chat_completions",
+            {"messages": [
+                {"role": "user", "content": "第一问"}, {"role": "assistant", "content": "第一答"},
+                {"role": "user", "content": "第二问"}, {"role": "assistant", "content": "第二答"},
+                {"role": "user", "content": "第三问"}, {"role": "assistant", "content": "第三答"},
+            ]},
+        ),
+        (
+            "openai_responses",
+            {"items": [
+                {"type": "message", "role": "user", "content": "第一问"},
+                {"type": "message", "role": "assistant", "content": "第一答"},
+                {"type": "message", "role": "user", "content": "第二问"},
+                {"type": "message", "role": "assistant", "content": "第二答"},
+                {"type": "message", "role": "user", "content": "第三问"},
+                {"type": "message", "role": "assistant", "content": "第三答"},
+            ]},
+        ),
+        (
+            "anthropic_messages",
+            {"messages": [
+                {"role": "user", "content": "第一问"}, {"role": "assistant", "content": "第一答"},
+                {"role": "user", "content": "第二问"}, {"role": "assistant", "content": "第二答"},
+                {"role": "user", "content": "第三问"}, {"role": "assistant", "content": "第三答"},
+            ]},
+        ),
+    ],
+)
+def test_generic_protocol_three_turn_batches_survive_session_split_turns(protocol: str, payload: object) -> None:
+    from habitus.behavior.fusion.lanes.session import SessionMessage, SessionMessageRole, split_turns
+
+    adapted = ConversationAdapterRegistry.with_builtins().adapt(protocol, payload, context())
+    lane_msgs = tuple(
+        SessionMessage(m.sequence, m.occurred_at, SessionMessageRole(m.role.value), str(m.content), mid_turn=m.mid_turn)
+        for m in adapted.batch.messages
+    )
+    turns = split_turns("generic-conv", lane_msgs)
+    assert [turn.instruction for turn in turns] == ["第一问", "第二问", "第三问"]

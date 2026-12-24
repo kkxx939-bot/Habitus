@@ -403,9 +403,11 @@ class ConversationRetentionPlanner:
 
     @staticmethod
     def _turns(messages: tuple[ConversationMessage, ...]) -> tuple[ConversationTurn, ...]:
+        """仅当上一组已以完整 completion 闭合时 ``starts_turn`` 才另起新轮，避免打断后双首句卡死 ``afterTurn``。"""
+
         grouped: list[list[ConversationMessage]] = []
         for message in messages:
-            if message.starts_turn or not grouped:
+            if not grouped or (message.starts_turn and _is_complete_completion(grouped[-1][-1])):
                 grouped.append([message])
             else:
                 grouped[-1].append(message)
@@ -445,9 +447,10 @@ class ConversationRetentionPlanner:
 
     @staticmethod
     def _safe_boundaries(messages: tuple[ConversationMessage, ...]) -> tuple[int, ...]:
-        """返回不会切开 tool_call/tool_result 的消息序号。"""
+        """返回不会切开 tool_call/tool_result 且保持段首尾 mid_turn 契约一致的消息序号。"""
 
         open_calls: set[str] = set()
+        blocked = _blocked_mid_turn_splits(messages)
         boundaries: list[int] = []
         for index, message in enumerate(messages):
             if message.role is ConversationMessageRole.TOOL_CALL:
@@ -456,17 +459,12 @@ class ConversationRetentionPlanner:
             elif message.role is ConversationMessageRole.TOOL_RESULT:
                 assert message.tool_call_id is not None
                 open_calls.discard(message.tool_call_id)
-            if open_calls:
+            if open_calls or index in blocked:
                 continue
             following = messages[index + 1] if index + 1 < len(messages) else None
-            if (
-                message.role is ConversationMessageRole.COMPLETION
-                and message.completes_logical_message
-                and following is not None
-                and not following.starts_turn
-            ):
-                # 中间 completion 后仍有同轮工具步骤时不在此切割，确保 Segment
-                # 仅凭首尾角色就能确定 starts/ends_mid_turn。
+            if following is not None and _is_complete_completion(message) != following.starts_turn:
+                # 中间 completion 后仍有同轮步骤、或未闭合作废首句后紧跟新首句时不在此切割，
+                # 确保 Segment 仅凭首尾角色就能确定 starts/ends_mid_turn 且相邻段契约一致。
                 continue
             boundaries.append(message.sequence)
         return tuple(boundaries)
@@ -511,6 +509,28 @@ class ConversationRetentionPlanner:
             budget_exceeded=False,
             reason=reason,
         )
+
+
+def _is_complete_completion(message: ConversationMessage) -> bool:
+    return message.role is ConversationMessageRole.COMPLETION and message.completes_logical_message
+
+
+def _blocked_mid_turn_splits(messages: tuple[ConversationMessage, ...]) -> set[int]:
+    """未闭合轮次若在到达完整 completion 前还会出现 ``starts_turn=True``（如打断后双首句），
+    禁止在该新首句之前切出 ``ends_mid_turn=True`` 的段，免得 ``read_editor_turn`` 在 live 中提前停住。"""
+
+    blocked: set[int] = set()
+    seen_turn_start = False
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if _is_complete_completion(message):
+            seen_turn_start = False
+            continue
+        if seen_turn_start:
+            blocked.add(index)
+        if message.starts_turn:
+            seen_turn_start = True
+    return blocked
 
 
 __all__ = [

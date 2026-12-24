@@ -27,7 +27,7 @@ from habitus.behavior.kinds.calls import KindModelCaller
 from habitus.behavior.kinds.config import BehaviorKindConfig
 from habitus.behavior.kinds.ids import ClassId
 from habitus.behavior.kinds.model import Vocabulary
-from habitus.behavior.kinds.pick.excerpt import extract_clean_excerpt
+from habitus.behavior.kinds.pick.excerpt import format_d2_current, smart_clean_excerpt
 
 logger = logging.getLogger("habitus.cross_session")
 
@@ -230,7 +230,7 @@ def render_verifier_user(
         blocks.append("\n".join(block))
     return (
         f"【当前新会话首轮】（工作区：{label}，词：{word_name}）\n"
-        f"{current.strip()[:CURRENT_CHARS]}\n\n"
+        f"{format_d2_current(current, CURRENT_CHARS)}\n\n"
         f"【同工作区 {_window_label(window_minutes)}内同词已结束的其他会话活跃线程】\n"
         + "\n\n".join(blocks)
         + "\n\n请严格判断【当前新会话首轮】是否明确在续接上述某条线程的**同一个未完具体交付物且阶段与方向完全一致**。"
@@ -373,7 +373,7 @@ class CrossSessionJudge:
         raw = facts.raw_instruction
         mutation = ThreadMutation(
             facts.turn_id, facts.conversation, facts.at, facts.completed_at, kind, thread_id, token, facts.workspace,
-            extract_clean_excerpt(raw, FIRST_CHARS) if kind == "create" else "", extract_clean_excerpt(raw, LATEST_CHARS),
+            smart_clean_excerpt(raw, FIRST_CHARS) if kind == "create" else "", smart_clean_excerpt(raw, LATEST_CHARS),
         )  # fmt: skip
         try:
             await asyncio.to_thread(self.threads.stage_mutation, mutation)

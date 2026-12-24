@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from habitus.behavior.kinds.calls import CallFailure, KindModelOutputError, call_failure
 from habitus.behavior.kinds.ids import Lane, not_event_token
 from habitus.behavior.kinds.pick.picker import WordPicker
+from habitus.behavior.kinds.store import BehaviorKindConflictError
 from habitus.behavior.reduction.record import ReducibleJudgement
 from habitus.behavior.retry import RetryCause
 
@@ -55,7 +56,7 @@ class KindStamping:
         set_aside: dict[str, CallFailure] = {}
         signals: list[str] = []
         calls = 0
-        for record in records:
+        for index, record in enumerate(records):
             if record.kind_token is not None:
                 tokens[record.chain_digest] = record.kind_token
                 continue
@@ -70,6 +71,18 @@ class KindStamping:
                 failure = call_failure(exc)
                 set_aside[record.chain_digest] = failure
                 signals.append(f"kind_pick_{failure.value} {record.chain_digest[:12]}: {exc}")
+            except (TimeoutError, BehaviorKindConflictError) as exc:
+                # 词表状态锁超时或写序冲突是瞬态争用：让路并标记本条与余下待选条可重试，绝不判成 BUG/DETERMINISTIC 永久销毁整批
+                set_aside[record.chain_digest] = CallFailure.UNAVAILABLE
+                signals.append(f"kind_pick_lock_busy {record.chain_digest[:12]}: {exc}")
+                for remaining in records[index + 1 :]:
+                    if remaining.kind_token is not None:
+                        tokens[remaining.chain_digest] = remaining.kind_token
+                    elif record_material(remaining, max_steps=self._max_steps) is None:
+                        set_aside[remaining.chain_digest] = CallFailure.BUG
+                    else:
+                        set_aside[remaining.chain_digest] = CallFailure.UNAVAILABLE
+                break
             checkpoint()
         not_event = not_event_token(self.lane)
         return KindStamps(

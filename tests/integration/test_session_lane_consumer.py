@@ -357,7 +357,7 @@ def test_memory_and_the_session_lane_cut_a_claude_code_transcript_into_the_same_
     memory_starts = [item.sequence for item in adapted.batch.messages if item.starts_turn]
     lane_starts = [turn.start_sequence for turn in session_turns(envelope("claude-x", adapted.batch.messages))]
 
-    assert memory_starts == lane_starts == [0, 6]
+    assert memory_starts == lane_starts == [0, 6, 7]
     ConversationRetentionPlanner(ConversationSegmentationConfig(commit_token_threshold=1)).plan(
         adapted.batch, after_turn=True
     )

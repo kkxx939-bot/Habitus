@@ -26,17 +26,20 @@ from habitus.memory.recall import (
 from habitus.memory.retrieval import (
     BehaviorRecord,
     BehaviorRecordBatch,
+    ConversationSearchContext,
     MemoryCatalogReader,
     MemorySearchDegradationStage,
     MemorySearchServiceConfig,
     NoBehaviorRecords,
     SearchService,
 )
+from habitus.memory.retrieval.steps import SearchSteps
 from habitus.memory.semantic import MemorySemanticConfig, MemorySemanticRefresher
 from habitus.memory.snapshot import MemorySnapshotReader
 from habitus.memory.tree import MemoryTree
 from habitus.memory.uri import MemoryURI
-from habitus.model_client import ModelCircuitOpenError, ModelErrorKind
+from habitus.model_client import ModelCircuitOpenError, ModelErrorKind, ModelStructuredOutputError
+from habitus.pre.conversation import ConversationMessage, ConversationMessageRole
 from habitus.runtime.behavior_records import BehaviorTreeRecords
 from tests.helpers import codec, registry, segment_summary
 from tests.lock_store import ProcessLocalLockStore
@@ -114,9 +117,12 @@ class FakeSummaries:
 @dataclass
 class FakeContextReader:
     config: MemorySearchServiceConfig
+    value: ConversationSearchContext | None = None
 
     def read(self, _address):  # type: ignore[no-untyped-def]
-        raise AssertionError("these tests search without a Conversation")
+        if self.value is None:
+            raise AssertionError("these tests search without a Conversation")
+        return self.value
 
 
 class Recorder:
@@ -167,6 +173,7 @@ class World:
         expander=None,  # type: ignore[no-untyped-def]
         observer: Recorder | None = None,
         catalog: MemoryCatalogReader | None = None,
+        conversation_context: ConversationSearchContext | None = None,
     ) -> SearchService:
         resolved = config or MemorySearchServiceConfig()
         return SearchService(
@@ -174,7 +181,7 @@ class World:
             snapshot_reader=MemorySnapshotReader(self.tree),
             client=client,  # type: ignore[arg-type]
             recall_lifecycle=self.lifecycle,
-            conversation_context=FakeContextReader(resolved),  # type: ignore[arg-type]
+            conversation_context=FakeContextReader(resolved, conversation_context),  # type: ignore[arg-type]
             summaries=summaries or FakeSummaries(),  # type: ignore[arg-type]
             records=records or NoBehaviorRecords(),
             zone=CST,
@@ -783,3 +790,250 @@ def test_keyword_ties_in_summaries_put_the_newer_first(tmp_path: Path) -> None:
     materials = client.prompts[1][1].split("到目前为止找到的材料")[1]
     days = [f"{(base.summary.started_at + timedelta(days=day)).astimezone(CST):%Y-%m-%d}" for day in (20, 12, 5)]
     assert materials.index(days[0]) < materials.index(days[1]) and days[2] not in materials
+
+
+# ── BUG-05 回归：拼装预算与第 2 轮过期 used ──────────────────────────────────
+
+
+def _recent_messages(count: int, chars_each: int) -> tuple[ConversationMessage, ...]:
+    return tuple(
+        ConversationMessage(
+            message_id=f"msg-{index + 1}",
+            sequence=index + 1,
+            role=ConversationMessageRole.PROMPT if index % 2 == 0 else ConversationMessageRole.COMPLETION,
+            content=f'消息{index}："引用"与\n换行 ' + ("近" * chars_each),
+            occurred_at=NOW - timedelta(minutes=count - index),
+        )
+        for index in range(count)
+    )
+
+
+def test_full_size_materials_catalog_summary_and_five_recent_messages_stay_within_max_prompt_chars(
+    tmp_path: Path,
+) -> None:
+    """BUG-05① 回归：大材料 + 大清单 + 30k 摘要 + 5 条 4k recent_messages + 5k 问题拼装时，
+    按 max_prompt_chars 动态分配预算，不撞本地 ValueError，也不把已查到的记忆误扔为 profile_only。"""
+
+    from dataclasses import replace
+
+    w = world(tmp_path)
+    w.put(MemoryKind.PROFILE, {"content": "- 用户是产品经理"})
+    target_uri = w.put(MemoryKind.PREFERENCE, {"topic": "关键偏好", "content": "- 核心结论优先\n" + ("细" * 5_500)})
+    extra_uri = w.put(MemoryKind.PREFERENCE, {"topic": "补充偏好", "content": "- 补充条款\n" + ("补" * 5_500)})
+    # 铺满接近 40k 的目录清单
+    for index in range(260):
+        w.put(
+            MemoryKind.PREFERENCE,
+            {"topic": f"目录项{index:03d}", "content": "- " + ("明" * 130)},
+            updated=NOW - timedelta(days=2, minutes=index),
+        )
+    large_records = FakeRecords(
+        tuple(
+            record(f"大记录{index:02d}", 9, day=date(2026, 3, 1) + timedelta(days=index), summary="广告 " + ("录" * 3_500))
+            for index in range(15)
+        )
+    )
+    base_summary = summary_match()
+    large_summaries = FakeSummaries(
+        tuple(
+            ConversationSummaryMatch(
+                summary_reference(
+                    ConversationAddress(base_summary.summary.conversation_id, base_summary.summary.started_at.date()),
+                    replace(base_summary.summary, segment_id=f"big-seg-{index}"),
+                ),
+                replace(base_summary.summary, segment_id=f"big-seg-{index}"),
+                "转写 " + ("摘" * 15_500),
+            )
+            for index in range(5)
+        )
+    )
+    context = ConversationSearchContext(
+        conversation_id="conv-1",
+        summary_context='{"overview":"' + ("摘" * 29_500) + '"}',
+        recent_messages=_recent_messages(5, 3_950),
+    )
+    config = MemorySearchServiceConfig()
+    client = ScriptedClient(
+        [
+            pick(
+                read=["preferences/关键偏好.md", "preferences/补充偏好.md"],
+                records=source(None, None, ["广告"]),
+                summaries=source(None, None, ["转写"]),
+            ),
+            judge(["c1", "c2", "r1"]),
+        ]
+    )
+    query = "请帮我查一下那份偏好" + ("问" * 4_900)
+
+    result = search(
+        w.service(
+            client,
+            records=large_records,
+            summaries=large_summaries,
+            config=config,
+            conversation_context=context,
+        ),
+        query=query,
+        conversation=ConversationAddress("conv-1", NOW.date()),
+    )
+
+    assert len(client.prompts) == 2
+    assert all(len(prompt) <= config.max_prompt_chars for _name, prompt in client.prompts)
+    # 验证 judge 阶段确实触发了动态材料裁切（否则 120k 材料 + 40k 清单 + 55k 对话 + 5k 问题会超 200k）
+    assert "（后面的材料超出上限，没有给出）" in client.prompts[1][1]
+    assert result.degradations == ()
+    assert [memory.uri for memory in result.memories] == [target_uri, extra_uri]
+    assert len(result.records) == 1
+    assert "核心结论优先" in result.context
+
+
+def test_tight_prompt_budget_keeps_valid_conversation_json_in_pick_and_judge() -> None:
+    """即使对话上下文因 JSON 转义膨胀或预算很紧，pick 与 judge 都会严守 max_prompt_chars 且保持合法 JSON。"""
+
+    import json
+
+    config = MemorySearchServiceConfig(
+        max_prompt_chars=2_048,
+        max_catalog_chars=1_024,
+        max_material_chars=1_024,
+        max_summary_context_chars=1_500,
+        max_recent_messages=5,
+        max_recent_message_chars=500,
+    )
+    client = ScriptedClient([pick(), judge(["c1"], last=True)])
+    steps = SearchSteps(client, config=config)  # type: ignore[arg-type]
+    context = ConversationSearchContext(
+        conversation_id="conv-tight",
+        summary_context='"' * 1_400,
+        recent_messages=_recent_messages(5, 450),
+    )
+
+    asyncio.run(steps.pick(background="背景", query="问题", catalog="清" * 1_000, context=context))
+    asyncio.run(
+        steps.judge(
+            background="背景",
+            query="问题",
+            catalog="清" * 1_000,
+            context=context,
+            materials="[c1] 卡片\n" + ("材" * 1_000),
+            last=True,
+        )
+    )
+
+    for _name, prompt in client.prompts:
+        assert len(prompt) <= config.max_prompt_chars
+        if "当前这段对话" in prompt:
+            raw_json = prompt.split(
+                "当前这段对话（只用来弄清问题里“那个”“上次那份”指的是什么，不是要查的资料）：\n", 1
+            )[1].split("\n\n记忆卡片清单：", 1)[0]
+            decoded = json.loads(raw_json)
+            assert set(decoded) == {"recent_messages", "summary"}
+
+
+def test_local_judge_exception_does_not_discard_already_gathered_materials_as_profile_only(tmp_path: Path) -> None:
+    """BUG-05① 兜底：已查到有效材料后，若 judge 出现非“模型不可用”的局部异常，不得扔掉材料回退到 profile_only。"""
+
+    class LocalJudgeFailure(ScriptedClient):
+        async def complete_json_async(self, request, *, schema, name, validator, context):  # type: ignore[no-untyped-def]
+            if self.prompts:
+                self.prompts.append((name, request.messages[-1].content))
+                raise ModelStructuredOutputError("malformed verdict")
+            return await super().complete_json_async(
+                request, schema=schema, name=name, validator=validator, context=context
+            )
+
+    w = world(tmp_path)
+    w.put(MemoryKind.PROFILE, {"content": "- 用户是产品经理"})
+    pref_uri = w.put(MemoryKind.PREFERENCE, PREFERENCE)
+    records = FakeRecords((record("核对广告", 9),))
+    client = LocalJudgeFailure([pick(read=["preferences/方案文档表述与结构.md"], records=source(None, None, ["广告"]))])
+
+    result = search(w.service(client, records=records))
+
+    assert [memory.uri for memory in result.memories] == [pref_uri]
+    assert [item.name for item in result.records] == ["核对广告"]
+    assert any(item.stage is MemorySearchDegradationStage.JUDGE for item in result.degradations)
+    assert not any("只交出了档案" in note for note in result.notes)
+
+
+@pytest.mark.parametrize("round_one_use", [[], ["c2"]])
+def test_round_two_timeout_after_round_one_enough_false_preserves_selected_and_new_materials(
+    tmp_path: Path, round_one_use: list[str]
+) -> None:
+    """BUG-05② 回归：第 1 轮 judge 判 enough=False 并写下空或残缺 used，第 2 轮补查新卡片/记录/展开记录后
+    第 2 轮 judge 超时，必须合并保留第 1 轮已选与第 2 轮新查/展开材料，不再静默丢弃。"""
+
+    w = world(tmp_path)
+    noise_uri = w.put(MemoryKind.PREFERENCE, {"topic": "无关卡片", "content": "- 无关内容"})
+    kept_uri = w.put(MemoryKind.PREFERENCE, {"topic": "首轮有用", "content": "- 首轮有用线索"})
+    round2_uri = w.put(MemoryKind.PREFERENCE, {"topic": "二轮目标", "content": "- 二轮真正答案"})
+    records = FakeRecords(
+        (
+            record("按日列出的线索", 9, day=date(2026, 3, 31), summary="完整细节 9988"),
+            record("二轮命中记录", 10, day=date(2026, 4, 1), summary="广告转化 500"),
+        )
+    )
+    config = MemorySearchServiceConfig(time_limit_seconds=1.0, accounting_reserve_seconds=0.2)
+    client = ScriptedClient(
+        [
+            pick(
+                read=["preferences/无关卡片.md", "preferences/首轮有用.md"],
+                records=source("2026-03-31", "2026-03-31"),
+            ),
+            judge(
+                round_one_use,
+                enough=False,
+                following=pick(
+                    read=["r1", "preferences/二轮目标.md"],
+                    records=source("2026-04-01", "2026-04-01", ["广告"]),
+                ),
+            ),
+            judge(["c3", "r1", "r2"], last=True),
+        ],
+        delays={2: 5.0},
+    )
+
+    result = search(w.service(client, records=records, config=config))
+
+    assert result.timed_out
+    assert result.rounds == 2
+    returned_uris = [memory.uri for memory in result.memories]
+    assert round2_uri in returned_uris
+    assert noise_uri not in returned_uris
+    if round_one_use:
+        assert kept_uri in returned_uris
+    else:
+        assert kept_uri not in returned_uris
+    assert {item.name for item in result.records} == {"按日列出的线索", "二轮命中记录"}
+    assert "二轮真正答案" in result.context and "9988" in result.context and "500" in result.context
+
+
+def test_round_two_judge_failure_merges_round_one_selected_and_round_two_new_materials(tmp_path: Path) -> None:
+    """BUG-05② 回归：第 2 轮 judge 模型失败时，同样合并保留第 1 轮已选与第 2 轮新查材料，不回退 profile_only。"""
+
+    class FailingThirdCall(ScriptedClient):
+        async def complete_json_async(self, request, *, schema, name, validator, context):  # type: ignore[no-untyped-def]
+            if len(self.prompts) == 2:
+                self.prompts.append((name, request.messages[-1].content))
+                raise ModelCircuitOpenError("open", opened_by=ModelErrorKind.SERVICE, retry_after_seconds=30.0)
+            return await super().complete_json_async(
+                request, schema=schema, name=name, validator=validator, context=context
+            )
+
+    w = world(tmp_path)
+    w.put(MemoryKind.PROFILE, {"content": "- 用户是产品经理"})
+    first_uri = w.put(MemoryKind.PREFERENCE, {"topic": "首轮有用", "content": "- 首轮线索"})
+    second_uri = w.put(MemoryKind.PREFERENCE, {"topic": "二轮目标", "content": "- 二轮答案"})
+    client = FailingThirdCall(
+        [
+            pick(read=["preferences/首轮有用.md"]),
+            judge(["c1"], enough=False, following=pick(read=["preferences/二轮目标.md"])),
+        ]
+    )
+
+    result = search(w.service(client))
+
+    assert result.rounds == 2
+    assert [memory.uri for memory in result.memories] == [first_uri, second_uri]
+    assert any(item.stage is MemorySearchDegradationStage.JUDGE for item in result.degradations)
+    assert not any("只交出了档案" in note for note in result.notes)

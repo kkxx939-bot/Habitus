@@ -12,7 +12,7 @@ import { loadPluginConfig } from "../lib/config.mjs";
 import { createContextInjection, promptInjection, renderReminderInstruction } from "../lib/hook-runner.mjs";
 import { stripInjectionReceipts } from "../lib/injection-receipt.mjs";
 import { listOutbox } from "../lib/outbox.mjs";
-import { PluginCore } from "../lib/plugin-core.mjs";
+import { INJECTION_RECEIPTS_KEPT, PluginCore } from "../lib/plugin-core.mjs";
 import { HabitusServiceClient } from "../lib/service-client.mjs";
 import { readState } from "../lib/state-store.mjs";
 import { isolatedEnv } from "./support/isolated-env.mjs";
@@ -517,8 +517,9 @@ test("the timeout and budget defaults the docs give are the ones the plugin uses
 });
 
 // README：注入的内容不会被当成你说的话送回服务。读转写一直失败（一轮的文字超过读取额度）期间召回、取提醒照常注入；
-// 这些块的回执一条不丢（平时只留最近 32 条），调大额度读成之后一个注入块都不进 outbox，回执再收回到 32 条
+// 这些块的回执一条不丢（超过常驻窗口 INJECTION_RECEIPTS_KEPT 也不丢），调大额度读成之后一个注入块都不进 outbox，回执再收回到窗口上限
 test("blocks injected while the transcript keeps failing to read are all stripped once it reads again", async (t) => {
+  assert.ok(INJECTION_RECEIPTS_KEPT >= 256, `expected expanded receipt window, got ${INJECTION_RECEIPTS_KEPT}`);
   const stateRoot = await temporaryRoot(t);
   const transcript = join(stateRoot, "rollout.jsonl");
   const line = (value) => `${JSON.stringify(value)}\n`;
@@ -532,24 +533,117 @@ test("blocks injected while the transcript keeps failing to read are all strippe
     recall: async () => ({ ok: true, result: { context: `MEM-${++recalled}` } }),
     claimReminders: async () => {
       claimed += 1;
-      return { ok: true, result: { reminders: [{ ...REMINDER, request_id: `q${claimed}`, text: `REM-${claimed}`, claimed_at: `2026-10-26T00:00:${String(claimed).padStart(2, "0")}Z` }] } };
+      return { ok: true, result: { reminders: [{ ...REMINDER, request_id: `q${claimed}`, text: `REM-${claimed}`, claimed_at: `2026-10-26T00:${String(Math.floor(claimed / 60)).padStart(2, "0")}:${String(claimed % 60).padStart(2, "0")}Z` }] } };
     },
   };
   const input = { session_id: "s16", transcript_path: transcript };
   const base = { stateRoot, timeoutMs: 1000, promptBudgetMs: 5000, reminderTimeoutMs: 500 };
   const failing = new PluginCore({ ...base, maxTranscriptBytes: 2048 }, { service: remote });
-  // 17 轮：每轮一块记忆、一块提醒，共 34 块，超过平时留的 32 条
-  for (let index = 0; index < 17; index += 1) {
+  const rounds = Math.floor(INJECTION_RECEIPTS_KEPT / 2) + 2;
+  const totalReceipts = rounds * 2;
+  for (let index = 0; index < rounds; index += 1) {
     const injection = await promptInjection(failing, codex, { ...input, prompt: `q${index}` }, { config: failing.config, hook: "user-prompt" });
     await appendFile(transcript, message("user", injection) + message("user", `q${index}`) + message("assistant", `a${index}`, { phase: "final_answer" }));
     await assert.rejects(failing.enqueueCapture(codex, input), /read limit/);
   }
-  assert.equal((await readState(stateRoot, "codex", "s16")).injectionReceipts.length, 34);
+  assert.equal((await readState(stateRoot, "codex", "s16")).injectionReceipts.length, totalReceipts);
   await new PluginCore({ ...base, maxTranscriptBytes: 1 << 20 }, { service: remote }).enqueueCapture(codex, input);
   const sent = JSON.stringify((await listOutbox(stateRoot, "codex", "s16")).map((item) => item.payload.records));
-  assert.match(sent, /q16/);
+  assert.match(sent, new RegExp(`q${rounds - 1}`));
   assert.doesNotMatch(sent, /habitus-memory-context|habitus-reminder|MEM-|REM-/);
-  assert.equal((await readState(stateRoot, "codex", "s16")).injectionReceipts.length, 32);
+  assert.equal((await readState(stateRoot, "codex", "s16")).injectionReceipts.length, INJECTION_RECEIPTS_KEPT);
+  assert.equal((await readState(stateRoot, "codex", "s16")).pendingInjectionNonces, undefined);
+});
+
+// BUG-19：即使没有 captureFailure（例如连续很多轮尚未完结或 Stop 未消费游标），未消费回执也绑定消费水位一条不丢，
+// 避免 >16 轮未消费就把早期 <habitus-reminder> 回执挤掉导致回流成用户原话
+test("unconsumed injection receipts are retained past the kept window until capture advances the cursor", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const transcript = join(stateRoot, "rollout.jsonl");
+  const line = (value) => `${JSON.stringify(value)}\n`;
+  const message = (role, content, extra = {}) => line({ type: "response_item", payload: { type: "message", role, content, ...extra } });
+  let recalled = 0;
+  let claimed = 0;
+  const remote = {
+    capabilities: async () => ({ ok: true, result: { api_version: "1.0", protocols: ["codex_rollout"], features: [...FEATURES, "reminders_v1"] } }),
+    ready: async () => ({ ok: true, result: { ready: true, recall_ready: true } }),
+    recall: async () => ({ ok: true, result: { context: `UNCAPTURED-MEM-${++recalled}` } }),
+    claimReminders: async () => {
+      claimed += 1;
+      return { ok: true, result: { reminders: [{ ...REMINDER, request_id: `u${claimed}`, text: `UNCAPTURED-REM-${claimed}`, claimed_at: `2026-10-26T01:${String(Math.floor(claimed / 60)).padStart(2, "0")}:${String(claimed % 60).padStart(2, "0")}Z` }] } };
+    },
+  };
+  const config = { stateRoot, timeoutMs: 1000, promptBudgetMs: 5000, reminderTimeoutMs: 500, maxTranscriptBytes: 1 << 20 };
+  const core = new PluginCore(config, { service: remote });
+  const input = { session_id: "uncaptured-many", transcript_path: transcript };
+  const rounds = Math.floor(INJECTION_RECEIPTS_KEPT / 2) + 3;
+  await writeFile(transcript, "");
+  for (let index = 0; index < rounds; index += 1) {
+    const injection = await promptInjection(core, codex, { ...input, prompt: `prompt-${index}` }, { config, hook: "user-prompt" });
+    await appendFile(transcript, message("user", injection) + message("user", `prompt-${index}`));
+  }
+  // 还没有 final_answer，enqueueCapture 游标不前进：未消费回执一条都不能丢
+  await core.enqueueCapture(codex, input);
+  const beforeFinish = await readState(stateRoot, "codex", "uncaptured-many");
+  assert.equal(beforeFinish.captureFailure, undefined);
+  assert.equal(beforeFinish.injectionReceipts.length, rounds * 2);
+  assert.equal(beforeFinish.pendingInjectionNonces.length, rounds * 2);
+
+  // 现在这批轮次终于收口：所有注入块（包括最早第 0 轮的 <habitus-reminder>）全部被剥离，不回流成用户原话
+  await appendFile(transcript, message("assistant", "全部办完了", { phase: "final_answer" }));
+  await core.enqueueCapture(codex, input);
+  const sent = JSON.stringify((await listOutbox(stateRoot, "codex", "uncaptured-many")).map((item) => item.payload.records));
+  assert.match(sent, /prompt-0/);
+  assert.match(sent, new RegExp(`prompt-${rounds - 1}`));
+  assert.doesNotMatch(sent, /habitus-memory-context|habitus-reminder|UNCAPTURED-MEM-|UNCAPTURED-REM-/);
+  const afterFinish = await readState(stateRoot, "codex", "uncaptured-many");
+  assert.equal(afterFinish.injectionReceipts.length, INJECTION_RECEIPTS_KEPT);
+  assert.equal(afterFinish.pendingInjectionNonces, undefined);
+});
+
+// BUG-01：与服务端租约过期签发新 claimed_at 完全兼容：
+// - 同租约内（含 Z / +08:00 等价时区表示）严格去重
+// - 过期重领出更新的 claimed_at（包括微秒级递增）正常再次注入，且原地替换旧记录不挤占 64 条去重窗口
+// - 并发乱序晚到的更旧 claimed_at 不倒灌重复注入
+// - 同批重复 request_id 只注入最新一条；空白字段过滤
+test("reminder dedupe handles lease expiry re-claims, microsecond precision, timezone equivalence, and stale out-of-order responses", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  let nextBatch = [];
+  const remote = service({ claim: () => ({ ok: true, result: { reminders: nextBatch } }) });
+  const core = new PluginCore({ stateRoot, timeoutMs: 1000, reminderClaimLimit: 3 }, { service: remote });
+  const input = { session_id: "bug01-session", prompt: "你好" };
+
+  // 1) 首次领取
+  nextBatch = [{ ...REMINDER, request_id: "r1", claimed_at: "2026-10-22T15:52:10+08:00" }];
+  assert.equal((await core.claimReminders(adapter(), input)).length, 1);
+
+  // 2) 同租约内不同时区写法（+08:00 vs Z，同一时刻）：去重不重复注入
+  nextBatch = [{ ...REMINDER, request_id: "r1", claimed_at: "2026-10-22T07:52:10Z" }];
+  assert.deepEqual(await core.claimReminders(adapter(), input), []);
+
+  // 3) 租约过期后服务端签发新的 claimed_at（即使只晚 1 微秒）：允许重新注入，且不重复占用去重槽位
+  nextBatch = [{ ...REMINDER, request_id: "r1", claimed_at: "2026-10-22T07:52:10.000001Z" }];
+  assert.equal((await core.claimReminders(adapter(), input)).length, 1);
+  assert.deepEqual((await readState(stateRoot, "codex", "bug01-session")).remindersClaimed, [
+    { request_id: "r1", claimed_at: "2026-10-22T07:52:10.000001Z" },
+  ]);
+
+  // 4) 过期重领到更晚时刻后再收到乱序晚到的旧 claimed_at：按陈旧丢弃，不重复注入
+  nextBatch = [{ ...REMINDER, request_id: "r1", claimed_at: "2026-10-22T16:30:00+08:00" }];
+  assert.equal((await core.claimReminders(adapter(), input)).length, 1);
+  nextBatch = [{ ...REMINDER, request_id: "r1", claimed_at: "2026-10-22T15:52:10+08:00" }];
+  assert.deepEqual(await core.claimReminders(adapter(), input), []);
+  assert.equal((await readState(stateRoot, "codex", "bug01-session")).remindersClaimed.length, 1);
+
+  // 5) 单批里同 request_id 出现多个不同 claimed_at 只注入最新一条，且过滤空白字段
+  nextBatch = [
+    { ...REMINDER, request_id: " ", claimed_at: "2026-10-22T17:00:00Z" },
+    { ...REMINDER, request_id: "r2", text: "   ", claimed_at: "2026-10-22T17:00:00Z" },
+    { ...REMINDER, request_id: "r2", claimed_at: "2026-10-22T17:00:00Z" },
+    { ...REMINDER, request_id: "r2", claimed_at: "2026-10-22T17:05:00Z" },
+  ];
+  const deduped = await core.claimReminders(adapter(), input);
+  assert.deepEqual(deduped.map((item) => [item.request_id, item.claimed_at]), [["r2", "2026-10-22T17:05:00Z"]]);
 });
 
 // 领取提醒之后，去重键与注入回执在拼好块之后一次写盘：拼块出错什么都不记，下一轮同一条（租约内 claimed_at 不变）照样注入

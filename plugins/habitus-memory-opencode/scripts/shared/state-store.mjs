@@ -55,6 +55,11 @@ function validateState(value) {
   ))) {
     throw new Error("plugin injection receipts are invalid");
   }
+  if (value.pendingInjectionNonces != null && (!Array.isArray(value.pendingInjectionNonces) || value.pendingInjectionNonces.some((nonce) => (
+    typeof nonce !== "string" || !/^[0-9a-f]{32}$/.test(nonce)
+  )))) {
+    throw new Error("plugin pending injection nonces are invalid");
+  }
   // 取过的提醒（只为去重与运维日志）：可缺省；有就得是 {request_id, claimed_at} 的清单
   if (value.remindersClaimed != null && (!Array.isArray(value.remindersClaimed) || value.remindersClaimed.some((item) => (
     !item || typeof item.request_id !== "string" || typeof item.claimed_at !== "string"

@@ -37,8 +37,9 @@ import {
 } from "./state-store.mjs";
 
 const CLAIMED_REMINDERS_KEPT = 64;
-// 注入回执平时留最近这么多条；读转写一直失败（captureFailure）时注入的还没被读过、剥过，一条不丢，读成之后再收回到这么多条
-const INJECTION_RECEIPTS_KEPT = 32;
+// 注入回执在消费推进之后留最近这么多条（兼顾转写重写/重读）；还没被采集游标越过的未消费回执（pendingInjectionNonces）
+// 以及读转写失败（captureFailure）期间的回执一条不丢，游标推进且读成之后再收回到这么多条
+export const INJECTION_RECEIPTS_KEPT = 256;
 // 原样超过读取额度、跳过没读的转写行（jsonl.mjs）：会话状态里留最近这么多条给 doctor 列
 const SKIPPED_LINES_KEPT = 16;
 // 服务上次给出的请求体上限：入队时（Stop 的前台，不问服务）按它把一段增量在轮的边界拆成几批
@@ -98,35 +99,123 @@ function deliveryLimits(capabilities) {
   return { limit: maxRequestBytes(capabilities), parts: hasFeature(capabilities, REMEMBER_PARTS_FEATURE) };
 }
 
-// 会话状态的注入回执里加一条：按 nonce（老回执只有 digest）去重；读转写一直失败（captureFailure）时一条不丢，平时只留最近几条
-function appendReceipt(state, receipt) {
-  const unique = new Map(state.injectionReceipts.map((item) => [item.nonce || item.digest, item]));
+function receiptKey(item) {
+  return item.nonce || item.digest;
+}
+
+// 裁剪注入回执：读转写失败期间一条不丢；平时保留所有还没被采集游标消费的回执（pendingNonces），
+// 已经被消费的回执按时间顺序保留最近 INJECTION_RECEIPTS_KEPT 条，避免连续未完结轮次或重读导致旧回执被挤掉
+function pruneReceipts(receipts, pendingNonces, captureFailure) {
+  if (captureFailure != null || receipts.length <= INJECTION_RECEIPTS_KEPT) return receipts;
+  const pending = new Set(pendingNonces);
+  let consumedKept = 0;
+  const kept = [];
+  for (let index = receipts.length - 1; index >= 0; index -= 1) {
+    const item = receipts[index];
+    if (item.nonce != null && pending.has(item.nonce)) {
+      kept.push(item);
+      continue;
+    }
+    if (consumedKept < INJECTION_RECEIPTS_KEPT) {
+      kept.push(item);
+      consumedKept += 1;
+    }
+  }
+  return kept.reverse();
+}
+
+// 会话状态的注入回执里加一条：按 nonce（老回执只有 digest）去重，并标成"待采集游标消费"
+function appendReceiptState(state, receipt) {
+  const unique = new Map(state.injectionReceipts.map((item) => [receiptKey(item), item]));
   unique.set(receipt.nonce, receipt);
-  const receipts = [...unique.values()];
-  return state.captureFailure == null ? receipts.slice(-INJECTION_RECEIPTS_KEPT) : receipts;
+  const pendingNonces = [...new Set([...(state.pendingInjectionNonces || []), receipt.nonce])];
+  return {
+    injectionReceipts: pruneReceipts([...unique.values()], pendingNonces, state.captureFailure),
+    pendingInjectionNonces: pendingNonces,
+  };
 }
 
-// 一条提醒的去重键：同一会话在租约内重取会拿回同一条（claimed_at 不变），放回后再取到 claimed_at 就变了
+const ISO_TIMESTAMP = /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})$/i;
+
+// 保留微秒精度比较提醒的 claimed_at：既把同一时刻的不同时区写法（Z / +08:00）认成同一次领取，
+// 又不会像 Date.parse 那样把毫秒内的新租约截断成同一个时刻
+function parseTimestampMicros(value) {
+  if (typeof value !== "string") return null;
+  const match = value.trim().match(ISO_TIMESTAMP);
+  if (!match) return null;
+  const zone = match[3].length === 5 ? `${match[3].slice(0, 3)}:${match[3].slice(3)}` : match[3];
+  const baseMs = Date.parse(`${match[1]}${zone}`);
+  if (!Number.isFinite(baseMs)) return null;
+  const micros = (match[2] || "").slice(0, 6).padEnd(6, "0");
+  return BigInt(baseMs) * 1000n + BigInt(micros);
+}
+
+// 一条提醒的去重键：同一会话在租约内重取会拿回同一条（claimed_at 不变），租约过期重领时服务端签发新的 claimed_at
 function reminderKey(item) {
-  return `${item.request_id}@${item.claimed_at}`;
+  return JSON.stringify([item.request_id, item.claimed_at]);
 }
 
-// 这一批里会话状态还没记下去重键的（注入过的不再注入，同批重复条目也只收第一次，免得 agent 重复问）
+// 这一批里会话状态还没记过的提醒（租约内同 claimed_at 不再注入；过期重领带更新 claimed_at 照常注入；
+// 并发晚到的更早 claimed_at 不倒灌；同批重复 request_id 只留最新一条，免得 agent 同一轮重复问）
 function unclaimedReminders(state, usable) {
-  const seen = new Set((state.remindersClaimed || []).map(reminderKey));
-  const fresh = [];
+  const seen = new Set();
+  const latestMicros = new Map();
+  for (const item of state.remindersClaimed || []) {
+    seen.add(reminderKey(item));
+    const micros = parseTimestampMicros(item.claimed_at);
+    if (micros != null) {
+      const prev = latestMicros.get(item.request_id);
+      if (prev == null || micros > prev) latestMicros.set(item.request_id, micros);
+    }
+  }
+  // 同批里若同一 request_id 出现多次，保留 claimed_at 最新的那一条（保持首次出现的位置顺序）
+  const dedupedBatch = [];
+  const batchIndex = new Map();
   for (const item of usable) {
+    const existingAt = batchIndex.get(item.request_id);
+    if (existingAt == null) {
+      batchIndex.set(item.request_id, dedupedBatch.length);
+      dedupedBatch.push(item);
+      continue;
+    }
+    const prevMicros = parseTimestampMicros(dedupedBatch[existingAt].claimed_at);
+    const nextMicros = parseTimestampMicros(item.claimed_at);
+    if (prevMicros != null && nextMicros != null && nextMicros > prevMicros) {
+      dedupedBatch[existingAt] = item;
+    }
+  }
+  const fresh = [];
+  for (const item of dedupedBatch) {
     const key = reminderKey(item);
     if (seen.has(key)) continue;
+    const micros = parseTimestampMicros(item.claimed_at);
+    const prevMicros = latestMicros.get(item.request_id);
+    if (micros != null && prevMicros != null && micros <= prevMicros) continue;
     seen.add(key);
+    if (micros != null) latestMicros.set(item.request_id, micros);
     fresh.push(item);
   }
   return fresh;
 }
 
 function appendClaimed(state, fresh) {
+  // 同一 request_id 过期重领出新 claimed_at 时替换掉它更旧的 ISO 记录，避免反复续领挤占 64 条去重窗口
+  const superseded = new Map();
+  for (const item of fresh) {
+    const micros = parseTimestampMicros(item.claimed_at);
+    if (micros != null) {
+      const prev = superseded.get(item.request_id);
+      if (prev == null || micros > prev) superseded.set(item.request_id, micros);
+    }
+  }
+  const kept = (state.remindersClaimed || []).filter((item) => {
+    const newer = superseded.get(item.request_id);
+    if (newer == null) return true;
+    const current = parseTimestampMicros(item.claimed_at);
+    return current == null || current > newer;
+  });
   return [
-    ...(state.remindersClaimed || []),
+    ...kept,
     ...fresh.map((item) => ({ request_id: item.request_id, claimed_at: item.claimed_at })),
   ].slice(-CLAIMED_REMINDERS_KEPT);
 }
@@ -187,6 +276,7 @@ export class PluginCore {
       let captureCursor = queued.length === 0 ? state.acknowledgedTranscriptCursor : queued.at(-1).transcriptEndCursor;
       let current = state;
       let enqueued = false;
+      let advanced = false;
       // 一次只读一段（maxTranscriptBytes），读到文件末尾为止；每段读完就落进 outbox，中途被杀下次从最后一批的结束处接着读
       while (true) {
         let delta;
@@ -202,6 +292,7 @@ export class PluginCore {
           throw error;
         }
         if (delta == null) break;
+        advanced = true;
         // 媒体载荷在入队前换成占位（media.mjs）：outbox 里与送出去的都不带它（readJsonlDelta 读的时候已剥过，这里对哪种适配器都兜住）
         const turns = (delta.turns ?? [{ records: delta.records, nextCursor: delta.nextCursor }])
           .map((turn) => ({ records: turn.records.map(stripMedia), nextCursor: turn.nextCursor }));
@@ -217,9 +308,17 @@ export class PluginCore {
         captureCursor = delta.nextCursor;
         if (delta.more !== true) break;
       }
-      if (current.captureFailure != null) {
-        const { captureFailure: _resolved, ...rest } = current;
+      // 游标真正前进了，说明这一段里待消费的注入回执都已过剥离关；清空待消费标记并收回到常驻窗口（未前进时原样保留）
+      if (advanced && (current.captureFailure != null || current.pendingInjectionNonces != null || current.injectionReceipts.length > INJECTION_RECEIPTS_KEPT)) {
+        const { captureFailure: _resolved, pendingInjectionNonces: _consumed, ...rest } = current;
         current = { ...rest, injectionReceipts: current.injectionReceipts.slice(-INJECTION_RECEIPTS_KEPT) };
+        await writeState(this.config.stateRoot, adapter.host, current.nativeSessionId, current);
+      } else if (current.captureFailure != null) {
+        const { captureFailure: _resolved, ...rest } = current;
+        current = {
+          ...rest,
+          injectionReceipts: pruneReceipts(current.injectionReceipts, current.pendingInjectionNonces || [], null),
+        };
         await writeState(this.config.stateRoot, adapter.host, current.nativeSessionId, current);
       }
       return { state: current, enqueued };
@@ -339,8 +438,8 @@ export class PluginCore {
         return failed(turn, "claim_reminders", "prompt_budget_exhausted", "no time left for committing reminders", null);
       }
       const remindersClaimed = appendClaimed(current, fresh);
-      const injectionReceipts = appendReceipt(current, receipt);
-      await writeState(this.config.stateRoot, adapter.host, current.nativeSessionId, { ...current, remindersClaimed, injectionReceipts });
+      const receipts = appendReceiptState(current, receipt);
+      await writeState(this.config.stateRoot, adapter.host, current.nativeSessionId, { ...current, remindersClaimed, ...receipts });
       return { fresh, injection: block.injection, receipt };
     });
   }
@@ -386,7 +485,10 @@ export class PluginCore {
     }
     const reminders = Array.isArray(response.result?.reminders) ? response.result.reminders : [];
     return reminders.filter((item) => (
-      item && typeof item.request_id === "string" && typeof item.text === "string" && typeof item.claimed_at === "string"
+      item
+      && typeof item.request_id === "string" && item.request_id.trim()
+      && typeof item.text === "string" && item.text.trim()
+      && typeof item.claimed_at === "string" && item.claimed_at.trim()
     ));
   }
 
@@ -394,7 +496,7 @@ export class PluginCore {
     const adapter = requireHostAdapter(adapterValue);
     const receipt = requireInjectionReceipt(receiptValue);
     return this.#locked(adapter, input, async (state) => {
-      const updated = { ...state, injectionReceipts: appendReceipt(state, receipt) };
+      const updated = { ...state, ...appendReceiptState(state, receipt) };
       await writeState(this.config.stateRoot, adapter.host, state.nativeSessionId, updated);
       return updated;
     });

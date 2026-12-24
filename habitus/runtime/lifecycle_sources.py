@@ -8,9 +8,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+import logging
+from collections.abc import Callable, Sequence
+from typing import cast
 
-from habitus.conversation.source.coordinator import ConversationSourceCoordinator
+from habitus.conversation.source.coordinator import (
+    ConversationSourceCoordinator,
+    ConversationSourcePendingDelivery,
+)
 from habitus.conversation.source.delivery import ConversationConsumerDelivery
 from habitus.conversation.source.receipt import ConversationSourceConsumer
 from habitus.conversation.source.recovery import (
@@ -19,8 +24,12 @@ from habitus.conversation.source.recovery import (
     ConversationSourceRecoveryResult,
 )
 from habitus.conversation.source.release import ConversationSourceReleaser
+from habitus.foundation.observability import ObservationStatus, Observer, record_observation
 from habitus.infrastructure.lifecycle import CapacityReading, LifecycleContext, ParticipantReport
 from habitus.memory.workflow import ConversationMemoryIngestResult
+from habitus.runtime.foresight_claims import same_session
+
+logger = logging.getLogger("habitus.runtime.reminders")
 
 
 class ConversationSourceParticipant:
@@ -112,10 +121,7 @@ class ConversationSourceRecoveryParticipant:
         busy = frozenset((item.source_id, item.consumer) for item in self.coordinator.pending_deliveries)
         plan = await asyncio.to_thread(self.recovery.plan, busy=busy)
         ctx.assert_owned()
-        if plan.attempt:
-            self.coordinator.dispatch(
-                ((entry.envelope.source_id, entry.consumer) for entry in plan.attempt), self._recover(plan.attempt)
-            )
+        self._dispatch_plan(plan.attempt)
         given_up = len(self.recovery.retries.given_up())
         readings = (CapacityReading("source_recovery_given_up", given_up, self.recovery.retries.max_entries),)
         signals: list[str] = []
@@ -133,10 +139,114 @@ class ConversationSourceRecoveryParticipant:
             )
         return ParticipantReport(readings=readings, signals=tuple(signals))
 
+    def _dispatch_plan(self, entries: tuple[ConversationSourceRecoveryEntry, ...]) -> None:
+        if not entries:
+            return
+        by_consumer: dict[ConversationSourceConsumer, list[ConversationSourceRecoveryEntry]] = {}
+        for entry in entries:
+            by_consumer.setdefault(entry.consumer, []).append(entry)
+        for consumer, group in by_consumer.items():
+            if self.recovery.delivery.ordered(consumer):
+                batch = tuple(group)
+                deliveries = tuple(
+                    ConversationSourcePendingDelivery(
+                        item.envelope.source_id, item.consumer, item.envelope.conversation_id
+                    )
+                    for item in batch
+                )
+                self.coordinator.dispatch(deliveries, self._recover(batch))
+            else:
+                for item in group:
+                    delivery = ConversationSourcePendingDelivery(
+                        item.envelope.source_id, item.consumer, item.envelope.conversation_id
+                    )
+                    self.coordinator.dispatch((delivery,), self._recover((item,)))
+
     async def _recover(self, entries: tuple[ConversationSourceRecoveryEntry, ...]) -> None:
-        results = await self.recovery.recover_all(entries)
+        results = await self.recovery.recover_all(
+            entries,
+            on_done=lambda entry: self.coordinator.release_delivery(entry.envelope.source_id, entry.consumer),
+        )
         if await asyncio.to_thread(memory_jobs_restored, self.recovery.delivery, results):
             self.wake_memory()
 
 
-__all__ = ["ConversationSourceParticipant", "ConversationSourceRecoveryParticipant", "memory_jobs_restored"]
+def blocking_behavior_deliveries(
+    pending: Sequence[ConversationSourcePendingDelivery], session: str
+) -> tuple[ConversationSourcePendingDelivery, ...]:
+    """筛出挡住 ``session`` 领取提醒的在途 ``BEHAVIOR_SESSION`` 交付（按归一会话隔离；未知会话保守拦截）。"""
+
+    return tuple(
+        delivery
+        for delivery in pending
+        if delivery.consumer is ConversationSourceConsumer.BEHAVIOR_SESSION
+        and (delivery.conversation_id is None or same_session(delivery.conversation_id, session))
+    )
+
+
+def pending_behavior_for_session(
+    components: object, session: str
+) -> tuple[tuple[ConversationSourcePendingDelivery, ...], int]:
+    """从 RuntimeComponents 取出挡住 ``session`` 领取提醒的在途 ``BEHAVIOR_SESSION`` 交付及总在途数。"""
+
+    conversation = getattr(components, "conversation", None)
+    pending: Sequence[ConversationSourcePendingDelivery] = (
+        () if conversation is None else conversation.source_coordinator.pending_deliveries
+    )
+    return blocking_behavior_deliveries(pending, session), len(pending)
+
+
+def observe_claim_deferred(
+    target: object,
+    *,
+    host: str,
+    blocking: Sequence[ConversationSourcePendingDelivery],
+    pending_total: int,
+) -> None:
+    """记录提醒领取因目标会话在途行为分析被避让的日志与指标事件（接受 Observer 或 RuntimeComponents）。"""
+
+    sources = ",".join(item.source_id[:12] for item in blocking[:5])
+    logger.info(
+        "reminder claim deferred: host=%s blocking=%d pending=%d sources=%s",
+        host,
+        len(blocking),
+        pending_total,
+        sources,
+    )
+    observer: Observer | None = getattr(getattr(target, "infrastructure", None), "observer", None)
+    if observer is None and callable(getattr(target, "record", None)):
+        observer = cast(Observer, target)
+    if observer is not None:
+        record_observation(
+            observer,
+            "foresight",
+            "claim_deferred",
+            ObservationStatus.DEGRADED,
+            attributes={
+                "host": host,
+                "reason": "behavior_session_pending",
+                "blocking_count": len(blocking),
+                "pending_total": pending_total,
+            },
+        )
+
+
+def claim_deferred(components: object, *, host: str, session: str) -> bool:
+    """目标会话存在在途 ``BEHAVIOR_SESSION`` 分析时记录日志/指标并返回 True（避让一轮）。"""
+
+    blocking, pending_total = pending_behavior_for_session(components, session)
+    if not blocking:
+        return False
+    observe_claim_deferred(components, host=host, blocking=blocking, pending_total=pending_total)
+    return True
+
+
+__all__ = [
+    "ConversationSourceParticipant",
+    "ConversationSourceRecoveryParticipant",
+    "blocking_behavior_deliveries",
+    "claim_deferred",
+    "memory_jobs_restored",
+    "observe_claim_deferred",
+    "pending_behavior_for_session",
+]

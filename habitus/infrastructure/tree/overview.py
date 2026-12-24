@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
+from habitus.foundation.text import clean_line
 from habitus.foundation.timestamps import format_utc_z, parse_utc_z
 
 _HEADER_PREFIX = "# "
@@ -39,8 +40,9 @@ class OverviewCard:
     def __post_init__(self) -> None:
         if not self.filename.endswith(".md") or any(not ch.isprintable() for ch in self.filename):
             raise ValueError("overview card filename must be a printable .md name")
-        if any(not ch.isprintable() for ch in self.description):
-            raise ValueError("overview card description must be one printable line")
+        cleaned = clean_line(self.description)
+        if cleaned != self.description:
+            object.__setattr__(self, "description", cleaned)
         if self.revision <= 0:
             raise ValueError("overview card revision must be positive")
 

@@ -154,6 +154,96 @@ def test_each_measurement_gets_when_this_process_last_finished_a_round() -> None
     assert steps.finished == [None, T0]
 
 
+def test_failed_round_never_overwrites_finished_preserving_overnight_unwatched_gap(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BUG-20：量空当或归约失败时不更新 _finished，避免合盖醒来首轮失败后抹除整段夜间 unwatched 空白。"""
+
+    from habitus.behavior.fusion.lanes.session import SessionUnwatchedRecorder
+    from habitus.runtime.session_lane import UnwatchedGauge, UnwatchedMark
+    from tests.unit.behavior.session_fixtures import SUBJECT, ZONE, Stores
+
+    # 1) 替身验证：gauge 失败 / reduce 失败均保留上次成功的 _finished；lock_busy 正常更新
+    steps, wall = Steps(), Wall()
+    loop = loop_of(steps, wall=wall)
+    steps.fail["gauge"] = OSError("first round failed")
+    asyncio.run(loop.run_once())
+    assert steps.finished == [None] and loop._finished is None
+
+    del steps.fail["gauge"]
+    asyncio.run(loop.run_once())
+    assert loop._finished == T0
+
+    # 合盖 10 小时醒来，首轮量空当失败：_finished 仍为 T0（绝不覆写成 T0+10h）
+    woke = T0 + timedelta(hours=10)
+    wall.now = woke
+    steps.fail["gauge"] = OSError("disk waking")
+    asyncio.run(loop.run_once())
+    assert loop._finished == T0
+
+    # 5 分钟后恢复：量空当仍拿到 finished=T0，随后健康推进更新为 woke + 5m
+    del steps.fail["gauge"]
+    wall.now = woke + timedelta(minutes=5)
+    asyncio.run(loop.run_once())
+    assert steps.finished[-1] == T0 and loop._finished == woke + timedelta(minutes=5)
+
+    # reduce 失败也不推进 _finished；BehaviorReductionBusyError 让路照常推进
+    wall.now = woke + timedelta(minutes=10)
+    steps.fail["reduce"] = RuntimeError("reduce failed")
+    asyncio.run(loop.run_once())
+    assert loop._finished == woke + timedelta(minutes=5)
+
+    wall.now = woke + timedelta(minutes=15)
+    steps.fail["reduce"] = BehaviorReductionBusyError("lock busy")
+    asyncio.run(loop.run_once())
+    assert loop._finished == woke + timedelta(minutes=15)
+
+    # 2) 接真实 UnwatchedGauge 端到端：22:00 正常 → 合盖 10h 醒来 08:00 complete() 失败 → 08:05 恢复，完整写出夜间未观测空白
+    stores = Stores(tmp_path)
+    t_night = datetime(2026, 4, 13, 22, 0, tzinfo=ZONE)
+    now = [t_night]
+    recorder = SessionUnwatchedRecorder(
+        observations=stores.observations,
+        judgements=stores.judgements,
+        receipts=stores.receipts,
+        coverage=stores.coverage,
+        primary_subject=SUBJECT,
+        zone=ZONE,
+        clock=lambda: now[0],
+    )
+    mark = UnwatchedMark(tmp_path)
+    gauge = UnwatchedGauge(recorder, mark, tolerance=timedelta(minutes=30))
+    real_steps = Steps()
+    real_loop = BehaviorLoop(
+        real_steps,  # type: ignore[arg-type]
+        lane="session",
+        gauge=gauge,
+        generation=None,
+        interval_seconds=300.0,
+        shutdown_timeout_seconds=1.0,
+        clock=lambda: now[0],
+    )
+    asyncio.run(real_loop.run_once())
+    assert mark.read() == t_night
+
+    now[0] = t_night + timedelta(hours=10)
+    with monkeypatch.context() as patch:
+        patch.setattr(recorder, "complete", lambda: (_ for _ in ()).throw(OSError("transient io")))
+        asyncio.run(real_loop.run_once())
+    assert real_loop.last_error is not None and real_loop._finished == t_night
+
+    recovered_at = t_night + timedelta(hours=10, minutes=5)
+    now[0] = recovered_at
+    asyncio.run(real_loop.run_once())
+    assert real_loop.last_error is None
+    spans = [
+        (datetime.fromisoformat(p["started_at"]), datetime.fromisoformat(p["last_observed_at"]))
+        for p in stores.judgements.list()
+    ]
+    assert spans == [(t_night, recovered_at)]
+    assert mark.read() == recovered_at
+
+
 # ── 等下一轮 ──
 
 

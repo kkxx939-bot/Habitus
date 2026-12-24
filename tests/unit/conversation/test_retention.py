@@ -763,3 +763,71 @@ def test_token_estimate_charges_each_character_by_east_asian_width(character: st
         return estimate_conversation_message_tokens(message(0, ConversationMessageRole.PROMPT, text))
 
     assert estimate("x" + character * repeat) - estimate("x") == cost * repeat
+
+
+# ── BUG-03：打断双首句 [PROMPT, PROMPT, COMPLETION] 不撞 400 且守住切段不变量 ──
+
+
+def test_double_opener_after_aborted_turn_seals_cleanly_and_preserves_segment_invariants(tmp_path) -> None:
+    from datetime import date
+
+    from habitus.infrastructure.store.contracts import PathLock
+    from habitus.memory.conversation import ConversationAddress, ConversationMessageJournal
+    from habitus.pre.conversation import ConversationSegment
+    from tests.lock_store import ProcessLocalLockStore
+
+    double_opener = ConversationBatch(
+        "conversation-1",
+        (
+            message(0, ConversationMessageRole.PROMPT, "被打断的旧首句"),
+            message(1, ConversationMessageRole.PROMPT, "改做的新任务"),
+            message(2, ConversationMessageRole.COMPLETION, "已完成。"),
+        ),
+    )
+    planner = ConversationRetentionPlanner(config(commit_token_threshold=1), token_estimator=lambda _: 10)
+    plan = planner.plan(double_opener, after_turn=True, flush=True)
+    assert plan.should_seal and plan.through_sequence == 2 and not plan.retained_messages
+
+    # 紧缩预算触发轮内切段时，绝不在第二句 starts_turn=True 之前切开，保证 ends_mid_turn == starts_mid_turn 与 read_editor_turn 一致
+    with_tool = ConversationBatch(
+        "conversation-1",
+        (
+            message(0, ConversationMessageRole.PROMPT, "被打断的旧首句"),
+            message(1, ConversationMessageRole.PROMPT, "改做的新任务"),
+            message(2, ConversationMessageRole.TOOL_CALL, {"cmd": "ls"}, tool_call_id="c1", tool_name="bash"),
+            message(
+                3,
+                ConversationMessageRole.TOOL_RESULT,
+                "ok",
+                tool_call_id="c1",
+                tool_name="bash",
+                tool_status=ConversationToolResultStatus.COMPLETED,
+                content_mode=ConversationToolResultContentMode.INLINE,
+            ),
+            message(4, ConversationMessageRole.COMPLETION, "已完成。"),
+        ),
+    )
+    tight = ConversationRetentionPlanner(
+        config(keep_recent_turn_count=0, max_segment_tokens=2),
+        token_estimator=lambda _: 1,
+    )
+    first_plan = tight.plan(with_tool, after_turn=True, flush=True)
+    assert first_plan.through_sequence == 1  # 跳过了 0→1 之间的非法切点
+    seg1 = ConversationSegment("conversation-1", "seg-1", first_plan.archive_messages)
+    seg2 = ConversationSegment("conversation-1", "seg-2", first_plan.retained_messages)
+    assert seg1.ends_mid_turn is True and seg2.starts_mid_turn is True
+
+    journal = ConversationMessageJournal(tmp_path / "journal", PathLock(ProcessLocalLockStore()))
+    address = ConversationAddress("conversation-1", date(2026, 10, 26))
+    journal.append(address, with_tool)
+    sealed = journal.seal(address, through_sequence=first_plan.through_sequence)
+    editor_turn = journal.read_editor_turn(address, sealed.segment)
+    assert sum(len(s.messages) for s in editor_turn.segments) + len(editor_turn.unsealed) == 5
+
+    # 末尾真正未答复的 PROMPT 仍必须拒收
+    trailing_unanswered = ConversationBatch(
+        "conversation-1",
+        (*closed_turn(start_sequence=0), message(2, ConversationMessageRole.PROMPT, "还没回答")),
+    )
+    with pytest.raises(ConversationRetentionError, match="final completion"):
+        planner.plan(trailing_unanswered, after_turn=True)

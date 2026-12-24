@@ -10,6 +10,7 @@ from pathlib import PurePosixPath
 from string import Formatter
 from typing import Any
 
+from habitus.foundation.text import clean_line
 from habitus.memory.model import MemoryAddress, MemoryKind, require_new_memory_name
 
 _FIELD_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -158,8 +159,15 @@ class MemoryTypeSchema:
             value = fields.get(name)
             if not isinstance(value, str):
                 continue
-            lines = (line.strip() for line in value.splitlines())
-            text = " ".join(" ".join(line.lstrip("-*").split()) for line in lines if line and not line.startswith("#"))
+            parts: list[str] = []
+            for raw_line in value.splitlines():
+                cleaned = clean_line(raw_line)
+                if not cleaned or cleaned.startswith("#"):
+                    continue
+                part = clean_line(cleaned.lstrip("-*"))
+                if part:
+                    parts.append(part)
+            text = clean_line(" ".join(parts))
             if not text:
                 continue
             if len(text) <= self.overview_max_chars:

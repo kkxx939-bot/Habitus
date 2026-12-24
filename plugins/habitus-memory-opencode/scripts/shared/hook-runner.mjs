@@ -2,9 +2,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { debugEnabled, loadPluginConfig } from "./config.mjs";
-import { INJECTION_TAGS } from "./injection-receipt.mjs";
+import { INJECTION_TAGS, encodeContextPayload } from "./injection-receipt.mjs";
 import { writeOperationLog, writeRepeatedFailureLogs } from "./operation-log.mjs";
 import { PluginCore } from "./plugin-core.mjs";
+
+export { encodeContextPayload };
 
 const [MEMORY_TAG, REMINDER_TAG] = INJECTION_TAGS;
 
@@ -55,13 +57,6 @@ export function writeDebugStack(debug, error) {
 
 function write(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
-}
-
-export function encodeContextPayload(value) {
-  return JSON.stringify({
-    format: "habitus_memory_context_v1",
-    content: String(value),
-  }).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
 }
 
 export function createContextInjection(value, nonce = randomBytes(16).toString("hex"), tag = MEMORY_TAG) {
@@ -151,8 +146,12 @@ export async function runHook(action, adapter) {
       write(adapter.successOutput(action));
       return;
     }
-    // 宿主的转写不在 hook 给的那个文件里时（ZCode：真会话在它的库里），适配器先把输入准备好（比如镜像出转写、换掉路径）
-    if (typeof adapter.prepareInput === "function") input = await adapter.prepareInput(input, config, action);
+    const isWorker = process.env.HABITUS_HOOK_WORKER === "1";
+    // 宿主的转写不在 hook 给的那个文件里时（ZCode：真会话在它的库里、dsh：会话日志在 ~/.dsh），适配器先把输入准备好；
+    // 明确告知 isWorker，后台 worker 不重复做转写镜像，只读必要的轻量头信息判子代理与拼路径
+    if (typeof adapter.prepareInput === "function") {
+      input = await adapter.prepareInput(input, config, action, { isWorker });
+    }
     // 子代理的会话不进记忆（他的提示是主 agent 写的任务，结果已回到主会话的转写里），非交互会话也不进：
     // 不召回、不领提醒、不送、不留会话状态
     if (skipsSession(adapter, input)) {
@@ -166,7 +165,7 @@ export async function runHook(action, adapter) {
       return;
     }
     if (action === "session-start") {
-      if (process.env.HABITUS_HOOK_WORKER === "1") {
+      if (isWorker) {
         const recovered = await core.recoverPending(adapter, input);
         if (recovered?.retryable) await writeOperationLog(config, adapter, input, {
           hook: action, stage: "recover", status: "pending", retryable: true,
@@ -181,7 +180,7 @@ export async function runHook(action, adapter) {
       return;
     }
     if (action === "stop") {
-      if (process.env.HABITUS_HOOK_WORKER === "1") {
+      if (isWorker) {
         const drained = await core.drain(adapter, input);
         if (drained?.pending || drained?.blocked) await writeOperationLog(config, adapter, input, {
           hook: action,
@@ -198,7 +197,7 @@ export async function runHook(action, adapter) {
       return;
     }
     if (action === "session-end") {
-      if (process.env.HABITUS_HOOK_WORKER === "1") {
+      if (isWorker) {
         const flushed = await core.flush(adapter, input);
         if (!flushed?.ok) await writeOperationLog(config, adapter, input, {
           hook: action, stage: "flush", status: "pending", retryable: true,

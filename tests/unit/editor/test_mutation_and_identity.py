@@ -1,5 +1,7 @@
 """精确节点匹配、YAML 字段合并和最终身份安全规划测试。"""
 
+from pathlib import Path
+
 import pytest
 
 from habitus.infrastructure.editor.snapshot import SnapshotBatch, VersionedSnapshot
@@ -11,13 +13,17 @@ from habitus.memory.editor import (
     MemoryFinalIdentityMap,
     MemoryMutationAction,
     MemoryMutationPlanner,
+    MemoryMutationReadConflictError,
     MemoryMutationReadSet,
+    MemoryMutationReadSetLoader,
     MemoryNodeDisposition,
     MemoryPageIdMap,
 )
 from habitus.memory.model import MemoryKind
+from habitus.memory.snapshot import MemorySnapshotReader
+from habitus.memory.tree import MemoryTree
 from habitus.memory.uri import MemoryURI
-from tests.helpers import document, memory_fields, memory_snapshot, page_ids_from
+from tests.helpers import codec, document, memory_fields, memory_snapshot, page_ids_from
 
 
 def target_batch(*snapshots: VersionedSnapshot) -> SnapshotBatch:
@@ -110,3 +116,26 @@ def test_final_identity_map_rejects_merge_without_live_target_and_duplicate_live
                 MemoryFinalIdentity(101, MemoryNodeDisposition.CREATE, None, profile_uri),
             )
         )
+
+
+def test_mutation_read_conflict_is_a_retryable_runtime_error_not_a_value_error(tmp_path: Path) -> None:
+    """BUG-16① 回归：并发写入导致旧快照变化时抛出的 MemoryMutationReadConflictError 不继承 ValueError。"""
+
+    tree = MemoryTree(tmp_path / "memory")
+    old = document(MemoryKind.PREFERENCE)
+    tree.write(old)
+    reader = MemorySnapshotReader(tree)
+    old_batch = reader.read_many((MemoryURI.from_address(old.address),))
+    updated = codec().build(
+        old.kind,
+        {**old.fields, "content": "- 并发写入的新内容"},
+        metadata=old.metadata.next_revision(old.metadata.updated_at),
+    )
+    tree.write(updated)
+    batch = MemoryCandidateBatch(preferences=(MemoryCandidate(1, MemoryKind.PREFERENCE, old.fields),))
+
+    with pytest.raises(MemoryMutationReadConflictError, match="old memory changed") as captured:
+        MemoryMutationReadSetLoader(reader).load(batch, old_batch)
+
+    assert isinstance(captured.value, RuntimeError)
+    assert not isinstance(captured.value, ValueError)

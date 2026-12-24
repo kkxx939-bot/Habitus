@@ -31,6 +31,7 @@ from habitus.infrastructure.store.filesystem import grants_group_or_other_access
 from habitus.infrastructure.tree.layout import tree_root
 
 _FIXED_RETRIEVAL_DOCUMENTS = 1
+_SEARCH_PROMPT_WRAPPER_CHARS = 2_048
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -220,6 +221,17 @@ def _require_search_service_bounds(config: HabitusConfig) -> None:
     ):
         raise ConfigError(
             "memory.search_service materials, catalog and conversation context can exceed max_prompt_chars"
+        )
+    non_material_prompt_chars = (
+        search.max_query_chars
+        + search.max_catalog_chars
+        + search.max_summary_context_chars
+        + search.max_recent_messages * search.max_recent_message_chars
+        + _SEARCH_PROMPT_WRAPPER_CHARS
+    )
+    if non_material_prompt_chars >= search.max_prompt_chars:
+        raise ConfigError(
+            "memory.search_service query, catalog, recent messages and summary context leave no room in max_prompt_chars"
         )
     if conversation.summary_reader.max_records_per_conversation < conversation.summary.max_files_per_conversation * 3:
         raise ConfigError("Summary reader per-Conversation bound cannot enumerate all three physical stages")

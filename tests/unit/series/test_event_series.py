@@ -302,3 +302,58 @@ def test_active_days_count_skipped_records_too() -> None:
     first, second = date(2026, 5, 1), date(2026, 5, 2)
     found = EventSeries(cutoff=date(2026, 5, 4), skipped=(SkippedRecord("occ:x", second, SkipReason.NOT_EVENT),))
     assert found.active_days() == frozenset({second}) and first not in found.active_days()
+
+
+def test_error_gap_voided_by_exact_recovery_for_continued_not_event_and_zero_length(tmp_path) -> None:
+    """BUG-11：重试恢复成续话、非事件或零长轮时，同起止的旧 ERROR 空白必须精准作废。"""
+
+    from habitus.behavior.kinds.ids import continued_token
+
+    continued = continued_token(Lane.SESSION)
+    site = Site(tmp_path, now=NOW)
+    # 1) 重试恢复为续话 [10:00, 10:10]
+    publish_gap(site.behavior_tree, DAY1, (10, 0), (10, 10), kind="错误")
+    publish(site.behavior_tree, DAY1, "接着改", 10, 0, kind=continued, lasts_minutes=10)
+    # 2) 重试恢复为非事件 [11:00, 11:05]
+    publish_gap(site.behavior_tree, DAY1, (11, 0), (11, 5), kind="错误")
+    publish(site.behavior_tree, DAY1, "后台通知", 11, 0, kind=NOT_EVENT, lasts_minutes=5)
+    # 3) 零长轮 [12:00, 12:00] 恢复成正常词 & 零长轮 [13:00, 13:00] 恢复成续话
+    publish_gap(site.behavior_tree, DAY1, (12, 0), (12, 0), kind="错误")
+    publish(site.behavior_tree, DAY1, "快查", 12, 0, kind="调研", lasts_minutes=0)
+    publish_gap(site.behavior_tree, DAY1, (13, 0), (13, 0), kind="错误")
+    publish(site.behavior_tree, DAY1, "补一句", 13, 0, kind=continued, lasts_minutes=0)
+    # 4) 零长「没读懂」空白 [14:00, 14:00] 被同刻行为证伪
+    publish_gap(site.behavior_tree, DAY1, (14, 0), (14, 0), kind="没读懂")
+    publish(site.behavior_tree, DAY1, "看一眼", 14, 0, kind="调研", lasts_minutes=0)
+
+    series = read_series(site.behavior_tree, cutoff=day(1))
+    assert series.gaps == ()
+    assert len(series.records) == 2
+
+
+def test_parallel_session_occurrence_never_erases_unrecovered_error_gap(tmp_path) -> None:
+    """BUG-11：并行会话 B 的任意记录（即使起止落在会话 A 的 ERROR 区间内或同起点不同终点）绝不能抹除会话 A 未恢复的 ERROR 空白。"""
+
+    site = Site(tmp_path, now=NOW)
+    # 会话 A 未恢复的 ERROR 空白 [10:00, 10:15]
+    publish_gap(site.behavior_tree, DAY1, (10, 0), (10, 15), kind="错误")
+    # 并行会话 B：一条落在中间 [10:05, 10:07]，另一条同起点不同终点 [10:00, 10:03]
+    publish(site.behavior_tree, DAY1, "另一会话改代码", 10, 5, kind="修改代码", lasts_minutes=2)
+    publish(site.behavior_tree, DAY1, "另一会话查日志", 10, 0, kind="排查问题", lasts_minutes=3)
+    # 跨午夜未恢复 ERROR 空白 [day0 23:50, day1 00:10]，两边都有并行会话 B 记录
+    publish_gap(site.behavior_tree, day(0), (23, 50), (0, 10), kind="错误", end_day=day(1))
+    publish(site.behavior_tree, day(0), "夜里并行", 23, 55, kind="调研", lasts_minutes=3)
+    publish(site.behavior_tree, day(1), "零点并行", 0, 2, kind="调研", lasts_minutes=3)
+
+    d1 = read_series(site.behavior_tree, cutoff=day(1))
+    d2 = read_series(site.behavior_tree, cutoff=day(2))
+    assert d2.until(day(1)) == d1  # 截止日不变量成立
+    assert [(g.started_at, g.ended_at, g.kind) for g in d1.gaps] == [
+        (at(day(0), 10, 0), at(day(0), 10, 15), GapKind.ERROR),
+        (at(day(0), 23, 50), at(day(1), 0, 0), GapKind.ERROR),
+    ]
+    assert [(g.started_at, g.ended_at, g.kind) for g in d2.gaps] == [
+        (at(day(0), 10, 0), at(day(0), 10, 15), GapKind.ERROR),
+        (at(day(0), 23, 50), at(day(1), 0, 0), GapKind.ERROR),
+        (at(day(1), 0, 0), at(day(1), 0, 10), GapKind.ERROR),
+    ]

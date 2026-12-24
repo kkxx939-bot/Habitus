@@ -2,11 +2,47 @@ import { hasMeaningfulMessageContent, stripInjectionReceipts } from "./shared/in
 import { readFirstRecord, readJsonlDelta } from "./shared/jsonl.mjs";
 import { completedTurns, safeIdentifier } from "./shared/host-adapter.mjs";
 
+const CODEX_NON_TURN_USER_PREFIXES = [
+  "<environment_context",
+  "<external_codex",
+  "<recommended_plugins",
+  "<user_instructions",
+  "# AGENTS.md instructions",
+  "<skill>",
+  "<in-app-browser",
+  "<user_shell_command",
+  "<subagent_notification",
+  "<send_user_message_question_reply",
+];
+
+function messageText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((block) => (typeof block === "string" ? block : typeof block?.text === "string" ? block.text : ""))
+    .filter(Boolean)
+    .join("\n");
+}
+
+function isTurnAborted(item) {
+  return item?.type === "message"
+    && item?.role === "user"
+    && messageText(item.content).trimStart().startsWith("<turn_aborted");
+}
+
+function startsNewUserTurn(cleanedItem, injectionOnly) {
+  if (injectionOnly || cleanedItem?.type !== "message" || cleanedItem?.role !== "user") return false;
+  const text = messageText(cleanedItem.content).trimStart();
+  if (!text) return false;
+  return !CODEX_NON_TURN_USER_PREFIXES.some((prefix) => text.startsWith(prefix));
+}
+
 // 一批只切在一轮结束处：Codex 给每一轮的最终答复标 phase = "final_answer"（本机 0.147–0.162 的 74 个做完的轮，每轮恰好
 // 一条、都是最后一条答复）。中途的进度答复不切——压缩前（PreCompact）也只送已经结束的轮，做到一半的那一轮留在转写文件里，
 // 等它做完连同压缩后的那一半一起送；一轮不再被拆成两批（裁定 69：一轮 = 宿主的一轮）。
 // skipped 里的是原样超过读取额度、没读的行（jsonl.mjs），看不到内容：它可能就是挂着的那个工具调用的输出，越过它时挂着的全部放下，
-// 不然这一轮再也等不到输出、这个会话往后一轮都切不出来；一轮照样在之后的 final_answer 处结束
+// 不然这一轮再也等不到输出、这个会话往后一轮都切不出来；同理，遇到新轮（task_started / turn_context / 新用户话）或打断
+// （turn_aborted / <turn_aborted> / task_complete）时清空上一轮残留的未闭合工具调用，避免一次打断让后续所有轮永久停采
 function selectCompleted(records, injectionReceipts, { skipped = new Set() } = {}) {
   const accepted = [];
   const pending = new Set();
@@ -15,8 +51,13 @@ function selectCompleted(records, injectionReceipts, { skipped = new Set() } = {
     const record = records[index];
     if (skipped.has(index)) pending.clear();
     if (record == null) continue;
+    const eventType = record?.type === "event_msg" ? record.payload?.type : null;
+    if (["task_started", "turn_aborted", "task_complete"].includes(eventType) || record?.type === "turn_context") {
+      pending.clear();
+    }
     const item = record?.type === "response_item" ? record.payload : null;
     const itemType = item?.type;
+    if (isTurnAborted(item)) pending.clear();
     if (["function_call", "custom_tool_call", "tool_search_call"].includes(itemType)) {
       const callId = item.call_id || item.id;
       if (typeof callId === "string" && callId) pending.add(callId);
@@ -29,6 +70,7 @@ function selectCompleted(records, injectionReceipts, { skipped = new Set() } = {
     const injectionOnly = stripped.removed
       && cleanedItem?.type === "message"
       && !hasMeaningfulMessageContent(cleanedItem.content);
+    if (startsNewUserTurn(cleanedItem, injectionOnly)) pending.clear();
     if (!injectionOnly) accepted.push(stripped.value);
     if (itemType === "message" && item?.role === "assistant" && item?.phase === "final_answer" && pending.size === 0) {
       boundaries.push({ consumedCount: index + 1, recordCount: accepted.length });

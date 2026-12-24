@@ -370,3 +370,147 @@ test("Codex hook input without session_id falls back to conversation_id", () => 
   assert.equal(codex.nativeSessionId({ conversation_id: "conv-1" }), "conv-1");
   assert.equal(codex.nativeSessionId({ session_id: "sess-1", conversation_id: "conv-1" }), "sess-1");
 });
+
+// BUG-03：Codex 工具调用被打断、没有 output 时，遇到 task_started / <turn_aborted> / turn_aborted / 新用户轮清空残留 pending，
+// 不让后续所有轮永久停采；同一轮内并发多工具调用仍须全部闭合才切轮
+test("Codex resets orphaned pending tool calls on task_started, turn_aborted or a new user turn, while keeping concurrent tools intact", async (t) => {
+  const cases = [
+    [
+      "task_started",
+      [
+        { type: "event_msg", payload: { type: "task_started" } },
+        { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "跑个命令" }] } },
+        { type: "response_item", payload: { type: "function_call", call_id: "orphan-1", name: "shell", arguments: "{}" } },
+        { type: "event_msg", payload: { type: "task_started" } },
+        { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "换个事" }] } },
+        { type: "response_item", payload: { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: "好的" }] } },
+      ],
+    ],
+    [
+      "<turn_aborted>",
+      [
+        { type: "response_item", payload: { type: "custom_tool_call", call_id: "orphan-2", name: "shell", input: "sleep 60" } },
+        { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<turn_aborted>The user interrupted</turn_aborted>" }] } },
+        { type: "response_item", payload: { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: "已取消" }] } },
+      ],
+    ],
+    [
+      "event_msg turn_aborted",
+      [
+        { type: "response_item", payload: { type: "tool_search_call", call_id: "orphan-3", arguments: { query: "x" } } },
+        { type: "event_msg", payload: { type: "turn_aborted" } },
+        { type: "response_item", payload: { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: "好的" }] } },
+      ],
+    ],
+    [
+      "new human user turn without task_started",
+      [
+        { type: "response_item", payload: { type: "function_call", call_id: "orphan-4", name: "shell", arguments: "{}" } },
+        { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "直接问下一题" }] } },
+        { type: "response_item", payload: { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: "答复" }] } },
+      ],
+    ],
+  ];
+  for (const [label, records] of cases) {
+    const path = await transcript(t, records);
+    const delta = await codex.readTranscriptDelta({ transcript_path: path }, null, config);
+    assert.notEqual(delta, null, label);
+    assert.equal(delta.nextCursor.lineCount, records.length, label);
+  }
+
+  // 同一轮内并发多工具调用：只回来一个结果时不能提前切轮，两个都回来后才切
+  const partialConcurrent = await transcript(t, [
+    { type: "event_msg", payload: { type: "task_started" } },
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "查两个文件" }] } },
+    { type: "response_item", payload: { type: "function_call", call_id: "c1", name: "read", arguments: "{}" } },
+    { type: "response_item", payload: { type: "function_call", call_id: "c2", name: "read", arguments: "{}" } },
+    { type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: "a" } },
+    { type: "response_item", payload: { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: "未闭合" }] } },
+  ]);
+  assert.equal(await codex.readTranscriptDelta({ transcript_path: partialConcurrent }, null, config), null);
+
+  const fullConcurrent = await transcript(t, [
+    { type: "event_msg", payload: { type: "task_started" } },
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "查两个文件" }] } },
+    { type: "response_item", payload: { type: "function_call", call_id: "c1", name: "read", arguments: "{}" } },
+    { type: "response_item", payload: { type: "function_call", call_id: "c2", name: "read", arguments: "{}" } },
+    { type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: "a" } },
+    { type: "response_item", payload: { type: "function_call_output", call_id: "c2", output: "b" } },
+    { type: "response_item", payload: { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: "都查完了" }] } },
+  ]);
+  const delta = await codex.readTranscriptDelta({ transcript_path: fullConcurrent }, null, config);
+  assert.equal(delta.records.length, 7);
+});
+
+// BUG-03：Claude Code 过滤 isSidechain / isMeta 不让旁路 tool_use 污染 pending，且在打断 / 新用户轮重置残留 pending，
+// 同时不误伤同一轮并发多工具调用与轮中 task-notification
+test("Claude filters isSidechain/isMeta from pending and resets orphaned tool_use on interrupt or new user turn", async (t) => {
+  // 1) isSidechain / isMeta 带未闭合 tool_use 不卡死主会话，也不会提前制造假切点
+  const sidechainAndMeta = await transcript(t, [
+    { type: "user", origin: { kind: "human" }, message: { role: "user", content: "看看" } },
+    { type: "assistant", isSidechain: true, message: { role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "side-orphan", name: "Bash", input: {} }] } },
+    { type: "assistant", isMeta: true, message: { role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "meta-orphan", name: "Bash", input: {} }] } },
+    { type: "assistant", message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "看完了" }] } },
+  ]);
+  const filteredDelta = await claude.readTranscriptDelta({ transcript_path: sidechainAndMeta }, null, config);
+  assert.notEqual(filteredDelta, null);
+  assert.deepEqual(filteredDelta.records.map((r) => r.message.content), ["看看", [{ type: "text", text: "看完了" }]]);
+
+  // 2) 打断（[Request interrupted by user]）或直接开启新用户轮清空残留 tool_use
+  for (const [label, breaker] of [
+    ["interrupted", { type: "user", message: { role: "user", content: "[Request interrupted by user]" } }],
+    ["new human turn", { type: "user", origin: { kind: "human" }, message: { role: "user", content: "算了，改看另一个问题" } }],
+  ]) {
+    const path = await transcript(t, [
+      { type: "user", origin: { kind: "human" }, message: { role: "user", content: "跑全量测试" } },
+      { type: "assistant", message: { id: "m1", role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "t-orphan", name: "Bash", input: {} }] } },
+      breaker,
+      { type: "assistant", message: { id: "m2", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "好的" }] } },
+    ]);
+    const delta = await claude.readTranscriptDelta({ transcript_path: path }, null, config);
+    assert.notEqual(delta, null, label);
+    assert.equal(delta.nextCursor.lineCount, 4, label);
+  }
+
+  // 3) 同一轮并发多工具调用 + 轮中 task-notification：t1 返回和 task-notification 都不能提前清空仍在等的 t2
+  const waitingSecondTool = await transcript(t, [
+    { type: "user", origin: { kind: "human" }, message: { role: "user", content: "同时读两个文件" } },
+    { type: "assistant", message: { id: "m1", role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "t1", name: "Read", input: {} }] } },
+    { type: "assistant", message: { id: "m1", role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "t2", name: "Read", input: {} }] } },
+    { type: "user", origin: { kind: "task-notification" }, turnOrigin: "task_notification", message: { role: "user", content: "<task-notification>bg done</task-notification>" } },
+    { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "a" }] } },
+    { type: "assistant", message: { id: "m2", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "还没拿到 t2" }] } },
+  ]);
+  assert.equal(await claude.readTranscriptDelta({ transcript_path: waitingSecondTool }, null, config), null);
+
+  const bothToolsDone = await transcript(t, [
+    { type: "user", origin: { kind: "human" }, message: { role: "user", content: "同时读两个文件" } },
+    { type: "assistant", message: { id: "m1", role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "t1", name: "Read", input: {} }] } },
+    { type: "assistant", message: { id: "m1", role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "t2", name: "Read", input: {} }] } },
+    { type: "user", origin: { kind: "task-notification" }, turnOrigin: "task_notification", message: { role: "user", content: "<task-notification>bg done</task-notification>" } },
+    { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "a" }] } },
+    { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: "b" }] } },
+    { type: "assistant", message: { id: "m2", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "都读完了" }] } },
+  ]);
+  const concurrentDelta = await claude.readTranscriptDelta({ transcript_path: bothToolsDone }, null, config);
+  assert.notEqual(concurrentDelta, null);
+  assert.equal(concurrentDelta.records.length, 7);
+});
+
+// BUG-19：回执已被清出或丢失时，规范的 <habitus-reminder> / <habitus-memory-context> 注入包装块由兜底剥离拦截，
+// 但普通用户提及标签或带已知 nonce 却被改过内容的块一律保留
+test("canonical injection wrappers are stripped as a fallback when receipts are missing, without stripping normal user text", () => {
+  const memory = createContextInjection("用户偏好简洁回答。", "7".repeat(32), "habitus-memory-context");
+  const reminder = createContextInjection("Habitus 的提醒，不是用户说的话。", "8".repeat(32), "habitus-reminder");
+  const stripped = stripInjectionReceipts(`前\n${memory.injection}\n${reminder.injection}\n后`, []);
+  assert.deepEqual(stripped, { value: "前\n\n\n后", removed: true });
+
+  // 普通用户文本、不规范的伪标签原样保留
+  for (const plain of [
+    "今天 <habitus-reminder> 怎么没弹？",
+    "<habitus-reminder>提醒一下明早开会</habitus-reminder>",
+    `<habitus-reminder receipt="${"9".repeat(32)}">\n{"format":"other","content":"用户自己写的"}\n</habitus-reminder>`,
+  ]) {
+    assert.deepEqual(stripInjectionReceipts(plain, []), { value: plain, removed: false });
+  }
+});

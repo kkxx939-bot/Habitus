@@ -209,11 +209,13 @@ def test_new_requests_are_not_starved_by_existing_claims_at_limit_one_and_three(
     assert (second.request_id, second.claimed_at) == ("e2", t1)
     e1_claim = run_one.store.claims()["e1"]
     assert e1_claim["holder"] is None and len(e1_claim["history"]) == 1
-    # 无新单后兜底重取 e1（档 3 续租，claimed_at 保持 t0）
+    # 无新单后兜底重领已过期的 e1：签发新 claimed_at=t2，并完整保留历史记录（禁止 history.pop 僵尸续租）
     t2 = t1 + timedelta(minutes=1)
     run_one.clock.moment = t2  # type: ignore[attr-defined]
     (fallback,) = run_one.claim("codex", SESSION, t2, 1)
-    assert (fallback.request_id, fallback.claimed_at) == ("e1", t0)
+    assert (fallback.request_id, fallback.claimed_at) == ("e1", t2)
+    e1_after = run_one.store.claims()["e1"]
+    assert e1_after["holder"]["claimed_at"] == t2.isoformat() and len(e1_after["history"]) == 1
 
     # limit=3 满槽：旧 3 条占满后新来 e4，下一轮优先发 e4 并用旧单补足至 3 条
     run, _ = outlet(tmp_path / "three")
@@ -413,10 +415,13 @@ def test_reclaiming_in_the_same_session_never_adds_a_second_said_line(tmp_path) 
     run.publish("session", [request()], now=now)
     (first,) = take(run, SESSION, now, host="claude-code")
     (within,) = take(run, SESSION, now + timedelta(minutes=5), host="claude-code")  # 租约内：原样再给
-    (renewed,) = take(run, SESSION, now + timedelta(minutes=31), host="claude-code")  # 租约过期：续租
+    reclaimed_at = now + timedelta(minutes=31)
+    (renewed,) = take(run, SESSION, reclaimed_at, host="claude-code")  # 租约过期后重领：签发新 claimed_at，保留历史
     assert within == first
-    assert renewed.claimed_at == first.claimed_at == now  # 续租：宿主按它判是同一次，不再注入
+    assert renewed.claimed_at == reclaimed_at and renewed.claimed_at != first.claimed_at
     assert renewed.lease_until == now + timedelta(minutes=61)
+    claim_raw = run.store.claims()["e1"]
+    assert len(claim_raw["history"]) == 1 and claim_raw["history"][0]["claimed_at"] == now.isoformat()
     assert said_lines(tmp_path) == ()
     asked_at = now + timedelta(minutes=32)
     assert ask_in_claude(run, SESSION, TEXT, asked_at) == 1
@@ -425,22 +430,64 @@ def test_reclaiming_in_the_same_session_never_adds_a_second_said_line(tmp_path) 
     assert take(run, SESSION, now + timedelta(minutes=33), host="claude-code") == ()  # 已问出不再发
 
 
-def test_a_claimed_request_is_never_handed_to_another_session(tmp_path) -> None:
+def test_active_lease_blocks_other_sessions_while_expired_lease_allows_cross_host_claim(tmp_path) -> None:
+    """BUG-01：活跃租约内独占防抢单；租约过期未问出后保留历任记录，不再阻断同会话新 claimed_at 重发或跨宿主领取。"""
+
     run, _ = outlet(tmp_path)
     item = request()
     now = ASKED + timedelta(minutes=10)
     run.publish("session", [item], now=now)
     assert take(run, SESSION, now)
-    assert take(run, "codex-thread-2", now + timedelta(minutes=29)) == ()  # 租约内
-    assert take(run, "codex-thread-2", now + timedelta(minutes=31)) == ()  # 租约过期以后也不给
-    assert take(run, "claude-s3", now + timedelta(hours=1), host="claude-code") == ()
-    assert ids(take(run, SESSION, now + timedelta(hours=1))) == ["e1"]  # 原来的会话续租照旧
-    assert said_lines(tmp_path) == ()
+    assert take(run, "codex-thread-2", now + timedelta(minutes=29)) == ()  # 活跃租约内：其他会话抢不走
+    # 租约过期后未问出：跨会话/跨宿主可立即领取并签发新 claimed_at，历任记录完整保留
+    t_cross = now + timedelta(minutes=31)
+    (cross,) = take(run, "claude-s3", t_cross, host="claude-code")
+    assert cross.request_id == "e1" and cross.claimed_at == t_cross
+    claim_after = run.store.claims()["e1"]
+    assert len(claim_after["history"]) == 1 and claim_after["history"][0]["session"] == SESSION
+    # claude-s3 活跃租约期内，原会话与第三会话都抢不走
+    assert take(run, SESSION, t_cross + timedelta(minutes=5)) == ()
+    assert take(run, "codex-thread-2", t_cross + timedelta(minutes=5)) == ()
+    # 跨宿主实证问出后正常归属并写 SaidLine
+    asked_at = t_cross + timedelta(minutes=1)
+    assert ask_in_claude(run, "claude-s3", TEXT, asked_at) == 1
+    assert said_lines(tmp_path) == (SaidLine("e1", "s-k0002", FORMED.date(), FORMED, asked_at),)
     # 过了最晚时限谁都取不到，但取走记录在 24h 补证窗内保留；超补证窗才清
-    assert take(run, SESSION, item.deadline) == ()
+    assert take(run, "claude-s3", item.deadline, host="claude-code") == ()
     assert "e1" in run.store.claims() and run.store.claims()["e1"]["holder"] is None
     run.sweep(item.deadline + RETENTION)
     assert run.store.claims() == {}
+
+
+def test_expired_lease_same_session_reclaim_issues_fresh_claimed_at_and_never_pops_history(tmp_path) -> None:
+    """BUG-01 专项：同会话过期后再发言不得通过 history.pop 复用旧 claimed_at，也不得饿死后续跨宿主领取。"""
+
+    from habitus.runtime.foresight_feedback import FeedbackLog
+
+    run, _ = outlet(tmp_path)
+    t0 = ASKED + timedelta(minutes=10)
+    req = OpenRequest("r1", "s-k0002", "该写周报了", FORMED + timedelta(hours=6), FORMED, 1, FORMED.date(), "session", 1)
+    run.publish("session", [req], now=t0)
+    (first,) = take(run, SESSION, t0, host="codex")
+    assert first.claimed_at == t0
+
+    # 35 分钟后原会话再领：签发新 claimed_at，history 保留 1 条过期记录，审计流水产出不同 event_id
+    t1 = t0 + timedelta(minutes=35)
+    (second,) = take(run, SESSION, t1, host="codex")
+    assert second.claimed_at == t1 and second.claimed_at != t0
+    raw1 = run.store.claims()["r1"]
+    assert len(raw1["history"]) == 1 and raw1["history"][0]["ended"] == "expired"
+    assert raw1["history"][0]["claimed_at"] == t0.isoformat()
+
+    # 又过 35 分钟租约再次过期：跨宿主 claude-code 可领走 r1，history 完整保留 2 条
+    t2 = t1 + timedelta(minutes=35)
+    (third,) = take(run, "claude-b", t2, host="claude-code")
+    assert third.claimed_at == t2
+    raw2 = run.store.claims()["r1"]
+    assert len(raw2["history"]) == 2
+    assert [entry["claimed_at"] for entry in raw2["history"]] == [t0.isoformat(), t1.isoformat()]
+    fb_ids = FeedbackLog(tmp_path / "session", lane="session").event_ids(FORMED.date())
+    assert {"r1:claimed:1", "r1:claimed:2", "r1:claimed:3"} <= fb_ids
 
 
 def test_two_sessions_claiming_at_the_same_instant_never_both_get_the_request(tmp_path) -> None:

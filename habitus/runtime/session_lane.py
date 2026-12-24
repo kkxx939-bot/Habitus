@@ -185,6 +185,7 @@ class UnwatchedGauge:
         self.tolerance = tolerance
         self.observer: Observer = observer if observer is not None else NullObserver()
         self._owed: tuple[datetime, datetime] | None = None
+        self._watched: datetime | None = None
 
     def measure(self, finished: datetime | None) -> None:
         """量一次。``finished`` 是这个进程上一轮跑完的时刻（进程刚起来是 None）。"""
@@ -195,6 +196,8 @@ class UnwatchedGauge:
             self.recorder.record(*self._owed)
             completed.append(self._owed[1])
             self._owed = None
+        if self._watched is not None:
+            completed.append(self._watched)
         verdict = judge_unwatched(
             now, filed=self._filed(now), finished=finished, completed=completed, tolerance=self.tolerance
         )
@@ -204,6 +207,7 @@ class UnwatchedGauge:
             except Exception:
                 self._owed = verdict.span
                 raise
+        self._watched = verdict.mark
         self.mark.write(verdict.mark)
 
     def _filed(self, now: datetime) -> datetime | None:
@@ -290,7 +294,7 @@ def _message(message: ConversationMessage, async_tools: frozenset[str]) -> Sessi
         content=content,
         tool_name=message.tool_name,
         tool_call_id=message.tool_call_id,
-        failed=message.tool_status is ConversationToolResultStatus.ERROR,
+        failed=message.tool_status in (ConversationToolResultStatus.ERROR, ConversationToolResultStatus.CANCELLED),
         mid_turn=message.mid_turn,
         answers=tuple((reply.call_id, reply.question, reply.answer) for reply in replies),
         answer_indices=tuple(reply.index for reply in replies),

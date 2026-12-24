@@ -486,6 +486,34 @@ def test_overview_line_takes_first_non_empty_field_as_one_bounded_line() -> None
     assert tool.overview_line({"tool_name": "x"}) == ""
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("- 👨‍💻 全栈工程师", "👨 💻 全栈工程师"),
+        ("\ufeff# 标题\n- 偏好\u200b简洁\x00输出\x07\x1b", "偏好 简洁 输出"),
+        ("第一行\t制表符\r\n* 第二行\u200d复合", "第一行 制表符 第二行 复合"),
+    ],
+)
+def test_overview_line_strips_non_printable_characters_and_control_codes(raw: str, expected: str) -> None:
+    profile = registry_module.MemorySchemaRegistry.load_default().get(MemoryKind.PROFILE)
+    line = profile.overview_line({"content": raw})
+    assert line == expected
+    assert all(ch.isprintable() for ch in line)
+
+
+def test_overview_line_skips_fields_with_only_non_printable_characters_or_headings() -> None:
+    tool = registry_module.MemorySchemaRegistry.load_default().get(MemoryKind.TOOL)
+    line = tool.overview_line(
+        {
+            "tool_name": "x",
+            "purpose": "\ufeff# 仅标题\n\u200b\u200d\x00\x07",
+            "when_to_use": "- 👨‍💻 需要\u200b排查时",
+        }
+    )
+    assert line == "👨 💻 需要 排查时"
+    assert all(ch.isprintable() for ch in line)
+
+
 @pytest.mark.parametrize("bad", ['"true"', "1", "null", "[true]"])
 def test_schema_loader_rejects_non_boolean_required_flag_before_building_the_field(bad: str) -> None:
     """YAML 里 ``required`` 类型错时在字段解码器就被拒（W16：类型检查在边界）。"""

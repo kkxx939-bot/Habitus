@@ -118,6 +118,66 @@ def test_same_memory_merge_requires_allowed_kind_and_preserves_live_target() -> 
     assert result.resolve(source_page) == MemoryURI.from_address(target.address)  # type: ignore[arg-type]
 
 
+def test_same_memory_noop_merge_allows_richer_or_rephrased_surviving_target() -> None:
+    """BUG-16① 回归：存活目标最终形成 NOOP 时，不再要求与被归并来源逐字相等，避免炸毁整批。"""
+
+    source_pref = document(
+        MemoryKind.PREFERENCE,
+        fields={"topic": "旧答复长度", "content": "- 偏好简洁回答"},
+    )
+    target_pref = document(
+        MemoryKind.PREFERENCE,
+        fields={"topic": "答复风格", "content": "- 回答尽量简短直接\n- 先给核心结论"},
+    )
+    pref_pages = page_ids_from(snapshot_batch(source_pref, target_pref))
+    pref_source_page = pref_pages.page_id_for(MemoryURI.from_address(source_pref.address))
+    pref_target_page = pref_pages.page_id_for(MemoryURI.from_address(target_pref.address))
+    pref_proposal = MemoryIdentityProposal(
+        MemoryIdentityProposalType.SAME_MEMORY,
+        pref_source_page,  # type: ignore[arg-type]
+        pref_target_page,
+        MemoryIdentityProposalBasis.DUPLICATE_IDENTITY,
+    )
+    pref_result = MemoryIdentityPlanner().plan(
+        extraction(
+            (source_pref, target_pref),
+            MemoryCandidate(pref_target_page, MemoryKind.PREFERENCE, target_pref.fields),  # type: ignore[arg-type]
+            pref_proposal,
+        )
+    )
+    assert pref_result.entry(pref_source_page).disposition is MemoryNodeDisposition.MERGE  # type: ignore[arg-type]
+    assert pref_result.entry(pref_target_page).disposition is MemoryNodeDisposition.NOOP  # type: ignore[arg-type]
+    assert pref_result.resolve(pref_source_page) == MemoryURI.from_address(target_pref.address)  # type: ignore[arg-type]
+
+    source_entity = document(
+        MemoryKind.ENTITY,
+        fields={"category": "人", "name": "老王", "summary": "老王是产品经理。", "details": "- 负责搜索"},
+    )
+    target_entity = document(
+        MemoryKind.ENTITY,
+        fields={"category": "人", "name": "王明", "summary": "王明（老王）是负责搜索团队的产品经理。"},
+    )
+    entity_pages = page_ids_from(snapshot_batch(source_entity, target_entity))
+    entity_source_page = entity_pages.page_id_for(MemoryURI.from_address(source_entity.address))
+    entity_target_page = entity_pages.page_id_for(MemoryURI.from_address(target_entity.address))
+    entity_proposal = MemoryIdentityProposal(
+        MemoryIdentityProposalType.SAME_MEMORY,
+        entity_source_page,  # type: ignore[arg-type]
+        entity_target_page,
+        MemoryIdentityProposalBasis.DUPLICATE_IDENTITY,
+    )
+    entity_result = MemoryIdentityPlanner().plan(
+        extraction(
+            (source_entity, target_entity),
+            MemoryCandidate(entity_target_page, MemoryKind.ENTITY, target_entity.fields),  # type: ignore[arg-type]
+            entity_proposal,
+        )
+    )
+    assert entity_result.entry(entity_source_page).disposition is MemoryNodeDisposition.MERGE  # type: ignore[arg-type]
+    assert entity_result.entry(entity_target_page).disposition is MemoryNodeDisposition.NOOP  # type: ignore[arg-type]
+    assert entity_result.resolve(entity_source_page) == MemoryURI.from_address(target_entity.address)  # type: ignore[arg-type]
+
+
 def test_same_memory_rejects_cross_kind_and_tool_merges_after_candidate_validation() -> None:
     preference = document(MemoryKind.PREFERENCE)
     entity = document(MemoryKind.ENTITY)

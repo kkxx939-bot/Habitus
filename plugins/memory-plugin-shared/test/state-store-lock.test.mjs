@@ -188,6 +188,8 @@ test("a session state with a malformed claimed-reminder list or an empty session
   const cases = [
     [{ ...valid, remindersClaimed: "r1" }, /plugin claimed reminders are invalid/],
     [{ ...valid, remindersClaimed: [{ request_id: "r1" }] }, /plugin claimed reminders are invalid/],
+    [{ ...valid, pendingInjectionNonces: "not-an-array" }, /plugin pending injection nonces are invalid/],
+    [{ ...valid, pendingInjectionNonces: ["short"] }, /plugin pending injection nonces are invalid/],
     [{ ...valid, nativeSessionId: "" }, /plugin state session is invalid/],
   ];
   for (const [value, error] of cases) {

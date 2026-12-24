@@ -971,3 +971,241 @@ def test_a_batch_cut_inside_a_turn_leaves_his_leftover_words_to_no_round() -> No
         ),
     )
     assert [turn.instruction for turn in turns] == ["下一个问题"]
+
+
+# ── P1 (A1 + A2) + BUG-29：安全边界脱敏、工具行保真、6 阶单调有界收缩 ────────────
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (r"prefix\nsk-bff31c8581df478187656abcd", rf"prefix\n{REDACTED}"),
+        (r"prefix\tsk-bff31c8581df478187656abcd", rf"prefix\t{REDACTED}"),
+        (r"prefix\bsk-bff31c8581df478187656abcd", rf"prefix\b{REDACTED}"),
+        (r"prefix\fsk-bff31c8581df478187656abcd", rf"prefix\f{REDACTED}"),
+        (r"prefix\u662fsk-bff31c8581df478187656abcd", rf"prefix\u662f{REDACTED}"),
+        ("task-abcdefghijklmnopqrstu", "task-abcdefghijklmnopqrstu"),
+    ],
+)
+def test_safe_start_redacts_escaped_secret_prefixes_without_false_positives(raw: str, expected: str) -> None:
+    assert redact(raw) == expected
+
+
+def test_pem_full_unclosed_and_orphan_tail_redact_without_swallowing_adjacent_json_keys() -> None:
+    body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"
+    full = f'{{"pem":"-----BEGIN PRIVATE KEY-----\\n{body}\\n-----END PRIVATE KEY-----","file_path":"/repo/a.py"}}'
+    unclosed = f'{{"pem":"-----BEGIN RSA PRIVATE KEY-----\\n{body}","file_path":"/repo/b.py"}}'
+    orphan = f"{body}\n-----END RSA PRIVATE KEY-----\nnext_line=ok"
+
+    for sample, kept in ((full, '"/repo/a.py"'), (unclosed, '"/repo/b.py"'), (orphan, "next_line=ok")):
+        cleaned = redact(sample)
+        assert body not in cleaned and "PRIVATE KEY" not in cleaned
+        assert REDACTED in cleaned and kept in cleaned
+
+
+def test_tool_arguments_ast_redaction_tier1_reordering_and_metadata_suffix_exemption() -> None:
+    import json
+
+    deep: dict[str, object] = {"leaf_secret": "sk-bff31c8581df478187656abcd"}
+    for depth in range(10):
+        deep = {f"lvl_{depth}": deep}
+    payload = json.dumps(
+        {
+            "content": "填充内容" * 120,
+            "file_path": "/repo/src/auth.py",
+            "api_key": "raw-secret-value-998877",
+            "token_path": "/etc/ssl/token.pem",
+            "client_id": "client-12345",
+            "auth": {"access_token": "nested-secret-value-556677"},
+            "note": "中文原样保留",
+            "deep": deep,
+        },
+        ensure_ascii=False,
+    )
+    rendered = render_turn(
+        one_turn(
+            prompt(0, "改一下认证文件"),
+            call(1, "Write", payload, call_id="c1"),
+            reply(2, "已修改。"),
+        ),
+        config=SessionLaneConfig(tool_argument_chars=260),
+    )
+    assert '"/repo/src/auth.py"' in rendered  # Tier-1 键前置，避开大 content 截断
+    assert '"/etc/ssl/token.pem"' in rendered  # _path 元数据后缀豁免
+    assert '"client-12345"' in rendered  # _id 元数据后缀豁免
+    assert "中文原样保留" in rendered  # ensure_ascii=False
+    assert "raw-secret-value-998877" not in rendered
+    assert "nested-secret-value-556677" not in rendered
+    assert "sk-bff31c8581df478187656abcd" not in rendered
+
+    wide = render_turn(
+        one_turn(prompt(0, "改一下认证文件"), call(1, "Write", payload, call_id="c1"), reply(2, "已修改。")),
+        config=SessionLaneConfig(tool_argument_chars=800),
+    )
+    assert wide.index('"file_path"') < wide.index('"content"')
+
+
+def test_tool_dedup_uses_pre_truncation_canonical_signature() -> None:
+    import json
+
+    shared_prefix = "A" * 240
+    arg_a = json.dumps({"file_path": "/repo/a.py", "content": shared_prefix + "_TAIL_A"})
+    arg_b = json.dumps({"file_path": "/repo/a.py", "content": shared_prefix + "_TAIL_B"})
+    arg_same_1 = json.dumps({"b": 2, "a": 1})
+    arg_same_2 = json.dumps({"a": 1, "b": 2})
+
+    rendered = render_turn(
+        one_turn(
+            prompt(0, "连续写文件"),
+            call(1, "Write", arg_a, call_id="c1"),
+            call(2, "Write", arg_b, call_id="c2"),
+            call(3, "Read", arg_same_1, call_id="c3"),
+            call(4, "Read", arg_same_2, call_id="c4"),
+            reply(5, "好了。"),
+        ),
+        config=SessionLaneConfig(tool_argument_chars=120),
+    )
+    assert rendered.count("  - Write ") == 2  # 截前签名不同，绝不假合并
+    assert rendered.count("  - Read ") == 1 and "（连续 2 次）" in rendered  # 真重复照常折叠
+
+
+def test_malformed_json_tool_arguments_redact_multiline_orphan_pem_before_line_collapse() -> None:
+    pem_body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"
+    malformed = f'{{"broken": "{pem_body}\n-----END PRIVATE KEY-----'
+    rendered = render_turn(
+        one_turn(prompt(0, "检查坏 JSON 工具参数"), call(1, "bash", malformed, call_id="c1"), reply(2, "完成。"))
+    )
+    assert pem_body not in rendered
+    assert "END PRIVATE KEY" not in rendered
+    assert REDACTED in rendered
+
+
+def test_tool_error_strips_trailing_closers_and_preserves_tail_root_cause() -> None:
+    long_error = '{"status":"error","trace":"' + ("frame " * 80) + '","cause":"sqlite3.OperationalError: database is locked"}\n]\n}'
+    rendered = render_turn(
+        one_turn(
+            prompt(0, "跑迁移"),
+            call(1, "bash", "python migrate.py", call_id="c1"),
+            result(2, long_error, call_id="c1", failed=True),
+            reply(3, "锁库了。"),
+        ),
+        config=SessionLaneConfig(tool_error_chars=140),
+    )
+    error_line = next(line for line in rendered.splitlines() if "→ 失败：" in line)
+    assert "sqlite3.OperationalError: database is locked" in error_line
+    assert not error_line.endswith("}]}")
+
+
+def test_oversized_turn_6_stage_shrink_converges_monotonically_without_cross_section_hollowing() -> None:
+    """P1 (A2)：12 失败工具 + 30 条插话 + 20 条中途答复 + 极小行（Stage 5b 单调性）严格收敛且零跨节挖空。"""
+
+    msgs: list[SessionMessage] = [prompt(0, "重构认证与存储双链路，确保回滚安全：" + "需求详情 " * 300)]
+    seq = 1
+    for idx in range(30):
+        msgs.append(prompt(seq, f"插话第{idx + 1}条：补充约束 " + "细则" * 40, mid_turn=True))
+        seq += 1
+    for idx in range(20):
+        body = "a" if idx in (5, 10) else f"中途答复第{idx + 1}段：" + "进展说明 " * 35
+        msgs.append(reply(seq, body))
+        seq += 1
+    for idx in range(12):
+        cid = f"c{idx}"
+        msgs.append(call(seq, "bash", f"step-{idx} " + "arg" * 60, call_id=cid))
+        seq += 1
+        msgs.append(result(seq, f"error-{idx}: " + "trace " * 40 + f"RootCause{idx}", call_id=cid, failed=True))
+        seq += 1
+    msgs.append(reply(seq, "最终结论：已定位所有失败并完成收口。" + "汇总 " * 200))
+    turn = one_turn(*msgs)
+
+    for limit, instr_limit in ((8_000, 4_000), (900, 400)):
+        rendered = render_turn(turn, config=SessionLaneConfig(max_turn_chars=limit, max_instruction_chars=instr_limit))
+        assert len(rendered) <= limit
+        for header in ("他说：", "助手干活时他又说（按先后）：", "助手中途说：", "助手调用：", "助手最后说："):
+            assert header in rendered
+
+
+# ── BUG-07：REPLAY_BURST 精准过滤，不误删同秒真话与无逐条时间戳批次 ───────────
+
+
+def test_same_second_mid_turn_followups_and_same_timestamp_batches_are_not_deleted_as_replay() -> None:
+    # 1) 同一秒内 3+ 条 mid_turn=True 补话绝不当重放删掉
+    (with_followups,) = split_turns(
+        CONVERSATION,
+        (
+            prompt(0, "帮我重构登录模块"),
+            call(1, "Read", '{"path":"auth.py"}', call_id="c1"),
+            prompt(2, "顺便把超时改短", mid_turn=True),
+            prompt(3, "错误码也统一一下", mid_turn=True),
+            prompt(4, "最后补单测", mid_turn=True),
+            reply(5, "都改好了。"),
+        ),
+    )
+    assert (with_followups.start_sequence, with_followups.end_sequence) == (0, 5)
+    assert "最后补单测" in render_turn(with_followups)
+
+    # 2) 无逐条时间戳的通用 OpenAI/Anthropic >=3 轮批次（共享同一秒）全部保留
+    generic_batch = (
+        prompt(0, "第一问"),
+        reply(1, "第一答"),
+        prompt(2, "第二问"),
+        reply(3, "第二答"),
+        prompt(4, "第三问"),
+        reply(5, "第三答"),
+        prompt(6, "第四问"),
+        reply(7, "第四答"),
+    )
+    generic_turns = split_turns(CONVERSATION, generic_batch)
+    assert [turn.instruction for turn in generic_turns] == ["第一问", "第二问", "第三问", "第四问"]
+
+    # 3) 真实轮与同秒 3 条连续重放突发相邻：真实轮必须正确 close() 保留，突发及其后尾回复被丢弃且不粘到真实轮
+    mixed_same_second = (
+        prompt(0, "真实第一问"),
+        reply(1, "真实第一答"),
+        prompt(2, "重放 1"),
+        prompt(3, "重放 2"),
+        prompt(4, "重放 3"),
+        reply(5, "重放尾回复"),
+        prompt(6, "真实第二问", minutes=1),
+        reply(7, "真实第二答", minutes=1),
+    )
+    kept = split_turns(CONVERSATION, mixed_same_second)
+    assert [(turn.start_sequence, turn.end_sequence, turn.instruction) for turn in kept] == [
+        (0, 1, "真实第一问"),
+        (6, 7, "真实第二问"),
+    ]
+
+
+def test_camelcase_and_acronym_sensitive_keys_redacted_and_metadata_exempted() -> None:
+    """P1 (A1) 复审回归：camelCase / 缩写敏感键必须脱敏，camelCase 元数据后缀必须豁免。"""
+
+    import json
+
+    from habitus.behavior.fusion.lanes.session.redaction import redact_tool_arguments, redact_tool_error
+
+    payload = json.dumps(
+        {
+            "dbPassword": "MyS3cret!@#",
+            "authHeader": "Basic dXNlcjpwYXNz",
+            "sessionCookie": "sid=abcdef123456",
+            "refreshToken": "1//0gabc!xyz",
+            "authToken": "tok_8chr",
+            "APIKey": "raw_api_value_99",
+            "JWTToken": "plain_jwt_99",
+            "auth": {"tokenPath": "configs/tokens.json", "keyId": "prod-key-2026"},
+        },
+        ensure_ascii=False,
+    )
+    for fn in (redact_tool_arguments, redact_tool_error):
+        cleaned = fn(payload)
+        for leaked in (
+            "MyS3cret!@#",
+            "Basic dXNlcjpwYXNz",
+            "sid=abcdef123456",
+            "1//0gabc!xyz",
+            "tok_8chr",
+            "raw_api_value_99",
+            "plain_jwt_99",
+        ):
+            assert leaked not in cleaned
+        assert "configs/tokens.json" in cleaned
+        assert "prod-key-2026" in cleaned

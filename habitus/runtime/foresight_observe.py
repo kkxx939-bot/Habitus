@@ -25,7 +25,7 @@ from habitus.pre.conversation.question_evidence import (
     extract_question_answers,
     normalize_question_text,
 )
-from habitus.runtime.foresight_claims import Asked, Binding, ClaimRecord, Response
+from habitus.runtime.foresight_claims import Asked, Binding, ClaimRecord, Holder, Response, same_session
 from habitus.runtime.foresight_feedback import RETENTION, add_response, confirm_asked, option_event_id
 
 _FAILED = (ConversationToolResultStatus.ERROR, ConversationToolResultStatus.CANCELLED)
@@ -56,7 +56,7 @@ def apply_evidence(
     mine = [
         claim
         for claim in claims
-        if claim.held_by(session, host) and not (claim.asked is None and claim.request.request_id in said_ids)
+        if _holders_for(claim, session, host) and not (claim.asked is None and claim.request.request_id in said_ids)
     ]
     changed: dict[str, ClaimRecord] = {}
     for call in evidence.calls:
@@ -77,26 +77,18 @@ def _bind(
     owned = {(item.call_id, item.question_index) for claim in mine for item in claim.bindings} | {
         (claim.asked.call_id, claim.asked.question_index) for claim in mine if claim.asked is not None
     }
+    eligible = [
+        claim
+        for claim in mine
+        if claim.asked is None
+        and now < claim.request.deadline + RETENTION
+        and _in_claim_window(claim, session, host, call.called_at)
+    ]
     matched: dict[str, list[int]] = {}
     for position, question in enumerate(call.questions):
         if question.fixed_options < 2 or (call.call_id, question.index) in owned:
             continue
-        wanted = normalize_question_text(question.text)
-        found = [
-            claim
-            for claim in mine
-            if claim.asked is None
-            and normalize_question_text(claim.request.text) == wanted
-            and now < claim.request.deadline + RETENTION
-            and _first_claimed_at(claim) - _CLAIM_CLOCK_SLACK
-            <= call.called_at
-            <= max(claim.request.deadline, _latest_claimed_at(claim)) + _POST_CLAIM_GRACE
-        ]
-        if len(found) > 1:
-            # 同会话旧租约过期后重签 r2：多条候选中恰有 1 条仍在活跃租约内时优先归属该条；同会话多条同时活跃仍判歧义
-            active = [claim for claim in found if claim.holder is not None]
-            if len(active) == 1:
-                found = active
+        found = _match_question(eligible, question.question_id, question.text, session=session, host=host)
         if len(found) == 1:
             matched.setdefault(found[0].request.request_id, []).append(position)
     bound: list[ClaimRecord] = []
@@ -116,6 +108,34 @@ def _bind(
         )  # fmt: skip
         bound.append(claim)
     return bound
+
+
+def _match_question(
+    eligible: Sequence[ClaimRecord],
+    question_id: str | None,
+    question_text: str,
+    *,
+    session: str,
+    host: str,
+) -> list[ClaimRecord]:
+    if question_id:
+        by_id = [claim for claim in eligible if claim.request.request_id == question_id]
+        if by_id:
+            return by_id
+    wanted = normalize_question_text(question_text)
+    if not wanted:
+        return []
+    found = [claim for claim in eligible if normalize_question_text(claim.request.text) == wanted]
+    if len(found) > 1:
+        # 同会话旧租约过期后重签 r2：多条候选中恰有 1 条仍由本会话活跃持有时优先归属该条；同会话多条同时活跃仍判歧义
+        active = [
+            claim
+            for claim in found
+            if claim.holder is not None and same_session(claim.holder.session, session) and claim.holder.host == host
+        ]
+        if len(active) == 1:
+            return active
+    return found
 
 
 def _result(mine: Sequence[ClaimRecord], result: ObservedToolResult, protocol: str, now: datetime) -> list[ClaimRecord]:
@@ -148,12 +168,21 @@ def _result(mine: Sequence[ClaimRecord], result: ObservedToolResult, protocol: s
     return changed
 
 
-def _first_claimed_at(claim: ClaimRecord) -> datetime:
-    return min(holder.claimed_at for holder in claim.holders)
+def _holders_for(claim: ClaimRecord, session: str, host: str) -> list[Holder]:
+    return [holder for holder in claim.holders if same_session(holder.session, session) and holder.host == host]
 
 
-def _latest_claimed_at(claim: ClaimRecord) -> datetime:
-    return max(holder.claimed_at for holder in claim.holders)
+def _in_claim_window(claim: ClaimRecord, session: str, host: str, called_at: datetime) -> bool:
+    holders = _holders_for(claim, session, host)
+    if not holders:
+        return False
+    first_claimed = min(holder.claimed_at for holder in holders)
+    latest_claimed = max(holder.claimed_at for holder in holders)
+    return (
+        first_claimed - _CLAIM_CLOCK_SLACK
+        <= called_at
+        <= max(claim.request.deadline, latest_claimed) + _POST_CLAIM_GRACE
+    )
 
 
 def _tool_matches(binding: Binding, result: ObservedToolResult, protocol: str) -> bool:

@@ -2537,3 +2537,283 @@ def test_expired_lease_same_segment_reissues_for_active_host_and_pending_behavio
         assert len(claimed) == 1 and claimed[0].request_id == "session.20261022.s-k0005.r1"
     finally:
         site.close()
+
+
+def test_bind_tolerates_trailing_punctuation_and_prioritizes_question_id_without_false_positive(
+    tmp_path: Path,
+) -> None:
+    """BUG-02：句末标点（？/?/。/！/~/～）与外层引号不致失配；优先按 question_id 绑定；普通提问绝不误绑。"""
+
+    from habitus.pre.conversation.question_evidence import normalize_question_text
+
+    for variant in (
+        "该写周报了？",
+        "该写周报了?",
+        "该写周报了。",
+        "该写周报了！",
+        "该写周报了!",
+        "该写周报了~",
+        "该写周报了～",
+        "该写周报了...",
+        "「该写周报了」？",
+        "“该写周报了？”",
+        "  『 该写周报了 』！ ",
+    ):
+        assert normalize_question_text(variant) == "该写周报了", variant
+
+    opt_dicts = [{"label": opt} for opt in OPTIONS]
+    # 1) 宿主 LLM 给“该写周报了”补了问号：正常绑定、写 SaidLine、记录固定选项回应、并从轮次材料剥离
+    run, clock = _outlet(tmp_path / "punct", at("9:00"))
+    run.publish(
+        "session", [OpenRequest("r-p1", "s-k0005", "该写周报了", DEADLINE, at("9:00"), 1, DAY, "session")], now=at("9:00")
+    )
+    run.claim("claude-code", "s-p", at("9:01"), 1)
+    punct_batch = _batch(
+        "s-p",
+        _msg(
+            0,
+            ConversationMessageRole.TOOL_CALL,
+            {"questions": [{"question": "该写周报了？", "options": opt_dicts}]},
+            at("9:02"),
+            tool_name="AskUserQuestion",
+            tool_call_id="c-p1",
+        ),
+        _msg(
+            1,
+            ConversationMessageRole.TOOL_RESULT,
+            'Your questions have been answered: "该写周报了？"="现在就做". You can now continue.',
+            at("9:02:05"),
+            tool_name="AskUserQuestion",
+            tool_call_id="c-p1",
+            tool_status=ConversationToolResultStatus.UNKNOWN,
+        ),
+    )
+    clock.moment = at("9:02:10")
+    assert run.observe_envelope(_envelope_from_batch("claude_code", "s-p", punct_batch, True, at("9:02:10"))) == 1
+    assert [line.request_id for line in run.said["session"].read(DAY).lines] == ["r-p1"]
+    assert run.store.claims()["r-p1"]["responses"][0]["polarity"] == "正"
+    assert run.answered_questions(frozenset({"c-p1"}), at("9:03"), conversation_id="s-p") == frozenset(
+        {("c-p1", 0, "该写周报了？", None)}
+    )
+
+    # 2) question_id 精确命中 request_id（带 >=2 个固定选项）优先绑定；不带固定选项的普通提问即使撞 id 也拒绑
+    run_id, clock_id = _outlet(tmp_path / "by_id", at("9:00"))
+    run_id.publish(
+        "session",
+        [OpenRequest("session.20261022.s-k0005.r1", "s-k0005", "该写周报了", DEADLINE, at("9:00"), 1, DAY, "session")],
+        now=at("9:00"),
+    )
+    run_id.claim("codex", "s-id", at("9:01"), 1)
+    no_fixed_batch = _batch(
+        "s-id",
+        _msg(
+            0,
+            ConversationMessageRole.TOOL_CALL,
+            {
+                "questions": [
+                    {
+                        "id": "session.20261022.s-k0005.r1",
+                        "question": "要不要合分支？",
+                        "options": [{"label": "要"}, {"label": "不要"}],
+                    }
+                ]
+            },
+            at("9:02"),
+            tool_name="request_user_input",
+            tool_call_id="c-no-fixed",
+        ),
+        _msg(
+            1,
+            ConversationMessageRole.TOOL_RESULT,
+            json.dumps({"answers": {"session.20261022.s-k0005.r1": {"answers": ["要"]}}}, ensure_ascii=False),
+            at("9:02:05"),
+            tool_name="request_user_input",
+            tool_call_id="c-no-fixed",
+            tool_status=ConversationToolResultStatus.COMPLETED,
+        ),
+    )
+    clock_id.moment = at("9:02:10")
+    assert run_id.observe_envelope(_envelope_from_batch("codex_rollout", "s-id", no_fixed_batch, True, at("9:02:10"))) == 0
+
+    with_id_batch = _batch(
+        "s-id",
+        _msg(
+            2,
+            ConversationMessageRole.TOOL_CALL,
+            {
+                "questions": [
+                    {
+                        "id": "session.20261022.s-k0005.r1",
+                        "question": "提醒一下：该写周报了吗？",
+                        "options": opt_dicts,
+                    }
+                ]
+            },
+            at("9:03"),
+            tool_name="request_user_input",
+            tool_call_id="c-with-id",
+        ),
+        _msg(
+            3,
+            ConversationMessageRole.TOOL_RESULT,
+            json.dumps({"answers": {"session.20261022.s-k0005.r1": {"answers": ["这次不用"]}}}, ensure_ascii=False),
+            at("9:03:05"),
+            tool_name="request_user_input",
+            tool_call_id="c-with-id",
+            tool_status=ConversationToolResultStatus.UNKNOWN,
+        ),
+    )
+    clock_id.moment = at("9:03:10")
+    assert run_id.observe_envelope(_envelope_from_batch("codex_rollout", "s-id", with_id_batch, True, at("9:03:10"), delivery_tag="d2")) == 1
+    assert run_id.store.claims()["session.20261022.s-k0005.r1"]["responses"][0]["polarity"] == "负"
+
+
+def test_cancelled_question_excluded_from_user_speech_and_unknown_error_not_displayed(tmp_path: Path) -> None:
+    """BUG-15②③：Codex CANCELLED 提问结果保留为失败工具事实、排除出用户作答与 last_said_at；
+    UNKNOWN 状态下的任意报错/取消文本不再误判为 displayed=True。"""
+
+    from habitus.behavior.fusion.lanes.session.material import ANSWER_PREFIX, render_turn
+    from habitus.pre.conversation.question_evidence import BoundQuestion, extract_question_answers
+
+    # 1) session_turns：CANCELLED 提问结果不翻成 PROMPT，不推进 last_said_at
+    cancelled_batch = _batch(
+        "s-cancel",
+        _msg(0, ConversationMessageRole.PROMPT, "帮我看下脚本", at("9:00")),
+        _msg(
+            1,
+            ConversationMessageRole.TOOL_CALL,
+            {"questions": [{"id": "q1", "question": "该写周报了", "options": [{"label": o} for o in OPTIONS]}]},
+            at("9:01"),
+            tool_name="request_user_input",
+            tool_call_id="c-cancel",
+        ),
+        _msg(
+            2,
+            ConversationMessageRole.TOOL_RESULT,
+            "request_user_input was cancelled before receiving a response",
+            at("9:05"),
+            tool_name="request_user_input",
+            tool_call_id="c-cancel",
+            tool_status=ConversationToolResultStatus.CANCELLED,
+        ),
+        _msg(3, ConversationMessageRole.COMPLETION, "好的，先继续看脚本。", at("9:06")),
+    )
+    env = _envelope_from_batch("codex_rollout", "s-cancel", cancelled_batch, True, at("9:06:05"))
+    (turn,) = session_turns(env)
+    assert [m.role for m in turn.messages] == [
+        SessionMessageRole.PROMPT,
+        SessionMessageRole.TOOL_CALL,
+        SessionMessageRole.TOOL_RESULT,
+        SessionMessageRole.COMPLETION,
+    ]
+    assert turn.messages[2].failed is True
+    assert turn.last_said_at == at("9:00")  # 绝不被 09:05 的取消工具结果污染
+    rendered = render_turn(turn)
+    assert ANSWER_PREFIX not in rendered
+    assert "→ 失败：request_user_input was cancelled" in rendered
+
+    # 2) question_evidence：UNKNOWN 状态遇到任意报错文本/空作答不再误判 displayed=True
+    q = (BoundQuestion(0, "该写周报了", "q1", OPTIONS),)
+    for bad_payload in (
+        "request_user_input was cancelled before receiving a response",
+        "Error: tool execution timed out",
+        '{"error": "cancelled"}',
+        '{"answers": {}}',
+        '{"answers": {"q1": {"answers": []}}}',
+        '{"answers": [{"id": "q1", "selected": [], "custom": ""}]}',
+        "null",
+        "",
+    ):
+        outcomes = extract_question_answers("codex_rollout", q, bad_payload, ConversationToolResultStatus.UNKNOWN)
+        assert outcomes[0].displayed is False, bad_payload
+
+    for bad_async in ("Error: enqueue failed", '{"error": "cancelled"}', "{}", "null"):
+        outcomes = extract_question_answers(
+            "codex_rollout", q, bad_async, ConversationToolResultStatus.UNKNOWN, replies_later=True
+        )
+        assert outcomes[0].displayed is False, bad_async
+
+    # 端到端 observe_envelope：UNKNOWN + 报错文本绝不标 asked、不写 SaidLine、并清理死绑定
+    run, clock = _outlet(tmp_path / "unk_err", at("9:00"))
+    run.publish(
+        "session", [OpenRequest("r-unk", "s-k0005", "该写周报了", DEADLINE, at("9:00"), 1, DAY, "session")], now=at("9:00")
+    )
+    run.claim("codex", "s-unk", at("9:01"), 1)
+    err_batch = _batch(
+        "s-unk",
+        _msg(
+            0,
+            ConversationMessageRole.TOOL_CALL,
+            {"questions": [{"id": "q1", "question": "该写周报了", "options": [{"label": o} for o in OPTIONS]}]},
+            at("9:02"),
+            tool_name="request_user_input",
+            tool_call_id="c-unk",
+        ),
+        _msg(
+            1,
+            ConversationMessageRole.TOOL_RESULT,
+            "request_user_input was cancelled before receiving a response",
+            at("9:02:05"),
+            tool_name="request_user_input",
+            tool_call_id="c-unk",
+            tool_status=ConversationToolResultStatus.UNKNOWN,
+        ),
+    )
+    clock.moment = at("9:02:10")
+    run.observe_envelope(_envelope_from_batch("codex_rollout", "s-unk", err_batch, True, at("9:02:10")))
+    assert run.store.claims()["r-unk"]["asked"] is None
+    assert run.store.claims()["r-unk"]["bindings"] == []
+    assert run.said["session"].read(DAY).lines == ()
+
+
+def test_claim_reminders_isolates_by_session_and_emits_deferral_observability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """BUG-08：无关会话在途 BEHAVIOR_SESSION 不挡目标会话领取；目标会话自身在途时按归一会话隔离拦截并记日志与指标。"""
+
+    import logging
+
+    from habitus.conversation.source.coordinator import ConversationSourcePendingDelivery
+    from habitus.conversation.source.receipt import ConversationSourceConsumer
+    from tests.unit.runtime.daytime_site import DaytimeSite
+
+    site = DaytimeSite(tmp_path / "iso")
+    try:
+        rt = site.runtime
+        outlet = site.outlet
+        outlet.clock = lambda: at("9:00")
+        outlet.publish(
+            "session",
+            [OpenRequest("session.20261022.s-k0005.r1", "s-k0005", "该写周报了", DEADLINE, at("9:00"), 1, DAY, "session")],
+            now=at("9:00"),
+        )
+        coord = rt.components.conversation.source_coordinator
+        pending_value: list[tuple[ConversationSourcePendingDelivery, ...]] = [
+            (ConversationSourcePendingDelivery("src-other", ConversationSourceConsumer.BEHAVIOR_SESSION, "s-other"),)
+        ]
+        monkeypatch.setattr(type(coord), "pending_deliveries", property(lambda _self: pending_value[0]))
+
+        # 无关会话 s-other 在途：不挡 s-live 领取
+        claimed = asyncio.run(rt.claim_reminders(host="claude-code", session="s-live", at=at("9:01"), limit=1))
+        assert len(claimed) == 1 and claimed[0].request_id == "session.20261022.s-k0005.r1"
+
+        # 同会话（仅大小写不同）在途：拦截并记录观测事件与结构化日志
+        pending_value[0] = (
+            ConversationSourcePendingDelivery("src-self-123456", ConversationSourceConsumer.BEHAVIOR_SESSION, "S-LIVE"),
+            ConversationSourcePendingDelivery("src-mem", ConversationSourceConsumer.MEMORY, "s-live"),
+        )
+        with caplog.at_level(logging.INFO, logger="habitus.runtime.reminders"):
+            deferred = asyncio.run(rt.claim_reminders(host="claude-code", session="s-live", at=at("9:02"), limit=1))
+        assert deferred == ()
+        events = [
+            ev
+            for ev in rt.components.infrastructure.observability.snapshot().recent_events
+            if ev.category == "foresight" and ev.operation == "claim_deferred"
+        ]
+        assert len(events) == 1
+        assert events[0].attributes["host"] == "claude-code"
+        assert events[0].attributes["blocking_count"] == 1
+        assert events[0].attributes["pending_total"] == 2
+        assert any("reminder claim deferred" in rec.message and "src-self-123" in rec.message for rec in caplog.records)
+    finally:
+        site.close()

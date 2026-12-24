@@ -4,18 +4,45 @@ import { completedTurns, safeIdentifier } from "./shared/host-adapter.mjs";
 import { zcodeAdapter } from "./zcode-adapter.mjs";
 
 function conversational(record) {
-  return ["user", "assistant"].includes(record?.type);
+  return ["user", "assistant"].includes(record?.type)
+    && record?.isSidechain !== true
+    && record?.isMeta !== true;
 }
 
 function accepted(record) {
-  if (!conversational(record) || record?.isSidechain === true || record?.isMeta === true) return false;
+  if (!conversational(record)) return false;
   return hasMeaningfulMessageContent(record?.message?.content);
 }
 
-// 工具调用只在 user / assistant 记录里配对：api-request-blob 等记录会重复已配对过的 tool_use，算进去就再也清不空
+// 工具调用只在主会话的 user / assistant 记录里配对：api-request-blob、isSidechain、isMeta 等记录会重复或带进旁路 tool_use，
+// 算进去就会让 pending 再也清不空
 function blocks(record) {
   const content = conversational(record) ? record?.message?.content : null;
   return Array.isArray(content) ? content : [];
+}
+
+function userText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((block) => (typeof block === "string" ? block : block?.type === "text" && typeof block.text === "string" ? block.text : ""))
+    .filter(Boolean)
+    .join("\n");
+}
+
+function isTaskNotification(record) {
+  if (record?.origin?.kind === "task-notification" || record?.turnOrigin === "task_notification") return true;
+  return userText(record?.message?.content).trimStart().startsWith("<task-notification");
+}
+
+// 同一轮并发多工具调用的 tool_result 以及轮中后台任务通知（task-notification）都不能清空 pending；
+// 新用户轮、用户打断（[Request interrupted...]）或压缩摘要开启时清空上一轮残留的未闭合 tool_use，免得后续轮永久停采
+function resetsPending(record, strippedRecord) {
+  if (record?.type !== "user" || (record?.message?.role && record.message.role !== "user")) return false;
+  if (record?.isCompactSummary === true) return true;
+  if (blocks(record).some((block) => block?.type === "tool_result")) return false;
+  if (isTaskNotification(record)) return false;
+  return hasMeaningfulMessageContent(strippedRecord?.message?.content);
 }
 
 // Claude Code 把一条答复的每个内容块（thinking、text、tool_use）各写成一条记录，每条都带这条答复的 stop_reason：
@@ -25,7 +52,7 @@ function continuesMessage(records, index, more) {
   const id = records[index]?.message?.id;
   if (typeof id !== "string" || !id) return false;
   for (let next = index + 1; next < records.length; next += 1) {
-    if (records[next] == null) continue;
+    if (records[next] == null || !conversational(records[next])) continue;
     return records[next].type === "assistant" && records[next].message?.id === id;
   }
   return more === true;
@@ -43,12 +70,13 @@ function selectCompleted(records, injectionReceipts, { more = false, skipped = n
   for (let index = 0; index < records.length; index += 1) {
     const record = records[index];
     if (skipped.has(index)) pending.clear();
-    if (record == null) continue;
+    if (record == null || !conversational(record)) continue;
+    const stripped = stripInjectionReceipts(record, injectionReceipts);
+    if (resetsPending(record, stripped.value)) pending.clear();
     for (const block of blocks(record)) {
       if (block?.type === "tool_use" && typeof block.id === "string") pending.add(block.id);
       if (block?.type === "tool_result" && typeof block.tool_use_id === "string") pending.delete(block.tool_use_id);
     }
-    const stripped = stripInjectionReceipts(record, injectionReceipts);
     if (accepted(stripped.value)) selected.push(stripped.value);
     const stopReason = record?.message?.stop_reason;
     if (

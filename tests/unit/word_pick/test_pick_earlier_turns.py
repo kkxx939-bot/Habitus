@@ -100,7 +100,7 @@ def test_only_this_conversations_turns_are_shown(site: Site) -> None:
 
 
 def test_at_most_three_earlier_turns_each_cut_to_the_char_limit(site: Site) -> None:
-    long_said = "第二轮的背景很长：" + "要把每个模块的输入输出讲明白，" * 60 + "尾巴上的这句不该出现"
+    long_said = "第二轮的背景很长：" + "要把每个模块的输入输出讲明白，" * 60 + "尾巴上的最终诉求也要保留"
     said = ["第一轮写周报", long_said, "第三轮补第二节", "第四轮改标题", "第五轮再检查一遍"]
     turns = [site.turn("conv-1", at(DAY, 10, 5 * index), text) for index, text in enumerate(said)]
     site.router.picks += [Word("s-k0002")] + [Continue(said="第一轮写周报")] * 4
@@ -108,9 +108,31 @@ def test_at_most_three_earlier_turns_each_cut_to_the_char_limit(site: Site) -> N
     fifth = earlier_section(pick_users(site)[4])
     assert "第一轮写周报" not in fifth  # 只给最近的 3 轮
     assert all(text in fifth for text in ("第二轮的背景很长", "第三轮补第二节", "第四轮改标题"))
-    assert "尾巴上的这句不该出现" not in fifth  # 每轮截 600 字
     second_turn = fifth.split("\n\n")[0]
-    assert len(second_turn.split("\n", 1)[1]) == 600
+    second_body = second_turn.split("\n", 1)[1]
+    assert len(second_body) <= 600
+    assert "尾巴上的最终诉求也要保留" in second_body  # 头尾保真而非硬切前 600 字
+    assert "助手最后说：" in second_body
+    assert "…" in second_body
+
+
+def test_hot_earlier_turn_cleans_ide_noise_shell_and_keeps_code_error_evidence(site: Site) -> None:
+    noisy = (
+        "<ide_opened_file>The user opened /repo/src/auth/login.py</ide_opened_file>\n"
+        "帮我看下这段报错：\n"
+        "```python\n"
+        "src/auth/login.py:42 KeyError: 'user_id'\n"
+        "```"
+    )
+    first = site.turn("conv-1", at(DAY, 10, 0), noisy)
+    second = site.turn("conv-1", at(DAY, 10, 5), "把修复补丁写进去")
+    site.router.picks += [Word("s-k0005"), Continue(said="帮我看下这段报错")]
+    consume_each(site, [first, second])
+    shown = earlier_section(pick_users(site)[1])
+    assert "<ide_opened_file>" not in shown
+    assert "src/auth/login.py:42" in shown and "KeyError: 'user_id'" in shown
+    assert "助手最后说：" in shown
+    assert len(shown.split("\n", 1)[1]) <= 600
 
 
 def test_with_no_earlier_turns_configured_the_section_says_none(tmp_path: Path) -> None:

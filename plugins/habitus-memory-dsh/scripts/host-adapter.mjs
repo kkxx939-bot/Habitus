@@ -1,7 +1,9 @@
 import { stripInjectionReceipts } from "./shared/injection-receipt.mjs";
 import { readJsonlDelta } from "./shared/jsonl.mjs";
 import { completedTurns, safeIdentifier } from "./shared/host-adapter.mjs";
-import { findSessionLog, mirrorEvents, mirrorPath, readSessionLog, sessionsRoot } from "./session-log.mjs";
+import { findSessionLog, mirrorEvents, mirrorPath, readSessionHeader, readSessionLog, sessionsRoot } from "./session-log.mjs";
+
+const CAPTURE_ACTIONS = new Set(["stop", "session-end", "pre-compact"]);
 
 // DeepSeek Harness 经它的 Claude Code hook 桥（@deepseek-ai/dsh-hooks-claude-code）跑这几个 hook：人说话时注入
 // （hookSpecificOutput.additionalContext，与 Claude Code 同形）；SessionStart / Stop 时把会话日志镜像成本地 JSONL、按游标送回
@@ -26,7 +28,11 @@ async function sessionLogExists(sessionId, env) {
   return (await findSessionLog(sessionId, sessionsRoot(env))) != null;
 }
 
-export function createDshAdapter({ readLog = readSessionLog, logExists = sessionLogExists, env = process.env } = {}) {
+export function createDshAdapter({ readLog = readSessionLog, readHeader, logExists = sessionLogExists, env = process.env } = {}) {
+  const hasDedicatedHeaderReader = typeof readHeader === "function" || readLog === readSessionLog;
+  const loadHeader = typeof readHeader === "function"
+    ? readHeader
+    : (readLog === readSessionLog ? readSessionHeader : async (id, targetEnv) => (await readLog(id, targetEnv))?.header ?? null);
   return Object.freeze({
     host: "dsh",
     protocol: "dsh",
@@ -46,13 +52,29 @@ export function createDshAdapter({ readLog = readSessionLog, logExists = session
     contextOutput(context) {
       return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } };
     },
-    // 每一步都读会话头（认子代理）、把 transcript_path 换成本地镜像；要送转写的那几步才追加镜像
-    async prepareInput(input, config, action) {
+    // UserPromptSubmit / SessionStart / 后台 worker 只流式读第一行会话头（认子代理）、不解压整份日志、不镜像；
+    // 只有前台采集步骤（stop / session-end / pre-compact）且非子代理才读完整事件并在跨进程会话锁内镜像（同时保留 header.cwd）
+    async prepareInput(input, config, action, { isWorker = false } = {}) {
       const sessionId = typeof input?.session_id === "string" ? input.session_id : "";
       if (!sessionId) return input;
-      const { header, events } = await readLog(sessionId, env);
-      const parent = typeof header?.parentSession === "string" && header.parentSession ? header.parentSession : undefined;
-      if (action !== "user-prompt" && !parent) await mirrorEvents(config.stateRoot, sessionId, events);
+      const shouldMirror = !isWorker && CAPTURE_ACTIONS.has(action);
+      let parent;
+      if (!shouldMirror) {
+        const header = await loadHeader(sessionId, env);
+        parent = typeof header?.parentSession === "string" && header.parentSession ? header.parentSession : undefined;
+      } else if (hasDedicatedHeaderReader) {
+        const header = await loadHeader(sessionId, env);
+        parent = typeof header?.parentSession === "string" && header.parentSession ? header.parentSession : undefined;
+        if (!parent) {
+          const { header: fullHeader, events } = await readLog(sessionId, env);
+          parent = typeof fullHeader?.parentSession === "string" && fullHeader.parentSession ? fullHeader.parentSession : parent;
+          if (!parent) await mirrorEvents(config.stateRoot, sessionId, events, fullHeader ?? header);
+        }
+      } else {
+        const { header, events } = await readLog(sessionId, env);
+        parent = typeof header?.parentSession === "string" && header.parentSession ? header.parentSession : undefined;
+        if (!parent) await mirrorEvents(config.stateRoot, sessionId, events, header);
+      }
       return { ...input, transcript_path: mirrorPath(config.stateRoot, sessionId), parent_session: parent };
     },
     transcriptPath(input) {

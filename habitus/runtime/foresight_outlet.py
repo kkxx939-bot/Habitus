@@ -6,8 +6,9 @@
   记录补完过期事件后删掉；读不出来的取走记录删掉、计入观测。
 - 取（``claim``）：宿主在 UserPromptSubmit 时来取此刻可取的请求，带租约。**领取不写"说了"的流水**：只有转写里实证
   agent 用宿主提问工具把提醒摆到他面前（``observe_envelope``），才按 ``request_id`` 幂等补写 ``SaidLine``（``claimed_at``
-  落真实提问时刻 ``asked_at``）。按 2 档优先级填满 ``limit``：先发尚无人领的新请求（受 ``daily_limit`` 含活跃租约名额约束），
-  不足 ``limit`` 时再用本会话在途未问出的请求补足（不饿死新单；租约过期后同会话续租仍保持原 ``claimed_at``）。
+  ``claimed_at`` 落真实提问时刻 ``asked_at``）。按 3 档优先级填满 ``limit``：先发尚无人领的新请求，其次发租约已过期未问出的
+  待重发请求（两者均受 ``daily_limit`` 含活跃租约名额约束，签发新的 ``claimed_at`` 并保留历任记录），不足 ``limit`` 时再用
+  本会话仍在活跃租约内未问出的请求补足（不饿死新单；活跃租约内重取保持原 ``claimed_at``）。
 - 反馈口（``open_reminders`` / ``answered_questions`` / ``record_response`` / ``stage_responses`` / ``commit_staged_responses`` /
   ``discard_staged_responses``）：给组合根上的会话 lane 桥用，纯普通值进出，不认识行为侧类型。
 
@@ -39,6 +40,7 @@ from habitus.runtime.foresight_claims import (
     decode_claim,
     decode_request,
     encode_request,
+    same_session,
 )
 from habitus.runtime.foresight_feedback import (
     ClaimBook,
@@ -150,7 +152,7 @@ class ReminderOutlet:
     # ── 取 ──────────────────────────────────────────────────────────────────
 
     def claim(self, host: str, session: str, at: datetime, limit: int) -> tuple[ClaimedReminder, ...]:
-        """宿主来取：2 档优先级（全新未领请求 → 不足时回填本会话在途未问出的请求），只写取走状态、不写"说了"的流水。"""
+        """宿主来取：3 档优先级（全新未领请求 → 租约已过期未问出的请求 → 不足时回填本会话活跃租约），只写取走状态、不写"说了"的流水。"""
 
         _validate_claim(host, session, at, limit, self.claim_limit)
         if host not in {tool.host for tool in self.tools}:
@@ -201,8 +203,7 @@ class ReminderOutlet:
             if existing.holder is not None:
                 handed.append((existing, existing.holder))
                 continue
-            claimed_at = existing.history.pop().claimed_at
-            existing.holder = Holder(host, session, claimed_at, min(now + self.lease, request.deadline))
+            existing.holder = Holder(host, session, at, min(now + self.lease, existing.request.deadline))
             _append_claimed_event(existing, existing.holder, now)
             taken.append(existing)
             handed.append((existing, existing.holder))
@@ -330,15 +331,16 @@ def _select_candidates(
     limit: int,
 ) -> tuple[list[tuple[OpenRequest, ClaimRecord | None]], int]:
     fresh_pool: list[tuple[OpenRequest, tuple[SaidLine, ...]]] = []
-    mine_pool: list[tuple[OpenRequest, ClaimRecord, OpenRequest, tuple[SaidLine, ...]]] = []
+    expired_pool: list[tuple[OpenRequest, ClaimRecord, OpenRequest, tuple[SaidLine, ...]]] = []
+    active_pool: list[tuple[OpenRequest, ClaimRecord]] = []
     orphaned = 0
     for request in rows:
         if request.deadline <= now:
             continue
         existing = claims.get(request.request_id)
-        if existing is not None and existing.holders and not existing.held_by(session):
-            continue
         if existing is not None and existing.asked is not None:
+            continue
+        if existing is not None and existing.holder is not None and not same_session(existing.holder.session, session):
             continue
         source = existing.request if existing is not None and existing.holders else request
         lines = book.said_lines(source.lane, source.day, cache, failed)
@@ -346,19 +348,24 @@ def _select_candidates(
             continue
         in_said = any(line.request_id == request.request_id for line in lines)
         if existing is not None and existing.holders:
-            if not in_said and existing.request.deadline > now:
+            if in_said or existing.request.deadline <= now:
+                continue
+            if existing.holder is not None:
+                active_pool.append((request, existing))
+            else:
                 checked = with_limit(source, request.daily_limit) if request.daily_limit is not None else source
-                mine_pool.append((request, existing, checked, lines))
+                expired_pool.append((request, existing, checked, lines))
         elif in_said:
             orphaned += 1
         else:
             fresh_pool.append((request, lines))
-    return _pick_two_tiers(fresh_pool, mine_pool, claims, now, limit), orphaned
+    return _pick_tiers(fresh_pool, expired_pool, active_pool, claims, now, limit), orphaned
 
 
-def _pick_two_tiers(
+def _pick_tiers(
     fresh_pool: Sequence[tuple[OpenRequest, tuple[SaidLine, ...]]],
-    mine_pool: Sequence[tuple[OpenRequest, ClaimRecord, OpenRequest, tuple[SaidLine, ...]]],
+    expired_pool: Sequence[tuple[OpenRequest, ClaimRecord, OpenRequest, tuple[SaidLine, ...]]],
+    active_pool: Sequence[tuple[OpenRequest, ClaimRecord]],
     claims: Mapping[str, ClaimRecord],
     now: datetime,
     limit: int,
@@ -371,14 +378,16 @@ def _pick_two_tiers(
         if _within_limit(request, claims, lines, reserved, now):
             selected.append((request, None))
             reserved[request.topic] = reserved.get(request.topic, 0) + 1
-    for request, existing, source, lines in mine_pool:
+    for request, existing, source, lines in expired_pool:
         if len(selected) >= limit:
-            break
-        if existing.holder is not None:
-            selected.append((request, existing))
-        elif _within_limit(source, claims, lines, reserved, now):
+            return selected
+        if _within_limit(source, claims, lines, reserved, now):
             selected.append((request, existing))
             reserved[source.topic] = reserved.get(source.topic, 0) + 1
+    for request, existing in active_pool:
+        if len(selected) >= limit:
+            break
+        selected.append((request, existing))
     return selected
 
 

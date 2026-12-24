@@ -623,10 +623,13 @@ def test_interactive_init_uses_cloud_wizard_before_prompting_selected_credential
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    from habitus.integrations.local_service import locale_setup
+
     destination = tmp_path / "interactive" / "config.yaml"
     setup = default_cloud_selection()
     prompt = Mock(return_value=setup)
     credentials = Mock()
+    monkeypatch.setattr(locale_setup, "detect_system_timezone", lambda: "Asia/Shanghai")
     monkeypatch.setattr(cli, "_interactive", Mock(return_value=True))
     monkeypatch.setattr(cli, "_prompt_cloud_setup", prompt)
     monkeypatch.setattr(cli, "_configure_missing_credentials", credentials)

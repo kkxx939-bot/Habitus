@@ -133,14 +133,14 @@ class PhysRouter(GrowRouter):
     def physical_calls(self) -> list[Any]:
         return [call for call in self.calls if call.kind == "pick" and RECORDS_HEADER not in call.text]
 
-    def _describe(self) -> str | BaseException:
+    def _describe(self, schema: dict[str, Any] | None = None) -> str | BaseException:
         """「描述这一轮」：排好的答复里带 ``responses``、而这一次的输出形状里没有它（这一轮没带开着的提醒）时去掉它。"""
 
         if self.describes and isinstance(self.describes[0], dict) and "responses" in self.describes[0]:
             properties = (self.calls[-1].schema or {}).get("properties", {})
             if "responses" not in properties:
                 self.describes[0] = {k: v for k, v in self.describes[0].items() if k != "responses"}
-        return super()._describe()
+        return super()._describe(schema)
 
     def _pick(self, text: str) -> str | BaseException:
         if RECORDS_HEADER in text:

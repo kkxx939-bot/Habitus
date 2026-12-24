@@ -37,7 +37,8 @@ OPTION_POLARITY = {"现在就做": "正", "这次不用": "负", "知道了": "�
 #: 宿主把同步提问的作答包起来的开头与结尾（Claude Code、ZCode、OpenCode 的原输出）。
 _ANSWER_HEADS = ("Your questions have been answered:", "User has answered your questions:")
 _ANSWER_TAIL = ". You can now continue"
-_QUOTE_PAIRS = (("『", "』"), ("「", "」"), ('"', '"'), ("'", "'"), ("“", "”"))
+_QUOTE_PAIRS = (("『", "』"), ("「", "」"), ('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"), ("《", "》"))
+_TRAILING_PUNCTUATION = "？?。！!.~～…"
 
 
 class _Envelope(Protocol):
@@ -132,12 +133,17 @@ class QuestionAnswerOutcome:
 
 
 def normalize_question_text(text: str) -> str:
-    """比题文时的轻量规范化：去首尾空白、去一层成对的外层引号或书名号、折叠连续空白。"""
+    """比题文时的轻量规范化：去首尾空白、去成对的外层引号/书名号、剥句末中英文标点、折叠连续空白。"""
 
     value = text.strip()
-    for left, right in _QUOTE_PAIRS:
-        if len(value) >= 2 and value.startswith(left) and value.endswith(right):
-            value = value[len(left) : len(value) - len(right)].strip()
+    while value:
+        previous = value
+        value = value.rstrip(_TRAILING_PUNCTUATION).strip()
+        for left, right in _QUOTE_PAIRS:
+            if len(value) >= len(left) + len(right) and value.startswith(left) and value.endswith(right):
+                value = value[len(left) : len(value) - len(right)].strip()
+                break
+        if value == previous:
             break
     return " ".join(value.split())
 
@@ -230,12 +236,18 @@ def extract_question_answers(
     有内容（宿主没写状态）算问到，作答按结构化 JSON 或 ``\"<题目>\"=\"<作答>\"`` 逐题认。"""
 
     del protocol
-    displayed = _displayed(result_content, tool_status, replies_later=replies_later)
-    if not displayed or replies_later:
+    if tool_status in (ConversationToolResultStatus.ERROR, ConversationToolResultStatus.CANCELLED):
+        return {item.index: QuestionAnswerOutcome(False) for item in call_questions}
+    if replies_later:
+        displayed = _displayed(result_content, tool_status, replies_later=True)
         return {item.index: QuestionAnswerOutcome(displayed) for item in call_questions}
-    answers = _structured_answers(call_questions, result_content)
-    if answers is None:
-        answers = _text_answers(call_questions, result_content)
+    structured = _structured_answers(call_questions, result_content)
+    answers = _text_answers(call_questions, result_content) if structured is None else structured
+    displayed = tool_status is ConversationToolResultStatus.COMPLETED or (
+        _has_structured_answer(call_questions, result_content) if structured is not None else bool(answers)
+    )
+    if not displayed:
+        return {item.index: QuestionAnswerOutcome(False) for item in call_questions}
     return {
         item.index: QuestionAnswerOutcome(True, _polarity(answers.get(item.index), item.options))
         for item in call_questions
@@ -260,11 +272,37 @@ def _displayed(content: object, status: ConversationToolResultStatus, *, replies
             return False
         if status is ConversationToolResultStatus.COMPLETED:
             return True
-    elif status is ConversationToolResultStatus.COMPLETED:
+        return parsed is not None and parsed.get("accepted") is True
+    return status is ConversationToolResultStatus.COMPLETED
+
+
+def _has_structured_answer(questions: Sequence[BoundQuestion], content: object) -> bool:
+    """状态为 ``UNKNOWN`` 时，只有真正匹配到至少一道受管提问的结构化作答载荷才算展示成功。"""
+
+    parsed = _json_object(content)
+    answers = parsed.get("answers") if parsed is not None else None
+    if isinstance(answers, Mapping):
+        return any(bool(_codex_answer(answers, item)) for item in questions)
+    if not isinstance(answers, list | tuple):
+        return False
+    if all(isinstance(entry, Mapping) for entry in answers):
+        by_id = {
+            entry["id"]: entry
+            for entry in answers
+            if isinstance(entry, Mapping) and isinstance(entry.get("id"), str) and entry["id"]
+        }
+        return any(_dsh_has_answer(by_id.get(item.question_id)) for item in questions if item.question_id)
+    ordered = sorted(questions, key=lambda item: item.index)
+    return len(answers) == len(ordered) and any(bool(_labels(entry)) for entry in answers)
+
+
+def _dsh_has_answer(entry: object) -> bool:
+    if not isinstance(entry, Mapping):
+        return False
+    custom = entry.get("custom")
+    if isinstance(custom, str) and custom.strip():
         return True
-    if isinstance(content, str):
-        return bool(content.strip()) and content.strip() != "null"
-    return bool(content)
+    return bool(_labels(entry.get("selected")))
 
 
 def _polarity(answer: tuple[str, ...] | None, options: Sequence[str] = ()) -> str | None:

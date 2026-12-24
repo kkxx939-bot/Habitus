@@ -8,7 +8,7 @@ from habitus.memory.snapshot import MemorySnapshotBatch, MemorySnapshotReader
 from habitus.memory.uri import MemoryURI
 
 
-class MemoryMutationReadConflictError(ValueError):
+class MemoryMutationReadConflictError(RuntimeError):
     """候选解析使用的旧记忆在节点规划前已经改变。"""
 
 

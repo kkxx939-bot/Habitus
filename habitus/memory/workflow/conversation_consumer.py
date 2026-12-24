@@ -63,7 +63,7 @@ class MemoryConversationConsumer:
                 "output_schema_version": MEMORY_CONVERSATION_OUTPUT_SCHEMA_VERSION,
                 "tool_result_reducer_version": "conversation_tool_result_reducer_v4",
                 "text_chunker_version": "conversation_message_chunker_v1",
-                "retention_planner_version": "conversation_retention_planner_v3",
+                "retention_planner_version": "conversation_retention_planner_v4",
                 "segmentation_config": asdict(enqueuer.retention_planner.config),
                 "message_chunker_max_tokens": enqueuer.message_chunker.max_message_tokens,
             }

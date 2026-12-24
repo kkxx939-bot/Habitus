@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from habitus.infrastructure.store.contracts.path_lock import PathLock
-from habitus.infrastructure.tree.overview import Overview, OverviewFormatError
+from habitus.infrastructure.tree.overview import Overview, OverviewCard, OverviewFormatError
 from habitus.memory.model import MemoryDirectory, MemoryKind, MemoryLevel
 from habitus.memory.semantic import (
     MemorySemanticConfig,
@@ -244,3 +244,63 @@ def test_lock_key_is_stable_per_tree_and_distinct_per_directory(tmp_path: Path) 
     assert root_key.endswith(":/")
     assert preference_key.endswith(":preferences")
     assert root_key != preference_key
+
+
+def test_profile_with_non_printable_characters_refreshes_root_and_does_not_poison_subsequent_refreshes(
+    tmp_path: Path,
+) -> None:
+    """BUG-04 回归：profile.md 前 160 字含复合 Emoji（\\u200d）、零宽空格（\\u200b）、BOM（\\ufeff）与控制字符时，
+    根目录概览刷新、解析与后续卡片刷新都必须保持正常，不得抛 ValueError 毒化全库。"""
+
+    instance = make_refresher(tmp_path)
+    profile = document(
+        MemoryKind.PROFILE,
+        fields={"content": "\ufeff# 档案\n- 👨‍💻 用户是后端工程师\u200b\n- 常用终端\x00与\x07脚本\x1b"},
+    )
+    instance.tree.write(profile)
+    results = instance.refresh_for_many((profile.address,))
+    assert len(results) == 1 and results[0].status is MemorySemanticRefreshStatus.WRITTEN
+
+    root_text = read_layer(instance, MemoryDirectory.root(), MemoryLevel.OVERVIEW)
+    parsed = Overview.parse(MemoryDirectory.root().label, root_text)
+    (card,) = parsed.cards
+    assert card.filename == "profile.md"
+    assert all(ch.isprintable() for ch in card.description)
+    assert "后端工程师" in card.description and "脚本" in card.description
+    assert parsed.render() == root_text
+
+    # 后续写入普通卡片并刷新祖先链（会重刷根目录）也必须成功
+    pref = preference("代码规范", minutes=5)
+    instance.tree.write(pref)
+    followup = instance.refresh_for_many((pref.address,))
+    assert all(item.status is MemorySemanticRefreshStatus.WRITTEN for item in followup)
+    assert instance.rebuild()
+
+
+def test_overview_card_defensively_cleans_non_printable_description_and_preserves_tab_format_rejection() -> None:
+    card = OverviewCard(
+        filename="profile.md",
+        description="\ufeff👨‍💻 描述\u200b含\x00控制\t与\n换行",
+        created_at=BASE_TIME,
+        updated_at=BASE_TIME,
+        revision=1,
+    )
+    assert card.description == "👨 💻 描述 含 控制 与 换行"
+    assert all(ch.isprintable() for ch in card.description)
+
+    legacy_overview = (
+        "# 记忆根\n"
+        "<!-- 每行：文件名、创建时间、更新时间、版本、说明；由模板生成，可删除重建 -->\n\n"
+        "- profile.md\t2026-07-01T08:00:00Z\t2026-07-01T08:00:00Z\tr1\t👨‍💻\u200b旧概览\ufeff\n"
+    )
+    parsed = Overview.parse("记忆根", legacy_overview)
+    assert parsed.cards[0].description == "👨 💻 旧概览"
+
+    # 额外制表符破坏 5 列模板结构时仍必须拒收
+    broken_tab = (
+        "# 记忆根\n"
+        "<!-- 每行：文件名、创建时间、更新时间、版本、说明；由模板生成，可删除重建 -->\n\n"
+        "- profile.md\t2026-07-01T08:00:00Z\t2026-07-01T08:00:00Z\tr1\t多出\t一列\n"
+    )
+    with pytest.raises(OverviewFormatError):
+        Overview.parse("记忆根", broken_tab)

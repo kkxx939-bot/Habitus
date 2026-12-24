@@ -306,6 +306,7 @@ class MemoryIdentityPlanner:
                 "retired identity proposal sources cannot participate in relation candidates"
             )
 
+        planned: dict[int, MemoryFinalIdentity] = {}
         for proposal in sorted(batch.identity_proposals, key=lambda item: item.source_page_id):
             source = entries.get(proposal.source_page_id)
             if source is None or source.source_uri is None:
@@ -315,7 +316,7 @@ class MemoryIdentityPlanner:
             source_document = self._old_document(mutations, source.source_uri)
 
             if proposal.proposal_type is MemoryIdentityProposalType.REMOVE_MEMORY:
-                entries[proposal.source_page_id] = MemoryFinalIdentity(
+                planned[proposal.source_page_id] = MemoryFinalIdentity(
                     page_id=proposal.source_page_id,
                     disposition=MemoryNodeDisposition.DELETE,
                     source_uri=source.source_uri,
@@ -346,21 +347,20 @@ class MemoryIdentityPlanner:
             if source_document.kind not in self._MERGE_KINDS:
                 raise MemoryIdentityPlanningError("automatic same_memory merge is not allowed for this memory type")
             if target.disposition is MemoryNodeDisposition.NOOP:
+                # 存活目标已由模型显式复核并输出完整候选，不再要求与被归并来源逐字相等，
+                # 允许存活目标原本就包含更完整或改写后的等价内容。
                 assert target_document is not None
-                if not self._content_fields_equal(
-                    source_document,
-                    target_kind,
-                    target_fields,
-                ):
+                if not self._target_has_content(target_kind, target_fields):
                     raise MemoryIdentityPlanningError(
-                        "same_memory target without an update does not exactly contain the source content"
+                        "same_memory target without an update must retain non-empty content"
                     )
-            entries[proposal.source_page_id] = MemoryFinalIdentity(
+            planned[proposal.source_page_id] = MemoryFinalIdentity(
                 page_id=proposal.source_page_id,
                 disposition=MemoryNodeDisposition.MERGE,
                 source_uri=source.source_uri,
                 final_uri=target.final_uri,
             )
+        entries.update(planned)
 
         result = MemoryFinalIdentityMap(tuple(entries[key] for key in sorted(entries)))
         result.validate_context(
@@ -393,17 +393,16 @@ class MemoryIdentityPlanner:
         document = mutation.match.snapshot.value if mutation.match.snapshot.exists else None
         return document, mutation.fields, mutation.match.candidate.kind
 
-    def _content_fields_equal(
+    def _target_has_content(
         self,
-        source: MemoryDocument,
         target_kind: MemoryKind,
         target_fields: Mapping[str, object],
     ) -> bool:
         schema = self.registry.get(target_kind)
-        names = tuple(field.name for field in schema.content_fields)
-        return all(
-            (name in source.fields) == (name in target_fields) and source.fields.get(name) == target_fields.get(name)
-            for name in names
+        return any(
+            bool(value.strip()) if isinstance(value, str) else True
+            for field in schema.content_fields
+            if (value := target_fields.get(field.name)) is not None
         )
 
 

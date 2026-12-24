@@ -6,6 +6,8 @@ from enum import Enum
 
 from habitus.memory.editor.commit import MemoryCommitError
 from habitus.memory.editor.extraction.model import MemoryExtractionPermanentError
+from habitus.memory.editor.mutation.reader import MemoryMutationReadConflictError
+from habitus.memory.editor.relation_reader import MemoryRelationReadConflictError
 from habitus.memory.workflow.jobs import MemoryJobError, MemoryJobLeaseLostError
 from habitus.model_client import ModelClientError, ModelErrorRule, ModelStructuredOutputError, model_failure
 
@@ -82,7 +84,10 @@ def _known_failure_kind(error: BaseException, *, outermost: bool) -> MemoryJobFa
         )
     if isinstance(error, ModelStructuredOutputError):
         return MemoryJobFailureKind.RETRYABLE
-    if isinstance(error, MemoryCommitError | TimeoutError):
+    if isinstance(
+        error,
+        MemoryCommitError | MemoryMutationReadConflictError | MemoryRelationReadConflictError | TimeoutError,
+    ):
         return MemoryJobFailureKind.RETRYABLE
     if isinstance(error, MemoryExtractionPermanentError):
         return MemoryJobFailureKind.PERMANENT

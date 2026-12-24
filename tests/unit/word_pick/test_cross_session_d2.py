@@ -1986,3 +1986,56 @@ def test_5c_restart_idempotent_replay_monotonic_completed_at_and_unrecorded_foun
         assert out_c.kind_token == "s-k0006"
     finally:
         site2.close()
+
+
+def test_5d_d2_verifier_and_thread_excerpts_preserve_code_error_and_avoid_1600_cliff(tmp_path: Path) -> None:
+    """BUG-09 (A3)：D2-v2 判同当前首轮无 1,600 悬崖、脏壳去噪保报错；线程首/末轮线索写盘保住短代码/报错核心。"""
+
+    from habitus.behavior.kinds.pick.cross_session import ThreadCandidate, render_verifier_user
+
+    ws = str(tmp_path / "repo")
+    candidate = ThreadCandidate(
+        thread_id="t-1",
+        founding_turn_id="conv-old#0-1",
+        founding_conversation="conv-old",
+        founding_at=at(D13, 9, 0),
+        founding_completed_at=at(D13, 9, 2),
+        word_token="s-k0005",
+        workspace=ws,
+        first_excerpt="排查登录模块报错",
+        latest_excerpt="检查 token 校验",
+        last_completed_at=at(D13, 9, 5),
+        turn_count=2,
+        bound_sessions=frozenset({"conv-old"}),
+    )
+    prefix = "排查登录报错：\n```python\n# file: src/auth/login.py\n"
+    suffix = "\nraise KeyError('user_id')\n```\n请定位根因。"
+    clean_long = prefix + ("a" * (1601 - len(prefix) - len(suffix))) + suffix
+    rendered = render_verifier_user(
+        current=clean_long,
+        at=at(D13, 9, 10),
+        workspace=ws,
+        word_name="查错",
+        candidates=(candidate,),
+        window_minutes=120,
+    )
+    assert "src/auth/login.py" in rendered and "KeyError('user_id')" in rendered
+
+    noisy_code = (
+        "<ide_opened_file>The user opened /repo/src/auth/login.py</ide_opened_file>\n"
+        "帮我看下这段报错：\n"
+        "```python\n"
+        "src/auth/login.py:42 KeyError: 'user_id'\n"
+        "```"
+    )
+    site = Site(tmp_path / "d2-a3", scene=False, behavior={"kinds_cross_session_mode": "active"})
+    try:
+        _record(site, "conv-code", at(D13, 9, 0), noisy_code, Word("s-k0005"), workspace=ws)
+        rows = _thread_rows(site, D13)
+        assert len(rows) == 1
+        assert "<ide_opened_file>" not in rows[0]["first_excerpt"]
+        assert "src/auth/login.py:42" in rows[0]["first_excerpt"]
+        assert "KeyError: 'user_id'" in rows[0]["first_excerpt"]
+        assert rows[0]["latest_excerpt"] == rows[0]["first_excerpt"]
+    finally:
+        site.close()

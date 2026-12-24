@@ -188,9 +188,9 @@ def test_the_participant_hands_the_batch_to_the_coordinator_without_waiting(tmp_
 
         await participant.maintain(_Context())
         await asyncio.sleep(0.05)
-        assert {(item.source_id, item.consumer) for item in coordinator.pending_deliveries} == {
-            (envelope.source_id, MEMORY),
-            (envelope.source_id, BEHAVIOR),
+        # MEMORY 已完成立即脱离在途，只有仍在阻塞的 BEHAVIOR 留在 pending_deliveries 并携带 conversation_id
+        assert {(item.source_id, item.consumer, item.conversation_id) for item in coordinator.pending_deliveries} == {
+            (envelope.source_id, BEHAVIOR, "periodic"),
         }
         await participant.maintain(_Context())  # 还在跑的不重复派
         release.set()
@@ -200,6 +200,49 @@ def test_the_participant_hands_the_batch_to_the_coordinator_without_waiting(tmp_
         assert _state(service, envelope, BEHAVIOR) is ConversationConsumerDeliveryState.COMMITTED
         assert _state(service, envelope, MEMORY) is ConversationConsumerDeliveryState.COMMITTED
         assert woken == []  # 替身的 Memory 不出任务：没有任务就不唤醒
+
+    asyncio.run(scenario())
+
+
+def test_recovery_tracks_each_consumer_and_unordered_entry_independently(tmp_path: Path) -> None:
+    """BUG-08：周期恢复按 consumer 独立追踪，BEHAVIOR 完成后不受慢 MEMORY 拖累；无序 consumer 各条目亦互不绑死。"""
+
+    async def scenario() -> None:
+        _sources, _outcomes, memory_outputs, behavior_outputs = stores(tmp_path)
+        mem_release = asyncio.Event()
+        slow_release = asyncio.Event()
+
+        class _SelectiveBehavior(FakeBehaviorConsumer):
+            async def execute(self, envelope, lease):  # type: ignore[no-untyped-def]
+                if envelope.conversation_id == "conv-slow":
+                    await slow_release.wait()
+                return await super().execute(envelope, lease)
+
+        memory = FakeMemoryConsumer(memory_outputs, release=mem_release)
+        behavior = _SelectiveBehavior(behavior_outputs)
+        service, _m, _b = delivery(tmp_path, memory=memory, behavior=behavior)
+        fast = service.sources.put(source(conversation_id="conv-fast", delivery_seed="fast"))
+        slow = service.sources.put(source(conversation_id="conv-slow", delivery_seed="slow"))
+        coordinator = ConversationSourceCoordinator(service.sources, service)
+        participant = ConversationSourceRecoveryParticipant(recovery(service), coordinator, wake_memory=lambda: None)
+
+        await participant.maintain(_Context())
+        await asyncio.sleep(0.05)
+        pending = {(item.source_id, item.consumer, item.conversation_id) for item in coordinator.pending_deliveries}
+        # fast 的 BEHAVIOR 已完成立即退出在途，不再被 slow 或 MEMORY 绑在同一 Task 上
+        assert (fast.source_id, BEHAVIOR, "conv-fast") not in pending
+        assert (slow.source_id, BEHAVIOR, "conv-slow") in pending
+        assert (fast.source_id, MEMORY, "conv-fast") in pending
+
+        slow_release.set()
+        await asyncio.sleep(0.05)
+        # 所有 BEHAVIOR 均已完成：即使 MEMORY 仍在跑，BEHAVIOR 已全部清零
+        assert not any(item.consumer is BEHAVIOR for item in coordinator.pending_deliveries)
+        assert any(item.consumer is MEMORY for item in coordinator.pending_deliveries)
+
+        mem_release.set()
+        assert await coordinator.wait_for_idle(2.0)
+        assert coordinator.pending_deliveries == ()
 
     asyncio.run(scenario())
 

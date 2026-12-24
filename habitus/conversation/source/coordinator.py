@@ -38,10 +38,11 @@ class ConversationSourceDispatchHandle:
 
 @dataclass(frozen=True)
 class ConversationSourcePendingDelivery:
-    """Runtime 关闭时仍在执行的耐久 Source/Consumer 身份。"""
+    """Runtime 关闭或提醒避让检查时仍在执行的耐久 Source/Consumer 身份。"""
 
     source_id: str
     consumer: ConversationSourceConsumer
+    conversation_id: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "consumer", ConversationSourceConsumer(self.consumer))
@@ -65,7 +66,7 @@ class ConversationSourceCoordinator:
         self._on_start = on_start
         self._on_task_done = on_task_done
         self._tasks: set[asyncio.Task[object]] = set()
-        self._task_deliveries: dict[asyncio.Task[object], tuple[ConversationSourcePendingDelivery, ...]] = {}
+        self._task_deliveries: dict[asyncio.Task[object], set[ConversationSourcePendingDelivery]] = {}
 
     def start(self, envelope: ConversationSourceEnvelope) -> ConversationSourceDispatchHandle:
         durable = self.sources.put(envelope)
@@ -76,7 +77,10 @@ class ConversationSourceCoordinator:
         # 按枚举顺序遍历注册表，保证启动顺序确定，且新增 Consumer 不必改这里。
         for consumer in ConversationSourceConsumer:
             task = loop.create_task(self.delivery.ensure_outcome(durable, consumer))
-            self._track(task, (ConversationSourcePendingDelivery(durable.source_id, consumer),))
+            self._track(
+                task,
+                (ConversationSourcePendingDelivery(durable.source_id, consumer, durable.conversation_id),),
+            )
             self._watch_done(task, durable, consumer)
             tasks[consumer] = task
         return ConversationSourceDispatchHandle(durable, self.delivery, MappingProxyType(tasks))
@@ -98,16 +102,25 @@ class ConversationSourceCoordinator:
 
     def dispatch(
         self,
-        deliveries: Iterable[tuple[str, ConversationSourceConsumer]],
+        deliveries: Iterable[ConversationSourcePendingDelivery | tuple[str, ConversationSourceConsumer]],
         work: Coroutine[object, object, object],
     ) -> asyncio.Task[object]:
         """把一段交付工作（周期恢复的一批）挂到协调器上跑：不占住调用方，停机时与 ``start`` 的交付一起排空，
         还在跑时 ``pending_deliveries`` 列得出它负责的那些 Source/Consumer。"""
 
-        named = tuple(ConversationSourcePendingDelivery(source_id, consumer) for source_id, consumer in deliveries)
+        named = tuple(_pending_delivery(item) for item in deliveries)
         task: asyncio.Task[object] = asyncio.get_running_loop().create_task(work)
         self._track(task, named)
         return task
+
+    def release_delivery(self, source_id: str, consumer: ConversationSourceConsumer) -> None:
+        """单条交付结束时立即从在途集合移除（不取消也不提前移出停机排空任务）。"""
+
+        resolved = ConversationSourceConsumer(consumer)
+        for deliveries in self._task_deliveries.values():
+            deliveries.difference_update(
+                {item for item in deliveries if item.source_id == source_id and item.consumer is resolved}
+            )
 
     async def wait_for_idle(self, timeout_seconds: float | None) -> bool:
         """有界等待但不取消 Consumer；超时后 Recovery 仍可复用耐久状态。"""
@@ -130,13 +143,13 @@ class ConversationSourceCoordinator:
                     if not task.done()
                     for delivery in deliveries
                 },
-                key=lambda item: (item.source_id, item.consumer.value),
+                key=lambda item: (item.source_id, item.consumer.value, item.conversation_id or ""),
             )
         )
 
     def _track(self, task: asyncio.Task[object], deliveries: tuple[ConversationSourcePendingDelivery, ...]) -> None:
         self._tasks.add(task)
-        self._task_deliveries[task] = deliveries
+        self._task_deliveries[task] = set(deliveries)
 
         def completed(done: asyncio.Task[object]) -> None:
             self._tasks.discard(done)
@@ -146,6 +159,15 @@ class ConversationSourceCoordinator:
                 done.exception()
 
         task.add_done_callback(completed)
+
+
+def _pending_delivery(
+    item: ConversationSourcePendingDelivery | tuple[str, ConversationSourceConsumer],
+) -> ConversationSourcePendingDelivery:
+    if isinstance(item, ConversationSourcePendingDelivery):
+        return item
+    source_id, consumer = item
+    return ConversationSourcePendingDelivery(source_id, consumer)
 
 
 __all__ = [

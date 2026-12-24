@@ -11,11 +11,20 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import tzinfo
+from typing import Any
 
 from habitus.behavior.fusion.lanes.session.config import SessionLaneConfig
 from habitus.behavior.fusion.lanes.session.model import SessionMessage, SessionMessageRole, SessionTurn
-from habitus.behavior.fusion.lanes.session.redaction import redact
+from habitus.behavior.fusion.lanes.session.redaction import (
+    ToolEntry,
+    collect_tool_entries,
+    format_tool_entry,
+    head_tail_strict,
+    redact,
+    shrink_call_line,
+)
 from habitus.behavior.fusion.lanes.session.reminders import AnsweredQuestion, PendingReminder
 
 # 宿主注入、不是人说的话（压缩摘要、斜杠命令记录、环境上下文等）由各协议适配器按宿主自己的标记去掉，到这里的
@@ -57,7 +66,7 @@ def split_turns(
 
     asking = frozenset(question_tools)
 
-    replayed = _replayed(messages)
+    replayed = _replayed_indices(messages)
 
     turns: list[SessionTurn] = []
     current: list[SessionMessage] = []
@@ -80,33 +89,33 @@ def split_turns(
             )
         )
 
-    for message in messages:
+    for index, message in enumerate(messages):
         if message.role is SessionMessageRole.PROMPT:
             text = message.content.strip()
             if message.mid_turn and not current:
-                continue  # 这一批从一轮中间切起（开头在更早一批里）：与开头的其余残留一样不属于这一批的任何一轮
+                continue  # 这一批从一轮中间切起（开头在更早一批里）：不属于这一批的任何一轮
             if message.mid_turn and _wakes(text):
                 continue  # 宿主说它插在一轮中间：助手还在这一轮里，通知不算叫醒（与记忆按同一个"一轮"）
             if _wakes(text) and (not current or current[-1].role is SessionMessageRole.COMPLETION):
                 close()
-                current = [_wake_as_prompt(message)]  # 上一轮到助手停下为止；被叫醒的这一段自己算一轮
-                woken[0] = True
+                current, woken[0] = [_wake_as_prompt(message)], True  # 上一轮到助手停下为止；被叫醒的自己算一轮
                 continue
             if _wakes(text):
                 continue  # 助手还在干活时到的通知：不是他说的话，也不结束这一轮
-            if not text or int(message.occurred_at.timestamp()) in replayed:
-                continue  # 空的或同秒重放：不是他说的，丢掉，也不结束当前这一轮
+            if not text:
+                continue  # 空的：不是他说的，也不结束当前这一轮
+            if index in replayed:
+                close()
+                current, woken[0] = [], False
+                continue  # 连续同秒重放：先收口上一轮再丢掉，不把重放后的残留粘进上一轮
             spoken = _replies_as_prompts(message) if message.answers else (message,)
             if message.mid_turn:
                 current.extend(spoken)  # 他在助手干活时说的：这一轮的一部分
                 continue
             close()
-            current = list(spoken)
-            woken[0] = False
+            current, woken[0] = list(spoken), False
         elif _is_answer(message, asking):
-            if (
-                current
-            ):  # 这一批从一轮中间切起时开头的作答属于更早一批里的那一轮：与开头的其余残留一样丢掉（记忆也不从它开轮）
+            if current:  # 批首作答属于更早一批里的那一轮，丢掉（记忆也不从它开轮）
                 current.append(_answer_as_prompt(message))
         elif current:
             current.append(message)
@@ -114,16 +123,30 @@ def split_turns(
     return tuple(turns)
 
 
-def _replayed(messages: Sequence[SessionMessage]) -> set[int]:
-    """同一秒里成批出现的"人说的话"那几秒（重放）。只数人说的话：宿主在同一秒里写下的叫醒通知不算数，否则人真说的那一句
-    会被它们连累丢掉。"""
+def _replayed_indices(messages: Sequence[SessionMessage]) -> set[int]:
+    """连续同一秒里成批出现的非插话人话（无任何助手活动间隔）对应的消息索引。"""
 
-    burst: dict[int, int] = {}
-    for message in messages:
-        if message.role is SessionMessageRole.PROMPT and _spoken(message.content):
+    replayed: set[int] = set()
+    run: list[int] = []
+    run_second: int | None = None
+    for index, message in enumerate(messages):
+        if message.role is SessionMessageRole.PROMPT and not _spoken(message.content):
+            continue
+        if message.role is SessionMessageRole.PROMPT and not message.mid_turn:
             second = int(message.occurred_at.timestamp())
-            burst[second] = burst.get(second, 0) + 1
-    return {second for second, count in burst.items() if count >= REPLAY_BURST}
+            if run_second != second:
+                if len(run) >= REPLAY_BURST:
+                    replayed.update(run)
+                run, run_second = [index], second
+            else:
+                run.append(index)
+            continue
+        if len(run) >= REPLAY_BURST:
+            replayed.update(run)
+        run, run_second = [], None
+    if len(run) >= REPLAY_BURST:
+        replayed.update(run)
+    return replayed
 
 
 def _spoken(text: str) -> bool:
@@ -136,12 +159,7 @@ def _wakes(text: str) -> bool:
 
 def _wake_as_prompt(message: SessionMessage) -> SessionMessage:
     notice = redact(" ".join(message.content.split()))[:WAKE_NOTICE_CHARS]
-    return SessionMessage(
-        sequence=message.sequence,
-        occurred_at=message.occurred_at,
-        role=SessionMessageRole.PROMPT,
-        content=f"{WAKE_LABEL}{notice}",
-    )
+    return SessionMessage(message.sequence, message.occurred_at, SessionMessageRole.PROMPT, f"{WAKE_LABEL}{notice}")
 
 
 def _is_answer(message: SessionMessage, asking: frozenset[str]) -> bool:
@@ -154,20 +172,16 @@ def _is_answer(message: SessionMessage, asking: frozenset[str]) -> bool:
 
 
 def _answer_as_prompt(message: SessionMessage) -> SessionMessage:
-    """把人对提问的作答翻成一句人说的话（工具结果里本来就写着问了什么、他选了什么）。"""
-
     return SessionMessage(
-        sequence=message.sequence,
-        occurred_at=message.occurred_at,
-        role=SessionMessageRole.PROMPT,
-        content=f"{ANSWER_PREFIX}{message.content.strip()}",
+        message.sequence,
+        message.occurred_at,
+        SessionMessageRole.PROMPT,
+        f"{ANSWER_PREFIX}{message.content.strip()}",
         tool_call_id=message.tool_call_id,
     )
 
 
 def _replies_as_prompts(message: SessionMessage) -> tuple[SessionMessage, ...]:
-    """Codex Desktop 晚来的作答消息：每一题翻成一句"（回答助手的提问）问题 → 答案"，带着它答的那次调用与题号。"""
-
     indices = (
         message.answer_indices
         if len(message.answer_indices) == len(message.answers)
@@ -175,10 +189,10 @@ def _replies_as_prompts(message: SessionMessage) -> tuple[SessionMessage, ...]:
     )
     return tuple(
         SessionMessage(
-            sequence=message.sequence,
-            occurred_at=message.occurred_at,
-            role=SessionMessageRole.PROMPT,
-            content=f"{ANSWER_PREFIX}{' '.join(question.split())} → {' '.join(answer.split())}",
+            message.sequence,
+            message.occurred_at,
+            SessionMessageRole.PROMPT,
+            f"{ANSWER_PREFIX}{' '.join(question.split())} → {' '.join(answer.split())}",
             tool_call_id=call_id,
             question_index=index,
         )
@@ -187,16 +201,13 @@ def _replies_as_prompts(message: SessionMessage) -> tuple[SessionMessage, ...]:
 
 
 def question_calls(turn: SessionTurn) -> frozenset[str]:
-    """这一轮里出现过的调用身份（工具调用、工具结果、翻成人话的作答各自带的 ``tool_call_id``）：问出口记过哪几次的回话用。"""
+    """这一轮里出现过的调用身份：问出口记过哪几次的回话用。"""
 
     return frozenset(item.tool_call_id for item in turn.messages if item.tool_call_id)
 
 
 def without_answered(turn: SessionTurn, answered: frozenset[str] | frozenset[AnsweredQuestion]) -> SessionTurn:
-    """出口已按固定选项记过回话的那几道提问不进材料（裁定 64、133）：传入调用身份集合时整次剔；传入 ``AnsweredQuestion``
-    集合时逐题剔——同一次调用里只答了固定选项的那几题从调用、工具结果和作答里摘掉，剩下的业务题或自由作答照留；
-    全部题都处理完的整次摘掉。开这一轮的整条作答都被摘掉时，"他说"换成 ``ANSWERED_LABEL``（同一批异步作答里还有没摘的题就
-    顶上当开头）。轮的身份、开口与做完的时刻不变。"""
+    """出口已按固定选项记过回话的那几道提问不进材料（裁定 64、133）。"""
 
     if not answered:
         return turn
@@ -208,31 +219,16 @@ def without_answered(turn: SessionTurn, answered: frozenset[str] | frozenset[Ans
     if tuple(filtered) == turn.messages:
         return turn
     head_original = turn.messages[0]
-    head_kept = _strip_message(head_original, whole, partial, dropped_ids)
-    if head_kept is None:
-        if (
-            filtered
-            and filtered[0].role is SessionMessageRole.PROMPT
-            and filtered[0].sequence == head_original.sequence
-        ):
-            head, rest = filtered[0], tuple(filtered[1:])
-        else:
-            head = SessionMessage(
-                head_original.sequence, head_original.occurred_at, SessionMessageRole.PROMPT, ANSWERED_LABEL
-            )
-            rest = tuple(filtered)
-    else:
+    if _strip_message(head_original, whole, partial, dropped_ids) is not None:
         head, rest = filtered[0], tuple(filtered[1:])
-    return SessionTurn(
-        conversation_id=turn.conversation_id,
-        start_sequence=turn.start_sequence,
-        end_sequence=turn.end_sequence,
-        instructed_at=turn.instructed_at,
-        completed_at=turn.completed_at,
-        instruction=head.content.strip(),
-        messages=(head, *rest),
-        woken=turn.woken,
-    )
+    elif filtered and filtered[0].role is SessionMessageRole.PROMPT and filtered[0].sequence == head_original.sequence:
+        head, rest = filtered[0], tuple(filtered[1:])
+    else:
+        head = SessionMessage(
+            head_original.sequence, head_original.occurred_at, SessionMessageRole.PROMPT, ANSWERED_LABEL
+        )
+        rest = tuple(filtered)
+    return replace(turn, instruction=head.content.strip(), messages=(head, *rest))
 
 
 def _split_answered(
@@ -241,13 +237,20 @@ def _split_answered(
     whole: set[str] = set()
     partial: dict[str, list[AnsweredQuestion]] = {}
     for entry in answered:
-        if isinstance(entry, str):
-            whole.add(entry)
-        elif entry.index is None:
-            whole.add(entry.call_id)
+        if isinstance(entry, str) or entry.index is None:
+            whole.add(entry if isinstance(entry, str) else entry.call_id)
         else:
             partial.setdefault(entry.call_id, []).append(entry)
     return whole, partial
+
+
+def _parse_questions(content: str) -> tuple[dict[str, object], list[object]] | None:
+    try:
+        parsed = json.loads(content)
+    except ValueError:
+        return None
+    questions = parsed.get("questions") if isinstance(parsed, dict) else None
+    return (parsed, questions) if isinstance(questions, list) else None
 
 
 def _dropped_question_ids(
@@ -256,20 +259,14 @@ def _dropped_question_ids(
     found: dict[str, set[str]] = {}
     for item in messages:
         entries = partial.get(item.tool_call_id or "") if item.role is SessionMessageRole.TOOL_CALL else None
-        if not entries or not item.tool_call_id:
-            continue
-        try:
-            parsed = json.loads(item.content)
-        except ValueError:
-            continue
-        questions = parsed.get("questions") if isinstance(parsed, dict) else None
-        if not isinstance(questions, list):
+        parsed = _parse_questions(item.content) if entries and item.tool_call_id else None
+        if not parsed or not entries or not item.tool_call_id:
             continue
         drop = {entry.index for entry in entries if entry.index is not None}
         ids = {
-            question["id"]
-            for idx, question in enumerate(questions)
-            if idx in drop and isinstance(question, dict) and isinstance(question.get("id"), str) and question["id"]
+            q["id"]
+            for idx, q in enumerate(parsed[1])
+            if idx in drop and isinstance(q, dict) and isinstance(q.get("id"), str) and q["id"]
         }
         if ids:
             found[item.tool_call_id] = ids
@@ -283,51 +280,34 @@ def _strip_message(
     dropped_ids: Mapping[str, set[str]],
 ) -> SessionMessage | None:
     call_id = item.tool_call_id
-    if not call_id:
+    if not call_id or (call_id not in whole and call_id not in partial):
         return item
     if call_id in whole:
         return None
-    entries = partial.get(call_id)
-    if not entries:
-        return item
+    entries = partial[call_id]
     if item.role is SessionMessageRole.TOOL_CALL:
         return _strip_tool_call(item, entries)
     if item.role is SessionMessageRole.PROMPT and item.question_index is not None:
-        indices = {entry.index for entry in entries if entry.index is not None}
-        return None if item.question_index in indices else item
+        return None if item.question_index in {e.index for e in entries if e.index is not None} else item
     if item.role is SessionMessageRole.TOOL_RESULT or (
         item.role is SessionMessageRole.PROMPT and item.content.startswith(ANSWER_PREFIX)
     ):
-        ids = set(dropped_ids.get(call_id, set())) | {entry.question_id for entry in entries if entry.question_id}
+        ids = set(dropped_ids.get(call_id, set())) | {e.question_id for e in entries if e.question_id}
         return _strip_answer_text(item, entries, ids)
     return item
 
 
 def _strip_tool_call(item: SessionMessage, entries: Sequence[AnsweredQuestion]) -> SessionMessage | None:
-    try:
-        parsed = json.loads(item.content)
-    except ValueError:
-        return item
-    questions = parsed.get("questions") if isinstance(parsed, dict) else None
-    if not isinstance(questions, list):
+    parsed = _parse_questions(item.content)
+    if not parsed:
         return item
     drop = {entry.index for entry in entries if entry.index is not None}
-    kept = [question for idx, question in enumerate(questions) if idx not in drop]
+    kept = [question for idx, question in enumerate(parsed[1]) if idx not in drop]
     if not kept:
         return None
-    if len(kept) == len(questions):
+    if len(kept) == len(parsed[1]):
         return item
-    updated = json.dumps({**parsed, "questions": kept}, ensure_ascii=False, sort_keys=True)
-    return SessionMessage(
-        item.sequence,
-        item.occurred_at,
-        item.role,
-        updated,
-        item.tool_name,
-        item.tool_call_id,
-        item.failed,
-        item.mid_turn,
-    )
+    return replace(item, content=json.dumps({**parsed[0], "questions": kept}, ensure_ascii=False, sort_keys=True))
 
 
 def _strip_answer_text(
@@ -342,17 +322,7 @@ def _strip_answer_text(
         return item
     if not stripped:
         return None
-    content = f"{ANSWER_PREFIX}{stripped}" if prefixed else stripped
-    return SessionMessage(
-        item.sequence,
-        item.occurred_at,
-        item.role,
-        content,
-        item.tool_name,
-        item.tool_call_id,
-        item.failed,
-        item.mid_turn,
-    )
+    return replace(item, content=f"{ANSWER_PREFIX}{stripped}" if prefixed else stripped)
 
 
 def _remove_json_answers(text: str, entries: Sequence[AnsweredQuestion], dropped_ids: set[str]) -> str | None:
@@ -399,15 +369,12 @@ def _remove_answered_segments(text: str, questions: Sequence[str]) -> str | None
         if body.startswith(head):
             body = body[len(head) :].strip()
             break
-    tail = body.rfind(_WRAP_TAIL)
-    if tail >= 0:
+    if (tail := body.rfind(_WRAP_TAIL)) >= 0:
         body = body[:tail].rstrip()
-    changed = False
+    original = body
     for question in questions:
-        updated = _cut_quoted_pair(body, question)
-        if updated != body:
-            body, changed = updated, True
-    if not changed:
+        body = _cut_quoted_pair(body, question)
+    if body == original:
         return None
     return "" if body.strip() in ("", ".") else body
 
@@ -421,19 +388,45 @@ def _cut_quoted_pair(body: str, question: str) -> str:
     if end < 0:
         return body
     after = end + 1
-    if body[after : after + 2] == ", ":
-        return f"{body[:start]}{body[after + 2 :]}"
-    if body[after : after + 2] == "\r\n":
-        return f"{body[:start]}{body[after + 2 :]}"
-    if body[after : after + 1] == "\n":
-        return f"{body[:start]}{body[after + 1 :]}"
-    if body[:start].endswith(", "):
-        return f"{body[: start - 2]}{body[after:]}"
-    if body[:start].endswith("\r\n"):
-        return f"{body[: start - 2]}{body[after:]}"
-    if body[:start].endswith("\n"):
-        return f"{body[: start - 1]}{body[after:]}"
+    for sep in (", ", "\r\n", "\n"):
+        if body[after : after + len(sep)] == sep:
+            return f"{body[:start]}{body[after + len(sep) :]}"
+    for sep in (", ", "\r\n", "\n"):
+        if body[:start].endswith(sep):
+            return f"{body[: start - len(sep)]}{body[after:]}"
     return f"{body[:start]}{body[after:]}"
+
+
+@dataclass
+class _TurnDraft:
+    instruction: str
+    interjections: list[str]
+    calls: list[str]
+    middle: list[str]
+    last: str
+
+    def text(self, **overrides: Any) -> str:
+        lines = [f"他说：{overrides.get('instruction', self.instruction)}"]
+        for key, header in (
+            ("interjections", "助手干活时他又说（按先后）："),
+            ("middle", "助手中途说："),
+            ("calls", "助手调用："),
+        ):
+            items = overrides.get(key, getattr(self, key))
+            if items:
+                lines.extend([header, *(f"  - {item}" for item in items)])
+        last = overrides.get("last", self.last)
+        lines.append(f"助手最后说：{last}" if last else "助手最后说：（没有答复）")
+        return "\n".join(lines)
+
+    def try_shrink(self, field: str, candidate: list[str], cap: int) -> bool:
+        before, old = len(self.text()), getattr(self, field)
+        setattr(self, field, candidate)
+        after = len(self.text())
+        if after >= before:
+            setattr(self, field, old)
+            return False
+        return after <= cap
 
 
 def render_turn(turn: SessionTurn, *, config: SessionLaneConfig | None = None) -> str:
@@ -455,18 +448,16 @@ def render_reminders(reminders: Sequence[PendingReminder], *, zone: tzinfo) -> s
         return ""
     lines = ["【还开着的提醒】系统之前对他说过、还没过期的几句："]
     for number, item in enumerate(reminders, start=1):
-        said = item.said_at.astimezone(zone)
-        until = item.deadline.astimezone(zone)
+        said, until = item.said_at.astimezone(zone), item.deadline.astimezone(zone)
         text = redact(" ".join(item.text.split())) or "（没有留下原话）"
         lines.append(f"  {number}. {said:%m-%d %H:%M} 说过：「{text}」（最晚到 {until:%m-%d %H:%M}）")
     return "\n".join(lines)
 
 
 def _render(turn: SessionTurn, limits: SessionLaneConfig) -> str:
-    instruction = _head_tail(redact(turn.instruction), limits.max_instruction_chars)
-    # 第一句之后的人说的话都是他在助手干活时说的（作答、补一句、叫停）；人说的话不削，只按单句上限截
+    instruction = head_tail_strict(redact(turn.instruction), limits.max_instruction_chars)
     interjections = [
-        _head_tail(redact(item.content.strip()), limits.max_instruction_chars)
+        head_tail_strict(redact(item.content.strip()), limits.max_instruction_chars)
         for item in turn.messages[1:]
         if item.role is SessionMessageRole.PROMPT and item.content.strip()
     ]
@@ -475,96 +466,133 @@ def _render(turn: SessionTurn, limits: SessionLaneConfig) -> str:
         for item in turn.messages[1:]
         if item.role is SessionMessageRole.COMPLETION and item.content.strip()
     ]
-    middle, last = (replies[:-1], replies[-1]) if replies else ([], "")
-    calls = _tool_lines(turn, limits)
+    orig_middle, last = (replies[:-1], replies[-1]) if replies else ([], "")
+    entries = collect_tool_entries(turn)
+    calls = [format_tool_entry(entry, limits.tool_argument_chars, limits.tool_error_chars) for entry in entries]
+    draft = _TurnDraft(instruction, interjections, calls, list(orig_middle), last)
+    if len(draft.text()) <= limits.max_turn_chars:
+        return draft.text()
+    if _shrink_stages_1_to_3(draft, limits) or _shrink_stages_4_to_5(draft, orig_middle, entries, limits):
+        return draft.text()
+    return _shrink_stage_6(draft, limits)
 
-    def build(call_lines: list[str], middle_replies: list[str], final: str) -> str:
-        lines = [f"他说：{instruction}"]
-        if interjections:
-            lines.append("助手干活时他又说（按先后）：")
-            lines.extend(f"  - {text}" for text in interjections)
-        if middle_replies:
-            lines.append("助手中途说：")
-            lines.extend(f"  - {text}" for text in middle_replies)
-        if call_lines:
-            lines.append("助手调用：")
-            lines.extend(f"  - {line}" for line in call_lines)
-        lines.append(f"助手最后说：{final}" if final else "助手最后说：（没有答复）")
-        return "\n".join(lines)
 
-    text = build(calls, middle, last)
-    if len(text) <= limits.max_turn_chars:
-        return text
-    # 超出上限：先削工具调用的中段
-    if len(calls) > limits.kept_tool_lines:
+def _shrink_stages_1_to_3(draft: _TurnDraft, limits: SessionLaneConfig) -> bool:
+    cap = limits.max_turn_chars
+    if len(draft.calls) > limits.kept_tool_lines:
         half = limits.kept_tool_lines // 2
-        calls = [*calls[:half], f"……（中间省略 {len(calls) - 2 * half} 次调用）", *calls[-half:]]
-        text = build(calls, middle, last)
-    # 再削中间答复：条数太多就只留头尾几条（逐条各留一点仍会超，最后落到整段盲截）
-    if len(text) > limits.max_turn_chars and len(middle) > limits.kept_reply_lines:
+        draft.calls = _fold_list(draft.calls, half, half, "次调用")
+        if len(draft.text()) <= cap:
+            return True
+    if len(draft.middle) > limits.kept_reply_lines:
         half = limits.kept_reply_lines // 2
-        middle = [*middle[:half], f"……（中间省略 {len(middle) - 2 * half} 条）", *middle[-half:]]
-        text = build(calls, middle, last)
-    if len(text) > limits.max_turn_chars and middle:
-        budget = max(0, limits.max_turn_chars - len(build(calls, [], last)))
-        each = max(60, budget // len(middle))
-        middle = [_head_tail(item, each) for item in middle]
-        text = build(calls, middle, last)
-    # 再削最后一条答复的中段
-    if len(text) > limits.max_turn_chars and last:
-        budget = max(400, limits.max_turn_chars - len(build(calls, middle, "")))
-        last = _head_tail(last, budget)
-        text = build(calls, middle, last)
-    return text if len(text) <= limits.max_turn_chars else _head_tail(text, limits.max_turn_chars)
+        draft.middle = _fold_list(draft.middle, half, half, "条")
+        if len(draft.text()) <= cap:
+            return True
+    if draft.middle:
+        draft.middle = _shrink_section(draft.middle, "助手中途说：", len(draft.text(middle=())), cap, floor=60)
+        if len(draft.text()) <= cap:
+            return True
+    if draft.last:
+        target = max(400, cap - (len(draft.text(last="")) - 6))
+        if len(draft.last) > target:
+            draft.last = head_tail_strict(draft.last, target)
+            return len(draft.text()) <= cap
+    return False
 
 
-def _tool_lines(turn: SessionTurn, limits: SessionLaneConfig) -> list[str]:
-    results = {
-        item.tool_call_id: item
-        for item in turn.messages
-        if item.role is SessionMessageRole.TOOL_RESULT and item.tool_call_id
-    }
-    lines: list[str] = []
-    counts: list[int] = []
-    for item in turn.messages:
-        if item.role is not SessionMessageRole.TOOL_CALL:
-            continue
-        line = f"{item.tool_name} {_arguments(item.content, limits.tool_argument_chars)}".strip()
-        result = results.get(item.tool_call_id or "")
-        if result is not None and result.failed:
-            line += f" → 失败：{redact(_one_line(result.content))[: limits.tool_error_chars]}"
-        if lines and lines[-1] == line:
-            counts[-1] += 1  # 连续完全相同的合成一行
-            continue
-        lines.append(line)
-        counts.append(1)
-    return [line if count == 1 else f"{line}（连续 {count} 次）" for line, count in zip(lines, counts, strict=True)]
+def _shrink_stages_4_to_5(
+    draft: _TurnDraft, orig_middle: list[str], entries: list[ToolEntry], limits: SessionLaneConfig
+) -> bool:
+    cap = limits.max_turn_chars
+    if len(draft.interjections) > 8:
+        draft.interjections = _fold_list(draft.interjections, 3, 5, "条插话")
+        if len(draft.text()) <= cap:
+            return True
+    if draft.interjections:
+        draft.interjections = _shrink_section(
+            draft.interjections, "助手干活时他又说（按先后）：", len(draft.text(interjections=())), cap, floor=120
+        )
+        if len(draft.text()) <= cap:
+            return True
+    if draft.instruction:
+        target = max(400, cap - len(draft.text(instruction="")))
+        if len(draft.instruction) > target:
+            draft.instruction = head_tail_strict(draft.instruction, target)
+            if len(draft.text()) <= cap:
+                return True
+    compact = [format_tool_entry(e, limits.tool_argument_chars, min(limits.tool_error_chars, 120)) for e in entries]
+    half = limits.kept_tool_lines // 2
+    cand_calls = _fold_list(compact, half, half, "次调用") if len(compact) > limits.kept_tool_lines else list(compact)
+    if draft.try_shrink("calls", cand_calls, cap):
+        return True
+    if len(orig_middle) > 2:
+        cand_mid = _fold_list([head_tail_strict(item, 60) for item in orig_middle], 1, 1, "条")
+        if draft.try_shrink("middle", cand_mid, cap):
+            return True
+    for keep_head, keep_tail in ((4, 4), (2, 4), (1, 3)):
+        if len(compact) > keep_head + keep_tail and draft.try_shrink(
+            "calls", _fold_list(compact, keep_head, keep_tail, "次调用"), cap
+        ):
+            return True
+    return False
 
 
-def _arguments(content: str, limit: int) -> str:
-    return redact(_one_line(content))[:limit]
+def _shrink_stage_6(draft: _TurnDraft, limits: SessionLaneConfig) -> str:
+    cap = limits.max_turn_chars
+    slots: list[tuple[str, int, str]] = [("instruction", 0, draft.instruction)] if draft.instruction else []
+    for name, items in (("interjections", draft.interjections), ("middle", draft.middle), ("calls", draft.calls)):
+        slots.extend((name, idx, item) for idx, item in enumerate(items) if not _is_omission(item))
+    if draft.last:
+        slots.append(("last", 0, draft.last))
+    text = draft.text()
+    total, excess = sum(len(value) for _, _, value in slots), len(text) - cap
+    if excess > 0 and slots and total > 0:
+        target = max(len(slots), total - excess)
+        budgets = [max(1, (len(value) * target) // total) for _, _, value in slots]
+        over = sum(budgets) - target
+        for idx in sorted(range(len(budgets)), key=lambda i: budgets[i], reverse=True):
+            if over <= 0:
+                break
+            take = min(budgets[idx] - 1, over)
+            budgets[idx], over = budgets[idx] - take, over - take
+        for (sec, idx, val), budget in zip(slots, budgets, strict=True):
+            shrunk = (
+                shrink_call_line(val, budget, arg_limit=limits.tool_argument_chars, err_limit=limits.tool_error_chars)
+                if sec == "calls"
+                else head_tail_strict(val, budget)
+            )
+            if sec in {"instruction", "last"}:
+                setattr(draft, sec, shrunk)
+            else:
+                getattr(draft, sec)[idx] = shrunk
+        text = draft.text()
+    if len(text) > cap and len(draft.calls) > 1:
+        draft.calls = [head_tail_strict(draft.calls[-1], max(1, len(draft.calls[-1]) - (len(text) - cap)))]
+        text = draft.text()
+    return text if len(text) <= cap else head_tail_strict(text, cap)
 
 
-def _one_line(text: str) -> str:
-    return " ".join(text.split())
+def _fold_list(items: list[str], keep_head: int, keep_tail: int, unit: str) -> list[str]:
+    if len(items) <= keep_head + keep_tail:
+        return list(items)
+    return [*items[:keep_head], f"……（中间省略 {len(items) - keep_head - keep_tail} {unit}）", *items[-keep_tail:]]
 
 
-def _head_tail(text: str, limit: int) -> str:
-    if len(text) <= limit:
-        return text
-    half = max(1, (limit - 20) // 2)
-    return f"{text[:half]}……（中间省略 {len(text) - 2 * half} 字）……{text[-half:]}"
+def _is_omission(line: str) -> bool:
+    return line.startswith("……（中间省略 ") and line.endswith("）")
+
+
+def _shrink_section(items: list[str], header: str, other_len: int, limit: int, *, floor: int) -> list[str]:
+    real = [idx for idx, value in enumerate(items) if not _is_omission(value)]
+    if not real:
+        return items
+    chrome = 1 + len(header) + 5 * len(items) + sum(len(v) for v in items if _is_omission(v))
+    each = max(floor, max(0, limit - other_len - chrome) // len(real))
+    return [head_tail_strict(v, each) if i in real and len(v) > each else v for i, v in enumerate(items)]
 
 
 __all__ = [
-    "ANSWERED_LABEL",
-    "ANSWER_PREFIX",
-    "WAKE_LABEL",
-    "WAKE_PREFIXES",
-    "render_instruction",
-    "render_reminders",
-    "render_turn",
-    "question_calls",
-    "split_turns",
-    "without_answered",
-]
+    "ANSWERED_LABEL", "ANSWER_PREFIX", "WAKE_LABEL", "WAKE_PREFIXES", "question_calls",
+    "render_instruction", "render_reminders", "render_turn", "split_turns", "without_answered",
+]  # fmt: skip

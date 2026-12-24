@@ -99,7 +99,6 @@ def _align(batch: ConversationBatch, spoken: Sequence[_Spoken], session: str | N
 
 
 def _codex(records: tuple[Mapping[str, object], ...], payload: object, batch: ConversationBatch) -> BatchWorkspaces:
-    prefixes = CodexRolloutConversationAdapter.host_context_prefixes
     current: str | None = None
     given = False
     session: str | None = None
@@ -122,7 +121,7 @@ def _codex(records: tuple[Mapping[str, object], ...], payload: object, batch: Co
         if _role(item) != "user":
             continue
         content = _responses_text(item.get("content"))
-        if content and not content.lstrip().startswith(prefixes):
+        if content and not CodexRolloutConversationAdapter.is_host_context(content):
             spoken.append((current, given))
     return _align(batch, spoken, session, header)
 

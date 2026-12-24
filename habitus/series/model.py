@@ -37,7 +37,8 @@ class GapKind(str, Enum):
 
     @property
     def watched(self) -> bool:
-        """这段空白期间我们在不在看。三种都进曝光扣减，证伪能力不同（``standing_parts``）：「错误」与「没读懂」一样可被作废。"""
+        """这段空白期间我们在不在看。三种都进曝光扣减，证伪口径不同：「没读懂」由 ``standing_parts`` 按当日行为起点作废，
+        「错误」由 ``SeriesReader`` 按同起止恢复证据精准作废，不再跨会话抹除。"""
 
         return self is not GapKind.UNOBSERVED
 

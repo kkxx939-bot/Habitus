@@ -17,6 +17,7 @@ import { TranscriptMirror, selectCompletedMessages, transcriptPath } from "./sha
 
 const SESSION_DB = join(homedir(), ".zcode", "cli", "db", "db.sqlite");
 const HOST = "zcode";
+const CAPTURE_ACTIONS = new Set(["stop", "session-end", "pre-compact"]);
 
 // 一个会话的消息与片段，按写入顺序；data 里不含身份字段，按列补回来（ZCode saveMessage / savePart 存的时候拆掉了）
 export async function readZCodeSession(sessionId, dbPath = SESSION_DB) {
@@ -81,12 +82,12 @@ export function createZCodeAdapter({ dbPath = SESSION_DB, readSession = readZCod
       return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } };
     },
     // 每个 hook 都把 transcript_path 换成本地镜像（ZCode 给的那个是临时文件，状态里记它会被当成"转写没了"提前退场）；
-    // 只有要送转写的那几步才去库里读、追加镜像
-    async prepareInput(input, config, action) {
+    // 只有前台采集步骤（stop / session-end / pre-compact）才去库里读并在跨进程会话锁内追加镜像；后台 worker 与 user-prompt / session-start 不镜像
+    async prepareInput(input, config, action, { isWorker = false } = {}) {
       const sessionId = typeof input?.session_id === "string" ? input.session_id : "";
       if (!sessionId) return input;
       const path = transcriptPath(config.stateRoot, sessionId, HOST);
-      if (action !== "user-prompt") {
+      if (!isWorker && CAPTURE_ACTIONS.has(action)) {
         await new TranscriptMirror(config.stateRoot, HOST).mirror(sessionId, await readSession(sessionId, dbPath));
       }
       return { ...input, transcript_path: path };

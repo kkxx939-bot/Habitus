@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -73,6 +73,9 @@ class ConversationSourceRecoveryPlan:
     #: 读不出来的账本条目，按 ``source/`` 下的相对路径：认不出的"还没终态"文件（``pending/<文件名>``）与索引读不出来的
     #: 地址（``index/<地址目录>``）。坏条目只挡它自己（裁定 60）：坏索引只挡它那个地址，别的地址照常恢复。
     unreadable: tuple[str, ...] = ()
+
+
+OnRecoveryDone = Callable[[ConversationSourceRecoveryEntry], None]
 
 
 def recovery_key(source_id: str, consumer: ConversationSourceConsumer) -> str:
@@ -228,19 +231,19 @@ class ConversationSourceRecovery:
         return tuple(results)
 
     async def recover_all(
-        self, entries: Iterable[ConversationSourceRecoveryEntry]
+        self, entries: Iterable[ConversationSourceRecoveryEntry], *, on_done: OnRecoveryDone | None = None
     ) -> tuple[ConversationSourceRecoveryResult, ...]:
-        """有序 Consumer（Memory）按会话顺序一份接一份，其余（Behavior）各自并发。"""
-
-        ordered = _in_recovery_order(entries, self.delivery.ordered)
+        """有序 Consumer 按会话顺序一份接一份，其余各自并发。"""
+        is_ordered = self.delivery.ordered
+        ordered = _in_recovery_order(entries, is_ordered)
         concurrent = tuple(
-            asyncio.create_task(self.recover(entry)) for entry in ordered if not self.delivery.ordered(entry.consumer)
+            asyncio.create_task(_run_entry(self.recover, e, on_done)) for e in ordered if not is_ordered(e.consumer)
         )
         results: list[ConversationSourceRecoveryResult] = []
         try:
             for entry in ordered:
-                if self.delivery.ordered(entry.consumer):
-                    results.append(await self.recover(entry))
+                if is_ordered(entry.consumer):
+                    results.append(await _run_entry(self.recover, entry, on_done))
             if concurrent:
                 results.extend(await asyncio.gather(*concurrent))
         except BaseException:
@@ -355,6 +358,18 @@ def source_unfinished(recovery: ConversationSourceRecovery, consumer: Conversati
         if recovery.delivery.inspect(envelope, consumer).state not in _TERMINAL:
             return True
     return False
+
+
+async def _run_entry(
+    recover: Callable[[ConversationSourceRecoveryEntry], Awaitable[ConversationSourceRecoveryResult]],
+    entry: ConversationSourceRecoveryEntry,
+    on_done: OnRecoveryDone | None,
+) -> ConversationSourceRecoveryResult:
+    try:
+        return await recover(entry)
+    finally:
+        if on_done is not None:
+            on_done(entry)
 
 
 def _waits_behind(

@@ -56,3 +56,57 @@ def test_a_refused_pick_is_set_aside_and_a_lane_without_a_picker_never_asks() ->
     unpicked = KindStamping(None, lane=Lane.SESSION)
     stamps = _stamp(unpicked, [record, _record("b", "调研", kind_token="s-k0002")], [])
     assert stamps.set_aside == {record.chain_digest: CallFailure.BUG} and stamps.model_calls == 0
+
+
+def test_vocabulary_lock_timeout_and_conflict_yield_as_retriable_without_destroying_batch(tmp_path) -> None:
+    """BUG-16②：词表状态锁 TimeoutError / BehaviorKindConflictError 归为可重试暂避（UNAVAILABLE），
+    保留本批已选记录与自带词记录，绝不判成 BUG→DETERMINISTIC 永久销毁整批。"""
+
+    import pytest
+
+    from habitus.behavior.kinds.store import BehaviorKindConflictError
+    from habitus.behavior.retry import RetryCause
+    from tests.unit.behavior.test_reduction_runner import OBS_A, OBS_B, OBS_C, Harness, seed_wash
+
+    for exc_type in (TimeoutError, BehaviorKindConflictError):
+        provider = NameMatchingProvider()
+        stamping = kind_components(names=("修改代码", "调研"), provider=provider)
+        assert stamping.picker is not None
+        real_pick = stamping.picker.pick_record
+        seen = 0
+
+        async def flaky_pick(material: str, *, at: Any, _real=real_pick, _exc=exc_type) -> str:
+            nonlocal seen
+            seen += 1
+            if seen == 2:
+                raise _exc("vocabulary lock busy")
+            return await _real(material, at=at)
+
+        stamping.picker.pick_record = flaky_pick  # type: ignore[method-assign]
+        first = _record("r1", "修改代码")
+        second = _record("r2", "调研")
+        third = _record("r3", "修改代码")
+        carried = _record("r4", "随便", kind_token="s-k0001")
+        stamps = _stamp(stamping, [first, second, third, carried], [])
+        assert stamps.tokens == {first.chain_digest: "s-k0001", carried.chain_digest: "s-k0001"}
+        assert stamps.set_aside == {
+            second.chain_digest: CallFailure.UNAVAILABLE,
+            third.chain_digest: CallFailure.UNAVAILABLE,
+        }
+        assert stamps.model_calls == 2  # r2 超时即让路，r3 不白调模型
+        assert any(sig.startswith("kind_pick_lock_busy ") for sig in stamps.signals)
+
+    # 端到端走 BehaviorReductionRunner：锁超时进入 RetryCause.UNAVAILABLE（可重试），report.bugs 为空
+    harness = Harness(tmp_path / "runner_lock_busy")
+    seed_wash(harness, harness.deliver(OBS_A, OBS_B, OBS_C))
+    assert harness.kinds.picker is not None
+
+    async def lock_timeout(*_args: Any, **_kwargs: Any) -> str:
+        raise TimeoutError("Timed out waiting for lock behavior-kinds-state")
+
+    harness.kinds.picker.pick_record = lock_timeout  # type: ignore[method-assign]
+    report = asyncio.run(harness.runner.run_once())
+    assert report.bugs == () and report.unavailable == 1 and report.published_occurrences == 0
+    (item,) = harness.runner.failed_chains.backlog.snapshot().items
+    assert item.cause is RetryCause.UNAVAILABLE and item.cause.retried
+    assert pytest is not None

@@ -41,7 +41,7 @@ from habitus.memory.retrieval.request import MemorySearchRequestNormalizer
 from habitus.memory.retrieval.steps import SearchPlan, SearchSteps, SourceQuery
 from habitus.memory.snapshot import MemorySnapshotReader
 from habitus.memory.uri import MemoryURI
-from habitus.model_client import BRIEFS, StructuredChatClient, model_failure
+from habitus.model_client import BRIEFS, ModelErrorRule, StructuredChatClient, model_failure
 
 _PROFILE_URI = MemoryURI.from_address(MemoryAddress.profile())
 
@@ -72,8 +72,21 @@ class _Found:
     cold_picked: bool = False
     rounds: int = 0
     used: tuple[str, ...] | None = None
+    prior_used: tuple[str, ...] | None = None
+    judged: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
     model_down: bool = False
     timed_out: bool = False
+
+    def begin_next_round(self) -> None:
+        self.prior_used, self.used = self.used, None
+        self.judged = (frozenset((*self.cards, *self.records, *self.summaries)), frozenset(self.full_records))
+
+    def fallback_keys(self) -> list[str]:
+        all_keys = [*self.cards, *self.records, *self.summaries]
+        if self.prior_used is None:
+            return all_keys
+        added = [k for k in all_keys if k not in self.judged[0] or k in (self.full_records - self.judged[1])]
+        return [*self.prior_used, *added] or all_keys
 
     def degrade(self, stage: MemorySearchDegradationStage, error: BaseException | str) -> None:
         """每个阶段只记第一次的错误类型。"""
@@ -217,13 +230,13 @@ class SearchService:
                     last=last,
                 )
             except Exception as exc:
-                found.degrade(MemorySearchDegradationStage.JUDGE, exc)
-                found.model_down = True  # 模型不可用不分是"挑"还是"判"：只交出档案
-                found.notes.append(_model_down_note(exc))
+                _record_judge_failure(found, exc)
                 return
-            found.used = verdict.use
+            found.used, found.prior_used = verdict.use, None
             if verdict.enough or last or verdict.next is None or verdict.next.empty:
                 return
+            # 补查轮开始前分离上一轮未结的 used，防止下一轮判超时或失败时丢掉新查材料
+            found.begin_next_round()
             await self._gather(verdict.next, catalog, found, found.degrade)
             found.rounds += 1
 
@@ -453,7 +466,7 @@ class SearchService:
     ) -> tuple[tuple[MemoryMatchedMemory, ...], tuple[BehaviorRecord, ...], tuple[ConversationSummaryMatch, ...]]:
         """判断写了用哪些就交哪些；没走完判断（到点或判断失败）就交全部找到的。卡片按 ``limit`` 截。"""
 
-        keys = list(used) if used is not None else [*found.cards, *found.records, *found.summaries]
+        keys = list(used) if used is not None else found.fallback_keys()
         memories: list[MemoryMatchedMemory] = []
         records: list[BehaviorRecord] = []
         summaries: list[ConversationSummaryMatch] = []
@@ -561,6 +574,19 @@ def _search_event(result: MemorySearchResult, started: float) -> ObservationEven
             "result_count": len(result.memories) + len(result.records) + len(result.summaries),
         },
     )
+
+
+def _record_judge_failure(found: _Found, error: BaseException) -> None:
+    found.degrade(MemorySearchDegradationStage.JUDGE, error)
+    failure = model_failure(error)
+    keep = found.rounds > 1 or failure is None or failure.rule is ModelErrorRule.INPUT
+    if (found.cards or found.records or found.summaries) and keep:
+        kind = None if failure is None else failure.cause_kind
+        reason = f"未能完成：{BRIEFS[kind]}" if kind is not None else "出现异常，"
+        found.notes.append(f"查资料的判断阶段{reason}交出的是已经找到的材料。")
+        return
+    found.model_down = True
+    found.notes.append(_model_down_note(error))
 
 
 def _model_down_note(error: BaseException) -> str:

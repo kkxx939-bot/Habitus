@@ -6,7 +6,7 @@ import test from "node:test";
 import * as zlib from "node:zlib";
 
 import { createDshAdapter } from "../../habitus-memory-dsh/scripts/host-adapter.mjs";
-import { decodeLog, encodeSegment, mirrorEvents, readSessionLog } from "../../habitus-memory-dsh/scripts/session-log.mjs";
+import { decodeLog, encodeSegment, mirrorEvents, readHeaderFromFile, readSessionHeader, readSessionLog } from "../../habitus-memory-dsh/scripts/session-log.mjs";
 import { executePluginLifecycle } from "../../install-memory-plugin.mjs";
 import { createContextInjection, promptInjection } from "../lib/hook-runner.mjs";
 import { requireHostAdapter } from "../lib/host-adapter.mjs";
@@ -70,13 +70,16 @@ test("a torn last line in the mirror is cut before appending, so the session sta
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
   const events = [event(1, "turn/start"), event(2, "user/message"), event(3, "turn/end"), event(4, "turn/start"), event(5, "user/message"), event(6, "turn/end")];
   const adapter = createDshAdapter({ readLog: async () => ({ header: header("torn"), events }) });
-  const { path } = await mirrorEvents(stateRoot, "torn", events.slice(0, 3));
+  const { path } = await mirrorEvents(stateRoot, "torn", events.slice(0, 3), header("torn"));
   await writeFile(path, `${await readFile(path, "utf8")}${JSON.stringify(events[3]).slice(0, 20)}`);
   const stop = await adapter.prepareInput({ session_id: "torn", transcript_path: "" }, config, "stop");
   const delta = await adapter.readTranscriptDelta(stop, null, config, []);
-  assert.equal(delta.records.length, 6);
-  const seqs = (await readFile(path, "utf8")).trim().split("\n").map((value) => JSON.parse(value).seq);
-  assert.deepEqual(seqs, [1, 2, 3, 4, 5, 6]);
+  assert.equal(delta.records[0].type, "session");
+  assert.equal(delta.records[0].cwd, "/w");
+  assert.equal(delta.records.filter((item) => Number.isFinite(item.seq)).length, 6);
+  const lines = (await readFile(path, "utf8")).trim().split("\n").map((value) => JSON.parse(value));
+  assert.equal(lines.filter((item) => item.type === "session").length, 1);
+  assert.deepEqual(lines.filter((item) => Number.isFinite(item.seq)).map((item) => item.seq), [1, 2, 3, 4, 5, 6]);
 });
 
 test("the dsh adapter mirrors on capture, recognises subagent sessions and skips their prompts", async (t) => {
@@ -90,7 +93,11 @@ test("the dsh adapter mirrors on capture, recognises subagent sessions and skips
   assert.equal(requireHostAdapter(adapter), adapter);
   const stop = await adapter.prepareInput({ session_id: "main", transcript_path: "" }, config, "stop");
   assert.ok(stop.transcript_path.endsWith(".jsonl"));
-  assert.equal((await readFile(stop.transcript_path, "utf8")).trim().split("\n").length, 2);
+  const mirrored = (await readFile(stop.transcript_path, "utf8")).trim().split("\n").map((item) => JSON.parse(item));
+  assert.equal(mirrored.length, 3);
+  assert.equal(mirrored[0].type, "session");
+  assert.equal(mirrored[0].cwd, "/w");
+  assert.deepEqual(mirrored.slice(1).map((item) => item.seq), [1, 2]);
   assert.equal(adapter.conversationId(stop), "dsh-main");
   const child = await adapter.prepareInput({ session_id: "child", transcript_path: "", prompt: "去查" }, config, "user-prompt");
   assert.equal(adapter.isSubagent(child), true);
@@ -149,12 +156,14 @@ async function mirroredStop(t, events) {
   return { adapter, config, input: await adapter.prepareInput({ session_id: "cut", transcript_path: "" }, config, "stop") };
 }
 
-// dsh 只在 turn/end 之后切（裁定 69），一轮做到一半的事件留到下一批
+// dsh 只在 turn/end 之后切（裁定 69），一轮做到一半的事件留到下一批；首批保留会话头 cwd
 test("dsh batches end only at turn/end", async (t) => {
   const events = [event(1, "turn/start"), event(2, "user/message"), event(3, "turn/end"), event(4, "turn/start"), event(5, "user/message")];
   const { adapter, config, input } = await mirroredStop(t, events);
   const delta = await adapter.readTranscriptDelta(input, null, config, []);
-  assert.deepEqual(delta.records.map((record) => record.seq), [1, 2, 3]);
+  assert.equal(delta.records[0].type, "session");
+  assert.equal(delta.records[0].cwd, "/w");
+  assert.deepEqual(delta.records.slice(1).map((record) => record.seq), [1, 2, 3]);
   const unfinished = await mirroredStop(t, events.slice(3));
   assert.equal(await unfinished.adapter.readTranscriptDelta(unfinished.input, null, unfinished.config, []), null);
 });
@@ -165,7 +174,7 @@ test("blocks the plugin injected are stripped from the dsh log before it is sent
   const events = [event(1, "user/message", { text: `看报错\n${prepared.injection}` }), event(2, "turn/end")];
   const { adapter, config, input } = await mirroredStop(t, events);
   const delta = await adapter.readTranscriptDelta(input, null, config, [prepared.receipt]);
-  assert.equal(delta.records[0].data.text, "看报错\n");
+  assert.equal(delta.records.find((record) => record.type === "user/message").data.text, "看报错\n");
   assert.equal(JSON.stringify(delta.records).includes("habitus-memory-context"), false);
 });
 
@@ -177,5 +186,149 @@ test("a dsh delta holding two finished turns reports both turn ends", async (t) 
   ];
   const { adapter, config, input } = await mirroredStop(t, events);
   const delta = await adapter.readTranscriptDelta(input, null, config, []);
-  assert.deepEqual(delta.turns.map((turn) => turn.records.map((record) => record.seq)), [[1, 2, 3], [4, 5, 6]]);
+  assert.equal(delta.turns[0].records[0].type, "session");
+  assert.equal(delta.turns[0].records[0].cwd, "/w");
+  assert.deepEqual(
+    delta.turns.map((turn) => turn.records.filter((record) => Number.isFinite(record.seq)).map((record) => record.seq)),
+    [[1, 2, 3], [4, 5, 6]],
+  );
+});
+
+// BUG-06：跨进程并发镜像由同一把会话锁串行化，不写出重复 seq 或重复 session 头；后台 worker 与非采集 hook 不重复镜像
+test("concurrent dsh mirrors serialize under the session lock without duplicating seqs or headers", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const events = [event(1, "turn/start"), event(2, "user/message"), event(3, "turn/end")];
+  const meta = header("race", { cwd: "/work/repo" });
+  const results = await Promise.all([
+    mirrorEvents(stateRoot, "race", events, meta),
+    mirrorEvents(stateRoot, "race", events, meta),
+    mirrorEvents(stateRoot, "race", [...events, event(4, "turn/start")], meta),
+  ]);
+  assert.equal(results.reduce((sum, item) => sum + item.appended, 0), 4);
+  const lines = (await readFile(results[0].path, "utf8")).trim().split("\n").map((value) => JSON.parse(value));
+  assert.equal(lines.filter((item) => item.type === "session").length, 1);
+  assert.equal(lines[0].cwd, "/work/repo");
+  assert.deepEqual(lines.slice(1).map((item) => item.seq), [1, 2, 3, 4]);
+});
+
+test("dsh worker and non-capture hooks stream only the first header line and never mirror or decompress the full zstd log", { skip: !zlib.zstdCompressSync && "Node without zstd" }, async (t) => {
+  const home = await temporaryRoot(t);
+  const stateRoot = await temporaryRoot(t);
+  const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
+  const makeSession = async (id, extraHeader = {}) => {
+    const directory = join(home, "sessions", "--w--", encodeSegment(id));
+    await mkdir(directory, { recursive: true });
+    // 第 1 帧是合法会话头，第 2 帧故意放损坏字节：若误做整份解压必定抛错；流式只读首行应立刻停下并成功返回
+    const firstFrame = zlib.zstdCompressSync(Buffer.from(line(header(id, { cwd: "/work/dsh-app", ...extraHeader }))));
+    const corruptSecondFrame = Buffer.from("NOT_A_VALID_ZSTD_FRAME_SHOULD_NEVER_BE_DECOMPRESSED");
+    const filePath = join(directory, "session.v2.jsonl.zstd");
+    await writeFile(filePath, Buffer.concat([firstFrame, corruptSecondFrame]));
+    return filePath;
+  };
+  const mainFile = await makeSession("stream-main");
+  await makeSession("stream-child", { parentSession: "stream-main", origin: "subagent" });
+  const env = { DSH_HOME: home };
+  const adapter = createDshAdapter({ env });
+
+  assert.deepEqual((await readHeaderFromFile(mainFile, true)).cwd, "/work/dsh-app");
+  assert.equal((await readSessionHeader("stream-child", env)).parentSession, "stream-main");
+
+  for (const [action, opts] of [["user-prompt", {}], ["session-start", {}], ["stop", { isWorker: true }]]) {
+    const main = await adapter.prepareInput({ session_id: "stream-main", transcript_path: "" }, config, action, opts);
+    assert.equal(adapter.isSubagent(main), false);
+    await assert.rejects(readFile(main.transcript_path, "utf8"), /ENOENT/);
+    const child = await adapter.prepareInput({ session_id: "stream-child", transcript_path: "" }, config, action, opts);
+    assert.equal(adapter.isSubagent(child), true);
+  }
+  // 子代理即使在 stop 前台也只读首行，不触碰损坏的第 2 帧
+  const subStop = await adapter.prepareInput({ session_id: "stream-child", transcript_path: "" }, config, "stop");
+  assert.equal(adapter.isSubagent(subStop), true);
+  await assert.rejects(readFile(subStop.transcript_path, "utf8"), /ENOENT/);
+
+  // 自定义 mock：验证 worker / user-prompt / session-start 绝不调全量 readLog
+  let fullReads = 0;
+  let headerReads = 0;
+  const spyAdapter = createDshAdapter({
+    readHeader: async () => { headerReads += 1; return header("spy"); },
+    readLog: async () => { fullReads += 1; return { header: header("spy"), events: [event(1, "turn/end")] }; },
+  });
+  await spyAdapter.prepareInput({ session_id: "spy" }, config, "user-prompt");
+  await spyAdapter.prepareInput({ session_id: "spy" }, config, "session-start");
+  await spyAdapter.prepareInput({ session_id: "spy" }, config, "stop", { isWorker: true });
+  assert.equal(headerReads, 3);
+  assert.equal(fullReads, 0);
+  await spyAdapter.prepareInput({ session_id: "spy" }, config, "stop", { isWorker: false });
+  assert.equal(fullReads, 1);
+});
+
+// BUG-18：DSH 解码器对完整的中间坏行立刻停在连续可解析边界并报错，绝不跳过坏行把后续高序号事件推进水位；末尾未换行半行照常等待
+test("decodeLog fails at a complete corrupt middle line instead of skipping it, while waiting on a trailing partial line", async (t) => {
+  const partial = Buffer.from(line(header("s1")) + line(event(1, "turn/start")) + '{"type":"user/mes');
+  assert.deepEqual(decodeLog(partial, false).map((item) => item.seq ?? "header"), ["header", 1]);
+
+  const corruptMiddle = Buffer.from(
+    line(header("s1", { cwd: "/work/repo" }))
+    + line(event(1, "turn/start"))
+    + "not valid json\n"
+    + line(event(2, "user/message"))
+    + line(event(3, "turn/end")),
+  );
+  let caught;
+  assert.throws(() => {
+    try { decodeLog(corruptMiddle, false); }
+    catch (error) { caught = error; throw error; }
+  }, /dsh session log line 3 is invalid JSON/);
+  assert.equal(caught.lineNumber, 3);
+  assert.deepEqual(caught.validRecords.map((item) => item.seq ?? "header"), ["header", 1]);
+
+  if (zlib.zstdCompressSync) {
+    assert.throws(() => decodeLog(zlib.zstdCompressSync(corruptMiddle), true), /dsh session log line 3 is invalid JSON/);
+  }
+
+  // 端到端：已镜像到 seq 1 后日志中间出现坏行，Stop 的 prepareInput 报错且绝不把 seq 2/3 推进镜像水位
+  const home = await temporaryRoot(t);
+  const stateRoot = await temporaryRoot(t);
+  const directory = join(home, "sessions", "--w--", encodeSegment("corrupt-s"));
+  await mkdir(directory, { recursive: true });
+  const logFile = join(directory, "session.jsonl");
+  await writeFile(logFile, line(header("corrupt-s", { cwd: "/work/repo" })) + line(event(1, "turn/start")));
+  const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
+  const adapter = createDshAdapter({ env: { DSH_HOME: home } });
+  const first = await adapter.prepareInput({ session_id: "corrupt-s", transcript_path: "" }, config, "stop");
+  await writeFile(logFile, corruptMiddle);
+  await assert.rejects(adapter.prepareInput({ session_id: "corrupt-s", transcript_path: "" }, config, "stop"), /line 3 is invalid JSON/);
+  const lines = (await readFile(first.transcript_path, "utf8")).trim().split("\n").map((value) => JSON.parse(value));
+  assert.deepEqual(lines.filter((item) => Number.isFinite(item.seq)).map((item) => item.seq), [1]);
+});
+
+// BUG-18：跨多次 Stop 镜像保留一次 header.cwd，不重复写会话头
+test("dsh mirror preserves header.cwd once across multiple stops", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
+  let currentEvents = [event(1, "turn/start"), event(2, "user/message"), event(3, "turn/end")];
+  const adapter = createDshAdapter({
+    readLog: async () => ({ header: header("cwd-s", { cwd: "/work/habitus" }), events: currentEvents }),
+  });
+  const first = await adapter.prepareInput({ session_id: "cwd-s", transcript_path: "" }, config, "stop");
+  const delta1 = await adapter.readTranscriptDelta(first, null, config, []);
+  assert.equal(delta1.records[0].type, "session");
+  assert.equal(delta1.records[0].cwd, "/work/habitus");
+
+  currentEvents = [...currentEvents, event(4, "turn/start"), event(5, "user/message"), event(6, "turn/end")];
+  const second = await adapter.prepareInput({ session_id: "cwd-s", transcript_path: "" }, config, "stop");
+  const delta2 = await adapter.readTranscriptDelta(second, delta1.nextCursor, config, []);
+  assert.equal(delta2.records.some((record) => record.type === "session"), false);
+  assert.deepEqual(delta2.records.map((record) => record.seq), [4, 5, 6]);
+});
+
+// 复审回归：>= 5 字节但首帧未写完整的 zstd 半帧与 zstdFrames 口径一致，静默返回 null 等待
+test("readHeaderFromFile waits on a truncated first zstd frame of 5 or more bytes", async (t) => {
+  if (!zlib.zstdCompressSync) return;
+  const dir = await temporaryRoot(t);
+  const path = join(dir, "session.jsonl.zstd");
+  const full = zlib.zstdCompressSync(Buffer.from(line(header("half-frame", { cwd: "/work/repo" }))));
+  const truncated = full.subarray(0, Math.max(8, Math.floor(full.length / 2)));
+  assert.ok(truncated.length >= 5 && truncated.length < full.length);
+  await writeFile(path, truncated);
+  assert.equal(await readHeaderFromFile(path, true), null);
 });

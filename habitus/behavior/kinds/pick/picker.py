@@ -50,7 +50,7 @@ from habitus.behavior.kinds.ids import (
 )
 from habitus.behavior.kinds.model import Vocabulary
 from habitus.behavior.kinds.pick.cross_session import CrossSessionThreads, TurnFacts, build_judge
-from habitus.behavior.kinds.pick.excerpt import extract_clean_excerpt, head_tail_excerpt
+from habitus.behavior.kinds.pick.excerpt import format_hot_earlier_turn, head_tail_excerpt, smart_clean_excerpt
 from habitus.behavior.kinds.pick.prompt import (
     CONTINUE,
     NONE,
@@ -352,7 +352,7 @@ class WordPicker:
         _remember(
             self._by_conversation, _Seen(conversation, at, material, turn_id, completed_at), self.config.earlier_turns
         )
-        said = extract_clean_excerpt(raw, self.config.said_stored_chars)
+        said = smart_clean_excerpt(raw, self.config.said_stored_chars)
         await asyncio.to_thread(
             self.notes.note, at=at, conversation=conversation, said=said, turn_id=turn_id, completed_at=completed_at,
             workspace=workspace, thread_id=thread_id,
@@ -525,7 +525,7 @@ def _display(vocabulary: Vocabulary, token: str | None) -> str:
 def _format_record_line(number: int, past: PastRecord, vocabulary: Vocabulary, shown: int) -> str:
     """【最近的记录】的一行：已清洗的 ``v2`` 摘录只做头尾裁剪，旧 ``v1`` 摘录先去噪。"""
 
-    said = head_tail_excerpt(past.said, shown) if past.cleaned else extract_clean_excerpt(past.said, shown)
+    said = head_tail_excerpt(past.said, shown) if past.cleaned else smart_clean_excerpt(past.said, shown)
     return f"{number}. {past.at:%m-%d %H:%M} 他说「{said}」→ {_display(vocabulary, past.token)}"
 
 
@@ -569,11 +569,11 @@ def _merge_earlier_turns(
 
 
 def _format_earlier_turn(item: _Seen | PastTurn, chars: int) -> str:
-    """热轮给完整材料；冷轮已清洗的 ``v2`` 摘录直接截断，旧 ``v1`` 摘录先去噪再截。"""
+    """热轮走门控去噪/保真摘录；冷轮已清洗的 ``v2`` 摘录纯头尾裁剪，旧 ``v1`` 摘录先去噪再截。"""
 
     if isinstance(item, _Seen):
-        return f"（{item.at:%H:%M}）\n{item.material[:chars]}"
-    said = item.said[:chars] if item.cleaned else extract_clean_excerpt(item.said, chars)
+        return f"（{item.at:%H:%M}）\n{format_hot_earlier_turn(item.material, chars)}"
+    said = head_tail_excerpt(item.said, chars) if item.cleaned else smart_clean_excerpt(item.said, chars)
     return f"（{item.at:%H:%M}）\n他说：{said}"
 
 

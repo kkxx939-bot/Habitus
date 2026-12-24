@@ -19,7 +19,13 @@ from datetime import date
 from pathlib import Path
 
 from habitus.behavior.fusion.lanes.session.redaction import REDACTED
-from habitus.behavior.kinds.pick.excerpt import extract_clean_excerpt, head_tail_excerpt
+from habitus.behavior.kinds.pick.excerpt import (
+    extract_clean_excerpt,
+    format_d2_current,
+    format_hot_earlier_turn,
+    head_tail_excerpt,
+    smart_clean_excerpt,
+)
 from habitus.behavior.kinds.pick.picker import _said
 from habitus.runtime.pick_records import PICK_TURN_SCHEMA_V1
 from tests.unit.word_pick.site import Site, Word, at, record_lines
@@ -292,3 +298,111 @@ def test_said_extracts_multiline_instruction_and_stops_only_at_line_start_sectio
         assert "已经检查完成" not in row["said"]
     finally:
         site.close()
+
+
+# ── BUG-09 (A3)：门控、代码/报错证据回填、1600 无悬崖与冷热一致 ────────────────
+
+
+def test_smart_clean_excerpt_preserves_short_code_error_across_clean_noisy_and_over_budget() -> None:
+    core = "帮我看下这段报错：\n```python\nsrc/auth/login.py:42 KeyError: 'user_id'\n```"
+    noisy = f"<ide_opened_file>The user opened /app/src/auth/login.py</ide_opened_file>\n{core}"
+
+    # 干净短轮：保留代码与报错核心
+    clean_short = smart_clean_excerpt(core, 200)
+    assert "src/auth/login.py:42" in clean_short and "KeyError: 'user_id'" in clean_short
+
+    # 带脏壳短代码/报错轮：剥壳并回填路径与报错核心
+    noisy_cleaned = smart_clean_excerpt(noisy, 200)
+    assert "<ide_opened_file>" not in noisy_cleaned
+    assert "src/auth/login.py:42" in noisy_cleaned and "KeyError: 'user_id'" in noisy_cleaned
+
+    # 超预算时仍保报错尾核心且严格 <= budget
+    tight = smart_clean_excerpt(noisy, 50)
+    assert len(tight) <= 50 and "KeyError: 'user_id'" in tight
+
+    # 纯 ref-dump 开头返回空串
+    assert smart_clean_excerpt("--- Content from referenced files ---\nsecret body", 200) == ""
+
+
+def test_format_d2_current_has_no_1600_cliff_on_clean_long_code_opener() -> None:
+    prefix = "请排查认证模块登录失败的问题：\n```python\n# file: src/auth/login.py\n"
+    suffix = "\nraise KeyError('user_id')\n```\n请定位根因并给出修复方案。"
+    clean_short = prefix + "x = 1\n" * 20 + suffix
+    assert len(clean_short) < 1600
+    assert format_d2_current(clean_short, 1600) == clean_short  # 干净短轮原样无损
+
+    # 1,601+ 字干净长首轮直接头尾裁剪，绝不因过 1,600 阈值就剃光代码块
+    pad_len = 1601 - len(prefix) - len(suffix)
+    clean_long = prefix + ("a" * pad_len) + suffix
+    assert len(clean_long) == 1601
+    shown = format_d2_current(clean_long, 1600)
+    assert len(shown) == 1600
+    assert "src/auth/login.py" in shown and "KeyError('user_id')" in shown
+
+    # 含脏壳 + dump 时剥壳、截断 dump 并回填报错核心
+    noisy = (
+        "<ide_opened_file>opened /repo/a.py</ide_opened_file>\n"
+        "帮我查下报错：\n```python\nsrc/auth/login.py:42 KeyError: 'user_id'\n```\n"
+        "--- Content from referenced files ---\nDUMP_SHOULD_NOT_LEAK"
+    )
+    cleaned = format_d2_current(noisy, 1600)
+    assert "<ide_opened_file>" not in cleaned and "DUMP_SHOULD_NOT_LEAK" not in cleaned
+    assert "src/auth/login.py:42" in cleaned and "KeyError: 'user_id'" in cleaned
+
+
+def test_format_hot_earlier_turn_and_v2_disk_keep_code_error_consistent(tmp_path: Path) -> None:
+    core = "帮我看下这段报错：\n```python\nsrc/auth/login.py:42 KeyError: 'user_id'\n```"
+    clean_mat = f"他说：{core}\n助手最后说：已定位到 session 缺失。"
+    assert format_hot_earlier_turn(clean_mat, 600) == clean_mat
+
+    noisy_mat = f"他说：<ide_opened_file>/repo/a.py</ide_opened_file>\n{core}\n助手调用：\n  - bash pytest\n助手最后说：已定位。"
+    hot = format_hot_earlier_turn(noisy_mat, 600)
+    assert len(hot) <= 600
+    assert "<ide_opened_file>" not in hot
+    assert "src/auth/login.py:42" in hot and "KeyError: 'user_id'" in hot
+    assert "助手最后说：已定位。" in hot
+
+    # 经 Site 写盘（v2）再加载，热/冷口径一致保住路径与报错核心
+    site = Site(tmp_path)
+    try:
+        site.record("conv-a3", at(DAY, 11), f"<ide_opened_file>/repo/a.py</ide_opened_file>\n{core}", Word("s-k0005"))
+        (log_path,) = (tmp_path / "data" / "behavior" / "session" / "pick_turns").iterdir()
+        stored = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])["said"]
+        assert "<ide_opened_file>" not in stored
+        assert "src/auth/login.py:42" in stored and "KeyError: 'user_id'" in stored
+    finally:
+        site.close()
+
+
+def test_format_hot_earlier_turn_preserves_multiline_interjection_body_and_strips_multiline_shell() -> None:
+    """BUG-09 (A3) 复审回归：多行插话不得按单行切碎，防止末条改口退化为残余围栏或闭合标签。"""
+
+    long_instr = "先帮我核对整个模块接口与数据库迁移方案 " + ("说明" * 200)
+    fenced_mat = (
+        f"他说：{long_instr}\n"
+        "助手干活时他又说（按先后）：\n"
+        "  - 等等，还是报错：\n"
+        "```python\n"
+        "src/auth.py:42 ValueError: bad\n"
+        "```\n"
+        "助手最后说：我再检查一下。"
+    )
+    hot_fenced = format_hot_earlier_turn(fenced_mat, 600)
+    assert len(hot_fenced) <= 600
+    assert "末条改口：```" not in hot_fenced
+    assert "ValueError: bad" in hot_fenced
+
+    shell_mat = (
+        f"他说：{long_instr}\n"
+        "助手干活时他又说（按先后）：\n"
+        "  - 改用方案 B\n"
+        "<system-reminder>\n"
+        "injected host reminder text\n"
+        "</system-reminder>\n"
+        "助手最后说：好的，切换方案 B。"
+    )
+    hot_shell = format_hot_earlier_turn(shell_mat, 600)
+    assert len(hot_shell) <= 600
+    assert "</system-reminder>" not in hot_shell
+    assert "injected host reminder text" not in hot_shell
+    assert "末条改口：改用方案 B" in hot_shell

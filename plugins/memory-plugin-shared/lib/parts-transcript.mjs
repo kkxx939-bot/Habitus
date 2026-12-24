@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { appendFile, mkdir, open, readFile, rm, truncate } from "node:fs/promises";
+import { appendFile, mkdir, open, readFile, rm, stat, truncate } from "node:fs/promises";
 import { join } from "node:path";
-import { completedTurns } from "./host-adapter.mjs";
+import { completedTurns, safeIdentifier } from "./host-adapter.mjs";
 import { stripInjectionReceipts } from "./injection-receipt.mjs";
 import { stripMedia } from "./media.mjs";
+import { withSessionLock } from "./state-store.mjs";
 
 // "消息 + 片段"型宿主（OpenCode、ZCode：一条消息 {info, parts}，会话不落成文件、要从宿主的 API 或库里拿）的转写镜像：
 // 把已完成的消息按顺序镜像成本地 JSONL，之后与 Codex / Claude Code 同一条路——按游标读增量、进 outbox、送回服务。
@@ -52,50 +53,78 @@ export class TranscriptMirror {
     return next;
   }
 
-  // 会话删掉、最后一批送完之后，镜像文件没用了
+  // 会话删掉、最后一批送完之后，镜像文件没用了；与写入走同一把跨进程会话锁
   async forget(sessionId) {
     await (this.queues.get(sessionId) ?? Promise.resolve()).catch(() => {});
-    this.mirrored.delete(sessionId);
-    await rm(transcriptPath(this.stateRoot, sessionId, this.host), { force: true });
+    await withSessionLock(this.stateRoot, this.host, safeIdentifier(sessionId), async () => {
+      this.mirrored.delete(sessionId);
+      await rm(transcriptPath(this.stateRoot, sessionId, this.host), { force: true });
+    });
   }
 
   async #mirror(sessionId, messages) {
     const path = transcriptPath(this.stateRoot, sessionId, this.host);
-    const seen = await this.#seen(sessionId, path);
-    const lines = [];
-    const ids = [];
-    const list = Array.isArray(messages) ? messages : [];
-    const skipped = compactionArtifacts(list);
-    for (const [index, message] of list.entries()) {
-      const id = message?.info?.id;
-      if (typeof id !== "string" || seen.has(id) || ids.includes(id) || skipped.has(id)) continue;
-      // 还在写的助手消息先不镜像，后面的也不越过它；它后面已经有消息了，说明那一轮早断了（进程崩溃不会补写完成时刻），照常往下
-      if (message.info.role === "assistant" && !Number.isFinite(message.info?.time?.completed) && index === list.length - 1) break;
-      lines.push(JSON.stringify(slim(message)));
-      ids.push(id);
-    }
-    if (lines.length > 0) {
-      await mkdir(join(this.stateRoot, "transcripts", this.host), { recursive: true, mode: 0o700 });
-      await dropTornTail(path);
-      await appendFile(path, `${lines.join("\n")}\n`, { mode: 0o600 });
-      for (const id of ids) seen.add(id); // 写成功才算镜像过；写失败下次重来
-    }
-    return { path, appended: lines.length };
+    // 读水位、去重、截断残尾与追加放进同一把跨进程会话锁：ZCode 等命令 hook 每次新建实例也能跨进程互斥，
+    // 不会双写重复消息或重复 tool_call_id
+    return withSessionLock(this.stateRoot, this.host, safeIdentifier(sessionId), async () => {
+      const entry = await this.#seen(sessionId, path);
+      const { seen } = entry;
+      const lines = [];
+      const ids = new Set();
+      const list = Array.isArray(messages) ? messages : [];
+      const skipped = compactionArtifacts(list);
+      for (const [index, message] of list.entries()) {
+        const id = message?.info?.id;
+        if (typeof id !== "string" || seen.has(id) || ids.has(id) || skipped.has(id)) continue;
+        // 还在写的助手消息先不镜像，后面的也不越过它；它后面已经有消息了，说明那一轮早断了（进程崩溃不会补写完成时刻），照常往下
+        if (message.info.role === "assistant" && !Number.isFinite(message.info?.time?.completed) && index === list.length - 1) break;
+        lines.push(JSON.stringify(slim(message)));
+        ids.add(id);
+      }
+      if (lines.length > 0) {
+        await mkdir(join(this.stateRoot, "transcripts", this.host), { recursive: true, mode: 0o700 });
+        await dropTornTail(path);
+        await appendFile(path, `${lines.join("\n")}\n`, { mode: 0o600 });
+        for (const id of ids) seen.add(id); // 写成功才算镜像过；写失败下次重来
+        const metadata = await stat(path).catch(() => null);
+        if (metadata) {
+          this.mirrored.set(sessionId, { seen, identity: `${metadata.dev}:${metadata.ino}`, size: metadata.size, mtimeMs: metadata.mtimeMs });
+        } else {
+          this.mirrored.delete(sessionId);
+        }
+      }
+      return { path, appended: lines.length };
+    });
   }
 
-
   async #seen(sessionId, path) {
-    // 只在冷缓存时读一次文件；同一会话已经排队，不会两路同时读
-    if (this.mirrored.has(sessionId)) return this.mirrored.get(sessionId);
-    const seen = new Set();
-    try {
-      for (const line of (await readFile(path, "utf8")).split("\n")) {
-        if (!line.trim()) continue;
-        try { const id = JSON.parse(line)?.info?.id; if (typeof id === "string") seen.add(id); } catch {}
+    let metadata;
+    try { metadata = await stat(path); }
+    catch (error) {
+      if (error?.code === "ENOENT") {
+        const fresh = { seen: new Set(), identity: null, size: 0, mtimeMs: 0 };
+        this.mirrored.set(sessionId, fresh);
+        return fresh;
       }
-    } catch (error) { if (error?.code !== "ENOENT") throw error; }
-    this.mirrored.set(sessionId, seen);
-    return seen;
+      throw error;
+    }
+    const identity = `${metadata.dev}:${metadata.ino}`;
+    const cached = this.mirrored.get(sessionId);
+    // 只有文件身份、长度和修改时刻都没被别的进程动过时才复用内存缓存；否则在锁内重读磁盘水位
+    if (cached && cached.identity === identity && cached.size === metadata.size && cached.mtimeMs === metadata.mtimeMs) {
+      return cached;
+    }
+    const seen = new Set();
+    const content = await readFile(path, "utf8");
+    const lines = content.split("\n");
+    if (!content.endsWith("\n")) lines.pop();
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try { const id = JSON.parse(line)?.info?.id; if (typeof id === "string") seen.add(id); } catch {}
+    }
+    const fresh = { seen, identity, size: metadata.size, mtimeMs: metadata.mtimeMs };
+    this.mirrored.set(sessionId, fresh);
+    return fresh;
   }
 }
 

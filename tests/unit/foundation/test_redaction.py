@@ -98,3 +98,63 @@ def test_redact_secrets_keeps_paths_and_layout() -> None:
     """只清凭据的那一种给本机终端看：路径与换行原样留着。"""
 
     assert redact_secrets("lock /tmp/a b/http.lock held; api_key=sk-x\nnext") == "lock /tmp/a b/http.lock held; api_key=[REDACTED]\nnext"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("密钥是sk-bff31c8581df478187656abcd。", "密钥是[REDACTED]。"),
+        (r"prefix\nsk-bff31c8581df478187656abcd", r"prefix\n[REDACTED]"),
+        (r"prefix\tsk-bff31c8581df478187656abcd", r"prefix\t[REDACTED]"),
+        (r"prefix\bsk-bff31c8581df478187656abcd", r"prefix\b[REDACTED]"),
+        (r"prefix\fsk-bff31c8581df478187656abcd", r"prefix\f[REDACTED]"),
+        (r"prefix\u662fsk-bff31c8581df478187656abcd", r"prefix\u662f[REDACTED]"),
+        ("task-abcdefghijklmnopqrstu", "task-abcdefghijklmnopqrstu"),
+    ],
+)
+def test_redact_secrets_catches_chinese_adjacent_and_escaped_control_prefixes(raw: str, expected: str) -> None:
+    assert redact_secrets(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "ark-71e28876-20e7-4a4b-9f3c-0123456789ab",
+        "gho_abcdefghijklmnopqrstuvwxyz0123456789",
+        "ghs_abcdefghijklmnopqrstuvwxyz0123456789",
+        "AKIAIOSFODNN7EXAMPLE",
+        "AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe",
+        "hf_abcdefghijklmnopqrstuvwxyz123456",
+        "glpat-abcdefghijklmnopqrst",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N",
+    ],
+)
+def test_redact_secrets_covers_cloud_and_jwt_prefixes(token: str) -> None:
+    assert redact_secrets(f"凭据:{token} end") == "凭据:[REDACTED] end"
+
+
+def test_redact_secrets_masks_pem_variants_without_swallowing_adjacent_json_keys() -> None:
+    pem_body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"
+    full = f'{{"key":"-----BEGIN PRIVATE KEY-----\\n{pem_body}\\n-----END PRIVATE KEY-----","file_path":"/repo/a.py"}}'
+    unclosed = f'{{"key":"-----BEGIN RSA PRIVATE KEY-----\\n{pem_body}","file_path":"/repo/b.py"}}'
+    orphan = f"{pem_body}\n-----END PRIVATE KEY-----\nnext_key=ok"
+
+    for sample, kept in ((full, '"/repo/a.py"'), (unclosed, '"/repo/b.py"'), (orphan, "next_key=ok")):
+        cleaned = redact_secrets(sample)
+        assert pem_body not in cleaned
+        assert "PRIVATE KEY" not in cleaned
+        assert "[REDACTED]" in cleaned
+        assert kept in cleaned
+
+
+def test_foundation_redaction_never_imports_behavior() -> None:
+    import ast
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[3] / "habitus" / "foundation" / "redaction.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            assert not node.module.startswith("habitus.behavior")
+        elif isinstance(node, ast.Import):
+            assert all(not alias.name.startswith("habitus.behavior") for alias in node.names)
