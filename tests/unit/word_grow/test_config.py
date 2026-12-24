@@ -27,6 +27,8 @@ LATER = frozenset(
         ("behavior", "kinds_recent_days"),
         ("behavior", "kinds_said_stored_chars"),
         ("behavior", "kinds_said_shown_chars"),
+        ("behavior", "kinds_cross_session_mode"),
+        ("behavior", "kinds_cross_session_window_minutes"),
         ("foresight", "doing_now_minutes"),
     }
 )

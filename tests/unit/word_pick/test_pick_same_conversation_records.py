@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from habitus.behavior.kinds.config import BehaviorKindConfig
+from habitus.behavior.kinds.pick.picker import EarlierTurns, PastRecord
 from habitus.behavior.model import BehaviorKind
 from tests.unit.word_pick.site import EXAMPLE_CONFIG, NONE, Continue, Site, Word, at, record_number, section
 
@@ -134,10 +135,38 @@ def test_4_earlier_turns_still_show_only_the_last_three_turns(site: Site) -> Non
 def test_5_records_stay_after_the_conversation_is_dropped_from_memory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 裁定 132：【最近的记录】从树上读，不再随进程里丢掉的会话一起丢；进程里只剩【之前的几轮】随会话丢
+    # 裁定 132 及 2026-12-23 修订：【最近的记录】从树上读，【之前的几轮】在热队列淘汰后经 PickTurnLog 冷水化补回
     monkeypatch.setattr("habitus.behavior.kinds.pick.picker._MAX_CONVERSATIONS", 2)
     site = Site(tmp_path, behavior={"kinds_recent_records": 0})
     try:
+        site.record("conv-1", at(DAY, 12), "第一场对话写周报", Word("s-k0002"))
+        site.record("conv-2", at(DAY, 12, 1), "第二场对话写方案", Word("s-k0004"))
+        site.record("conv-3", at(DAY, 12, 2), "第三场对话写报告", Word("s-k0005"))
+        site.record("conv-1", at(DAY, 12, 3), "回到第一场接着写", Word("s-k0002"))
+        text = last_pick(site)
+        assert mine_lines(text) == ["1. 04-13 12:00 他说「第一场对话写周报」→ 写周报"]
+        assert section(text, EARLIER) == ["（12:00）", "他说：第一场对话写周报"]
+    finally:
+        site.close()
+
+
+def test_5b_without_earlier_turns_port_a_dropped_conversation_still_shows_no_earlier_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """读口未实现 ``EarlierTurns`` 时，热内存淘汰后仍回退为「之前没有别的轮」。"""
+
+    monkeypatch.setattr("habitus.behavior.kinds.pick.picker._MAX_CONVERSATIONS", 2)
+    site = Site(tmp_path, behavior={"kinds_recent_records": 0})
+    try:
+        real_records = site.session.picker.records
+
+        class RecentOnly:
+            def recent(self, moment: object) -> tuple[PastRecord, ...]:
+                return tuple(real_records.recent(moment))  # type: ignore[arg-type]
+
+        proxy = RecentOnly()
+        assert not isinstance(proxy, EarlierTurns)
+        site.session.picker.records = proxy  # type: ignore[assignment]
         site.record("conv-1", at(DAY, 12), "第一场对话写周报", Word("s-k0002"))
         site.record("conv-2", at(DAY, 12, 1), "第二场对话写方案", Word("s-k0004"))
         site.record("conv-3", at(DAY, 12, 2), "第三场对话写报告", Word("s-k0005"))

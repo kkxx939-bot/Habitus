@@ -169,7 +169,8 @@ def require_field_types(model_type: type[object], data: Mapping[str, object], *,
 
 
 def require_override_types(group: object, *, path: str, prefix: str = "") -> None:
-    """覆盖项（``int | None`` / ``float | None``，``None`` = 用领域默认值）只查类型：值域归领域配置，见 ``construct_overrides``。
+    """覆盖项（``int | None`` / ``float | None`` / ``str | None``，``None`` = 用领域默认值）只查类型：值域归领域配置，见
+    ``construct_overrides``。YAML 里没加引号的 ``off`` 读成布尔值，在这里按"必须是文字"拒。
 
     整数还是数按字段的真实类型判（``typing.get_type_hints``），不看注解写成什么字符串。
     """
@@ -180,7 +181,10 @@ def require_override_types(group: object, *, path: str, prefix: str = "") -> Non
         if not item.name.startswith(prefix) or value is None:
             continue
         accepted = get_args(hints[item.name]) or (hints[item.name],)
-        if int in accepted and float not in accepted:
+        if str in accepted and int not in accepted and float not in accepted:
+            if not isinstance(value, str):
+                raise ValueError(f"{path}.{item.name} must be text")
+        elif int in accepted and float not in accepted:
             if isinstance(value, bool) or not isinstance(value, int):
                 raise ValueError(f"{path}.{item.name} must be an integer")
         elif isinstance(value, bool) or not isinstance(value, int | float):

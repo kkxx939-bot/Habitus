@@ -8,6 +8,7 @@
 3. 给这份源留一份回执（``conversation/behavior_session``），供会话源的交付契约判定"处理完了"。
 
 另有会话一支的量空当（``UnwatchedGauge``，裁定 121）：会话一支的归约循环每一轮开头调一次，把系统没在跑的那一段写成「未观测」。
+会话 lane 的选词口（``SessionPicks``）也在这里：把选词器接成会话 lane 要的 ``TurnPicker``。
 
 失败怎么办：某一轮的模型调用失败就让异常抛出去，这份源不落终态，由会话源的恢复按重试账之后重做；重做时已经写过判断的
 轮会被认出来，不重复写。重试账放弃了（怎么失败的都一样）就走 ``abandon``：还没写进树的轮写成没读懂空白、落终态
@@ -19,13 +20,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from habitus.behavior.fusion.errors import BehaviorFusionRefusedError
 from habitus.behavior.fusion.lanes.session import (
     SESSION_FUSION_VERSION,
     AnsweredQuestion,
@@ -41,9 +44,12 @@ from habitus.behavior.fusion.lanes.session import (
     SessionUnwatchedRecorder,
     TurnDisposition,
     TurnOutcome,
+    TurnPick,
     judge_unwatched,
     split_turns,
 )
+from habitus.behavior.kinds.calls import KindModelOutputError
+from habitus.behavior.kinds.pick.picker import WordPicker
 from habitus.conversation.behavior_session import (
     BEHAVIOR_SESSION_OUTPUT_SCHEMA_VERSION,
     BehaviorSessionOutput,
@@ -74,6 +80,8 @@ from habitus.pre.conversation.messages import (
     ConversationToolResultStatus,
 )
 from habitus.runtime.foresight_outlet import ReminderOutlet
+from habitus.runtime.pick_workspaces import WorkspaceLog
+from habitus.runtime.session_order import SessionSequenceGate
 
 _FINGERPRINT_SCHEMA = "conversation_behavior_session_processor_fingerprint_v1"
 # 子代理的会话不是这个人说的话。
@@ -340,7 +348,7 @@ class BehaviorSessionConsumer:
     """会话源的消费者：把一份源交给会话 lane，留一份回执。行为侧没启用时 ``lane`` 为 None，每份源都落"跳过"。"""
 
     consumer = ConversationSourceConsumer.BEHAVIOR_SESSION
-    # 一轮一条、互不相认：同一个会话的几份源谁先处理都一样。
+    # 一轮一条、互不相认：同一个会话的几份源谁先处理都一样（跨会话判同 ``active`` 时进程里按会话排队，见 ``serialize``）。
     ordered_within_conversation = False
     # 已释放的源被重投时不再执行：覆盖记录会随源释放，重放就会写出重复的判断。
     skips_released_sources = True
@@ -353,9 +361,16 @@ class BehaviorSessionConsumer:
         question_tools: Callable[[str], tuple[str, ...]] = _BUILTIN_QUESTION_TOOLS,
         async_tools: Callable[[str], frozenset[str]] = _BUILTIN_ASYNC_QUESTION_TOOLS,
         observe_envelope: Callable[[ConversationSourceEnvelope], None] | None = None,
+        workspaces: WorkspaceLog | None = None,
+        serialize_conversation: bool = False,
     ) -> None:
         self.lane = lane
         self.store = store
+        #: 拆轮后按会话与开口序号回填工作区（跨会话判同关着时没有）。
+        self.workspaces = workspaces
+        #: 同一会话的几份源在进程里按序号排队处理：首轮的挂载落定之后，后面的批才选词（只有 ``active``）。
+        self.serialize_conversation = serialize_conversation
+        self.sequence_gate = SessionSequenceGate() if serialize_conversation else None
         self.output_store = store
         self.question_tools = question_tools
         self.async_tools = async_tools
@@ -377,13 +392,14 @@ class BehaviorSessionConsumer:
         envelope: ConversationSourceEnvelope,
         lease: ConversationConsumerExecutionLease,
     ) -> ConversationConsumerRunResult:
-        turns = await self._prepare(envelope)
-        if isinstance(turns, ConversationConsumerRunResult):
-            return turns
-        assert self.lane is not None
-        # 一轮一次模型调用，可能很久：每轮之前确认租约还在，丢了就停，别和接手的那一方各写一遍。
-        outcomes = await self.lane.consume(turns, before_each=lease.require_alive, sources=(envelope.source_id,))
-        return await self._receipt(envelope, lease, outcomes)
+        async with self._queue(envelope, lease):
+            turns = await self._prepare(envelope)
+            if isinstance(turns, ConversationConsumerRunResult):
+                return turns
+            assert self.lane is not None
+            # 一轮一次模型调用，可能很久：每轮之前确认租约还在，丢了就停，别和接手的那一方各写一遍。
+            outcomes = await self.lane.consume(turns, before_each=lease.require_alive, sources=(envelope.source_id,))
+            return await self._receipt(envelope, lease, outcomes)
 
     async def abandon(
         self,
@@ -394,14 +410,24 @@ class BehaviorSessionConsumer:
     ) -> ConversationConsumerRunResult:
         """重试账放弃了这份源：不再问模型，还没写进树的轮写成没读懂，照常留回执、落终态（信封因此可以释放）。"""
 
-        turns = await self._prepare(envelope)
-        if isinstance(turns, ConversationConsumerRunResult):
-            return turns
-        assert self.lane is not None
-        outcomes = await self.lane.abandon(
-            turns, reason=reason, before_each=lease.require_alive, sources=(envelope.source_id,)
+        async with self._queue(envelope, lease):
+            turns = await self._prepare(envelope)
+            if isinstance(turns, ConversationConsumerRunResult):
+                return turns
+            assert self.lane is not None
+            outcomes = await self.lane.abandon(
+                turns, reason=reason, before_each=lease.require_alive, sources=(envelope.source_id,)
+            )
+            return await self._receipt(envelope, lease, outcomes)
+
+    def _queue(
+        self, envelope: ConversationSourceEnvelope, lease: ConversationConsumerExecutionLease
+    ) -> contextlib.AbstractAsyncContextManager[None] | contextlib.nullcontext[None]:
+        if self.sequence_gate is None:
+            return contextlib.nullcontext()
+        return self.sequence_gate.enter(
+            envelope.conversation_id, envelope.source_id, envelope.batch.start_sequence, check_alive=lease.require_alive
         )
-        return await self._receipt(envelope, lease, outcomes)
 
     async def _prepare(
         self, envelope: ConversationSourceEnvelope
@@ -420,7 +446,7 @@ class BehaviorSessionConsumer:
             question_tools=self.question_tools(envelope.protocol),
             async_tools=self.async_tools(envelope.protocol),
         )
-        return turns if turns else _skipped(SKIP_NO_TURNS)
+        return await asyncio.to_thread(with_workspaces, turns, self.workspaces) if turns else _skipped(SKIP_NO_TURNS)
 
     async def _receipt(
         self,
@@ -458,6 +484,7 @@ def session_salvager(
     question_tools: Callable[[str], tuple[str, ...]] = _BUILTIN_QUESTION_TOOLS,
     async_tools: Callable[[str], frozenset[str]] = _BUILTIN_ASYNC_QUESTION_TOOLS,
     observe_envelope: Callable[[ConversationSourceEnvelope], None] | None = None,
+    workspaces: WorkspaceLog | None = None,
 ) -> Callable[[ConversationSourceEnvelope], None]:
     """会话源"处理完了没有"的账坏了时由会话源那一侧调（``conversation.source.salvage``）：先提原始信封里的提醒展示与固定
     作答证据，再把这份源拆成轮交给会话 lane 逐轮补救（裁定 67、133）。行为侧没启用就什么都不做。"""
@@ -471,24 +498,81 @@ def session_salvager(
             return
         if observe_envelope is not None:
             observe_envelope(envelope)
-        session.salvage(
-            session_turns(
-                envelope,
-                question_tools=question_tools(envelope.protocol),
-                async_tools=async_tools(envelope.protocol),
-            )
+        turns = session_turns(
+            envelope, question_tools=question_tools(envelope.protocol), async_tools=async_tools(envelope.protocol)
         )
+        session.salvage(with_workspaces(turns, workspaces))
 
     return salvage
 
 
+def with_workspaces(turns: tuple[SessionTurn, ...], workspaces: WorkspaceLog | None) -> tuple[SessionTurn, ...]:
+    """按会话与开口序号给每一轮回填工作区（没有工作区记录就原样）。"""
+
+    if workspaces is None:
+        return turns
+    return tuple(
+        replace(turn, workspace=workspaces.resolve_for_turn(turn.identity, start_sequence=turn.start_sequence, at=turn.instructed_at))
+        for turn in turns
+    )  # fmt: skip
+
+
 def _skipped(reason: str) -> ConversationConsumerRunResult:
     return ConversationConsumerRunResult(
-        disposition=ConversationConsumerRunDisposition.SKIPPED,
-        output_ref=None,
-        skip_reason=reason,
-        runtime_result=None,
-    )
+        disposition=ConversationConsumerRunDisposition.SKIPPED, output_ref=None, skip_reason=reason, runtime_result=None
+    )  # fmt: skip
+
+
+class SessionPicks:
+    """会话 lane 的选词口（``TurnPicker``）：内容被拦或超长转确定性失败，模型不可用原样抛出。线程生命周期（``ThreadLifecyclePicker``）
+    转给选词器的跨会话判同；提交、丢弃写不成只写日志，不连累已经落盘的判断。"""
+
+    def __init__(self, picker: WordPicker) -> None:
+        self.picker = picker
+
+    async def pick_turn(
+        self,
+        *,
+        conversation: str,
+        at: datetime,
+        material: str,
+        instruction: str | None = None,
+        turn_id: str | None = None,
+        completed_at: datetime | None = None,
+        workspace: str | None = None,
+        is_opener: bool | None = None,
+        stage_thread: bool = False,
+    ) -> TurnPick:
+        try:
+            picked = await self.picker.pick_turn_with_continued(
+                conversation=conversation, at=at, material=material, instruction=instruction, turn_id=turn_id,
+                completed_at=completed_at, workspace=workspace, is_opener=is_opener, stage_thread=stage_thread,
+            )  # fmt: skip
+        except KindModelOutputError as exc:
+            raise BehaviorFusionRefusedError(str(exc)) from exc.__cause__
+        return TurnPick(picked.kind_token, picked.continued_token)
+
+    def commit_thread(self, turn_id: str) -> None:
+        self._thread(turn_id, commit=True)
+
+    def discard_thread(self, turn_id: str) -> None:
+        self._thread(turn_id, commit=False)
+
+    def _thread(self, turn_id: str, *, commit: bool) -> None:
+        cross = self.picker.cross
+        if cross is None:
+            return
+        if commit and cross.mode == "active":
+            cross.commit(turn_id)
+            return
+        try:
+            cross.commit(turn_id) if commit else cross.discard(turn_id)
+        except Exception:
+            logger.warning("cross-session thread change for %s was not settled", turn_id, exc_info=True)
+
+    async def run_shadow(self, turn_id: str) -> None:
+        if self.picker.cross is not None:
+            await self.picker.cross.run_shadow(turn_id)
 
 
 __all__ = [
@@ -497,6 +581,7 @@ __all__ = [
     "SKIP_NO_TURNS",
     "SKIP_SUBAGENT",
     "BehaviorSessionConsumer",
+    "SessionPicks",
     "UnwatchedGauge",
     "UnwatchedMark",
     "UnwatchedMarkError",
@@ -506,4 +591,5 @@ __all__ = [
     "session_salvager",
     "session_turns",
     "unwatched_gauge",
+    "with_workspaces",
 ]

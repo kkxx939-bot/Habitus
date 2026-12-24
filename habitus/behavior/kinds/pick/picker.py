@@ -16,23 +16,26 @@
 次数是 ``pick_retries``；用尽记「待定」，不硬归。这一份内容被拦、输入超长抛 ``KindModelOutputError``（调用方按错误处理），
 模型整个用不了的原样抛出。
 
-会话 lane 的上文（裁定 132）：
+会话 lane 的上文（裁定 132 及 2026-12-23 部分修订）：
 
-- 【最近的记录】每一轮现读（``RecentRecords``，组合根从没落树的判断和树上的事件读，按开口时刻对上行为这边按天过期的小文件里
-  "是哪场对话"和他说的那一段，对不上的不列）；这里只按口径挑：开始早于这一轮、是词或「表外」，这一支最近 ``recent_records``
-  条加这场对话最近 ``recent_same_conversation`` 条，去重、分两段。每一轮选词时经 ``TurnNotes`` 写一行（他说的那一段截到
-  ``said_stored_chars`` 个字），清单里显示前 ``said_shown_chars`` 个字。
-- 【这场对话里之前的几轮】只在进程里记（材料用完不存，裁定 33），重启之后从空开始，拿不到就少给。
+- 【最近的记录】每一轮现读（``RecentRecords``，组合根从没落树的判断和树上的事件读，按开口时刻与结束时刻消歧对上行为这边按天
+  过期的小文件里"是哪场对话"和去噪摘录，对不上的不列）；这里只按口径挑：开始早于这一轮、是词或「表外」，这一支最近
+  ``recent_records`` 条加这场对话最近 ``recent_same_conversation`` 条，去重、分两段，且 ``continue`` 仅允许续接「这场对话里的」
+  记录。每一轮选词时经 ``TurnNotes`` 写一行（脱敏完整原话经 ``extract_clean_excerpt`` 截到 ``said_stored_chars`` 个字）；
+  清单展示时已清洗的 ``v2`` 行走纯头尾裁剪 ``head_tail_excerpt``，旧 ``v1`` 行走 ``extract_clean_excerpt``。
+- 【这场对话里之前的几轮】进程里记完整渲染材料（不落盘，裁定 33）；当读口实现 ``EarlierTurns`` 时同时从按天过期的小文件
+  冷读同会话脱敏摘录（旧 ``v1`` 行先经 ``extract_clean_excerpt`` 去噪），按实际时刻与结束时刻过滤、同轮热覆盖冷后取最近
+  ``earlier_turns`` 轮。
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from datetime import datetime
-from typing import Any, Protocol, TypeVar
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Protocol, TypeVar, runtime_checkable
 
 from habitus.behavior.kinds.calls import CallFailure, KindModelCaller, KindModelOutputError, call_failure
 from habitus.behavior.kinds.grow import Proposal, settle
@@ -46,6 +49,8 @@ from habitus.behavior.kinds.ids import (
     pending_token,
 )
 from habitus.behavior.kinds.model import Vocabulary
+from habitus.behavior.kinds.pick.cross_session import CrossSessionThreads, TurnFacts, build_judge
+from habitus.behavior.kinds.pick.excerpt import extract_clean_excerpt, head_tail_excerpt
 from habitus.behavior.kinds.pick.prompt import (
     CONTINUE,
     NONE,
@@ -56,6 +61,7 @@ from habitus.behavior.kinds.pick.prompt import (
     session_system,
     session_user,
 )
+from habitus.behavior.kinds.pick.recent import is_mine, select_records
 
 T = TypeVar("T")
 
@@ -73,20 +79,37 @@ class VocabularyState(Protocol):
 
 @dataclass(frozen=True)
 class TurnPickResult:
-    """会话 lane 一轮选词的瞬态结果：落盘的 ``kind_token``，以及选「续话」时指向的那条最近记录的原始 ``token``（不落盘）。"""
+    """会话 lane 一轮选词的瞬态结果：落盘的 ``kind_token``，以及选「续话」时指向的那条最近记录的原始 ``token``（不落盘）；
+    ``thread_id`` 是所续那条记录所在的线程（只在选词器里用，不参与比较）。"""
 
     kind_token: str
     continued_token: str | None = None
+    thread_id: str | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
 class PastRecord:
-    """最近的一条记录（读口交回的普通值）：开口时刻（带本地偏移）、是哪场对话、他说的那一段、词（原样，没换算）。"""
+    """最近的一条记录（读口交回的普通值）：开口时刻（带本地偏移）、是哪场对话、他说的那一段、词（原样，没换算）；
+    ``cleaned`` 标明 ``said`` 已在写盘时经去噪摘录（``v2`` 行）；``thread_id`` 是这一轮所在的跨会话任务线程。"""
 
     at: datetime
     conversation: str
     said: str
     token: str
+    cleaned: bool = False
+    thread_id: str | None = None
+
+
+@dataclass(frozen=True)
+class PastTurn:
+    """冷读口交回的同一场对话里之前的一轮（普通值，只含按天过期小文件里的脱敏摘录）；``cleaned`` 标明 ``said`` 已在写盘时去噪（``v2`` 行）。"""
+
+    at: datetime
+    conversation: str
+    said: str
+    turn_id: str | None = None
+    completed_at: datetime | None = None
+    cleaned: bool = False
 
 
 class RecentRecords(Protocol):
@@ -95,10 +118,27 @@ class RecentRecords(Protocol):
     def recent(self, at: datetime) -> Sequence[PastRecord]: ...
 
 
-class TurnNotes(Protocol):
-    """写这一轮的那一行：开口时刻、是哪场对话、他说的那一段（实现在组合根；写不成它自己报出，不抛）。"""
+@runtime_checkable
+class EarlierTurns(Protocol):
+    """冷读同一场对话里之前的几轮（可选实现于读口；只从按天过期小文件返回脱敏摘录，不存完整材料）。"""
 
-    def note(self, *, at: datetime, conversation: str, said: str) -> None: ...
+    def earlier(self, *, conversation: str, at: datetime, limit: int) -> Sequence[PastTurn]: ...
+
+
+class TurnNotes(Protocol):
+    """写这一轮的那一行：开口时刻、是哪场对话、他说的那一段与可选轮次元数据（实现在组合根；写不成它自己报出，不抛）。"""
+
+    def note(
+        self,
+        *,
+        at: datetime,
+        conversation: str,
+        said: str,
+        turn_id: str | None = None,
+        completed_at: datetime | None = None,
+        workspace: str | None = None,
+        thread_id: str | None = None,
+    ) -> None: ...
 
 
 class _NoRecords:
@@ -107,17 +147,29 @@ class _NoRecords:
     def recent(self, at: datetime) -> Sequence[PastRecord]:
         return ()
 
-    def note(self, *, at: datetime, conversation: str, said: str) -> None:
+    def note(
+        self,
+        *,
+        at: datetime,
+        conversation: str,
+        said: str,
+        turn_id: str | None = None,
+        completed_at: datetime | None = None,
+        workspace: str | None = None,
+        thread_id: str | None = None,
+    ) -> None:
         return None
 
 
 @dataclass(frozen=True)
 class _Seen:
-    """进程里记着的一轮（给【之前的几轮】）：哪个会话、什么时候、给模型看的材料。"""
+    """进程里记着的一轮（给【之前的几轮】）：哪个会话、什么时候、给模型看的材料与可选轮次元数据。"""
 
     conversation: str
     at: datetime
     material: str
+    turn_id: str | None = None
+    completed_at: datetime | None = None
 
 
 _SLOT: dict[str, Any] = {
@@ -189,7 +241,9 @@ def _word_token(vocabulary: Vocabulary, pick: object) -> str:
 
 class WordPicker:
     """一条 lane 的选词器。``vocabulary`` 是这条 lane 的初始词表（定 lane 用）；``state`` 是词表状态的存储（每一条从它读此刻的
-    词表、把新节点写进去；两条 lane 都给）；``records``、``notes`` 是【最近的记录】的读口与写口（只有会话 lane 给）。"""
+    词表、把新节点写进去；两条 lane 都给）；``records``、``notes`` 是【最近的记录】的读口与写口（只有会话 lane 给）；
+    ``threads`` 是跨会话线程的存储（只有会话 lane 给，``cross_session_mode`` 不是 ``off`` 才判同），判同经 ``verifier_caller``
+    （不给就用 ``caller``）。"""
 
     def __init__(
         self,
@@ -199,6 +253,8 @@ class WordPicker:
         state: VocabularyState | None = None,
         records: RecentRecords | None = None,
         notes: TurnNotes | None = None,
+        threads: CrossSessionThreads | None = None,
+        verifier_caller: KindModelCaller | None = None,
     ) -> None:
         if state is not None and state.lane is not vocabulary.lane:
             raise ValueError("the vocabulary state belongs to another lane")
@@ -208,38 +264,79 @@ class WordPicker:
         self.records: RecentRecords = records if records is not None else _NoRecords()
         self.notes: TurnNotes = notes if notes is not None else _NoRecords()
         self.config = caller.config
+        #: 跨会话同任务线程的第二段（没接线程存储或模式是 ``off`` 时没有）。
+        self.cross = build_judge(self.config, verifier_caller or caller, threads)
         lane = vocabulary.lane
         self._not_event, self._continued = not_event_token(lane), continued_token(lane)
         self._missing, self._pending = missing_token(lane), pending_token(lane)
         # 每场对话最近几轮（不管选成了什么），给【之前的几轮】，只在进程里
         self._by_conversation: dict[str, deque[_Seen]] = {}
 
-    async def pick_turn(self, *, conversation: str, at: datetime, material: str) -> str:
+    async def pick_turn(
+        self,
+        *,
+        conversation: str,
+        at: datetime,
+        material: str,
+        instruction: str | None = None,
+        turn_id: str | None = None,
+        completed_at: datetime | None = None,
+        workspace: str | None = None,
+        is_opener: bool | None = None,
+        stage_thread: bool = False,
+    ) -> str:
         """会话 lane 的一轮：``material`` 是给"描述这一轮"的同一份材料，``at`` 是他开口的时刻（本地时刻；新节点"哪一刻写的"、
         "最后被选中"记它）。"""
 
-        return (await self.pick_turn_with_continued(conversation=conversation, at=at, material=material)).kind_token
+        return (
+            await self.pick_turn_with_continued(
+                conversation=conversation,
+                at=at,
+                material=material,
+                instruction=instruction,
+                turn_id=turn_id,
+                completed_at=completed_at,
+                workspace=workspace,
+                is_opener=is_opener,
+                stage_thread=stage_thread,
+            )
+        ).kind_token
 
-    async def pick_turn_with_continued(self, *, conversation: str, at: datetime, material: str) -> TurnPickResult:
-        """同 ``pick_turn``，但在答复为 ``continue`` 时一并带出所续那条最近记录的原始 ``token``（不改变落盘结果、无实例可变态）。"""
+    async def pick_turn_with_continued(
+        self,
+        *,
+        conversation: str,
+        at: datetime,
+        material: str,
+        instruction: str | None = None,
+        turn_id: str | None = None,
+        completed_at: datetime | None = None,
+        workspace: str | None = None,
+        is_opener: bool | None = None,
+        stage_thread: bool = False,
+    ) -> TurnPickResult:
+        """同 ``pick_turn``，但在答复为 ``continue`` 时一并带出所续那条最近记录的原始 ``token``（不改变落盘结果、无实例可变态）。
+        ``stage_thread`` 为真时线程变更只暂存、等 lane 在这一轮记成后提交；为假时当场提交、当场跑影子判同。"""
 
         if self.state is None:
             raise ValueError("the session picker needs the vocabulary state")
         vocabulary = self.state.read()
-        listed = self._records(await asyncio.to_thread(self.records.recent, at), conversation, at)
-        # 编号连着排：先这场对话里的，再别的对话里的（两段各按时间）；continues 按这个顺序换回记录
-        records = [past for past in listed if past.conversation == conversation]
+        found = await asyncio.to_thread(self.records.recent, at)
+        bound = frozenset() if self.cross is None else await self.cross.bound(conversation, at, turn_id)
+        listed = select_records(
+            found, conversation, at, recent_records=self.config.recent_records,
+            recent_same_conversation=self.config.recent_same_conversation, missing=self._missing, bound_thread_ids=bound,
+        )  # fmt: skip
+        # 编号连着排：先这场对话里的（含已挂上的线程），再别的对话里的（两段各按时间）；continues 按这个顺序换回记录
+        records = [past for past in listed if is_mine(past, conversation, bound)]
         mine_count = len(records)
-        records += [past for past in listed if past.conversation != conversation]
-        earlier = self._earlier(conversation, at)
+        records += [past for past in listed if not is_mine(past, conversation, bound)]
+        earlier = await self._earlier(conversation, at, turn_id)
         shown = self.config.said_shown_chars
-        lines = [
-            f"{number}. {past.at:%m-%d %H:%M} 他说「{past.said[:shown]}」→ {_display(vocabulary, past.token)}"
-            for number, past in enumerate(records, start=1)
-        ]
+        lines = [_format_record_line(number, past, vocabulary, shown) for number, past in enumerate(records, start=1)]
 
         def validate(parsed: object) -> TurnPickResult | tuple[ClassId, tuple[Proposal, ...]]:
-            return self._validate_turn(parsed, vocabulary, records)
+            return self._validate_turn(parsed, vocabulary, records, mine_count=mine_count)
 
         answer = await self._ask(
             system=session_system(vocabulary),
@@ -247,19 +344,49 @@ class WordPicker:
             schema=_schema(SESSION_FIXED, continues=True),
             validator=validate,
         )
-        if isinstance(answer, TurnPickResult):
-            result = answer
-        elif isinstance(answer, str):
-            result = TurnPickResult(answer)
-        else:
-            result = TurnPickResult(str(await self._settle(*answer, at=at)))
-        self._remember(_Seen(conversation, at, material))
-        said = _said(material)[: self.config.said_stored_chars]
-        await asyncio.to_thread(self.notes.note, at=at, conversation=conversation, said=said)
+        raw = instruction if instruction is not None else _said(material)
+        opener = is_opener is not False and not earlier and mine_count == 0
+        result, thread_id = await self._finish(
+            answer, vocabulary, found, TurnFacts(conversation, at, completed_at, turn_id, workspace, raw, opener)
+        )
+        _remember(
+            self._by_conversation, _Seen(conversation, at, material, turn_id, completed_at), self.config.earlier_turns
+        )
+        said = extract_clean_excerpt(raw, self.config.said_stored_chars)
+        await asyncio.to_thread(
+            self.notes.note, at=at, conversation=conversation, said=said, turn_id=turn_id, completed_at=completed_at,
+            workspace=workspace, thread_id=thread_id,
+        )  # fmt: skip
+        if self.cross is not None and turn_id is not None and not stage_thread:
+            await self.cross.settle_now(turn_id)
         return result
 
+    async def _finish(
+        self, answer: object, vocabulary: Vocabulary, found: Sequence[PastRecord], facts: TurnFacts
+    ) -> tuple[TurnPickResult, str | None]:
+        """第一段的答复落成结果：「续话」推进所续记录的线程；选成词时先过第二段（``active`` 挂上就答「续话」、不收词），
+        再收词、建线程。返回结果与这一轮所在的线程。"""
+
+        cross = self.cross
+        if isinstance(answer, TurnPickResult):
+            thread = None if cross is None else await cross.advance(facts, answer.thread_id, answer.continued_token)
+            return answer, thread
+        if not isinstance(answer, tuple):
+            return TurnPickResult(str(answer)), None
+        picked, proposals = answer
+        target = None if cross is None else await cross.before_settle(facts, str(picked), vocabulary, found)
+        if target is not None:
+            return TurnPickResult(self._continued, target.word_token), target.thread_id
+        token = str(await self._settle(picked, proposals, at=facts.at))
+        return TurnPickResult(token), None if cross is None else await cross.create(facts, token)
+
     def _validate_turn(
-        self, parsed: object, vocabulary: Vocabulary, records: Sequence[PastRecord]
+        self,
+        parsed: object,
+        vocabulary: Vocabulary,
+        records: Sequence[PastRecord],
+        *,
+        mine_count: int,
     ) -> TurnPickResult | tuple[ClassId, tuple[Proposal, ...]]:
         if not isinstance(parsed, Mapping) or set(parsed) != {"pick", "continues", "new"}:
             raise ValueError("字段必须正好是 pick、continues、new")
@@ -275,7 +402,11 @@ class WordPicker:
                     raise ValueError("pick 为 continue 时 continues 必须是整数记录编号")
                 if not 1 <= continues <= len(records):
                     raise ValueError(f"continues 编号 {continues} 不在【最近的记录】里")
-                return TurnPickResult(self._continued, records[continues - 1].token)
+                if continues > mine_count:
+                    raise ValueError(
+                        f"continues 编号 {continues} 属于「别的对话里的」记录，不能跨对话续接，请改选词编号、missing 或 none"
+                    )
+                return TurnPickResult(self._continued, records[continues - 1].token, records[continues - 1].thread_id)
             if continues is not None:
                 raise ValueError("pick 不是 continue 时 continues 必须是 null")
             return TurnPickResult(self._not_event if pick == NONE else self._missing)
@@ -341,47 +472,44 @@ class WordPicker:
                 return self._pending  # 重问用尽仍不合格：记「待定」，不硬归
             raise
 
-    def _records(self, found: Sequence[PastRecord], conversation: str, at: datetime) -> list[PastRecord]:
-        """读口交回的记录里，这条 lane 上这一轮之前最近 ``recent_records`` 条词或「表外」，加这场对话这一轮之前最近
-        ``recent_same_conversation`` 条，去重、按时间排（按开口时刻取：晚到的一轮挤不掉时刻更新的记录）。"""
+    async def _earlier(self, conversation: str, at: datetime, turn_id: str | None) -> list[str]:
+        """这场对话里这一轮之前的几轮：进程里的热轮，加读口实现 ``EarlierTurns`` 时从小文件冷读的。"""
 
-        # 按时刻比（换成 UTC 的时间戳）：同一时区对象下夏令时回拨的那一小时按钟面比会排错
-        recent = sorted(
-            (
-                past
-                for past in found
-                if past.at.timestamp() < at.timestamp() and (is_word(past.token) or past.token == self._missing)
-            ),
-            key=lambda past: past.at.timestamp(),
+        limit = self.config.earlier_turns
+        cold: Sequence[PastTurn] = ()
+        if limit > 0 and isinstance(self.records, EarlierTurns):
+            cold = await asyncio.to_thread(self.records.earlier, conversation=conversation, at=at, limit=limit)
+        hot = self._by_conversation.get(conversation, ())
+        return _merge_earlier_turns(
+            hot, cold, conversation=conversation, at=at, turn_id=turn_id, limit=limit, chars=self.config.earlier_chars
         )
-        mine = [past for past in recent if past.conversation == conversation]
-        chosen = {id(past): past for past in _tail(recent, self.config.recent_records)}
-        chosen.update({id(past): past for past in _tail(mine, self.config.recent_same_conversation)})
-        return sorted(chosen.values(), key=lambda past: past.at.timestamp())
-
-    def _earlier(self, conversation: str, at: datetime) -> list[str]:
-        """这场对话里这一轮之前的几轮（最多 ``earlier_turns`` 轮，每轮材料截 ``earlier_chars`` 字）。"""
-
-        before = sorted(
-            (seen for seen in self._by_conversation.get(conversation, ()) if seen.at < at), key=lambda seen: seen.at
-        )
-        return [
-            f"（{seen.at:%H:%M}）\n{seen.material[: self.config.earlier_chars]}"
-            for seen in _tail(before, self.config.earlier_turns)
-        ]
-
-    def _remember(self, seen: _Seen) -> None:
-        turns = self._by_conversation.pop(seen.conversation, None)
-        if turns is None:
-            turns = deque(maxlen=max(self.config.earlier_turns, 1))
-        turns.append(seen)
-        self._by_conversation[seen.conversation] = turns  # 最近用到的会话排到最后
-        while len(self._by_conversation) > _MAX_CONVERSATIONS:
-            del self._by_conversation[next(iter(self._by_conversation))]
 
 
 #: 进程里最多记几个会话的【之前的几轮】（保护闸；超出时丢最久没用到的会话）。
 _MAX_CONVERSATIONS = 256
+_SECTION_HEADER_PREFIXES = ("助手干活时他又说（按先后）：", "助手中途说：", "助手调用：", "助手最后说：")
+
+
+def _remember(by_conversation: dict[str, deque[_Seen]], seen: _Seen, earlier_turns: int) -> None:
+    turns = by_conversation.pop(seen.conversation, None)
+    if turns is None:
+        turns = deque(maxlen=max(earlier_turns, 1))
+    else:
+        kept = [old for old in turns if not _same_turn(old, seen)]
+        if len(kept) != len(turns):
+            turns = deque(kept, maxlen=turns.maxlen)
+    turns.append(seen)
+    by_conversation[seen.conversation] = turns  # 最近用到的会话排到最后
+    while len(by_conversation) > _MAX_CONVERSATIONS:
+        del by_conversation[next(iter(by_conversation))]
+
+
+def _same_turn(first: _Seen | PastTurn, second: _Seen | PastTurn) -> bool:
+    """统一身份匹配：两边都有 ``turn_id`` 时比 ``turn_id``，任一边缺时退回比 ``(conversation, at_utc)``。"""
+
+    if first.turn_id is not None and second.turn_id is not None:
+        return first.turn_id == second.turn_id
+    return first.conversation == second.conversation and first.at.astimezone(UTC) == second.at.astimezone(UTC)
 
 
 def _display(vocabulary: Vocabulary, token: str | None) -> str:
@@ -394,14 +522,77 @@ def _display(vocabulary: Vocabulary, token: str | None) -> str:
     return "（表里没有）"
 
 
+def _format_record_line(number: int, past: PastRecord, vocabulary: Vocabulary, shown: int) -> str:
+    """【最近的记录】的一行：已清洗的 ``v2`` 摘录只做头尾裁剪，旧 ``v1`` 摘录先去噪。"""
+
+    said = head_tail_excerpt(past.said, shown) if past.cleaned else extract_clean_excerpt(past.said, shown)
+    return f"{number}. {past.at:%m-%d %H:%M} 他说「{said}」→ {_display(vocabulary, past.token)}"
+
+
+def _merge_earlier_turns(
+    hot: Iterable[_Seen],
+    cold: Sequence[PastTurn],
+    *,
+    conversation: str,
+    at: datetime,
+    turn_id: str | None,
+    limit: int,
+    chars: int,
+) -> list[str]:
+    """这场对话里这一轮之前的几轮（冷热合并，最多 ``limit`` 轮，每轮截 ``chars`` 字；同轮热覆盖冷）。"""
+
+    if limit <= 0:
+        return []
+    cutoff = at.timestamp()
+
+    def eligible(item: _Seen | PastTurn) -> bool:
+        if item.conversation != conversation:
+            return False
+        if turn_id is not None and item.turn_id == turn_id:
+            return False
+        if item.at.timestamp() >= cutoff:
+            return False
+        return item.completed_at is None or item.completed_at.timestamp() <= cutoff
+
+    merged: list[_Seen | PastTurn] = [item for item in cold if eligible(item)]
+    for seen in hot:
+        if not eligible(seen):
+            continue
+        for index, existing in enumerate(merged):
+            if _same_turn(existing, seen):
+                merged[index] = seen
+                break
+        else:
+            merged.append(seen)
+    ordered = sorted(merged, key=lambda item: (item.at.timestamp(), (item.completed_at or item.at).timestamp()))
+    return [_format_earlier_turn(item, chars) for item in _tail(ordered, limit)]
+
+
+def _format_earlier_turn(item: _Seen | PastTurn, chars: int) -> str:
+    """热轮给完整材料；冷轮已清洗的 ``v2`` 摘录直接截断，旧 ``v1`` 摘录先去噪再截。"""
+
+    if isinstance(item, _Seen):
+        return f"（{item.at:%H:%M}）\n{item.material[:chars]}"
+    said = item.said[:chars] if item.cleaned else extract_clean_excerpt(item.said, chars)
+    return f"（{item.at:%H:%M}）\n他说：{said}"
+
+
 def _tail(items: list[T], count: int) -> list[T]:
     return items[-count:] if count > 0 else []
 
 
 def _said(material: str) -> str:
-    """他当时说的那一段：材料第一行去掉"他说："（存、显示各截多少字由调用方定）。"""
+    """从渲染材料提取"他说："之后的完整多行指令，到行首匹配助手分节头为止（无完整原话透传时的兜底）。"""
 
-    return material.splitlines()[0].removeprefix("他说：") if material else ""
+    if not material:
+        return ""
+    lines = material.splitlines()
+    body = [lines[0].removeprefix("他说：")]
+    for line in lines[1:]:
+        if line.startswith(_SECTION_HEADER_PREFIXES):
+            break
+        body.append(line)
+    return "\n".join(body)
 
 
-__all__ = ["PastRecord", "RecentRecords", "TurnNotes", "TurnPickResult", "WordPicker"]
+__all__ = ["EarlierTurns", "PastRecord", "PastTurn", "RecentRecords", "TurnNotes", "TurnPickResult", "WordPicker"]

@@ -25,7 +25,10 @@ _INTEGER_BOUNDS: tuple[tuple[str, int, int], ...] = (
     ("candidate_slots", 1, 100),
     ("retire_days", 1, 3650),
     ("max_level", 1, 10),
+    ("cross_session_window_minutes", 5, 720),
 )
+#: 跨会话同任务线程判同（D2-v2）的三档：关、只写影子日志、正式挂载。
+CROSS_SESSION_MODES: tuple[str, ...] = ("off", "shadow", "active")
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,8 @@ class BehaviorKindConfig:
     - ``max_encoded_bytes``：词表状态文件与清单视图的字节上限（保护闸）。
     - 新节点（裁定 101）：模型写的名字最多 ``max_name_chars`` 个字；词表最多 ``max_level`` 层；每个上级
       下面最多 ``candidate_slots`` 个候选，满了挤掉最久没被选中的；``retire_days`` 天没被直接选中的节点退出在用或删掉。
+    - 跨会话同任务线程（裁定 132 修订 ④）：``cross_session_mode`` 是 ``off`` / ``shadow``（只写影子日志、不改结果）/
+      ``active``（正式挂载）；候选线程只看同一本地日、上次做完距这一轮开口不超过 ``cross_session_window_minutes`` 分钟的。
     """
 
     pick_retries: int = 2
@@ -61,8 +66,12 @@ class BehaviorKindConfig:
     candidate_slots: int = 5
     retire_days: int = 20
     max_level: int = 3
+    cross_session_mode: str = "shadow"
+    cross_session_window_minutes: int = 120
 
     def __post_init__(self) -> None:
+        if self.cross_session_mode not in CROSS_SESSION_MODES:
+            raise ValueError(f"cross_session_mode must be one of {list(CROSS_SESSION_MODES)}")
         for name, lower, upper in _INTEGER_BOUNDS:
             value = getattr(self, name)
             if not lower <= value <= upper:
@@ -71,4 +80,4 @@ class BehaviorKindConfig:
             raise ValueError("said_shown_chars must not exceed said_stored_chars")
 
 
-__all__ = ["BehaviorKindConfig"]
+__all__ = ["CROSS_SESSION_MODES", "BehaviorKindConfig"]

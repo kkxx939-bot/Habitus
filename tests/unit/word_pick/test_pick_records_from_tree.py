@@ -11,15 +11,21 @@ import asyncio
 import json
 import logging
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from habitus.behavior.fusion.lanes.session import SessionMessageRole
 from habitus.behavior.kinds.config import BehaviorKindConfig
 from habitus.behavior.model import BehaviorKind
-from habitus.runtime.pick_records import PickTurnLog, TreeRecentRecords
+from habitus.runtime.pick_records import (
+    PICK_TURN_SCHEMA,
+    PICK_TURN_SCHEMA_V1,
+    PickTurnLog,
+    TreeRecentRecords,
+)
 from tests.unit.word_pick.config_keys import added_keys
 from tests.unit.word_pick.site import EXAMPLE_CONFIG, MISSING, NONE, Continue, Site, Word, at, section
 
@@ -483,5 +489,593 @@ def test_r7_an_earlier_record_in_the_repeated_dst_hour_is_listed(tmp_path: Path)
         site.consume(site.turn("conv-a", first.astimezone(UTC), "帮我写一份本周周报"))
         site.consume(site.turn("conv-a", second.astimezone(UTC), "周报写得怎么样了"))
         assert mine_and_others(site.router.texts("pick")[-1])[0] == ["1. 11-01 01:55 他说「帮我写一份本周周报」→ 写周报"]
+    finally:
+        site.close()
+
+
+# ── 1b：PickTurnLog/v2、冷水化与同刻双会话消歧 ────────────────────────────────
+
+
+def _earlier_body(user: str) -> str:
+    header = "【这场对话里之前的几轮】"
+    start = user.index(header)
+    body = user.index("\n", start) + 1
+    return user[body : user.index("\n\n【这一轮】", body)]
+
+
+def test_1b_restart_cold_hydrates_word_continue_and_none_turns(tmp_path: Path) -> None:
+    """重启后进程热队列为空，【这场对话里之前的几轮】经 PickTurnLog/v2 冷水化恢复 word / continue / none 三类轮。"""
+
+    first = Site(tmp_path)
+    try:
+        first.router.picks.extend([Word("s-k0002"), Continue(said="第一轮起草周报"), NONE])
+        first.consume(first.turn("conv-cold", at(D13, 9, 0), "第一轮起草周报"))
+        first.consume(first.turn("conv-cold", at(D13, 9, 5), "第二轮补数据节"))
+        first.consume(first.turn("conv-cold", at(D13, 9, 10), "第三轮问下天气"))
+    finally:
+        first.close()
+
+    second = Site(tmp_path)
+    try:
+        second._sequences["conv-cold"] = 10
+        second.router.picks.append(Word("s-k0002"))
+        second.consume(second.turn("conv-cold", at(D13, 9, 20), "第四轮检查收尾"))
+        shown = _earlier_body(_pick_user_messages(second)[-1])
+        assert shown == "\n\n".join(
+            [
+                "（09:00）\n他说：第一轮起草周报",
+                "（09:05）\n他说：第二轮补数据节",
+                "（09:10）\n他说：第三轮问下天气",
+            ]
+        )
+    finally:
+        second.close()
+
+
+def test_1b_restart_merges_cold_and_hot_with_hot_taking_precedence_and_no_duplicates(tmp_path: Path) -> None:
+    """重启后既有冷读轮又有新热轮：同轮去重且热内存完整材料覆盖冷摘录，旧冷轮保留。"""
+
+    first = Site(tmp_path)
+    try:
+        first.router.picks.extend([Word("s-k0002"), Continue(said="第一轮起草周报")])
+        first.consume(first.turn("conv-mix", at(D13, 9, 0), "第一轮起草周报"))
+        first.consume(first.turn("conv-mix", at(D13, 9, 5), "第二轮补第一节"))
+    finally:
+        first.close()
+
+    second = Site(tmp_path)
+    try:
+        second._sequences["conv-mix"] = 10
+        second.router.picks.extend([Continue(said="第一轮起草周报"), Continue(said="第一轮起草周报")])
+        second.consume(second.turn("conv-mix", at(D13, 9, 10), "第三轮补第二节", reply="第二节已写好。"))
+        second.consume(second.turn("conv-mix", at(D13, 9, 15), "第四轮通读检查"))
+        blocks = _earlier_body(_pick_user_messages(second)[-1]).split("\n\n")
+        assert len(blocks) == 3
+        assert blocks[0] == "（09:00）\n他说：第一轮起草周报"
+        assert blocks[1] == "（09:05）\n他说：第二轮补第一节"
+        assert blocks[2].startswith("（09:10）\n他说：第三轮补第二节\n") and "助手最后说：第二节已写好。" in blocks[2]
+    finally:
+        second.close()
+
+
+def test_1b_old_retries_after_restart_do_not_mask_newer_cold_turns(tmp_path: Path) -> None:
+    """重启后先重跑 3 条较早的重试轮把热队列填满（len(hot) == limit），新轮仍能从盘上看到更新的 3 轮，不被旧热轮遮蔽。"""
+
+    first = Site(tmp_path)
+    try:
+        first.router.picks.extend([Word("s-k0002")] * 6)
+        for index in range(1, 7):
+            first.consume(first.turn("conv-retry", at(D13, 9, index * 5), f"第{index}轮周报内容"))
+    finally:
+        first.close()
+
+    second = Site(tmp_path)
+    try:
+        picker = second.session.picker
+        second.router.picks.extend([Word("s-k0002")] * 4)
+        # 模拟重启后先补跑 1、2、3 号旧重试，占满热队列（maxlen=3）
+        for index in range(1, 4):
+            moment = at(D13, 9, index * 5)
+            asyncio.run(
+                picker.pick_turn_with_continued(
+                    conversation="conv-retry",
+                    at=moment,
+                    material=f"他说：第{index}轮周报内容\n助手最后说：重跑完成。",
+                    turn_id=f"conv-retry#{(index - 1) * 2}-{(index - 1) * 2 + 1}",
+                    completed_at=moment + timedelta(minutes=1),
+                )
+            )
+        second._sequences["conv-retry"] = 20
+        second.consume(second.turn("conv-retry", at(D13, 9, 40), "第7轮最终定稿"))
+        shown = _earlier_body(_pick_user_messages(second)[-1])
+        assert shown == "\n\n".join(
+            [
+                "（09:20）\n他说：第4轮周报内容",
+                "（09:25）\n他说：第5轮周报内容",
+                "（09:30）\n他说：第6轮周报内容",
+            ]
+        )
+    finally:
+        second.close()
+
+
+def test_1b_v1_to_v2_retry_folds_into_single_entry_without_duplicates(tmp_path: Path) -> None:
+    """升级前写过 v1、重试后写同 ``(conversation, at_utc)`` 的 v2：单天与跨天折叠后只留新 v2 一条。"""
+
+    log = _log(tmp_path)
+    log.directory.mkdir(parents=True, exist_ok=True)
+    v1_line = json.dumps(
+        {
+            "schema": PICK_TURN_SCHEMA_V1,
+            "at": at(D13, 10, 0).isoformat(),
+            "conversation": "conv-up",
+            "said": "旧v1原话",
+        },
+        ensure_ascii=False,
+    )
+    log.path(D13).write_text(v1_line + "\n", encoding="utf-8")
+    log.note(
+        at=at(D13, 10, 0),
+        conversation="conv-up",
+        said="新v2原话",
+        turn_id="conv-up#0-1",
+        completed_at=at(D13, 10, 1),
+    )
+    day = log.read(D13)
+    assert day.unreadable == 0
+    assert len(day.entries) == 1
+    (entry,) = day.entries
+    assert (entry.v2, entry.said, entry.turn_id, entry.completed_at) == (
+        True,
+        "新v2原话",
+        "conv-up#0-1",
+        at(D13, 10, 1),
+    )
+
+
+def test_1b_completed_at_boundary_excludes_in_flight_and_includes_same_second_completion(tmp_path: Path) -> None:
+    """在途轮（``completed_at > next.at``）被排除，同秒完成轮（``completed_at == next.at``）可见（冷读与热内存同口径）。"""
+
+    site = Site(tmp_path)
+    try:
+        # 构造一轮：10:00 开口、10:05 完成
+        (span_turn,) = site.turns(
+            "conv-span",
+            [
+                (0.0, SessionMessageRole.PROMPT, "长耗时重构任务", False),
+                (5.0, SessionMessageRole.COMPLETION, "重构完成。", False),
+            ],
+            at(D13, 10, 0),
+        )
+        assert span_turn.completed_at == at(D13, 10, 5)
+        site.router.picks.extend([Word("s-k0005"), Word("s-k0005"), Word("s-k0005")])
+        site.consume(span_turn)
+        # 热内存路径：10:03（在途）看不到，10:05（同秒完成）看得到
+        site.consume(site.turn("conv-span", at(D13, 10, 3), "中途顺口问一句"))
+        assert "长耗时重构任务" not in _earlier_body(_pick_user_messages(site)[-1])
+        site.consume(site.turn("conv-span", at(D13, 10, 5), "刚结束立刻追问"))
+        assert "长耗时重构任务" in _earlier_body(_pick_user_messages(site)[-1])
+
+        # 冷读路径：直接查 TreeRecentRecords.earlier 同一口径
+        records = site.session.picker.records
+        assert isinstance(records, TreeRecentRecords)
+        assert all(
+            item.said != "长耗时重构任务"
+            for item in records.earlier(conversation="conv-span", at=at(D13, 10, 3), limit=3)
+        )
+        visible = records.earlier(conversation="conv-span", at=at(D13, 10, 5), limit=3)
+        assert any(item.said == "长耗时重构任务" for item in visible)
+    finally:
+        site.close()
+
+
+def test_1b_unrecorded_turn_stays_out_of_recent_records_but_cold_hydrates_earlier_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """落判断失败的轮（小文件已写、判断未落盘）重启后不进【最近的记录】，但进【这场对话里之前的几轮】。"""
+
+    first = Site(tmp_path)
+    try:
+
+        def boom(*_args: Any, **_kwargs: Any) -> str:
+            raise RuntimeError("disk went away")
+
+        monkeypatch.setattr(first.session.fusion.recorder, "record", boom)
+        first.router.picks.append(Word("s-k0002"))
+        with pytest.raises(RuntimeError):
+            first.consume(first.turn("conv-fail", at(D13, 10, 0), "落盘失败的那一轮周报"))
+    finally:
+        first.close()
+
+    second = Site(tmp_path)
+    try:
+        second._sequences["conv-fail"] = 10
+        second.router.picks.append(Word("s-k0003"))
+        second.consume(second.turn("conv-fail", at(D13, 10, 5), "重启后的新一轮"))
+        text = _pick_user_messages(second)[-1]
+        assert mine_and_others(text) == ([], [])
+        assert _earlier_body(text) == "（10:00）\n他说：落盘失败的那一轮周报"
+    finally:
+        second.close()
+
+
+def test_1b_v2_decoder_rejects_malformed_lines_and_counts_unreadable(tmp_path: Path) -> None:
+    log = _log(tmp_path)
+    log.note(
+        at=at(D13, 10, 0),
+        conversation="conv-ok",
+        said="合法v2行",
+        turn_id="conv-ok#0-1",
+        completed_at=at(D13, 10, 1),
+    )
+    base = {
+        "schema": PICK_TURN_SCHEMA,
+        "at": at(D13, 10, 5).isoformat(),
+        "conversation": "conv-bad",
+        "said": "坏行",
+        "turn_id": "conv-bad#0-1",
+        "completed_at": at(D13, 10, 6).isoformat(),
+        "workspace": None,
+        "thread_id": None,
+    }
+    bad_rows = [
+        {**base, "completed_at": "2026-04-13T10:06:00"},  # naive completed_at
+        {**base, "completed_at": at(D13, 10, 4).isoformat()},  # completed_at < at
+        {**base, "turn_id": ""},  # 空 turn_id
+        {**base, "turn_id": 123},  # 非 str turn_id
+        {**base, "workspace": 99},  # 非 str workspace
+        {**base, "thread_id": []},  # 非 str thread_id
+        {**base, "extra": 1},  # 多余字段
+        {k: v for k, v in base.items() if k != "thread_id"},  # 缺失字段
+        {**base, "schema": "habitus.pick_turn/v3"},  # 未知版本
+    ]
+    with log.path(D13).open("a", encoding="utf-8") as handle:
+        for row in bad_rows:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    day = log.read(D13)
+    assert day.unreadable == len(bad_rows)
+    assert len(day.entries) == 1
+    assert day.entries[0].said == "合法v2行"
+
+
+@pytest.mark.parametrize("reduced", [False, True], ids=["unsealed", "on-tree"])
+def test_1b_recent_disambiguates_same_start_moment_across_conversations_by_completed_at(
+    tmp_path: Path, reduced: bool
+) -> None:
+    """两场对话同秒开口、不同秒结束：``recent()`` 用 ``completed_at == last_observed_at`` 精确消歧，绝不串词串会话。"""
+
+    site = Site(tmp_path)
+    try:
+        (turn_a,) = site.turns(
+            "conv-a",
+            [
+                (0.0, SessionMessageRole.PROMPT, "A会话写周报", False),
+                (1.0, SessionMessageRole.COMPLETION, "A完成。", False),
+            ],
+            at(D13, 10, 0),
+        )
+        (turn_b,) = site.turns(
+            "conv-b",
+            [
+                (0.0, SessionMessageRole.PROMPT, "B会话写方案", False),
+                (2.0, SessionMessageRole.COMPLETION, "B完成。", False),
+            ],
+            at(D13, 10, 0),
+        )
+        site.router.picks.extend([Word("s-k0002"), Word("s-k0004")])
+        site.consume(turn_a)
+        site.consume(turn_b)
+        if reduced:
+            site.reduce()
+
+        records = site.session.picker.records
+        assert isinstance(records, TreeRecentRecords)
+        got = {(item.conversation, item.said, item.token, item.cleaned) for item in records.recent(at(D13, 10, 10))}
+        assert got == {
+            ("conv-a", "A会话写周报", "s-k0002", True),
+            ("conv-b", "B会话写方案", "s-k0004", True),
+        }
+
+        # conv-a 下一轮选词时，A 在「这场对话里的」，B 在「别的对话里的」，各对各的词
+        site.router.picks.append(Word("s-k0002"))
+        site.consume(site.turn("conv-a", at(D13, 10, 10), "继续改周报"))
+        mine, others = mine_and_others(_pick_user_messages(site)[-1])
+        assert mine == ["1. 04-13 10:00 他说「A会话写周报」→ 写周报"]
+        assert others == ["2. 04-13 10:00 他说「B会话写方案」→ 写方案"]
+    finally:
+        site.close()
+
+
+def test_1b_recent_skips_ambiguous_same_moment_entries_when_completed_at_collides_or_missing(
+    tmp_path: Path,
+) -> None:
+    """两场对话同秒开口且结束时刻也相同或缺失时，宁可跳过也不把 A 的词错挂到 B 会话下。"""
+
+    # 1. 同开口、同结束（10:00 → 10:01）
+    same_end = Site(tmp_path / "same-end")
+    try:
+        same_end.router.picks.extend([Word("s-k0002"), Word("s-k0004")])
+        same_end.consume(same_end.turn("conv-a", at(D13, 10, 0), "A会话写周报"))
+        same_end.consume(same_end.turn("conv-b", at(D13, 10, 0), "B会话写方案"))
+        records = same_end.session.picker.records
+        assert isinstance(records, TreeRecentRecords)
+        assert records.recent(at(D13, 10, 10)) == ()
+    finally:
+        same_end.close()
+
+    # 2. 同开口、小文件里为缺 completed_at 的旧 v1 行
+    missing_end = Site(tmp_path / "missing-end")
+    try:
+        (turn_a,) = missing_end.turns(
+            "conv-a",
+            [
+                (0.0, SessionMessageRole.PROMPT, "A会话写周报", False),
+                (1.0, SessionMessageRole.COMPLETION, "A完成。", False),
+            ],
+            at(D13, 10, 0),
+        )
+        (turn_b,) = missing_end.turns(
+            "conv-b",
+            [
+                (0.0, SessionMessageRole.PROMPT, "B会话写方案", False),
+                (2.0, SessionMessageRole.COMPLETION, "B完成。", False),
+            ],
+            at(D13, 10, 0),
+        )
+        missing_end.router.picks.extend([Word("s-k0002"), Word("s-k0004")])
+        missing_end.consume(turn_a)
+        missing_end.consume(turn_b)
+        (log_path,) = (tmp_path / "missing-end" / "data" / "behavior" / "session" / "pick_turns").iterdir()
+        v1_rows = [
+            {
+                "schema": PICK_TURN_SCHEMA_V1,
+                "at": at(D13, 10, 0).isoformat(),
+                "conversation": "conv-a",
+                "said": "A旧v1",
+            },
+            {
+                "schema": PICK_TURN_SCHEMA_V1,
+                "at": at(D13, 10, 0).isoformat(),
+                "conversation": "conv-b",
+                "said": "B旧v1",
+            },
+        ]
+        log_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in v1_rows) + "\n", encoding="utf-8")
+        records = missing_end.session.picker.records
+        assert isinstance(records, TreeRecentRecords)
+        assert records.recent(at(D13, 10, 10)) == ()
+    finally:
+        missing_end.close()
+
+
+def test_1b_remember_replaces_same_turn_in_hot_deque_without_evicting_older_turns(tmp_path: Path) -> None:
+    """同一轮重试写入热队列时原地替换旧条目，不占两格挤掉更早的轮。"""
+
+    site = Site(tmp_path)
+    try:
+        picker = site.session.picker
+        site.router.picks.extend([Word("s-k0002")] * 5)
+        for index in range(1, 4):
+            moment = at(D13, 9, index * 5)
+            asyncio.run(
+                picker.pick_turn(
+                    conversation="conv-hot",
+                    at=moment,
+                    material=f"他说：第{index}轮周报\n助手最后说：第{index}轮完成。",
+                    turn_id=f"conv-hot#{index}",
+                    completed_at=moment + timedelta(minutes=1),
+                )
+            )
+        # 重试第 2 轮（同 turn_id）：不应挤掉第 1 轮
+        moment_2 = at(D13, 9, 10)
+        asyncio.run(
+            picker.pick_turn(
+                conversation="conv-hot",
+                at=moment_2,
+                material="他说：第2轮周报\n助手最后说：第2轮重试完成。",
+                turn_id="conv-hot#2",
+                completed_at=moment_2 + timedelta(minutes=1),
+            )
+        )
+        # 热队列仍保留 1、2、3 三轮（且第 2 轮更新为重试后的材料）
+        hot_turns = list(picker._by_conversation["conv-hot"])
+        assert len(hot_turns) == 3
+        assert {item.turn_id for item in hot_turns} == {"conv-hot#1", "conv-hot#2", "conv-hot#3"}
+        second_hot = next(item for item in hot_turns if item.turn_id == "conv-hot#2")
+        assert "第2轮重试完成" in second_hot.material
+    finally:
+        site.close()
+
+
+def _keep_only_lines_of(site_root: Path, conversation: str) -> None:
+    """模拟别的对话那一行没写成：小文件里只留 ``conversation`` 的行。"""
+
+    (log_path,) = (site_root / "data" / "behavior" / "session" / "pick_turns").iterdir()
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    kept = [line for line in lines if json.loads(line)["conversation"] == conversation]
+    assert len(kept) == 1 and len(lines) == 2
+    log_path.write_text(kept[0] + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("reduced", [False, True], ids=["unsealed", "on-tree"])
+def test_1b_recent_never_pins_a_conversation_whose_line_is_missing_onto_the_other_one(
+    tmp_path: Path, reduced: bool
+) -> None:
+    """A、B 同在 10:00 开口（10:01、10:02 完成），两条判断都落盘、只有 B 的小文件行写成：``recent()`` 只列 B 自己那条，
+    A 的词绝不挂到 B 名下（B 下一轮也续不到 A 的词）。"""
+
+    site = Site(tmp_path)
+    try:
+        (turn_a,) = site.turns(
+            "conv-a",
+            [
+                (0.0, SessionMessageRole.PROMPT, "A会话写周报", False),
+                (1.0, SessionMessageRole.COMPLETION, "A完成。", False),
+            ],
+            at(D13, 10, 0),
+        )
+        (turn_b,) = site.turns(
+            "conv-b",
+            [
+                (0.0, SessionMessageRole.PROMPT, "B会话写方案", False),
+                (2.0, SessionMessageRole.COMPLETION, "B完成。", False),
+            ],
+            at(D13, 10, 0),
+        )
+        site.router.picks.extend([Word("s-k0002"), Word("s-k0004")])
+        site.consume(turn_a)
+        site.consume(turn_b)
+        if reduced:
+            site.reduce()
+        _keep_only_lines_of(tmp_path, "conv-b")
+
+        records = site.session.picker.records
+        assert isinstance(records, TreeRecentRecords)
+        got = [(item.conversation, item.said, item.token) for item in records.recent(at(D13, 10, 10))]
+        assert got == [("conv-b", "B会话写方案", "s-k0004")]
+
+        site.router.picks.append(Word("s-k0004"))
+        site.consume(site.turn("conv-b", at(D13, 10, 10), "继续改方案"))
+        mine, others = mine_and_others(_pick_user_messages(site)[-1])
+        assert mine == ["1. 04-13 10:00 他说「B会话写方案」→ 写方案"]
+        assert others == []
+    finally:
+        site.close()
+
+
+@pytest.mark.parametrize("reduced", [False, True], ids=["unsealed", "on-tree"])
+def test_1b_recent_never_pins_a_not_event_line_onto_a_same_moment_record_whose_line_is_missing(
+    tmp_path: Path, reduced: bool
+) -> None:
+    """A（10:00–10:01，选了词）判断落盘、小文件行没写成；同刻的 B（10:00–10:02）判为非事件、只写了小文件行：
+    两侧各只一条也要对上完成时刻，``recent()`` 不把 B 的话挂到 A 的词上，B 下一轮也没有可续的记录。"""
+
+    site = Site(tmp_path)
+    try:
+        (turn_a,) = site.turns(
+            "conv-a",
+            [
+                (0.0, SessionMessageRole.PROMPT, "A会话写周报", False),
+                (1.0, SessionMessageRole.COMPLETION, "A完成。", False),
+            ],
+            at(D13, 10, 0),
+        )
+        (turn_b,) = site.turns(
+            "conv-b",
+            [
+                (0.0, SessionMessageRole.PROMPT, "B会话聊天气", False),
+                (2.0, SessionMessageRole.COMPLETION, "B完成。", False),
+            ],
+            at(D13, 10, 0),
+        )
+        site.router.picks.extend([Word("s-k0002"), NONE])
+        site.consume(turn_a)
+        site.consume(turn_b)
+        if reduced:
+            site.reduce()
+        _keep_only_lines_of(tmp_path, "conv-b")
+
+        records = site.session.picker.records
+        assert isinstance(records, TreeRecentRecords)
+        assert records.recent(at(D13, 10, 10)) == ()
+
+        site.router.picks.append(Word("s-k0004"))
+        site.consume(site.turn("conv-b", at(D13, 10, 10), "接着聊"))
+        assert mine_and_others(_pick_user_messages(site)[-1]) == ([], [])
+    finally:
+        site.close()
+
+
+def test_1b_recent_skips_when_the_only_line_cannot_tell_two_same_moment_records_apart(tmp_path: Path) -> None:
+    """同刻两条记录、小文件只有一行：两条记录结束时刻也相同，或那一行缺 ``completed_at``（旧 ``v1``）时，一条都不列。"""
+
+    same_end = Site(tmp_path / "same-end")
+    try:
+        same_end.router.picks.extend([Word("s-k0002"), Word("s-k0004")])
+        same_end.consume(same_end.turn("conv-a", at(D13, 10, 0), "A会话写周报"))
+        same_end.consume(same_end.turn("conv-b", at(D13, 10, 0), "B会话写方案"))
+        _keep_only_lines_of(tmp_path / "same-end", "conv-b")
+        records = same_end.session.picker.records
+        assert isinstance(records, TreeRecentRecords)
+        assert records.recent(at(D13, 10, 10)) == ()
+    finally:
+        same_end.close()
+
+    missing_end = Site(tmp_path / "missing-end")
+    try:
+        (turn_a,) = missing_end.turns(
+            "conv-a",
+            [
+                (0.0, SessionMessageRole.PROMPT, "A会话写周报", False),
+                (1.0, SessionMessageRole.COMPLETION, "A完成。", False),
+            ],
+            at(D13, 10, 0),
+        )
+        (turn_b,) = missing_end.turns(
+            "conv-b",
+            [
+                (0.0, SessionMessageRole.PROMPT, "B会话写方案", False),
+                (2.0, SessionMessageRole.COMPLETION, "B完成。", False),
+            ],
+            at(D13, 10, 0),
+        )
+        missing_end.router.picks.extend([Word("s-k0002"), Word("s-k0004")])
+        missing_end.consume(turn_a)
+        missing_end.consume(turn_b)
+        (log_path,) = (tmp_path / "missing-end" / "data" / "behavior" / "session" / "pick_turns").iterdir()
+        v1_row = {
+            "schema": PICK_TURN_SCHEMA_V1,
+            "at": at(D13, 10, 0).isoformat(),
+            "conversation": "conv-b",
+            "said": "B旧v1",
+        }
+        log_path.write_text(json.dumps(v1_row, ensure_ascii=False) + "\n", encoding="utf-8")
+        records = missing_end.session.picker.records
+        assert isinstance(records, TreeRecentRecords)
+        assert records.recent(at(D13, 10, 10)) == ()
+    finally:
+        missing_end.close()
+
+
+def test_1b_restart_cleans_legacy_v1_cold_turns_but_not_v2_ones(tmp_path: Path) -> None:
+    """重启冷读进【这场对话里之前的几轮】：旧 ``v1`` 行先去噪（图片标记去掉），已去噪的 ``v2`` 行原样截断、不再跑正则。"""
+
+    directory = tmp_path / "data" / "behavior" / "session" / "pick_turns"
+    directory.mkdir(parents=True)
+    rows = [
+        {
+            "schema": PICK_TURN_SCHEMA_V1,
+            "at": at(D13, 9, 0).isoformat(),
+            "conversation": "conv-cold",
+            "said": "[Image: source: /tmp/a.png] 帮我排查卡顿",
+        },
+        {
+            "schema": PICK_TURN_SCHEMA,
+            "at": at(D13, 9, 5).isoformat(),
+            "conversation": "conv-cold",
+            "said": "核对 100%|…| 2/2 的结果",
+            "turn_id": None,
+            "completed_at": at(D13, 9, 6).isoformat(),
+            "workspace": None,
+            "thread_id": None,
+        },
+    ]
+    (directory / f"{D13.isoformat()}.jsonl").write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8"
+    )
+
+    site = Site(tmp_path)
+    try:
+        records = site.session.picker.records
+        assert isinstance(records, TreeRecentRecords)
+        assert [item.cleaned for item in records.earlier(conversation="conv-cold", at=at(D13, 9, 20), limit=3)] == [
+            False,
+            True,
+        ]
+        site.router.picks.append(Word("s-k0002"))
+        site.consume(site.turn("conv-cold", at(D13, 9, 20), "接着排查"))
+        assert _earlier_body(_pick_user_messages(site)[-1]) == "\n\n".join(
+            ["（09:00）\n他说：帮我排查卡顿", "（09:05）\n他说：核对 100%|…| 2/2 的结果"]
+        )
     finally:
         site.close()

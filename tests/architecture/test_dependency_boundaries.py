@@ -1129,6 +1129,7 @@ def test_the_vocabulary_reaches_the_model_only_through_its_one_caller() -> None:
         "counted",
         "rules",
         "config",
+        "pick.excerpt",
         "pick.prompt",
     )
     missing = [name for name in deterministic if f"habitus.behavior.kinds.{name}" not in graph]

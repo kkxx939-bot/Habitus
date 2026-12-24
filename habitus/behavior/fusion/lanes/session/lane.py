@@ -29,16 +29,19 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, tzinfo
 from enum import Enum
 from typing import Protocol
 
 from habitus.behavior.fusion.errors import BehaviorFusionError
+from habitus.behavior.fusion.lanes.session.config import SessionLaneConfig
 from habitus.behavior.fusion.lanes.session.material import (
     ANSWERED_LABEL,
     question_calls,
+    render_instruction,
     render_turn,
     without_answered,
 )
@@ -48,7 +51,12 @@ from habitus.behavior.fusion.lanes.session.model import (
     decode_turn,
     encode_turn,
 )
-from habitus.behavior.fusion.lanes.session.picking import NOTICE_DESCRIPTION, TurnPick, TurnPicker
+from habitus.behavior.fusion.lanes.session.picking import (
+    NOTICE_DESCRIPTION,
+    ThreadLifecyclePicker,
+    TurnPick,
+    TurnPicker,
+)
 from habitus.behavior.fusion.lanes.session.recorder import SessionTurnRecorder
 from habitus.behavior.fusion.lanes.session.reminders import (
     AnsweredQuestion,
@@ -66,6 +74,7 @@ from habitus.behavior.fusion.lanes.session.service import (
     RETRY_DETERMINISTIC,
     RETRY_INVALID,
     RETRY_UNAVAILABLE,
+    DescribedTurn,
     SessionTurnDescriber,
 )
 from habitus.behavior.kinds.ids import Lane, not_event_token
@@ -247,13 +256,13 @@ class SessionLane:
         if not turn.answered:
             return TurnOutcome(turn, TurnDisposition.UNANSWERED)
         if self.recorder.is_recorded(turn, covered):
-            await asyncio.to_thread(_settle_recorded, self.reminders, self.recorder, self.tree, turn)
+            await asyncio.to_thread(_settle_recorded, self, turn)
             return TurnOutcome(turn, TurnDisposition.ALREADY_RECORDED)
         try:
             interrupted = await asyncio.to_thread(self.recorder.interrupted, turn)
             if interrupted is not None:
                 judgement_id = await asyncio.to_thread(self.recorder.resume, turn, interrupted, sources=sources)
-                await asyncio.to_thread(_settle_interrupted, self.reminders, turn.key, interrupted.unreadable)
+                await asyncio.to_thread(_settle_interrupted, self, turn.key, interrupted.unreadable)
                 resumed = TurnDisposition.ERROR if interrupted.unreadable else TurnDisposition.ALREADY_RECORDED
                 return TurnOutcome(turn, resumed, judgement_id)
             if turn.notice_only:
@@ -268,8 +277,9 @@ class SessionLane:
             return await self._error(turn, RetryCause.UNAVAILABLE, sources)
         except DESCRIBE_INVALID:
             return await self._error(turn, RetryCause.INVALID, sources)
-        # 在 try 外面：口漏出的错不会被当成描述失败、把刚记下的判断撤成「错误」
+        # 在 try 外面：口漏出的错不会被当成描述失败、把刚记下的判断撤成「错误」；影子判同放在白天判之后
         await _announce(self.turn_recorded, outcome)
+        await _run_shadow(self.picker, turn.key)
         return outcome
 
     async def retry(self, turn: SessionTurn, *, commit: bool = True) -> TurnOutcome:
@@ -280,20 +290,23 @@ class SessionLane:
 
         if await asyncio.to_thread(_on_tree, self.tree, self.recorder, turn):
             if commit:
-                await asyncio.to_thread(_commit_pending_staged, self.reminders, turn.key)
+                await asyncio.to_thread(_commit_turn, self, turn.key)
             return TurnOutcome(turn, TurnDisposition.ALREADY_RECORDED)
         unfinished = await asyncio.to_thread(self.recorder.readable_unfinished, turn)
         if unfinished is not None:
             judgement_id = await asyncio.to_thread(self.recorder.resume, turn, unfinished)
             if commit:
-                await asyncio.to_thread(_commit_pending_staged, self.reminders, turn.key)
+                await asyncio.to_thread(_commit_turn, self, turn.key)
             return TurnOutcome(turn, TurnDisposition.RECORDED, judgement_id)
         try:
-            return await self._describe(turn, (), commit=commit)
+            outcome = await self._describe(turn, (), commit=commit)
         except Exception:
             # 被杀 / 取消（BaseException）不撤：留给下一次接着写完；上一次中途被杀剩下的由重试编排撤回（``abandon``）
             await asyncio.to_thread(self.withdraw, turn)
             raise
+        if commit:
+            await _run_shadow(self.picker, turn.key)
+        return outcome
 
     def retried(self, turn: SessionTurn) -> bool:
         """``retry`` 写回的这一轮还在不在：落了树（这一支那天有一条从这一轮开口那一刻开始的行为），或判断还在存储里、凭据
@@ -301,13 +314,13 @@ class SessionLane:
 
         found = self.recorder.readable_pending(turn) or _on_tree(self.tree, self.recorder, turn)
         if found:
-            _commit_pending_staged(self.reminders, turn.key)
+            _commit_turn(self, turn.key)
         return found
 
     def withdraw(self, turn: SessionTurn) -> None:
         """撤回这一轮写到一半的重试，回到重试之前的样子（原「错误」不动）：重试失败时、上一次中途被杀剩下的那一项丢弃时。"""
 
-        _discard_staged(self.reminders, turn.key)
+        _discard_turn(self, turn.key)
         self.recorder.withdraw(turn)
 
     async def _describe(self, turn: SessionTurn, sources: tuple[str, ...], *, commit: bool = True) -> TurnOutcome:
@@ -322,26 +335,14 @@ class SessionLane:
             () if open_at is None else await asyncio.to_thread(_open_reminders, self.reminders, open_at, turn.identity)
         )
         described = await self.describer.describe(shown, pending)
-        picked = await self.picker.pick_turn(
-            conversation=turn.identity,
-            at=turn.instructed_at.astimezone(self.recorder.zone),
-            material=render_turn(shown, config=self.describer.config),
-        )
-        kind_token, continued_token = (
-            (picked.kind_token, picked.continued_token) if isinstance(picked, TurnPick) else (picked, None)
-        )
+        kind_token, continued_token = await _pick(self.picker, turn, shown, self.describer.config, self.recorder.zone)
         resolved = tuple(ReminderResponse(pending[n - 1].reminder_id, p) for n, p in described.description.responses)
         await asyncio.to_thread(_stage_or_clear, self.reminders, turn.key, resolved, open_at)
-        judgement_id = await asyncio.to_thread(
-            self.recorder.record,
-            turn,
-            described.description,
-            kind_token=kind_token,
-            validation_attempts=described.validation_attempts,
-            sources=sources,
-        )
+        judgement_id = await asyncio.to_thread(_record_or_discard, self, turn, described, kind_token, sources)
         if commit and resolved and open_at is not None:
             await asyncio.to_thread(_commit_responses, self.reminders, turn.key, resolved, open_at)
+        if commit and isinstance(self.picker, ThreadLifecyclePicker):
+            await asyncio.to_thread(self.picker.commit_thread, turn.key)
         return TurnOutcome(
             turn, TurnDisposition.RECORDED, judgement_id, described.validation_attempts, kind_token, continued_token
         )
@@ -350,19 +351,15 @@ class SessionLane:
         """后台通知轮：不调模型，写一条代码给的「非事件」判断（后台任务回来不算一件事）。"""
 
         judgement_id = await asyncio.to_thread(
-            self.recorder.record,
-            turn,
-            NOTICE_DESCRIPTION,
-            kind_token=not_event_token(Lane.SESSION),
-            validation_attempts=1,
-            sources=sources,
-        )
+            self.recorder.record, turn, NOTICE_DESCRIPTION, kind_token=not_event_token(Lane.SESSION),
+            validation_attempts=1, sources=sources,
+        )  # fmt: skip
         return TurnOutcome(turn, TurnDisposition.RECORDED, judgement_id)
 
     async def _error(self, turn: SessionTurn, cause: RetryCause, sources: tuple[str, ...]) -> TurnOutcome:
-        """先丢掉可能残留的暂存反馈，再落「错误」（下游不等它），把这一轮放进重试堆；堆满了就只是「错误」。"""
+        """先丢掉可能残留的暂存反馈与线程变更，再落「错误」（下游不等它），把这一轮放进重试堆；堆满了就只是「错误」。"""
 
-        await asyncio.to_thread(_discard_staged, self.reminders, turn.key)
+        await asyncio.to_thread(_discard_turn, self, turn.key)
         failed = await asyncio.to_thread(self.recorder.record_error, turn, sources=sources)
         await asyncio.to_thread(self._keep, turn, cause)
         return TurnOutcome(turn, TurnDisposition.ERROR, failed)
@@ -383,16 +380,16 @@ class SessionLane:
                 outcomes.append(TurnOutcome(turn, TurnDisposition.UNANSWERED))
                 continue
             if self.recorder.is_recorded(turn, covered) or self._landed(turn):
-                _settle_recorded(self.reminders, self.recorder, self.tree, turn)
+                _settle_recorded(self, turn)
                 outcomes.append(TurnOutcome(turn, TurnDisposition.ALREADY_RECORDED))
                 continue
             interrupted = self.recorder.interrupted(turn)
             if interrupted is not None:
                 judgement_id = self.recorder.resume(turn, interrupted)
-                _settle_interrupted(self.reminders, turn.key, interrupted.unreadable)
+                _settle_interrupted(self, turn.key, interrupted.unreadable)
                 outcomes.append(TurnOutcome(turn, TurnDisposition.ALREADY_RECORDED, judgement_id))
                 continue
-            _discard_staged(self.reminders, turn.key)
+            _discard_turn(self, turn.key)
             failed = self.recorder.record_error(turn)
             self._keep(turn, RetryCause.DAMAGED)
             outcomes.append(TurnOutcome(turn, TurnDisposition.ERROR, failed))
@@ -475,13 +472,11 @@ def _readable_recorded(recorder: SessionTurnRecorder, tree: BehaviorTree | None,
     return True if tree is None else _on_tree(tree, recorder, turn)
 
 
-def _settle_recorded(
-    reminders: ReminderFeedback, recorder: SessionTurnRecorder, tree: BehaviorTree | None, turn: SessionTurn
-) -> None:
-    if _readable_recorded(recorder, tree, turn):
-        _commit_pending_staged(reminders, turn.key)
+def _settle_recorded(lane: SessionLane, turn: SessionTurn) -> None:
+    if _readable_recorded(lane.recorder, lane.tree, turn):
+        _commit_turn(lane, turn.key)
     else:
-        _discard_staged(reminders, turn.key)
+        _discard_turn(lane, turn.key)
 
 
 def _commit_responses(
@@ -494,34 +489,73 @@ def _commit_responses(
         reminders.respond(turn_key, response, at=at)
 
 
-def _commit_pending_staged(reminders: ReminderFeedback, turn_key: str) -> None:
-    if isinstance(reminders, ScopedReminderFeedback):
-        reminders.commit_staged(turn_key)
+def _settle_interrupted(lane: SessionLane, turn_key: str, unreadable: bool) -> None:
+    (_discard_turn if unreadable else _commit_turn)(lane, turn_key)
 
 
-def _discard_staged(reminders: ReminderFeedback, turn_key: str) -> None:
-    if isinstance(reminders, ScopedReminderFeedback):
-        reminders.discard_staged(turn_key)
+def _commit_turn(lane: SessionLane, turn_key: str) -> None:
+    if isinstance(lane.reminders, ScopedReminderFeedback):
+        lane.reminders.commit_staged(turn_key)
+    if isinstance(lane.picker, ThreadLifecyclePicker):
+        lane.picker.commit_thread(turn_key)
 
 
-def _settle_interrupted(reminders: ReminderFeedback, turn_key: str, unreadable: bool) -> None:
-    if unreadable:
-        _discard_staged(reminders, turn_key)
-    else:
-        _commit_pending_staged(reminders, turn_key)
+def _discard_turn(lane: SessionLane, turn_key: str) -> None:
+    if isinstance(lane.reminders, ScopedReminderFeedback):
+        lane.reminders.discard_staged(turn_key)
+    if isinstance(lane.picker, ThreadLifecyclePicker):
+        lane.picker.discard_thread(turn_key)
+
+
+def _record_or_discard(
+    lane: SessionLane, turn: SessionTurn, described: DescribedTurn, kind_token: str, sources: tuple[str, ...]
+) -> str:
+    try:
+        return lane.recorder.record(
+            turn, described.description, kind_token=kind_token, validation_attempts=described.validation_attempts,
+            sources=sources,
+        )  # fmt: skip
+    except Exception:
+        if (
+            isinstance(lane.picker, ThreadLifecyclePicker)
+            and lane.recorder.interrupted(turn) is None
+            and not lane.recorder.is_recorded(turn)
+        ):
+            lane.picker.discard_thread(turn.key)
+        raise
+
+
+async def _pick(
+    picker: TurnPicker, turn: SessionTurn, shown: SessionTurn, config: SessionLaneConfig, zone: tzinfo
+) -> tuple[str, str | None]:
+    """选词：同一份材料、脱敏完整原话与轮次元数据；线程变更只暂存，等这一轮记成再提交。"""
+
+    picked = await picker.pick_turn(
+        conversation=turn.identity, at=turn.instructed_at.astimezone(zone), material=render_turn(shown, config=config),
+        instruction=render_instruction(shown), turn_id=turn.key, completed_at=turn.completed_at.astimezone(zone),
+        workspace=turn.workspace, is_opener=turn.start_sequence == 0, stage_thread=True,
+    )  # fmt: skip
+    return (picked.kind_token, picked.continued_token) if isinstance(picked, TurnPick) else (picked, None)
+
+
+async def _run_shadow(picker: TurnPicker, turn_key: str) -> None:
+    """这一轮判断落盘且通知白天判之后运行影子判同；出任何错只写日志，绝不连累已落盘的判断。"""
+
+    if not isinstance(picker, ThreadLifecyclePicker):
+        return
+    try:
+        await picker.run_shadow(turn_key)
+    except Exception:
+        logging.getLogger(__name__).warning("shadow cross-session check for %s failed", turn_key, exc_info=True)
 
 
 def _retry_item(turn: SessionTurn, cause: RetryCause, recorder: SessionTurnRecorder) -> RetryItem:
     """这一轮放进重试堆的那一项（按开口那天进堆，裁定 68）。"""
 
     return RetryItem(
-        retry_id(RetryKind.TURN, turn.key),
-        RetryKind.TURN,
-        cause,
-        _local_day(turn, recorder),
-        recorder.clock(),
+        retry_id(RetryKind.TURN, turn.key), RetryKind.TURN, cause, _local_day(turn, recorder), recorder.clock(),
         encode_turn(turn),
-    )
+    )  # fmt: skip
 
 
 class TurnHandler:

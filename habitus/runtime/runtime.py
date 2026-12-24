@@ -60,6 +60,7 @@ from habitus.runtime.foresight_outlet import ClaimedReminder
 from habitus.runtime.health import RuntimeHealthReport, RuntimeHealthService
 from habitus.runtime.lifecycle import LifecycleWorkerState
 from habitus.runtime.lifecycle_sources import memory_jobs_restored
+from habitus.runtime.pick_workspaces import staged_workspaces
 from habitus.runtime.runtime_jobs import FailedMemoryJobOperations, MemoryJobAbandonResult, MemoryJobRetryResult
 from habitus.runtime.runtime_lifecycle import RuntimeLifecycle, publish_source_delivery_gauges
 from habitus.runtime.runtime_state import RuntimeState, RuntimeStateError
@@ -441,25 +442,24 @@ class Runtime:
         )
         adaptation = self._conversation_adapters.adapt(protocol, payload, context)
         resolved_after_turn = adaptation.after_turn if after_turn is None else after_turn
-        ingress = None
-        if delivery_id is not None:
-            request_digest = conversation_source_request_digest(
-                conversation_id=address.conversation_id,
-                started_on=address.started_on,
-                protocol=protocol,
-                batch=adaptation.batch,
-                after_turn=resolved_after_turn,
-                omit_tool_call_ids=omit_tool_call_ids,
-            )
-            ingress = ConversationIngressRequest(delivery_id, request_digest)
-        ingest = await self.append_conversation(
-            address,
-            adaptation.batch,
+        request_digest = conversation_source_request_digest(
+            conversation_id=address.conversation_id,
+            started_on=address.started_on,
+            protocol=protocol,
+            batch=adaptation.batch,
             after_turn=resolved_after_turn,
             omit_tool_call_ids=omit_tool_call_ids,
-            ingress=ingress,
-            protocol=protocol,
         )
+        ingress = None if delivery_id is None else ConversationIngressRequest(delivery_id, request_digest)
+        with staged_workspaces(self.components.conversation, protocol, payload, adaptation.batch):
+            ingest = await self.append_conversation(
+                address,
+                adaptation.batch,
+                after_turn=resolved_after_turn,
+                omit_tool_call_ids=omit_tool_call_ids,
+                ingress=ingress,
+                protocol=protocol,
+            )
         return RuntimeConversationProtocolIngestResult(adaptation, ingest, resolved_after_turn)
 
     def conversation_protocols(self) -> tuple[str, ...]:

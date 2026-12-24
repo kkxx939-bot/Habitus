@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from habitus.behavior.fusion.lanes.session import SessionMessageRole, TurnDisposition, TurnHandler
+from habitus.behavior.kinds.pick.excerpt import head_tail_excerpt
 from habitus.behavior.kinds.pick.picker import TurnPickResult
 from habitus.behavior.model import BehaviorKind
 from habitus.behavior.retry import RetryCause, RetryKind
@@ -469,25 +470,63 @@ def test_c23_recent_records_are_the_last_eight_plus_the_last_three_of_this_conve
     lines = record_lines(text)
     assert len(lines) == 9
     for index, line in zip((2, 6, 9, 3, 4, 5, 7, 8, 10), lines, strict=True):
-        assert said[index][:60] in line
+        assert head_tail_excerpt(said[index], 60) in line
         assert "写报告" in line  # 归到的词名
     assert not any(said[1] in line for line in lines)
-    assert long_said[:61] not in lines[-1]  # 他当时说的只给前 60 字
+    expected_long = head_tail_excerpt(long_said, 60)
+    assert len(expected_long) == 60 and "…" in expected_long
+    assert expected_long in lines[-1] and long_said[:61] not in lines[-1]
     numbers = [int(re.match(r"^\s*(\d+)", line)[1]) for line in lines]  # type: ignore[index]
     assert numbers == list(range(1, 10))
     block = section(text, "【最近的记录】")
     assert block[0] == "这场对话里的：" and block[4] == "别的对话里的："
 
 
-def test_c23b_with_nothing_from_this_conversation_yet_its_part_says_so_and_a_continue_reaches_the_other_part(
-    site: Site,
+def test_c23b_with_nothing_from_this_conversation_yet_cross_conversation_continue_is_rejected(
+    tmp_path: Path,
 ) -> None:
-    """这场对话里还没有记录时"这场对话里的"一段写"（还没有）"；接别的对话里那一条的 continue 按它的编号照样落成续话。"""
+    """这场对话里还没有记录时"这场对话里的"一段写"（还没有）"；跨对话 continue 被校验拒绝：
+    ① 重问后改选合法词成功；② 显式连续 3 次跨对话 continue 用尽重问落「待定」（绝不落成续话，也不掉到默认 none）。"""
 
-    site.record("conv-a", at(DAY, 9), "帮我写一份本周周报", Word("s-k0005"))
-    site.record("conv-b", at(DAY, 10), "周报写得怎么样了", Continue(said="帮我写一份本周周报"))
-    text = site.router.texts("pick")[-1]
-    block = section(text, "【最近的记录】")
-    assert block[:3] == ["这场对话里的：", "（还没有）", "别的对话里的："]
-    assert record_number(text, "帮我写一份本周周报") == 1
-    assert sorted(marker(str(item["kind_token"])) for item in occurrences(site)) == ["s-k0005", "续话"]
+    retry_site = Site(tmp_path / "retry-word")
+    try:
+        retry_site.record("conv-a", at(DAY, 9), "帮我写一份本周周报", Word("s-k0005"))
+        retry_site.router.picks.append(Continue(said="帮我写一份本周周报"))
+        retry_site.record("conv-b", at(DAY, 10), "周报写得怎么样了", Word("s-k0002"))
+        text = retry_site.router.texts("pick")[-1]
+        block = section(text, "【最近的记录】")
+        assert block[:3] == ["这场对话里的：", "（还没有）", "别的对话里的："]
+        assert record_number(text, "帮我写一份本周周报") == 1
+        assert retry_site.router.count("pick") == 1 + 2
+        assert sorted(marker(str(item["kind_token"])) for item in occurrences(retry_site)) == ["s-k0002", "s-k0005"]
+    finally:
+        retry_site.close()
+
+    exhaust_site = Site(tmp_path / "exhaust-pending")
+    try:
+        exhaust_site.record("conv-a", at(DAY, 9), "帮我写一份本周周报", Word("s-k0005"))
+        exhaust_site.router.picks.extend([Continue(said="帮我写一份本周周报"), Continue(said="帮我写一份本周周报")])
+        exhaust_site.record("conv-b", at(DAY, 10), "周报写得怎么样了", Continue(said="帮我写一份本周周报"))
+        assert exhaust_site.router.count("pick") == 1 + 3
+        assert sorted(marker(str(item["kind_token"])) for item in occurrences(exhaust_site)) == ["s-k0005", "待定"]
+    finally:
+        exhaust_site.close()
+
+    # 这场对话自己已有记录（编号 1），但 continue 指向别的对话里的编号 2，同样被拒并重问
+    mixed_site = Site(tmp_path / "mixed-mine-and-other")
+    try:
+        mixed_site.record("conv-a", at(DAY, 9), "帮我写一份本周周报", Word("s-k0005"))
+        mixed_site.record("conv-b", at(DAY, 9, 10), "帮我写一份项目方案", Word("s-k0004"))
+        mixed_site.router.picks.append(Continue(said="帮我写一份本周周报"))
+        mixed_site.record("conv-b", at(DAY, 10), "顺便看看周报", Word("s-k0002"))
+        text = mixed_site.router.texts("pick")[-1]
+        assert record_number(text, "帮我写一份项目方案") == 1
+        assert record_number(text, "帮我写一份本周周报") == 2
+        assert mixed_site.router.count("pick") == 2 + 2
+        assert sorted(marker(str(item["kind_token"])) for item in occurrences(mixed_site)) == [
+            "s-k0002",
+            "s-k0004",
+            "s-k0005",
+        ]
+    finally:
+        mixed_site.close()

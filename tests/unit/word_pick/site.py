@@ -39,6 +39,7 @@ CST = timezone(timedelta(hours=8))
 SUBJECT = "家庭成员A"
 DESCRIBE_NAME = "behavior_session_turn"
 OLD_CLASSIFY_NAME = "behavior_kind_classify"
+VERIFY_NAME = "behavior_cross_session_verify"
 VOCABULARY_HEADER = "【词表】"
 RECORDS_HEADER = "【最近的记录】"
 
@@ -92,6 +93,14 @@ class Raw:
     text: str
 
 
+@dataclass(frozen=True)
+class Verify:
+    """跨会话判同器（``behavior_cross_session_verify``）的一条脚本化答复。"""
+
+    attach: int | None = None
+    reason: str = "不同任务"
+
+
 NONE = Pick("none")
 MISSING = Pick("missing")
 
@@ -119,6 +128,8 @@ class Router:
         self.calls: list[Call] = []
         self.picks: list[object] = []
         self.pick_default: object = NONE
+        self.verifies: list[object] = []
+        self.verify_default: object = Verify(None, "默认不挂载")
         self.describes: list[object] = []
         self.describe_count = 0
 
@@ -139,6 +150,8 @@ class Router:
             if name == DESCRIBE_NAME
             else "classify"
             if name == OLD_CLASSIFY_NAME
+            else "verify"
+            if name == VERIFY_NAME
             else "pick"
             if VOCABULARY_HEADER in text
             else "other"
@@ -148,6 +161,8 @@ class Router:
         self.calls.append(Call(kind, name, text, messages, schema))
         if kind == "describe":
             answer = self._describe(schema)
+        elif kind == "verify":
+            answer = self._verify(text)
         elif kind == "pick":
             answer = self._pick(text)
         elif kind == "classify":
@@ -169,6 +184,21 @@ class Router:
         if schema is not None and "responses" in schema.get("required", ()) and "responses" not in body:
             body = {**body, "responses": []}
         return json.dumps(body, ensure_ascii=False)
+
+    def _verify(self, text: str) -> str | BaseException:
+        scripted = self.verifies.pop(0) if self.verifies else self.verify_default
+        if callable(scripted):
+            scripted = scripted(text)
+        if isinstance(scripted, BaseException):
+            return scripted
+        if isinstance(scripted, Raw):
+            return scripted.text
+        if isinstance(scripted, Verify):
+            body: dict[str, object] = {"attach": scripted.attach, "reason": scripted.reason}
+            return json.dumps(body, ensure_ascii=False)
+        if isinstance(scripted, dict):
+            return json.dumps(scripted, ensure_ascii=False)
+        raise AssertionError(f"unknown scripted verify {scripted!r}")
 
     def _pick(self, text: str) -> str | BaseException:
         scripted = self.picks.pop(0) if self.picks else self.pick_default
@@ -470,6 +500,7 @@ __all__ = [
     "Raw",
     "Router",
     "Site",
+    "Verify",
     "Word",
     "at",
     "config",

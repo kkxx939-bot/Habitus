@@ -142,7 +142,7 @@ def test_a_turn_handled_late_sees_only_the_turns_that_came_before_it(site: Site)
 
 
 def test_a_late_turn_after_the_conversation_memory_is_full_sees_only_earlier_moments(site: Site) -> None:
-    """这场对话进程里记满了（3 轮）以后补回早的一轮：不含时刻比它晚的轮。"""
+    """这场对话进程里记满了（3 轮）以后补回早的一轮：不含时刻比它晚的轮，被热队列挤掉的第 1 轮经冷读补回并按时间排序。"""
 
     said = ["第一轮写周报", "第二轮补第二节", "第三轮改标题", "第五轮再检查一遍"]
     turns = [site.turn("conv-1", at(DAY, 10, minute), text) for minute, text in zip((0, 5, 10, 20), said, strict=True)]
@@ -151,4 +151,9 @@ def test_a_late_turn_after_the_conversation_memory_is_full_sees_only_earlier_mom
     consume_each(site, [*turns, late])
     shown = earlier_section(pick_users(site)[4])
     assert "第五轮再检查一遍" not in shown and "第四轮晚到的一轮" not in shown
-    assert "第二轮补第二节" in shown and "第三轮改标题" in shown
+    assert "第一轮写周报" in shown and "第二轮补第二节" in shown and "第三轮改标题" in shown
+    assert shown.index("第一轮写周报") < shown.index("第二轮补第二节") < shown.index("第三轮改标题")
+    blocks = shown.split("\n\n")
+    assert len(blocks) == 3
+    assert blocks[0] == "（10:00）\n他说：第一轮写周报"
+    assert "助手最后说：" in blocks[1] and "助手最后说：" in blocks[2]

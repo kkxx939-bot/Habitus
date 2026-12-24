@@ -48,11 +48,12 @@ from habitus.memory.workflow import (
 )
 from habitus.model_client import StructuredChatClient
 from habitus.runtime.assembly_shared import AssemblyShared
-from habitus.runtime.behavior import BehaviorBranches
+from habitus.runtime.behavior import BehaviorBranches, behavior_domain_configs
 from habitus.runtime.components import RuntimeConversation
 from habitus.runtime.foresight_outlet import ReminderOutlet
 from habitus.runtime.lifecycle_idle import fully_sealed
 from habitus.runtime.lifecycle_retry import retry_ledger
+from habitus.runtime.pick_workspaces import WorkspaceLog
 from habitus.runtime.session_lane import (
     BehaviorSessionConsumer,
     answered_question_tools,
@@ -226,7 +227,7 @@ def build_source_delivery(
 ) -> SourceDelivery:
     source_config = config.conversation.source
     observe = _observe_envelope(outlet, shared, enabled=behavior is not None)
-    session_consumer = _session_consumer(stores, behavior, shared, observe=observe)
+    session_consumer = _session_consumer(config, stores, behavior, shared, observe=observe)
     inspector = ConversationConsumerStateInspector(stores.outcomes)
     fence = ConversationConsumerExecutionFence(
         shared.path_lock,
@@ -245,7 +246,7 @@ def build_source_delivery(
         },
         observer=shared.observer,
     )
-    salvage = _salvage(config, behavior, shared, observe=observe)
+    salvage = _salvage(config, behavior, shared, observe=observe, workspaces=session_consumer.workspaces)
     recovery = ConversationSourceRecovery(
         stores.sources,
         delivery,
@@ -271,9 +272,30 @@ def build_source_delivery(
         inspector=inspector,
         fence=fence,
         delivery=delivery,
-        coordinator=ConversationSourceCoordinator(stores.sources, delivery, on_start=observe),
+        coordinator=_coordinator(stores, delivery, observe, session_consumer),
         recovery=recovery,
         releaser=releaser,
+    )
+
+
+def _coordinator(
+    stores: SourceStores,
+    delivery: ConversationConsumerDelivery,
+    observe: Callable[[ConversationSourceEnvelope], None] | None,
+    consumer: BehaviorSessionConsumer,
+) -> ConversationSourceCoordinator:
+    gate = consumer.sequence_gate
+    on_done = (
+        None
+        if gate is None
+        else lambda env, target: (
+            gate.unregister(env.conversation_id, env.source_id)
+            if target is ConversationSourceConsumer.BEHAVIOR_SESSION
+            else None
+        )
+    )
+    return ConversationSourceCoordinator(
+        stores.sources, delivery, on_start=_start(observe, consumer), on_task_done=on_done
     )
 
 
@@ -292,20 +314,47 @@ def _observe_envelope(
     return observe
 
 
+def _start(
+    observe: Callable[[ConversationSourceEnvelope], None] | None, consumer: BehaviorSessionConsumer
+) -> Callable[[ConversationSourceEnvelope], None] | None:
+    """Source 落盘成功、派发消费者之前：登记序号门闸、按 ``source_id`` 写暂存工作区，再看提醒出口（各自没有就跳过）。"""
+
+    workspaces, gate = consumer.workspaces, consumer.sequence_gate
+    if workspaces is None and gate is None:
+        return observe
+
+    def start(envelope: ConversationSourceEnvelope) -> None:
+        if gate is not None:
+            gate.register(envelope.conversation_id, envelope.source_id, envelope.batch.start_sequence)
+        if workspaces is not None:
+            workspaces.commit_on_start(envelope)
+        if observe is not None:
+            observe(envelope)
+
+    return start
+
+
 def _session_consumer(
+    config: HabitusConfig,
     stores: SourceStores,
     behavior: BehaviorBranches | None,
     shared: AssemblyShared,
     *,
     observe: Callable[[ConversationSourceEnvelope], None] | None = None,
 ) -> BehaviorSessionConsumer:
-    # 行为侧没启用时消费者仍要注册（交付层要求名单里每一项都有实现），它把每份源落成"跳过"。
+    # 行为侧没启用时消费者仍要注册（交付层要求名单里每一项都有实现），它把每份源落成"跳过"。跨会话判同开着（不是 off）
+    # 才记工作区；active 时同一会话的几份源在进程里排队（裁定 132 修订 ④）。
+    kinds = behavior_domain_configs(config.behavior).kinds
+    mode = "off" if behavior is None else kinds.cross_session_mode
+    zone, root = config.locale.zone(), config.behavior_root / "session"
     return BehaviorSessionConsumer(
         None if behavior is None else behavior.session_lane,
         stores.behavior_session_outputs,
         question_tools=answered_question_tools(shared.adapters),
         async_tools=async_question_tools(shared.adapters),
         observe_envelope=observe,
+        workspaces=None if mode == "off" else WorkspaceLog(root, zone=zone, recent_days=kinds.recent_days),
+        serialize_conversation=mode == "active",
     )
 
 
@@ -315,6 +364,7 @@ def _salvage(
     shared: AssemblyShared,
     *,
     observe: Callable[[ConversationSourceEnvelope], None] | None = None,
+    workspaces: WorkspaceLog | None = None,
 ) -> SourceSalvage:
     # 行为侧的账坏了的会话源：逐轮补救（没写过的轮落「没读懂」、进重试的堆，裁定 67、68）
     return SourceSalvage(
@@ -325,6 +375,7 @@ def _salvage(
                 question_tools=answered_question_tools(shared.adapters),
                 async_tools=async_question_tools(shared.adapters),
                 observe_envelope=observe,
+                workspaces=workspaces,
             )
         },
     )

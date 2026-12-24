@@ -442,6 +442,12 @@ def render_turn(turn: SessionTurn, *, config: SessionLaneConfig | None = None) -
     return redact(_render(turn, config or SessionLaneConfig()))
 
 
+def render_instruction(turn: SessionTurn) -> str:
+    """这一轮人说的完整原话（先抹密钥、不按渲染字数上限裁断，供选词做去噪头尾摘录）。"""
+
+    return redact(turn.instruction)
+
+
 def render_reminders(reminders: Sequence[PendingReminder], *, zone: tzinfo) -> str:
     """还开着的提醒那一节：按带进来的顺序编号，模型按编号答回应的是哪一条。没有就是空串。"""
 
@@ -555,6 +561,7 @@ __all__ = [
     "ANSWER_PREFIX",
     "WAKE_LABEL",
     "WAKE_PREFIXES",
+    "render_instruction",
     "render_reminders",
     "render_turn",
     "question_calls",

@@ -93,6 +93,8 @@ class BehaviorConfig:
     kinds_candidate_slots: int | None = None
     kinds_retire_days: int | None = None
     kinds_max_level: int | None = None
+    kinds_cross_session_mode: str | None = None
+    kinds_cross_session_window_minutes: int | None = None
     # 存储的容量闸，不写就是领域模块的默认值。
     # 字段名 = 前缀 + 那份配置的同名字段：``observation_`` → BehaviorObservationConfig、``fusion_`` → BehaviorFusionConfig、
     # ``tree_`` → BehaviorTreeConfig。

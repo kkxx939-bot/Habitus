@@ -371,6 +371,8 @@ workflow:
 #   kinds_candidate_slots: 5           # 每个上级下面最多几个候选（自己长的、不在用的节点）；满了挤掉最久没被选中的
 #   kinds_retire_days: 20              # 一个词几天没被直接选中就退出在用；自己长的、下面没有活着的下级的删掉
 #   kinds_max_level: 3                 # 词表最多几层：建了以后超过这一层的新节点不建
+#   kinds_cross_session_mode: shadow   # 跨会话同任务线程判同（D2-v2）："off" 关 / shadow 只写影子日志不改结果 / active 正式挂载接管（YAML 中关闭请加引号写 "off"）
+#   kinds_cross_session_window_minutes: 120  # 跨会话同工作区活跃线程时间窗（分钟，同日内）
 #   observation_max_files: 100000      # 观测存储最多多少份交付（保护闸；观测在发布后即释放，常态远低于它）
 #   fusion_max_receipt_files: 100000   # 回执最多多少份（保护闸；按覆盖窗口过期）
 #   fusion_max_judgement_files: 1000000  # 判断最多多少份（保护闸；发布即释放）

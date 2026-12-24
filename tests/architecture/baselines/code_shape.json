@@ -21,7 +21,7 @@
     "habitus/pre/conversation/messages/model.py::ConversationMessage": 268,
     "habitus/runtime/health.py::RuntimeHealthService": 273,
     "habitus/runtime/lifecycle.py::LifecycleWorker": 271,
-    "habitus/runtime/runtime.py::Runtime": 530,
+    "habitus/runtime/runtime.py::Runtime": 529,
     "habitus/runtime/worker.py::MemoryWorker": 300
   },
   "files": {

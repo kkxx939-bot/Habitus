@@ -129,7 +129,19 @@ class FixedPicker:
         self.continued_token = continued_token
         self.calls = 0
 
-    async def pick_turn(self, *, conversation: str, at: datetime, material: str) -> str | TurnPick:
+    async def pick_turn(
+        self,
+        *,
+        conversation: str,
+        at: datetime,
+        material: str,
+        instruction: str | None = None,
+        turn_id: str | None = None,
+        completed_at: datetime | None = None,
+        workspace: str | None = None,
+        is_opener: bool | None = None,
+        stage_thread: bool = False,
+    ) -> str | TurnPick:
         self.calls += 1
         if self.continued_token is not None:
             return TurnPick(self.token, self.continued_token)

@@ -50,6 +50,8 @@ behavior/fusion/lanes/session/service.py
 behavior/kinds/calls.py
 # 选词的答复校验（词编号、固定选项、续的记录在不在列表里，词表方案 2026-11-14）
 behavior/kinds/pick/picker.py
+# 跨会话同任务线程判同器的答复校验（挂哪一条候选线程，裁定 132 修订 ④）
+behavior/kinds/pick/cross_session.py
 memory/compaction/l2_fields.py
 memory/editor/candidate.py
 memory/editor/candidate_codec.py

@@ -28,7 +28,6 @@ from habitus.behavior.document import BehaviorDocumentConfig
 from habitus.behavior.fusion import BehaviorFusionReceiptStore, BehaviorJudgementStore
 from habitus.behavior.fusion.config import FUSION_CONTEXT_LOOKBACK_SECONDS, BehaviorFusionConfig
 from habitus.behavior.fusion.coverage import BehaviorCoverageIndex
-from habitus.behavior.fusion.errors import BehaviorFusionRefusedError
 from habitus.behavior.fusion.lanes.physical import (
     PhysicalLane,
     PhysicalLaneConfig,
@@ -43,9 +42,7 @@ from habitus.behavior.fusion.lanes.session import (
     SessionTurnDescriber,
     SessionTurnRecorder,
     TurnHandler,
-    TurnPick,
 )
-from habitus.behavior.kinds.calls import KindModelOutputError
 from habitus.behavior.kinds.config import BehaviorKindConfig
 from habitus.behavior.kinds.ids import Lane
 from habitus.behavior.kinds.pick.picker import WordPicker
@@ -74,7 +71,7 @@ from habitus.runtime.behavior_kinds import vocabulary_picker, vocabulary_store
 from habitus.runtime.daytime_gate import build_daytime_gate
 from habitus.runtime.foresight_outlet import ReminderOutlet
 from habitus.runtime.pick_records import session_pick_ports
-from habitus.runtime.session_lane import build_session_reminders
+from habitus.runtime.session_lane import SessionPicks, build_session_reminders
 from habitus.runtime.unsealed import WordedFromJudgements
 
 
@@ -561,26 +558,12 @@ def _session_lane(
     return SessionLane(
         SessionTurnDescriber(structured_chat, zone=recorder.zone, config=config),
         recorder,
-        picker=_SessionPicks(picker),
+        picker=SessionPicks(picker),
         backlog=backlog,
         tree=tree,
         reminders=build_session_reminders(outlet),
         turn_recorded=daytime,
     )
-
-
-class _SessionPicks:
-    """会话 lane 的选词口（``TurnPicker``）：内容被拦或超长转确定性失败，模型不可用原样抛出。"""
-
-    def __init__(self, picker: WordPicker) -> None:
-        self.picker = picker
-
-    async def pick_turn(self, *, conversation: str, at: datetime, material: str) -> TurnPick:
-        try:
-            picked = await self.picker.pick_turn_with_continued(conversation=conversation, at=at, material=material)
-        except KindModelOutputError as exc:
-            raise BehaviorFusionRefusedError(str(exc)) from exc.__cause__
-        return TurnPick(picked.kind_token, picked.continued_token)
 
 
 def _utc_now() -> datetime:

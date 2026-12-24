@@ -56,12 +56,14 @@ class ConversationSourceCoordinator:
         delivery: ConversationConsumerDelivery,
         *,
         on_start: Callable[[ConversationSourceEnvelope], None] | None = None,
+        on_task_done: Callable[[ConversationSourceEnvelope, ConversationSourceConsumer], None] | None = None,
     ) -> None:
         if delivery.sources is not sources:
             raise ValueError("coordinator and delivery must share the Source Store")
         self.sources = sources
         self.delivery = delivery
         self._on_start = on_start
+        self._on_task_done = on_task_done
         self._tasks: set[asyncio.Task[object]] = set()
         self._task_deliveries: dict[asyncio.Task[object], tuple[ConversationSourcePendingDelivery, ...]] = {}
 
@@ -75,8 +77,24 @@ class ConversationSourceCoordinator:
         for consumer in ConversationSourceConsumer:
             task = loop.create_task(self.delivery.ensure_outcome(durable, consumer))
             self._track(task, (ConversationSourcePendingDelivery(durable.source_id, consumer),))
+            self._watch_done(task, durable, consumer)
             tasks[consumer] = task
         return ConversationSourceDispatchHandle(durable, self.delivery, MappingProxyType(tasks))
+
+    def _watch_done(
+        self,
+        task: asyncio.Task[ConversationConsumerEnsureResult],
+        durable: ConversationSourceEnvelope,
+        consumer: ConversationSourceConsumer,
+    ) -> None:
+        callback = self._on_task_done
+        if callback is None:
+            return
+
+        def finished(_done: asyncio.Task[ConversationConsumerEnsureResult]) -> None:
+            callback(durable, consumer)
+
+        task.add_done_callback(finished)
 
     def dispatch(
         self,

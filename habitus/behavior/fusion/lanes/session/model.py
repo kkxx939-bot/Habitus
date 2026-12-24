@@ -69,6 +69,7 @@ class SessionTurn:
 
     ``instructed_at`` 是人开口的时刻，``completed_at`` 是这一轮最后一条消息的时刻（助手做完的时刻）。
     ``woken``：这一轮打头的是叫醒通知（不是他说的话）——结构信息，由拆轮时标上，不靠匹配展示文本。
+    ``workspace``：这一轮开口时所在的规范工作区（组合根按会话与序号回填；没有或认不出是 None）。
     """
 
     conversation_id: str
@@ -79,6 +80,7 @@ class SessionTurn:
     instruction: str
     messages: tuple[SessionMessage, ...]
     woken: bool = False
+    workspace: str | None = None
 
     def __post_init__(self) -> None:
         if not self.conversation_id:
@@ -149,6 +151,7 @@ def encode_turn(turn: SessionTurn) -> dict[str, Any]:
             }
             for item in turn.messages
         ],
+        **({} if turn.workspace is None else {"workspace": turn.workspace}),
     }
 
 
@@ -177,6 +180,7 @@ def decode_turn(raw: Mapping[str, Any]) -> SessionTurn:
                 for item in raw["messages"]
             ),
             woken=_flag(raw["woken"]),
+            workspace=_workspace(raw.get("workspace")),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise BehaviorFusionError(f"encoded session turn is invalid: {exc}") from exc
@@ -185,6 +189,12 @@ def decode_turn(raw: Mapping[str, Any]) -> SessionTurn:
 def _flag(raw: object) -> bool:
     if not isinstance(raw, bool):
         raise TypeError("woken must be a boolean")
+    return raw
+
+
+def _workspace(raw: object) -> str | None:
+    if raw is not None and not isinstance(raw, str):
+        raise TypeError("workspace must be text or null")
     return raw
 
 
