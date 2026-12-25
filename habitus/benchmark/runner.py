@@ -24,6 +24,13 @@ from habitus.benchmark.model import (
 )
 from habitus.benchmark.prompts import answer_prompt
 from habitus.benchmark.protocol import OPENVIKING_REFERENCE_REVISION
+from habitus.benchmark.replay import (
+    ReplayClock,
+    bind_replay_clocks,
+    question_clock_time,
+    scoped_search_clock,
+    session_end_time,
+)
 from habitus.config import HabitusConfig
 from habitus.memory.conversation import ConversationAddress
 from habitus.memory.model import MemoryKind
@@ -181,9 +188,10 @@ class BenchmarkRunner:
         sample_root = self.work_directory / self.dataset.name.value / sample.sample_id
         sample_config = isolated_config(self.base_config, storage_root=sample_root)
         runtime = build_runtime(sample_config)
+        write_clock = bind_replay_clocks(runtime, sample)
         try:
             runtime.initialize()
-            await self._ingest_sample(runtime, sample, sample_root)
+            await self._ingest_sample(runtime, sample, sample_root, write_clock)
             pending = [
                 question for question in sample.questions if (sample.sample_id, question.question_id) not in existing
             ]
@@ -210,6 +218,7 @@ class BenchmarkRunner:
         runtime: Runtime,
         sample: BenchmarkSample,
         sample_root: Path,
+        write_clock: ReplayClock,
     ) -> None:
         manifest_path = sample_root / "benchmark_ingest.json"
         if manifest_path.exists():
@@ -230,25 +239,16 @@ class BenchmarkRunner:
             raise BenchmarkRunError(f"sample work tree contains an incomplete prior import: {sample.sample_id}")
 
         started = time.perf_counter()
-        job_count = 0
-        message_count = 0
-        committed_jobs = 0
+        job_count = message_count = committed_jobs = 0
         for session in sample.sessions:
-            address = ConversationAddress(
-                conversation_id=f"{sample.sample_id}-{session.session_id}",
-                started_on=session.started_at.date(),
-            )
+            write_clock.advance_to(session_end_time(session))
+            address = ConversationAddress(f"{sample.sample_id}-{session.session_id}", session.started_at.date())
             batch = conversation_batch(address.conversation_id, session)
             message_count += len(batch.messages)
-            ingest = runtime.components.workflow.enqueuer.append_and_maybe_enqueue(
-                address,
-                batch,
-                after_turn=True,
-            )
+            ingest = runtime.components.workflow.enqueuer.append_and_maybe_enqueue(address, batch, after_turn=True)
             flushed = runtime.components.workflow.enqueuer.flush(address)
             job_count += len(ingest.jobs) + len(flushed.jobs)
-            live = runtime.components.conversation.journal.read_live(address)
-            if live is not None:
+            if runtime.components.conversation.journal.read_live(address) is not None:
                 raise BenchmarkRunError(
                     f"dataset session is not a complete flushable conversation: {sample.sample_id}/{session.session_id}"
                 )
@@ -289,16 +289,10 @@ class BenchmarkRunner:
         retrieval_started = time.perf_counter()
         kinds, expected_summary, expected_related = _retrieval_options(question)
         try:
-            search = await runtime.search_memory(
-                question.question,
-                limit=self.top_k,
-                kinds=kinds,
-            )
+            with scoped_search_clock(question_clock_time(sample, question)):
+                search = await runtime.search_memory(question.question, limit=self.top_k, kinds=kinds)
             retrieval_latency_ms = (time.perf_counter() - retrieval_started) * 1_000
-            answer_context = select_answer_context(
-                search,
-                max_content_chars=self.max_answer_context_chars,
-            )
+            answer_context = select_answer_context(search, max_content_chars=self.max_answer_context_chars)
             context = answer_context.text
             retrieved_uris = tuple(str(item.uri) for item in search.memories)
             related_uris = tuple(

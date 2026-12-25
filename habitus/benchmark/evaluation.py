@@ -81,15 +81,7 @@ async def judge_answers(
         },
     )
 
-    factory = ProviderFactory()
-    register_builtin_adapters(factory)
-    chat = factory.create_chat_client(judge_config.models.chat, outbound=judge_config.network)
-    structured = StructuredChatClient(
-        chat,
-        allow_json_repair=judge_config.models.structured_output.allow_json_repair,
-        validation_retries=judge_config.models.structured_output.validation_retries,
-    )
-    judge = BenchmarkJudge(structured, policy=effective_policy)
+    judge = BenchmarkJudge(_judge_client(judge_config), policy=effective_policy)
     semaphore = asyncio.Semaphore(concurrency)
 
     async def grade(answer: BenchmarkAnswerRecord) -> BenchmarkJudgeRecord:
@@ -140,6 +132,25 @@ def load_judge_records(path: str | Path) -> tuple[Mapping[str, object], ...]:
             raise BenchmarkRunError(f"judge JSONL line {line_number} must be an object")
         result.append(value)
     return tuple(result)
+
+
+def _judge_client(judge_config: HabitusConfig) -> StructuredChatClient:
+    """按 Judge 配置的具名凭据构造独立结构化客户端。"""
+
+    factory = ProviderFactory()
+    register_builtin_adapters(factory)
+    route = judge_config.models.chat.route
+    chat = factory.create_chat_client(
+        judge_config.models.chat,
+        credentials=judge_config.credentials.resolve(route.credential_ref),
+        outbound=judge_config.network,
+        failures=judge_config.models.call_failures,
+    )
+    return StructuredChatClient(
+        chat,
+        allow_json_repair=judge_config.models.structured_output.allow_json_repair,
+        validation_retries=judge_config.models.structured_output.validation_retries,
+    )
 
 
 def _existing_judgements(path: Path) -> dict[tuple[str, str], BenchmarkJudgeRecord]:

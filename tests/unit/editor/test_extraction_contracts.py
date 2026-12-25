@@ -214,3 +214,17 @@ def test_extraction_config_enforces_cost_and_page_id_bounds(field: str, value: i
 def test_extraction_config_does_not_keep_removed_review_or_search_controls(field: str) -> None:
     with pytest.raises(TypeError, match="unexpected keyword"):
         MemoryExtractionConfig(**{field: 1})
+
+
+def test_candidate_prompt_preserves_source_language_and_terms() -> None:
+    from datetime import UTC
+
+    from habitus.memory.editor.extraction.prompt import MemoryExtractionPromptBuilder
+    from tests.helpers import segment
+
+    builder = MemoryExtractionPromptBuilder(MemoryExtractionConfig(), zone=UTC)
+    request = builder.candidate_request(segment(), None)
+    system_prompt = request.messages[0].content
+    assert "记忆卡片的名称、摘要与正文语言必须与对话原文主体语言一致" in system_prompt
+    assert "原样保留原文中的专名、术语、代码报错词与别名" in system_prompt
+    assert "不得把非中文对话强行翻译成中文" in system_prompt

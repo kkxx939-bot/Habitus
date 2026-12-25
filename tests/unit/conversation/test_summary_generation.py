@@ -116,6 +116,8 @@ def test_segment_summary_binds_all_source_identity_in_code_and_preserves_process
     request = provider.requests[0]
     assert request.response_format.name == "conversation_segment_summary_field_operations"
     assert "不要把内容分类成长记忆" in request.messages[-2].content
+    assert "摘要正文语言必须与对话原文主体语言一致" in request.messages[-2].content
+    assert "不得把非中文对话强行翻译成中文" in request.messages[-2].content
     assert source.messages[-2].content in request.messages[-1].content
 
 
@@ -210,6 +212,8 @@ def test_range_summary_uses_contiguous_sources_and_system_owned_range_identity()
     assert result.range_id == "000000000000-000000000003"
     assert result.source_refs == plan.source_refs
     assert provider.requests[0].response_format.name == "conversation_range_summary_field_operations"
+    assert "压缩摘要正文语言必须与来源摘要的主体语言保持一致" in provider.requests[0].messages[-2].content
+    assert "不得把非中文来源强行翻译成中文" in provider.requests[0].messages[-2].content
 
 
 def test_range_summary_enforces_stage_specific_source_bound_before_model_call() -> None:
