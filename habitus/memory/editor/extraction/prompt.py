@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
 from datetime import tzinfo
 
 from habitus.foundation.integrity import canonical_json, canonicalize
@@ -16,6 +15,7 @@ from habitus.memory.editor.extraction.model import (
     MemoryRetrievalObservation,
 )
 from habitus.memory.editor.extraction.turn import MemoryTurnContext
+from habitus.memory.lookup import expand_cold_document
 from habitus.model_client import ChatMessage, ChatRequest
 from habitus.pre.conversation import ConversationMessage, ConversationSegment
 
@@ -264,12 +264,7 @@ def _display_document(
 ) -> MemoryDocument:
     """展示 COLD_2 卡片时叠加活动恢复基线的完整字段与正文，保留当前盘上的元数据与双向关联。"""
 
-    if cold_expander is None:
-        return document
-    expanded = cold_expander(document)
-    if expanded == document or expanded.kind is not document.kind or expanded.address != document.address:
-        return document
-    return replace(document, fields=expanded.fields, markdown_body=expanded.markdown_body)
+    return expand_cold_document(document, cold_expander)
 
 
 def _omitted_listing_note(total: int, by_directory: tuple[tuple[str, int], ...]) -> str:

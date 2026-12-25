@@ -14,7 +14,7 @@ import { loadPluginConfig } from "../lib/config.mjs";
 import { requireHostAdapter } from "../lib/host-adapter.mjs";
 import { createContextInjection, encodeContextPayload } from "../lib/hook-runner.mjs";
 import { listOutbox } from "../lib/outbox.mjs";
-import { PluginCore } from "../lib/plugin-core.mjs";
+import { PluginCore, condenseRecallQuery } from "../lib/plugin-core.mjs";
 import { HabitusServiceClient } from "../lib/service-client.mjs";
 import { readState, withSessionLock } from "../lib/state-store.mjs";
 import { isolatedEnv } from "./support/isolated-env.mjs";
@@ -771,4 +771,44 @@ test("media payloads are replaced before a capture is queued, whichever adapter 
   assert.equal(queued.includes("AAAA"), false);
   assert.match(queued, /"omitted_bytes":4118/);
   assert.match(queued, /"text":"看图"/);
+});
+
+test("recall condenses oversized prompts with head+tail preservation so >5000 char logs never trigger HTTP 400", async (t) => {
+  const short = "普通短提问";
+  assert.equal(condenseRecallQuery(short), short);
+
+  const longPrompt = `开头背景：排查星河网关报错。\n${"LOG_LINE_STACK_TRACE_DATA\n".repeat(400)}结尾真正问题：按我平时的习惯帮我定位 6380 端口超时。`;
+  assert.ok(longPrompt.length > 5_000);
+  const condensed = condenseRecallQuery(longPrompt);
+  assert.ok(condensed.length <= 5_000);
+  assert.match(condensed, /开头背景：排查星河网关报错/);
+  assert.match(condensed, /中间省略 \d+ 字/);
+  assert.match(condensed, /结尾真正问题：按我平时的习惯帮我定位 6380 端口超时/);
+
+  const stateRoot = await temporaryRoot(t);
+  let sentQuery = "";
+  const service = {
+    capabilities: async () => ({ ok: true, result: { api_version: "1.0", protocols: ["codex_rollout"], features: FEATURES } }),
+    ready: async () => ({ ok: true, result: { ready: true, recall_ready: true } }),
+    recall: async (query) => {
+      sentQuery = query;
+      return { ok: true, result: { context: "命中星河网关卡片" } };
+    },
+  };
+  const core = new PluginCore({ stateRoot, timeoutMs: 1000 }, { service });
+  const ctx = await core.recall(adapter(() => null), { session_id: "long-prompt", prompt: longPrompt });
+  assert.equal(ctx, "命中星河网关卡片");
+  assert.ok(sentQuery.length <= 5_000);
+  assert.match(sentQuery, /结尾真正问题：按我平时的习惯帮我定位 6380 端口超时/);
+
+  // MF-1：UTF-16 代理对（emoji）正好跨半切边界、极小 maxChars 与纯空白提问不得产生孤立代理对或非空违约
+  assert.equal(condenseRecallQuery("   ", 5_000), "");
+  assert.equal(condenseRecallQuery("abc", 0), "");
+  assert.equal(condenseRecallQuery("abc", -5), "");
+  const emojiPrompt = `${"a".repeat(2479)}🚀${"b".repeat(1000)}🚀${"c".repeat(2479)}`;
+  const emojiCondensed = condenseRecallQuery(emojiPrompt, 5_000);
+  assert.ok(emojiCondensed.length <= 5_000);
+  assert.equal(emojiCondensed.isWellFormed(), true);
+  assert.equal(condenseRecallQuery(`${"x".repeat(63)}🚀tail`, 64).isWellFormed(), true);
+  assert.equal(await core.recall(adapter(() => null), { session_id: "blank", prompt: "   \n\t  " }), "");
 });

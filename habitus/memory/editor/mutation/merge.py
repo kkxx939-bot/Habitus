@@ -11,6 +11,7 @@ from habitus.memory.editor.mutation.model import (
     MemoryNodeMatch,
     MemoryNodeMatchStatus,
 )
+from habitus.memory.lookup import expand_cold_document
 from habitus.memory.schema import (
     MemoryMergeStrategy,
     MemorySchemaRegistry,
@@ -53,10 +54,7 @@ class MemoryFieldMerger:
         document = match.snapshot.value
         if document is None:  # pragma: no cover - 匹配模型已保证。
             raise MemoryFieldMergeError("existing node match has no memory document")
-        if self.cold_expander is not None:
-            expanded = self.cold_expander(document)
-            if expanded.kind is document.kind and expanded.address == document.address:
-                document = expanded
+        document = expand_cold_document(document, self.cold_expander)
         try:
             current = schema.validate_payload(document.fields)
         except (TypeError, ValueError) as exc:

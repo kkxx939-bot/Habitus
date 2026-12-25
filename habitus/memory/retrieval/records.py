@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Protocol
 
 
@@ -88,10 +88,35 @@ def days_in_range(
 ) -> tuple[date, ...]:
     """圈出范围内有记录的日子；范围超过上限时只取最晚的 ``max_days`` 天。"""
 
+    return days_in_range_with_earliest(available, date_from, date_to, max_days=max_days)[0]
+
+
+def days_in_range_with_earliest(
+    available: tuple[date, ...],
+    date_from: date | None,
+    date_to: date | None,
+    *,
+    max_days: int,
+) -> tuple[tuple[date, ...], date | None]:
+    """圈出范围内有记录的日子；若因超过 ``max_days`` 裁掉了更早日期，同时返回最早被裁掉的日期。"""
+
     selected = tuple(
         day for day in available if (date_from is None or day >= date_from) and (date_to is None or day <= date_to)
     )
-    return selected[-max_days:]
+    if len(selected) <= max_days:
+        return selected, None
+    return selected[-max_days:], selected[0]
+
+
+def record_days_truncation_note(days: tuple[date, ...], earliest_dropped: date, *, max_days: int) -> str:
+    """跨度超过单次天数上限时，明确告知更早区间与需收窄 ``date_to``，避免下一轮继续撞尾截断。"""
+
+    prev = days[0] - timedelta(days=1) if days[0] > date.min else days[0]
+    return (
+        f"每一轮的记录单次最多查 {max_days} 天，本次只查了 {days[0]} 到 {days[-1]}；"
+        f"更早从 {earliest_dropped} 到 {prev} 还有记录。若要查更早内容，必须把 date_to 设在 {prev} 或更早"
+        f'（例如 date_from="{earliest_dropped}", date_to="{prev}"），否则系统仍只会返回最近 {max_days} 天。'
+    )
 
 
 def keyword_hits(text: str, keywords: Iterable[str]) -> int:
@@ -124,6 +149,8 @@ __all__ = [
     "BehaviorRecordSource",
     "NoBehaviorRecords",
     "days_in_range",
+    "days_in_range_with_earliest",
     "keyword_hits",
+    "record_days_truncation_note",
     "search_records",
 ]

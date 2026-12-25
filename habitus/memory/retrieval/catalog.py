@@ -13,6 +13,7 @@ from datetime import datetime
 
 from habitus.infrastructure.tree.address import PREFIX
 from habitus.infrastructure.tree.overview import Overview, OverviewCard
+from habitus.memory.lookup import search_l2_cards
 from habitus.memory.model import MEMORY_DIRECTORIES, MemoryAddress, MemoryDirectory, MemoryKind, MemoryLevel
 from habitus.memory.recall import (
     MemoryRecallCandidate,
@@ -84,7 +85,7 @@ class MemoryCatalog:
                 blocks.append(f"## {_SECTION_TITLES[kind]}\n" + "\n".join(lines))
         if self.unlisted_count:
             blocks.append(
-                f"（还有 {self.unlisted_count} 张卡片没有列出；需要时在 card_keywords 里给词，系统按名字和说明匹配）"
+                f"（还有 {self.unlisted_count} 张卡片没有列出；需要时在 card_keywords 里给词，系统按卡片正文和说明字面查找）"
             )
         if self.cold:
             blocks.append(
@@ -204,6 +205,62 @@ class MemoryCatalogReader:
         matched = sorted((item for item in scored if item[0]), key=lambda item: (-item[0], item[1].path))
         return tuple(card for _hits, card in matched[:limit])
 
+    def match_cards(
+        self,
+        catalog: MemoryCatalog,
+        keywords: tuple[str, ...],
+        limit: int,
+        *,
+        kinds: tuple[MemoryKind, ...] = (),
+        exclude: frozenset[MemoryURI] = frozenset(),
+        now: datetime,
+    ) -> tuple[CatalogCard, ...]:
+        """复用共享 L2 字面查找在所有未退休卡片字段与正文里搜词；支持 ``max_unlisted_scan=0`` 内存兜底，
+        且优先保留活跃卡片避免多张 COLD_2 挤掉热门命中。"""
+
+        if not keywords or limit <= 0:
+            return ()
+        known = {card.uri: card for card in (*catalog.cards, *catalog.cold, *catalog.hidden)}
+        hits = (
+            search_l2_cards(
+                self.tree,
+                self.recall_lifecycle,
+                keywords=keywords,
+                kinds=kinds,
+                limit=limit + len(exclude) + 8,
+                max_scan=self.max_unlisted_scan,
+                now=now,
+            )
+            if self.max_unlisted_scan > 0
+            else ()
+        )
+        unseen_cards: list[CatalogCard] = []
+        ordered_uris: list[MemoryURI] = []
+        for hit in hits:
+            if hit.uri in exclude:
+                continue
+            ordered_uris.append(hit.uri)
+            if hit.uri not in known:
+                doc = hit.document
+                unseen_cards.append(
+                    CatalogCard(
+                        uri=hit.uri,
+                        path=hit.uri.full_path,
+                        name=hit.name,
+                        description=self.schema_registry.get(doc.kind).overview_line(doc.fields),
+                        kind=doc.kind,
+                        target=MemoryRecallTarget(hit.uri, doc.metadata.revision, doc.metadata.created_at),
+                        updated_at=doc.metadata.updated_at,
+                    )
+                )
+        if unseen_cards:
+            normal, cold = self._temperatures(tuple(unseen_cards), now=now, on_failure=lambda _error: None)
+            known.update({card.uri: card for card in (*normal, *cold)})
+        disk_cards = [known[uri] for uri in ordered_uris if uri in known]
+        seen_uris = {card.uri for card in disk_cards} | set(exclude)
+        mem_cards = _match_catalog_in_memory(catalog, keywords, kinds=kinds, exclude=seen_uris)
+        return _prioritize_non_cold((*disk_cards, *mem_cards), limit=limit)
+
     def _card(self, directory: MemoryDirectory, row: OverviewCard) -> CatalogCard:
         address = _address(directory, row.name)
         uri = MemoryURI.from_address(address)
@@ -285,6 +342,34 @@ class MemoryCatalogReader:
         order = {card.uri: index for index, card in enumerate(normal)}
         shown.sort(key=lambda card: (card.path.rsplit("/", 1)[0], order[card.uri]))
         return shown, shown_cold, hidden
+
+
+def _match_catalog_in_memory(
+    catalog: MemoryCatalog,
+    keywords: tuple[str, ...],
+    *,
+    kinds: tuple[MemoryKind, ...],
+    exclude: set[MemoryURI],
+) -> tuple[CatalogCard, ...]:
+    kind_filter = frozenset(kinds)
+    candidates = [
+        card
+        for card in (*catalog.cards, *catalog.hidden, *catalog.cold)
+        if card.uri not in exclude and (not kind_filter or card.kind in kind_filter)
+    ]
+    scored = [(keyword_hits(f"{card.name}\n{card.description}", keywords), card) for card in candidates]
+    matched = sorted(
+        (item for item in scored if item[0]), key=lambda item: (-item[0], -item[1].updated_at.timestamp(), item[1].path)
+    )
+    return tuple(card for _hits, card in matched)
+
+
+def _prioritize_non_cold(cards: tuple[CatalogCard, ...], *, limit: int) -> tuple[CatalogCard, ...]:
+    """优先保留活跃/温卡片，不让多张 COLD_2 挤掉热门命中，并严格遵守 ``limit`` 上限。"""
+
+    non_cold = [card for card in cards if card.temperature is not MemoryTemperature.COLD_2]
+    cold = [card for card in cards if card.temperature is MemoryTemperature.COLD_2]
+    return tuple((*non_cold, *cold))[:limit]
 
 
 def _address(directory: MemoryDirectory, name: str) -> MemoryAddress:

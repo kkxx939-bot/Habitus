@@ -87,7 +87,7 @@ class SearchSteps:
         query: str,
         catalog: str,
         context: ConversationSearchContext | None,
-        materials: str,
+        materials: str | Callable[[int], str],
         last: bool,
     ) -> SearchVerdict:
         conversation, bounded_catalog, bounded_materials = self._fit_judge_inputs(
@@ -151,11 +151,17 @@ class SearchSteps:
         query: str,
         catalog: str,
         context: ConversationSearchContext | None,
-        materials: str,
+        materials: str | Callable[[int], str],
         last: bool,
     ) -> tuple[str, str, str]:
         conversation = self._conversation(context)
-        bounded_materials = _truncate_text(materials, self.config.max_material_chars, _MATERIALS_TRUNCATED_SUFFIX)
+        bounded_materials = (
+            _truncate_text(
+                materials(self.config.max_material_chars), self.config.max_material_chars, _MATERIALS_TRUNCATED_SUFFIX
+            )
+            if callable(materials)
+            else _truncate_text(materials, self.config.max_material_chars, _MATERIALS_TRUNCATED_SUFFIX)
+        )
         overhead = len(
             _judge_payload(background=background, query=query, catalog="", conversation="", materials="", last=last)
         )
@@ -177,9 +183,11 @@ class SearchSteps:
                     bounded_catalog, other_room - len(conversation), _CATALOG_TRUNCATED_SUFFIX
                 )
             material_room = room - len(conversation) - len(bounded_catalog)
-        bounded_materials = _truncate_text(
-            bounded_materials, min(self.config.max_material_chars, material_room), _MATERIALS_TRUNCATED_SUFFIX
-        )
+        target_room = min(self.config.max_material_chars, material_room)
+        if callable(materials):
+            bounded_materials = _truncate_text(materials(target_room), target_room, _MATERIALS_TRUNCATED_SUFFIX)
+        else:
+            bounded_materials = _truncate_text(bounded_materials, target_room, _MATERIALS_TRUNCATED_SUFFIX)
         return conversation, bounded_catalog, bounded_materials
 
     def _conversation(self, context: ConversationSearchContext | None, *, max_chars: int | None = None) -> str:
@@ -308,8 +316,9 @@ def _pick_payload(*, background: str, query: str, catalog: str, conversation: st
         f"{background}\n\n用户的问题：{query}\n\n{conversation}记忆卡片清单：\n{catalog}\n\n"
         "请决定这一步要找什么：\n"
         "- read：要读的卡片，照抄清单里的路径；可以为空。很久没用到的那一组每次最多挑一张。\n"
-        "- card_keywords：清单里说有卡片没有列出、而你想找的东西可能在里面时，给可能出现在卡片名字或说明里的词；"
-        "否则给空列表。\n"
+        "- card_keywords：按关键词在所有记忆卡片正文里字面查找。仅当清单简短说明里看不出、且要找的是可能藏在某张"
+        "卡片正文里的具体专名/代号/报错码/数字/别名（可附 1～2 个常见变体），或清单说有未列出卡片时，给 1～3 个精确词；"
+        "仅靠清单就能直接挑出目标卡片时给空列表，不要填宽泛词。\n"
         "- records：要不要查每一轮的记录。问题涉及某天、某次做了什么、当时的数字或细节时要查。给 date_from、"
         "date_to（YYYY-MM-DD 当地日期，可以相同；不知道就写 null）和 keywords（选可能原样出现在记录文字里的词，"
         "可以包括同义说法）。不查就写 null。\n"

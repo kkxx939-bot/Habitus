@@ -13,9 +13,10 @@ from habitus.memory.conversation import (
     ConversationSummaryCompactor,
 )
 from habitus.memory.conversation.compaction import SummarySource
+from habitus.memory.conversation.interruption import is_interruption_message
 from habitus.memory.conversation.summary_reference import ConversationSummaryReference, summary_reference
 from habitus.memory.retrieval.model import MemorySearchError, MemorySearchServiceConfig
-from habitus.pre.conversation import ConversationMessage
+from habitus.pre.conversation import ConversationMessage, ConversationMessageRole
 
 
 @dataclass(frozen=True)
@@ -71,7 +72,9 @@ class ConversationSearchContextReader:
             if self.retirement_filter is None or not self.retirement_filter.hidden(summary_reference(address, summary))
         )
         summary_context = self._summary_context(active)
-        recent_messages = () if live is None else live.messages[-self.config.max_recent_messages :]
+        recent_messages = (
+            () if live is None else select_recent_messages(live.messages, max_recent=self.config.max_recent_messages)
+        )
         return ConversationSearchContext(
             conversation_id=address.conversation_id,
             summary_context=summary_context,
@@ -95,6 +98,40 @@ class ConversationSearchContextReader:
             selected.append(rendered)
             used += len(rendered) + separator
         return "\n\n".join(reversed(selected))
+
+
+def select_recent_messages(
+    messages: tuple[ConversationMessage, ...],
+    *,
+    max_recent: int,
+) -> tuple[ConversationMessage, ...]:
+    """保留最近消息窗口；先跳过系统中断占位消息，若连续工具调用把用户原话挤出尾部则保留最近真实对话人话。"""
+
+    if max_recent <= 0 or not messages:
+        return ()
+    active = tuple(msg for msg in messages if not is_interruption_message(msg))
+    pool = active if active else messages
+    if len(pool) <= max_recent:
+        return pool
+    tail = pool[-max_recent:]
+    if any(msg.role is ConversationMessageRole.PROMPT for msg in tail):
+        return tail
+    dialogue_roles = (ConversationMessageRole.PROMPT, ConversationMessageRole.COMPLETION)
+    kept: set[int] = set()
+    for role in dialogue_roles:
+        if len(kept) >= max_recent:
+            break
+        for idx in range(len(pool) - 1, -1, -1):
+            if idx not in kept and pool[idx].role is role:
+                kept.add(idx)
+                break
+    for only_dialogue in (True, False):
+        for idx in range(len(pool) - 1, -1, -1):
+            if len(kept) >= max_recent:
+                break
+            if idx not in kept and (not only_dialogue or pool[idx].role in dialogue_roles):
+                kept.add(idx)
+    return tuple(pool[idx] for idx in sorted(kept))
 
 
 def render_recent_messages(
@@ -303,4 +340,5 @@ __all__ = [
     "ConversationSearchContextReader",
     "ConversationSummaryServingFilter",
     "render_recent_messages",
+    "select_recent_messages",
 ]

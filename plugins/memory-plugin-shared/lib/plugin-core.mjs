@@ -45,6 +45,44 @@ const SKIPPED_LINES_KEPT = 16;
 // 服务上次给出的请求体上限：入队时（Stop 的前台，不问服务）按它把一段增量在轮的边界拆成几批
 const SERVICE_LIMITS_FILE = "service-limits.json";
 const MiB = 1024 * 1024;
+const MAX_RECALL_QUERY_CHARS = 5_000;
+
+function isHighSurrogate(code) { return code >= 0xd800 && code <= 0xdbff; }
+function isLowSurrogate(code) { return code >= 0xdc00 && code <= 0xdfff; }
+
+function safeSliceHead(text, limit) {
+  if (limit <= 0) return "";
+  if (text.length <= limit) return text;
+  let end = limit;
+  if (end > 0 && isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end))) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
+function safeSliceTail(text, limit) {
+  if (limit <= 0) return "";
+  if (text.length <= limit) return text;
+  let start = text.length - limit;
+  if (start > 0 && isHighSurrogate(text.charCodeAt(start - 1)) && isLowSurrogate(text.charCodeAt(start))) {
+    start += 1;
+  }
+  return text.slice(start);
+}
+
+export function condenseRecallQuery(prompt, maxChars = MAX_RECALL_QUERY_CHARS) {
+  if (typeof prompt !== "string" || maxChars <= 0) return "";
+  const normalized = typeof prompt.toWellFormed === "function" ? prompt.trim().toWellFormed() : prompt.trim();
+  if (normalized.length <= maxChars) return normalized;
+  if (maxChars <= 64) return safeSliceHead(normalized, maxChars).trimEnd();
+  const half = Math.floor((maxChars - 40) / 2);
+  const head = safeSliceHead(normalized, half).trimEnd();
+  const tail = safeSliceTail(normalized, half).trimStart();
+  const omitted = Math.max(1, normalized.length - head.length - tail.length);
+  const marker = `\n…（中间省略 ${omitted} 字）…\n`;
+  const combined = `${head}${marker}${tail}`;
+  return combined.length <= maxChars ? combined : safeSliceHead(combined, maxChars);
+}
 
 function utcDate() { return new Date().toISOString().slice(0, 10); }
 
@@ -394,7 +432,7 @@ export class PluginCore {
   async recall(adapterValue, input, turn = null) {
     const adapter = requireHostAdapter(adapterValue);
     const prompt = adapter.prompt(input);
-    if (!prompt) return "";
+    if (!prompt || !prompt.trim()) return "";
     const compatibility = await this.#compatible(adapter, turn);
     if (!compatibility.ok) return failed(turn, "recall", compatibility.reason, compatibility.error, "");
     const readyTimeout = this.#remaining(turn?.recallEnd, this.config.timeoutMs);
@@ -406,7 +444,7 @@ export class PluginCore {
     const state = await this.#locked(adapter, input, (value) => value);
     const recallTimeout = this.#remaining(turn?.recallEnd, this.config.timeoutMs);
     if (recallTimeout === 0) return failed(turn, "recall", "prompt_budget_exhausted", "no time left for recall", "");
-    const response = await this.service.recall(prompt, state, recallTimeout);
+    const response = await this.service.recall(condenseRecallQuery(prompt), state, recallTimeout);
     if (!response.ok) return failed(turn, "recall", requestFailure(response), failureDetail(response), "", response.retryable !== false);
     return typeof response.result?.context === "string" ? response.result.context : "";
   }

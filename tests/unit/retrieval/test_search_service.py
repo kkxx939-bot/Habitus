@@ -467,8 +467,11 @@ class FlakyCatalog:
             raise RuntimeError("memory overview cannot be read")
         return self.inner.read(**kwargs)
 
-    def match_unlisted(self, *args: Any):  # type: ignore[no-untyped-def]
-        return self.inner.match_unlisted(*args)
+    def match_unlisted(self, *args: Any, **kwargs: Any):  # type: ignore[no-untyped-def]
+        return self.inner.match_unlisted(*args, **kwargs)
+
+    def match_cards(self, *args: Any, **kwargs: Any):  # type: ignore[no-untyped-def]
+        return self.inner.match_cards(*args, **kwargs)
 
 
 def test_an_unreadable_catalog_is_not_retried_and_the_other_sources_are_still_searched(tmp_path: Path) -> None:

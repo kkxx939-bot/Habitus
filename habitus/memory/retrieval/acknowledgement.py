@@ -129,7 +129,7 @@ async def assemble_and_account(
 ) -> tuple[MemoryContextAssembly, UseAccounting]:
     """先按上下文预算试装配，再只对实际留下的卡片记账；若记账拒收或更新了卡片则按结果重装。"""
 
-    assembly = assembler.assemble(memories, records=records, summaries=summaries, notes=notes)
+    assembly = assembler.assemble(memories, records=records, summaries=summaries, notes=notes, now=used_at)
     accounting = await account_use(
         assembly.memories,
         targets=targets,
@@ -139,7 +139,9 @@ async def assemble_and_account(
         expander=expander,
     )
     if accounting.memories != assembly.memories:
-        rebuilt = assembler.assemble(accounting.memories, records=records, summaries=summaries, notes=notes)
+        rebuilt = assembler.assemble(
+            accounting.memories, records=records, summaries=summaries, notes=notes, now=used_at
+        )
         orig_related = {item.uri: len(item.related) for item in memories}
         cards_trimmed = len(assembly.memories) < len(memories) or any(
             len(item.related) < orig_related.get(item.uri, 0) for item in assembly.memories

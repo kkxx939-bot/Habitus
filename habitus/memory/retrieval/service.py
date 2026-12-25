@@ -10,7 +10,7 @@ import asyncio
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, tzinfo
+from datetime import UTC, datetime, tzinfo
 from typing import Protocol
 
 from habitus.foundation.observability import NullObserver, Observer
@@ -18,9 +18,9 @@ from habitus.memory.conversation import (
     ConversationAddress,
     ConversationSummaryMatch,
     ConversationSummaryReader,
-    summary_reader,
 )
 from habitus.memory.document import MemoryDocument
+from habitus.memory.lookup import expand_cold_document
 from habitus.memory.model import MemoryAddress, MemoryKind
 from habitus.memory.recall import MemoryRecallLifecycle, MemoryRecallTarget, MemoryTemperature
 from habitus.memory.retrieval.acknowledgement import (
@@ -32,6 +32,7 @@ from habitus.memory.retrieval.acknowledgement import (
 from habitus.memory.retrieval.assembler import MemoryContextAssembler
 from habitus.memory.retrieval.catalog import CatalogCard, MemoryCatalog, MemoryCatalogReader
 from habitus.memory.retrieval.context import ConversationSearchContext, ConversationSearchContextReader
+from habitus.memory.retrieval.materials import render_judge_materials
 from habitus.memory.retrieval.model import (
     MemoryMatchedMemory,
     MemorySearchDegradation,
@@ -42,13 +43,14 @@ from habitus.memory.retrieval.model import (
 from habitus.memory.retrieval.records import (
     BehaviorRecord,
     BehaviorRecordSource,
-    days_in_range,
-    keyword_hits,
+    days_in_range_with_earliest,
+    record_days_truncation_note,
     search_records,
 )
 from habitus.memory.retrieval.relations import RelationExpander
 from habitus.memory.retrieval.request import MemorySearchRequestNormalizer
 from habitus.memory.retrieval.steps import SearchPlan, SearchSteps, SourceQuery
+from habitus.memory.retrieval.summaries import ConversationSummaryFallbackExpander, search_summaries
 from habitus.memory.snapshot import MemorySnapshotReader
 from habitus.memory.uri import MemoryURI
 from habitus.model_client import BRIEFS, ModelErrorRule, StructuredChatClient, model_failure
@@ -58,12 +60,6 @@ _PROFILE_URI = MemoryURI.from_address(MemoryAddress.profile())
 
 class ConversationSummaryUseRecorder(Protocol):
     def record_use(self, references: tuple, *, used_at: datetime) -> tuple: ...
-
-
-class ConversationSummaryFallbackExpander(Protocol):
-    """把 Range/Archive 摘要按来源链临时补上子摘要语义（``ConversationSummaryExpander`` 满足它）。"""
-
-    def expand(self, match: ConversationSummaryMatch, *, max_chars: int) -> ConversationSummaryMatch: ...
 
 
 @dataclass
@@ -133,6 +129,13 @@ class _Found:
                 return key
         self.summaries[key := f"s{len(self.summaries) + 1}"] = match
         return key
+
+    def card_uris(self) -> tuple[MemoryURI, ...]:
+        return tuple(MemoryURI.from_address(doc.address) for doc in self.cards.values())
+
+    def note_once(self, note: str) -> None:
+        if note not in self.notes:
+            self.notes.append(note)
 
     def collect_card(self, card: CatalogCard, cards: list[CatalogCard], skipped_cold: list[str]) -> None:
         if card.temperature is MemoryTemperature.COLD_2:
@@ -230,7 +233,7 @@ class SearchService:
 
         context = await self._conversation(conversation, found.degrade)
         catalog = await self._catalog(kinds, now, found, found.degrade)
-        background, listing = self._background(now), catalog.render()
+        background, listing = _background(now, self.zone), catalog.render()
         try:
             plan = await self.steps.pick(background=background, query=query, catalog=listing, context=context)
         except Exception as exc:
@@ -238,7 +241,7 @@ class SearchService:
             found.model_down = True
             found.notes.append(_model_down_note(exc))
             return
-        await self._gather(plan, catalog, found, found.degrade)
+        await self._gather(plan, catalog, kinds, found, found.degrade)
         found.rounds = 1
         while True:
             last = found.rounds >= self.config.max_rounds
@@ -248,7 +251,7 @@ class SearchService:
                     query=query,
                     catalog=listing,
                     context=context,
-                    materials=self._materials(found),
+                    materials=lambda max_chars: self._materials(found, max_chars=max_chars),
                     last=last,
                 )
             except Exception as exc:
@@ -259,7 +262,7 @@ class SearchService:
                 return
             # 补查轮开始前分离上一轮未结的 used，防止下一轮判超时或失败时丢掉新查材料
             found.begin_next_round()
-            await self._gather(verdict.next, catalog, found, found.degrade)
+            await self._gather(verdict.next, catalog, kinds, found, found.degrade)
             found.rounds += 1
 
     async def _hand_over(
@@ -341,21 +344,11 @@ class SearchService:
         found.notes.extend(catalog.notes)
         return catalog
 
-    def _background(self, now: datetime) -> str:
-        local = now.astimezone(self.zone)
-        offset = local.strftime("%z")
-        return (
-            f"今天是 {local:%Y-%m-%d}，时间都是当地时间（UTC{offset[:3]}:{offset[3:]}）。资料有三处：\n"
-            "1. 记忆卡片：从过去对话里整理出的长期结论（档案、偏好、人和项目、工具），下面给出清单，每张一行：路径 — 说明。\n"
-            "2. 每一轮的记录：用户每和助手说一轮话就有一条，有时刻、名字、目标、概要、步骤；同类事情会反复出现很多次。"
-            "可以按日期范围列出（只给时刻和名字），也可以按关键词搜（给整条内容；关键词是子串匹配、任一命中即算）。\n"
-            "3. 会话摘要：每段对话一份，比每一轮的记录多一些前后经过和收尾时的状态；可以按日期范围和关键词找。"
-        )
-
     async def _gather(
         self,
         plan: SearchPlan,
         catalog: MemoryCatalog,
+        kinds: tuple[MemoryKind, ...],
         found: _Found,
         degrade: Callable[[MemorySearchDegradationStage, BaseException | str], None],
     ) -> None:
@@ -370,10 +363,21 @@ class SearchService:
                 found.notes.append(f"清单里没有 {item}，没有读。")
                 continue
             found.collect_card(card, cards, skipped_cold)
-        if plan.card_keywords and catalog.unlisted_count:
-            matched = await asyncio.to_thread(
-                self.catalog.match_unlisted, catalog, plan.card_keywords, self.config.max_reads_per_round, now=found.now
-            )
+        if plan.card_keywords:
+            exclude = frozenset((*found.card_uris(), *(card.uri for card in cards)))
+            try:
+                matched = await asyncio.to_thread(
+                    self.catalog.match_cards,
+                    catalog,
+                    plan.card_keywords,
+                    self.config.max_reads_per_round,
+                    kinds=kinds,
+                    exclude=exclude,
+                    now=found.now,
+                )
+            except Exception as exc:
+                degrade(MemorySearchDegradationStage.CATALOG, exc)
+                matched = ()
             for card in matched:
                 found.collect_card(card, cards, skipped_cold)
         if skipped_cold:
@@ -402,7 +406,9 @@ class SearchService:
                 continue
             document = snapshot.value
             if card.temperature is MemoryTemperature.COLD_2 and self.cold_probe_expander is not None:
-                document = await asyncio.to_thread(self.cold_probe_expander.expand_for_probe, document)
+                document = await asyncio.to_thread(
+                    expand_cold_document, document, self.cold_probe_expander.expand_for_probe
+                )
             found.card_id(document)
             found.card_temperatures[card.uri] = card.temperature
             found.card_targets[card.uri] = MemoryRecallTarget(
@@ -411,9 +417,13 @@ class SearchService:
 
     async def _find_records(self, query: SourceQuery, found: _Found) -> None:
         available = await asyncio.to_thread(self.records.days)
-        days = days_in_range(available, query.date_from, query.date_to, max_days=self.config.max_record_days)
+        days, earliest_dropped = days_in_range_with_earliest(
+            available, query.date_from, query.date_to, max_days=self.config.max_record_days
+        )
         if not days:
             return
+        if earliest_dropped is not None:
+            found.note_once(record_days_truncation_note(days, earliest_dropped, max_days=self.config.max_record_days))
         batch = await asyncio.to_thread(self.records.read_days, days)
         if batch.failed_days:
             found.notes.append(
@@ -440,43 +450,26 @@ class SearchService:
 
     async def _find_summaries(self, query: SourceQuery, found: _Found) -> None:
         matches = await asyncio.to_thread(
-            summary_reader.walk_summaries, self.summaries, date_from=query.date_from, date_to=query.date_to
+            search_summaries,
+            self.summaries,
+            query=query,
+            zone=self.zone,
+            limit=self.config.max_summary_hits,
+            expander=self.summary_expander,
         )
-        selected: list[tuple[int, ConversationSummaryMatch]] = []
         for match in matches:
-            if not _overlaps(match, query.date_from, query.date_to, self.zone):
-                continue
-            hits = _summary_hits(match, query.keywords)
-            if hits:
-                selected.append((hits, match))
-        selected.sort(key=lambda item: (-item[0], -item[1].started_at.timestamp(), item[1].reference.identity))
-        max_chars = self.summaries.config.max_record_chars
-        for _hits, match in selected[: self.config.max_summary_hits]:
-            match = summary_reader.focus_summary_match(match, query.keywords, max_chars=max_chars)
-            if self.summary_expander is not None:
-                match = await asyncio.to_thread(self.summary_expander.expand, match, max_chars=max_chars)
             found.summary_id(match, prefer_new=bool(query.keywords))
 
-    def _materials(self, found: _Found) -> str:
-        blocks: list[str] = []
-        for key, document in found.cards.items():
-            updated = document.metadata.updated_at.astimezone(self.zone)
-            blocks.append(
-                f"[{key}] 卡片 {MemoryURI.from_address(document.address)}（更新于 {updated:%Y-%m-%d %H:%M}）\n"
-                f"{document.markdown_body.strip()}"
-            )
-        for key, record in found.records.items():
-            blocks.append(f"[{key}] 记录 " + (record.text() if key in found.full_records else record.line()))
-        for key, match in found.summaries.items():
-            started = match.started_at.astimezone(self.zone)
-            ended = match.ended_at.astimezone(self.zone)
-            blocks.append(f"[{key}] 会话摘要（{started:%Y-%m-%d %H:%M} 到 {ended:%Y-%m-%d %H:%M}）\n{match.content}")
-        text = "\n\n".join(blocks) or "（什么也没找到）"
-        if found.notes:
-            text += "\n\n说明：\n" + "\n".join(f"- {note}" for note in found.notes)
-        if len(text) > self.config.max_material_chars:
-            text = text[: self.config.max_material_chars - 20].rstrip() + "\n（后面的材料超出上限，没有给出）"
-        return text
+    def _materials(self, found: _Found, *, max_chars: int | None = None) -> str:
+        return render_judge_materials(
+            cards=found.cards,
+            records=found.records,
+            full_records=found.full_records,
+            summaries=found.summaries,
+            notes=found.notes,
+            zone=self.zone,
+            max_chars=self.config.max_material_chars if max_chars is None else max_chars,
+        )
 
     def _selected(
         self,
@@ -562,17 +555,15 @@ class SearchService:
         return timestamp.astimezone(UTC)
 
 
-def _overlaps(match: ConversationSummaryMatch, date_from: date | None, date_to: date | None, zone: tzinfo) -> bool:
-    return (date_to is None or match.started_at.astimezone(zone).date() <= date_to) and (
-        date_from is None or match.ended_at.astimezone(zone).date() >= date_from
-    )
-
-
-def _summary_hits(match: ConversationSummaryMatch, keywords: tuple[str, ...]) -> int:
-    if not keywords:
-        return 1
-    return keyword_hits(summary_reader.summary_search_text(match.summary), keywords) or keyword_hits(
-        summary_reader.strip_summary_chrome(match.content), keywords
+def _background(now: datetime, zone: tzinfo) -> str:
+    local = now.astimezone(zone)
+    offset = local.strftime("%z")
+    return (
+        f"今天是 {local:%Y-%m-%d}，时间都是当地时间（UTC{offset[:3]}:{offset[3:]}）。资料有三处：\n"
+        "1. 记忆卡片：从过去对话里整理出的长期结论（档案、偏好、人和项目、工具），下面给出清单，每张一行：路径 — 说明。\n"
+        "2. 每一轮的记录：用户每和助手说一轮话就有一条，有时刻、名字、目标、概要、步骤；同类事情会反复出现很多次。"
+        "可以按日期范围列出（只给时刻和名字），也可以按关键词搜（给整条内容；关键词是子串匹配、任一命中即算）。\n"
+        "3. 会话摘要：每段对话一份，比每一轮的记录多一些前后经过和收尾时的状态；可以按日期范围和关键词找。"
     )
 
 

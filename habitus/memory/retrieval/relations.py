@@ -6,6 +6,7 @@ import logging
 from dataclasses import replace
 
 from habitus.memory.document import MemoryDocument, MemoryStoredLink
+from habitus.memory.lookup import is_document_retired, is_reciprocal_relation
 from habitus.memory.recall import MemoryRecallLifecycle
 from habitus.memory.retrieval.model import (
     MemoryMatchedMemory,
@@ -106,23 +107,15 @@ class RelationExpander:
         return snapshot.value
 
     def _is_retired(self, neighbor: MemoryURI, document: MemoryDocument) -> bool:
-        if self.recall_lifecycle is None or not self.recall_lifecycle.config.enabled:
-            return False
-        try:
-            states = self.recall_lifecycle.store.read_many((neighbor,))
-        except Exception as exc:
-            _LOGGER.warning(
+        return is_document_retired(
+            self.recall_lifecycle,
+            neighbor,
+            document,
+            on_error=lambda exc: _LOGGER.warning(
                 "failed to read recall lifecycle state for related memory %s (%s), allowing neighbor",
                 neighbor,
                 type(exc).__name__,
-            )
-            return False
-        return any(
-            state.uri == neighbor
-            and state.document_revision == document.metadata.revision
-            and state.document_created_at == document.metadata.created_at
-            and state.retired_at is not None
-            for state in states
+            ),
         )
 
     def _attach(
@@ -153,13 +146,10 @@ class RelationExpander:
     ) -> bool:
         """另一边也记着这条关联；两边分开写、可能不一致（裁定 111），不一致的跳过。"""
 
-        seed_uri = MemoryURI.from_address(seed.address)
-        neighbor_uri = MemoryURI.from_address(neighbor.address)
-        if {seed_uri, neighbor_uri} != {relation.from_uri, relation.to_uri}:
-            raise MemorySearchError("memory relation endpoint does not match the loaded documents")
-        if relation.from_uri == seed_uri:
-            return relation in seed.links and relation in neighbor.backlinks
-        return relation in seed.backlinks and relation in neighbor.links
+        try:
+            return is_reciprocal_relation(seed, neighbor, relation)
+        except ValueError as exc:
+            raise MemorySearchError(str(exc)) from exc
 
 
 __all__ = ["RelationExpander"]
