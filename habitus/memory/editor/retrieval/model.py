@@ -49,6 +49,7 @@ class MemoryRelatedContext:
     listing: tuple[MemoryNameEntry, ...]
     snapshots: MemorySnapshotBatch
     omitted_listing_entries: int = 0
+    omitted_by_directory: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         for name, value in {
@@ -64,6 +65,13 @@ class MemoryRelatedContext:
             raise ValueError("memory name listing must be unique")
         if self.omitted_listing_entries < 0:
             raise ValueError("omitted listing entries must be non-negative")
+        directories = tuple(directory for directory, _count in self.omitted_by_directory)
+        if len(set(directories)) != len(directories):
+            raise ValueError("omitted_by_directory must have unique directory URIs")
+        if any(not directory or count <= 0 for directory, count in self.omitted_by_directory):
+            raise ValueError("omitted_by_directory entries must have a directory URI and positive count")
+        if sum(count for _directory, count in self.omitted_by_directory) > self.omitted_listing_entries:
+            raise ValueError("omitted_by_directory counts cannot exceed omitted_listing_entries")
 
 
 def _is_sha256(value: str) -> bool:

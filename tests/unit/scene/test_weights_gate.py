@@ -18,7 +18,16 @@ import pytest
 
 from habitus.scene.weights import WeightsError
 from habitus.scene.weights.gate import judge_open_segment, settle_gate_day
-from habitus.scene.weights.gate_model import Bucket, GateTable, Result, Verdict, WordGate, starting_table
+from habitus.scene.weights.gate_model import (
+    Bucket,
+    GateTable,
+    Result,
+    SaidFeedback,
+    Verdict,
+    WordGate,
+    resolve_feedback,
+    starting_table,
+)
 from tests.unit.scene.gate_fixtures import (
     DONE,
     NOT_DONE,
@@ -127,10 +136,51 @@ def test_silent_prediction_wrong_restarts_hits() -> None:
     assert (records["a", 1].account.result, after) == (Result.MISPREDICTED, gate(SILENT, 2, 0))
 
 
-def test_silent_reached_when_he_starts_is_uncounted_but_on_the_line() -> None:
-    records, after = _walk(gate(SILENT, 2, 1), [seg(D, "a", 1, DONE, [0.3, 0.6], reach_at=1)])
+def test_silent_reached_when_he_starts_is_uncounted_and_off_the_line() -> None:
+    """BUG-17 ②：未说段答案为 DONE 但到线不早于行为开始（``not before``）时，不算且不进线（不拉低 ``line``）。"""
+
+    records, tonight = replay_day_by_key(
+        EACH, table(0.55, a=gate(SILENT, 2, 1)), [seg(D, "a", 1, DONE, [0.3, 0.6], reach_at=1)]
+    )
     account = records["a", 1].account
-    assert (account.result, account.counted, after) == (Result.UNCOUNTED, True, gate(SILENT, 2, 1))
+    assert (account.result, account.before, account.counted, tonight.words["a"], tonight.line) == (
+        Result.UNCOUNTED,
+        False,
+        False,
+        gate(SILENT, 2, 1),
+        0.55,
+    )
+
+
+def test_unsaid_done_reached_at_or_after_start_stays_off_the_line_for_all_unsaid_buckets() -> None:
+    """BUG-17 ②：``NOT_TAKEN`` / ``SILENT`` / ``AFTER_RESUME`` 三类未说段在 ``DONE`` 且 ``not before`` 时 ``counted=False``；
+    ``NOT_DONE`` 照常 ``counted=True`` 推高 ``line``。"""
+
+    # NOT_TAKEN + DONE + not before -> off the line
+    accounts, tonight = _night(FINAL, table(0.55), [seg(D, "a", 1, DONE, [0.3, 0.6], reach_at=1, said=False)])
+    assert (accounts["a", 1].bucket, accounts["a", 1].before, accounts["a", 1].counted, tonight.line) == (
+        Bucket.NOT_TAKEN,
+        False,
+        False,
+        0.55,
+    )
+    # AFTER_RESUME + DONE + not before -> off the line; NOT_DONE -> on the line
+    accounts, tonight = _night(
+        EACH,
+        table(0.55, a=gate(SILENT, 2, 1)),
+        [
+            seg(D, "a", 1, DONE, [0.6], said=False),  # resumes -> counted=True (line down)
+            seg(D, "a", 2, DONE, [0.3, 0.6], reach_at=1, said=False),  # AFTER_RESUME + not before -> off the line
+            seg(D, "a", 3, NOT_DONE, [0.6], said=False),  # AFTER_RESUME + NOT_DONE -> on the line (line up)
+        ],
+    )
+    assert (accounts["a", 2].bucket, accounts["a", 2].before, accounts["a", 2].counted) == (
+        Bucket.AFTER_RESUME,
+        False,
+        False,
+    )
+    assert (accounts["a", 3].bucket, accounts["a", 3].counted) == (Bucket.AFTER_RESUME, True)
+    assert tonight.line == _line(0.55, [True, False])
 
 
 def test_silent_unknown_answer_is_uncounted_and_off_the_line() -> None:
@@ -783,3 +833,92 @@ def test_segment_moments_are_frozen_inside_too() -> None:
     with pytest.raises(TypeError):
         item.moments[0][1] = 0.4  # type: ignore[index]
     assert settle_gate_day(FINAL, starting_table(FINAL), [item]).accounts[0].bucket is Bucket.NOT_TAKEN
+
+
+# ---- P7a（D4_P7a_spec）：显式用户反馈解耦状态机 ----
+
+
+def test_p7a_ce1_explicit_reject_with_later_natural_done_is_wrong_and_raises_line() -> None:
+    """CE1：用户明确拒绝「负」后当天自然做了 → 门禁仍判 WRONG、推高 line、累加 misses，且非撞车。"""
+
+    s = replace(
+        seg(D, "a", 1, DONE, [0.6], starts=500.0, said=True),
+        feedback=(SaidFeedback("负", "option", at(105.0)),),
+    )
+    accounts, tonight = _night(FINAL, table(0.55, a=gate(REMIND, 1)), [s])
+    acc = accounts["a", 1]
+    assert (acc.result, acc.counted, acc.said_after_start) == (Result.WRONG, True, False)
+    assert tonight.line == pytest.approx(0.55 + 0.02 * (1.0 - 0.20))
+    assert tonight.words["a"] == gate(SILENT, 2, 0)
+
+
+def test_p7a_ce2_already_done_offline_is_uncounted_without_moving_line_or_flagging_collision() -> None:
+    """CE2：用户回应「已做」（无论行为侧 NOT_DONE 还是后续 DONE）→ UNCOUNTED、不动 line/misses、绝不记撞车。"""
+
+    for answer in (NOT_DONE, DONE):
+        s = replace(
+            seg(D, "a", 1, answer, [0.6], starts=500.0, said=True),
+            feedback=(SaidFeedback("已做", "option", at(105.0)),),
+        )
+        accounts, tonight = _night(FINAL, table(0.55, a=gate(REMIND, 1)), [s])
+        acc = accounts["a", 1]
+        assert (acc.result, acc.counted, acc.said_after_start) == (Result.UNCOUNTED, False, False)
+        assert tonight.line == 0.55 and tonight.words["a"] == gate(REMIND, 1)
+
+
+def test_p7a_ce4_option_overrides_model_regardless_of_timestamp_order() -> None:
+    """CE4：固定选项 ``option`` 严格优先于模型判出 ``model``，忽略「中」，同档按 UTC 取最早。"""
+
+    # model="正" 更早 vs option="负" 更晚 -> option="负" 胜出（推高 line）
+    s1 = replace(
+        seg(D, "a", 1, DONE, [0.6], starts=500.0, said=True),
+        feedback=(SaidFeedback("正", "model", at(105.0)), SaidFeedback("负", "option", at(106.0))),
+    )
+    accounts, tonight = _night(FINAL, table(0.55), [s1])
+    assert accounts["a", 1].result is Result.WRONG and tonight.line > 0.55
+
+    # model="负" 更早 vs option="已做" 更晚 -> option="已做" 胜出（UNCOUNTED，不动 line）
+    s2 = replace(
+        seg(D, "a", 1, NOT_DONE, [0.6], starts=500.0, said=True),
+        feedback=(SaidFeedback("负", "model", at(105.0)), SaidFeedback("已做", "option", at(106.0))),
+    )
+    accounts, tonight = _night(FINAL, table(0.55), [s2])
+    assert accounts["a", 1].result is Result.UNCOUNTED and tonight.line == 0.55
+
+    # 「中」忽略；同档按最早时刻胜出
+    eff = resolve_feedback(
+        (
+            SaidFeedback("中", "option", at(101.0)),
+            SaidFeedback("正", "option", at(109.0)),
+            SaidFeedback("负", "option", at(104.0)),
+        ),
+        behavior_done=DONE,
+        ended_at=at(500.0),
+    )
+    assert eff is not None and (eff.source, eff.polarity, eff.at) == ("option", "负", at(104.0))
+
+
+def test_p7a_ce5_response_at_or_after_behavior_start_is_ignored_and_true_collision_is_explicit() -> None:
+    """CE5：DONE 行为开始及之后到达的晚回应被忽略（保持 timely RIGHT 降线）；真撞车显式记 ``said_after_start=True``。"""
+
+    for late_polarity in ("负", "已做"):
+        for late_at in (at(500.0), at(520.0)):
+            s = replace(
+                seg(D, "a", 1, DONE, [0.6], starts=500.0, said=True),
+                feedback=(SaidFeedback(late_polarity, "option", late_at),),
+            )
+            accounts, tonight = _night(FINAL, table(0.55, a=gate(REMIND, 1)), [s])
+            acc = accounts["a", 1]
+            assert (acc.result, acc.counted, acc.said_after_start) == (Result.RIGHT, True, False)
+            assert tonight.line < 0.55 and tonight.words["a"] == gate(REMIND, 0)
+
+    # 真撞车（即使带着晚回应）：UNCOUNTED、不动 line、显式 said_after_start=True
+    coll = replace(
+        seg(D, "a", 1, DONE, [0.6], starts=500.0, said=True),
+        said_after_start=True,
+        feedback=(SaidFeedback("负", "option", at(520.0)),),
+    )
+    accounts, tonight = _night(FINAL, table(0.55, a=gate(REMIND, 1)), [coll])
+    acc = accounts["a", 1]
+    assert (acc.result, acc.counted, acc.said_after_start) == (Result.UNCOUNTED, False, True)
+    assert tonight.line == 0.55 and tonight.words["a"] == gate(REMIND, 1)

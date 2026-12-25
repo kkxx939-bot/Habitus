@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import math
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -169,6 +170,7 @@ def test_one_day_moment_by_moment_said_right_and_said_after_he_started(world: Wo
             "day": d.isoformat(),
             "lane": "session",
             "daily_limit": 1,
+            "confidence": pytest.approx(1.0 / (1.0 + math.exp(-1.0))),
         }
     ]
     # 09:05 他在 c1 敲一句话，插件召回以后（宿主的钟 09:05:03）来取：领取本身不写"说了"

@@ -18,10 +18,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from habitus.foresight.errors import ForesightError
@@ -106,11 +107,11 @@ class ReminderOutlet:
     # ── 可取清单与清扫 ──────────────────────────────────────────────────────
 
     def publish(self, lane: str, rows: Sequence[OpenRequest], *, now: datetime) -> int:
-        """重写一支此刻可取的请求（按最晚时限升序；另一支的不碰），同步推进序号水位，顺手清扫并记首次发布。"""
+        """重写一支此刻可取的请求（按时限与首次到线冻结把握排序；另一支的不碰），同步推进序号水位，顺手清扫并记首次发布。"""
 
         require_lane(lane, rows)
         with self._lock:
-            ordered = sorted(rows, key=lambda row: (row.deadline, row.request_id))
+            ordered = sorted(rows, key=_request_sort_key)
             branch = self.store.of(lane)
             branch.write_open([encode_request(row) for row in ordered])
             advance_sequences(branch, ordered, now=now)
@@ -127,7 +128,7 @@ class ReminderOutlet:
             branch = self.store.of(lane)
             previous = [decode_request(raw) for raw in branch.read_open()]
             rows = resolve_opportunities(opportunities, book=self._book, store=branch, previous=previous, now=now)
-            ordered = sorted(rows, key=lambda row: (row.deadline, row.request_id))
+            ordered = sorted(rows, key=_request_sort_key)
             branch.write_open([encode_request(row) for row in ordered])
             self._book.record_published(ordered, now)
             return len(ordered)
@@ -171,7 +172,7 @@ class ReminderOutlet:
         self, host: str, session: str, at: datetime, now: datetime, limit: int
     ) -> tuple[list[tuple[ClaimRecord, Holder]], list[ClaimRecord]]:
         claims = self._book.load()
-        rows = sorted((decode_request(row) for row in self.store.read_open()), key=lambda r: (r.deadline, r.request_id))
+        rows = sorted((decode_request(row) for row in self.store.read_open()), key=_request_sort_key)
         cache: dict[tuple[str, date], tuple[SaidLine, ...] | None] = {}
         failed: set[tuple[str, date]] = set()
         selected, orphaned = _select_candidates(rows, claims, self._book, cache, failed, session, now, limit)
@@ -300,6 +301,28 @@ class ReminderOutlet:
         )
 
 
+_FALLBACK_FORMED_AT = datetime.min.replace(tzinfo=UTC)
+
+
+def _stable_day_tiebreak(day: date, request_id: str) -> str:
+    return hashlib.sha256(f"{day.isoformat()}|{request_id}".encode()).hexdigest()
+
+
+def _request_sort_key(row: OpenRequest) -> tuple[datetime, int, float, datetime, str]:
+    """排队键（L4 Score_Init）：有冻结把握时按时限升序、把握降序、首次到线升序、日哈希破平；
+    无把握（兼容旧直接 ``publish`` 路径）时按时限与 ``request_id`` 退化保序。"""
+
+    if row.confidence is not None:
+        return (
+            row.deadline.astimezone(UTC),
+            0,
+            -row.confidence,
+            row.formed_at.astimezone(UTC),
+            _stable_day_tiebreak(row.day, row.request_id),
+        )
+    return (row.deadline.astimezone(UTC), 1, 0.0, _FALLBACK_FORMED_AT, row.request_id)
+
+
 def _validate_claim(host: str, session: str, at: datetime, limit: int, claim_limit: int) -> None:
     for label, value in (("host", host), ("session", session)):
         if not value.strip():
@@ -378,13 +401,13 @@ def _pick_tiers(
         if _within_limit(request, claims, lines, reserved, now):
             selected.append((request, None))
             reserved[request.topic] = reserved.get(request.topic, 0) + 1
-    for request, existing, source, lines in expired_pool:
+    for request, existing, source, lines in sorted(expired_pool, key=lambda item: _request_sort_key(item[2])):
         if len(selected) >= limit:
             return selected
         if _within_limit(source, claims, lines, reserved, now):
             selected.append((request, existing))
             reserved[source.topic] = reserved.get(source.topic, 0) + 1
-    for request, existing in active_pool:
+    for request, existing in sorted(active_pool, key=lambda item: _request_sort_key(item[1].request)):
         if len(selected) >= limit:
             break
         selected.append((request, existing))

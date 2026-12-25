@@ -34,22 +34,14 @@ import asyncio
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
 from habitus.behavior.kinds.calls import CallFailure, KindModelCaller, KindModelOutputError, call_failure
 from habitus.behavior.kinds.grow import Proposal, settle
-from habitus.behavior.kinds.ids import (
-    ClassId,
-    Lane,
-    continued_token,
-    is_word,
-    missing_token,
-    not_event_token,
-    pending_token,
-)
+from habitus.behavior.kinds.ids import ClassId, Lane, continued_token, missing_token, not_event_token, pending_token
 from habitus.behavior.kinds.model import Vocabulary
-from habitus.behavior.kinds.pick.cross_session import CrossSessionThreads, TurnFacts, build_judge
+from habitus.behavior.kinds.pick.cross_session import CrossSessionThreads, TurnFacts, build_judge, resolve_picked
 from habitus.behavior.kinds.pick.excerpt import format_hot_earlier_turn, head_tail_excerpt, smart_clean_excerpt
 from habitus.behavior.kinds.pick.prompt import (
     CONTINUE,
@@ -61,7 +53,7 @@ from habitus.behavior.kinds.pick.prompt import (
     session_system,
     session_user,
 )
-from habitus.behavior.kinds.pick.recent import is_mine, select_records
+from habitus.behavior.kinds.pick.recent import format_record_line, is_mine, select_records
 
 T = TypeVar("T")
 
@@ -255,15 +247,15 @@ class WordPicker:
         notes: TurnNotes | None = None,
         threads: CrossSessionThreads | None = None,
         verifier_caller: KindModelCaller | None = None,
+        zone: tzinfo | None = None,
     ) -> None:
         if state is not None and state.lane is not vocabulary.lane:
             raise ValueError("the vocabulary state belongs to another lane")
-        self.caller = caller
-        self.vocabulary = vocabulary
-        self.state = state
+        self.caller, self.vocabulary, self.state = caller, vocabulary, state
         self.records: RecentRecords = records if records is not None else _NoRecords()
         self.notes: TurnNotes = notes if notes is not None else _NoRecords()
         self.config = caller.config
+        self._zone = zone
         #: 跨会话同任务线程的第二段（没接线程存储或模式是 ``off`` 时没有）。
         self.cross = build_judge(self.config, verifier_caller or caller, threads)
         lane = vocabulary.lane
@@ -327,28 +319,28 @@ class WordPicker:
             found, conversation, at, recent_records=self.config.recent_records,
             recent_same_conversation=self.config.recent_same_conversation, missing=self._missing, bound_thread_ids=bound,
         )  # fmt: skip
-        # 编号连着排：先这场对话里的（含已挂上的线程），再别的对话里的（两段各按时间）；continues 按这个顺序换回记录
-        records = [past for past in listed if is_mine(past, conversation, bound)]
-        mine_count = len(records)
-        records += [past for past in listed if not is_mine(past, conversation, bound)]
+        # 只有「这场对话里的」（含已挂上的线程）按 1..M 编号供 continue 续接；「别的对话里的」用 `- ` 列出仅作参考
+        mine = [past for past in listed if is_mine(past, conversation, bound)]
+        others = [past for past in listed if not is_mine(past, conversation, bound)]
         earlier = await self._earlier(conversation, at, turn_id)
         shown = self.config.said_shown_chars
-        lines = [_format_record_line(number, past, vocabulary, shown) for number, past in enumerate(records, start=1)]
-
-        def validate(parsed: object) -> TurnPickResult | tuple[ClassId, tuple[Proposal, ...]]:
-            return self._validate_turn(parsed, vocabulary, records, mine_count=mine_count)
+        mine_lines = [format_record_line(number, past, vocabulary, shown) for number, past in enumerate(mine, start=1)]
+        other_lines = [format_record_line(None, past, vocabulary, shown) for past in others]
 
         answer = await self._ask(
-            system=session_system(vocabulary),
-            user=session_user(material, earlier, lines[:mine_count], lines[mine_count:]),
+            system=session_system(
+                vocabulary, max_level=self.config.max_level, max_name_chars=self.config.max_name_chars
+            ),
+            user=session_user(material, earlier, mine_lines, other_lines),
             schema=_schema(SESSION_FIXED, continues=True),
-            validator=validate,
+            validator=lambda parsed: _validate_turn(
+                parsed, vocabulary, mine, continued=self._continued, not_event=self._not_event, missing=self._missing
+            ),
         )
         raw = instruction if instruction is not None else _said(material)
-        opener = is_opener is not False and not earlier and mine_count == 0
-        result, thread_id = await self._finish(
-            answer, vocabulary, found, TurnFacts(conversation, at, completed_at, turn_id, workspace, raw, opener)
-        )
+        opener = is_opener is not False and not earlier and not mine
+        facts = TurnFacts(conversation, at, completed_at, turn_id, workspace, raw, opener)
+        result, thread_id = await self._finish(answer, vocabulary, found, facts, stage_thread=stage_thread)
         _remember(
             self._by_conversation, _Seen(conversation, at, material, turn_id, completed_at), self.config.earlier_turns
         )
@@ -362,7 +354,13 @@ class WordPicker:
         return result
 
     async def _finish(
-        self, answer: object, vocabulary: Vocabulary, found: Sequence[PastRecord], facts: TurnFacts
+        self,
+        answer: object,
+        vocabulary: Vocabulary,
+        found: Sequence[PastRecord],
+        facts: TurnFacts,
+        *,
+        stage_thread: bool = False,
     ) -> tuple[TurnPickResult, str | None]:
         """第一段的答复落成结果：「续话」推进所续记录的线程；选成词时先过第二段（``active`` 挂上就答「续话」、不收词），
         再收词、建线程。返回结果与这一轮所在的线程。"""
@@ -374,45 +372,16 @@ class WordPicker:
         if not isinstance(answer, tuple):
             return TurnPickResult(str(answer)), None
         picked, proposals = answer
-        target = None if cross is None else await cross.before_settle(facts, str(picked), vocabulary, found)
-        if target is not None:
-            return TurnPickResult(self._continued, target.word_token), target.thread_id
+        if cross is not None:
+            effective = resolve_picked(
+                vocabulary, picked, [p.name for p in proposals],
+                max_level=self.config.max_level, max_name_chars=self.config.max_name_chars,
+            )  # fmt: skip
+            target = await cross.before_settle(facts, str(effective), vocabulary, found, staged=stage_thread)
+            if target is not None:
+                return TurnPickResult(self._continued, target.word_token), target.thread_id
         token = str(await self._settle(picked, proposals, at=facts.at))
         return TurnPickResult(token), None if cross is None else await cross.create(facts, token)
-
-    def _validate_turn(
-        self,
-        parsed: object,
-        vocabulary: Vocabulary,
-        records: Sequence[PastRecord],
-        *,
-        mine_count: int,
-    ) -> TurnPickResult | tuple[ClassId, tuple[Proposal, ...]]:
-        if not isinstance(parsed, Mapping) or set(parsed) != {"pick", "continues", "new"}:
-            raise ValueError("字段必须正好是 pick、continues、new")
-        pick, continues = parsed["pick"], parsed["continues"]
-        proposals = _proposals(parsed["new"])
-        if isinstance(pick, str) and proposals:
-            raise ValueError("pick 不是词编号时 new 必须是 null")
-        if isinstance(pick, str):
-            if pick not in SESSION_FIXED:
-                raise ValueError(f"pick 是字符串时只能是 {list(SESSION_FIXED)}，实际 {pick!r}")
-            if pick == CONTINUE:
-                if isinstance(continues, bool) or not isinstance(continues, int):
-                    raise ValueError("pick 为 continue 时 continues 必须是整数记录编号")
-                if not 1 <= continues <= len(records):
-                    raise ValueError(f"continues 编号 {continues} 不在【最近的记录】里")
-                if continues > mine_count:
-                    raise ValueError(
-                        f"continues 编号 {continues} 属于「别的对话里的」记录，不能跨对话续接，请改选词编号、missing 或 none"
-                    )
-                return TurnPickResult(self._continued, records[continues - 1].token, records[continues - 1].thread_id)
-            if continues is not None:
-                raise ValueError("pick 不是 continue 时 continues 必须是 null")
-            return TurnPickResult(self._not_event if pick == NONE else self._missing)
-        if continues is not None:
-            raise ValueError("pick 是词编号时 continues 必须是 null")
-        return ClassId.parse(_word_token(vocabulary, pick)), proposals
 
     async def _settle(self, picked: ClassId, proposals: tuple[Proposal, ...], *, at: datetime) -> ClassId:
         """把选中的词与新节点收进此刻的词表状态（读、改、写回）；返回记录最终挂的节点。选中的是初始词、又没有新节点时不碰盘。
@@ -422,7 +391,7 @@ class WordPicker:
         final: list[ClassId] = []
 
         def change(vocabulary: Vocabulary) -> Vocabulary:
-            settled, word_id = settle(vocabulary, picked, proposals, at=at, config=self.config)
+            settled, word_id = settle(vocabulary, picked, proposals, at=at, config=self.config, zone=self._zone)
             final.append(word_id)
             return settled
 
@@ -451,7 +420,9 @@ class WordPicker:
             return ClassId.parse(_word_token(vocabulary, pick)), proposals
 
         answer = await self._ask(
-            system=physical_system(vocabulary),
+            system=physical_system(
+                vocabulary, max_level=self.config.max_level, max_name_chars=self.config.max_name_chars
+            ),
             user=physical_user(material),
             schema=_schema(PHYSICAL_FIXED, continues=False),
             validator=validate,
@@ -512,21 +483,40 @@ def _same_turn(first: _Seen | PastTurn, second: _Seen | PastTurn) -> bool:
     return first.conversation == second.conversation and first.at.astimezone(UTC) == second.at.astimezone(UTC)
 
 
-def _display(vocabulary: Vocabulary, token: str | None) -> str:
-    """最近的记录归到的词：删掉的节点显示它换算后的上级。"""
-
-    if token is not None and is_word(token):
-        word_id = ClassId.parse(vocabulary.resolve_token(token))
-        if word_id in vocabulary:
-            return vocabulary.get(word_id).name
-    return "（表里没有）"
-
-
-def _format_record_line(number: int, past: PastRecord, vocabulary: Vocabulary, shown: int) -> str:
-    """【最近的记录】的一行：已清洗的 ``v2`` 摘录只做头尾裁剪，旧 ``v1`` 摘录先去噪。"""
-
-    said = head_tail_excerpt(past.said, shown) if past.cleaned else smart_clean_excerpt(past.said, shown)
-    return f"{number}. {past.at:%m-%d %H:%M} 他说「{said}」→ {_display(vocabulary, past.token)}"
+def _validate_turn(
+    parsed: object,
+    vocabulary: Vocabulary,
+    mine: Sequence[PastRecord],
+    *,
+    continued: str,
+    not_event: str,
+    missing: str,
+) -> TurnPickResult | tuple[ClassId, tuple[Proposal, ...]]:
+    if not isinstance(parsed, Mapping) or set(parsed) != {"pick", "continues", "new"}:
+        raise ValueError("字段必须正好是 pick、continues、new")
+    pick, continues = parsed["pick"], parsed["continues"]
+    proposals = _proposals(parsed["new"])
+    if isinstance(pick, str) and proposals:
+        raise ValueError("pick 不是词编号时 new 必须是 null")
+    if isinstance(pick, str):
+        if pick not in SESSION_FIXED:
+            raise ValueError(f"pick 是字符串时只能是 {list(SESSION_FIXED)}，实际 {pick!r}")
+        if pick == CONTINUE:
+            if isinstance(continues, bool) or not isinstance(continues, int):
+                raise ValueError("pick 为 continue 时 continues 必须是整数记录编号")
+            if not mine:
+                raise ValueError("「这场对话里的」目前没有可续接的记录，不能选 continue，请改选词编号、missing 或 none")
+            if not 1 <= continues <= len(mine):
+                raise ValueError(
+                    f"continues 编号 {continues} 不在「这场对话里的」编号 1..{len(mine)} 里，请改选词编号、missing 或 none"
+                )
+            return TurnPickResult(continued, mine[continues - 1].token, mine[continues - 1].thread_id)
+        if continues is not None:
+            raise ValueError("pick 不是 continue 时 continues 必须是 null")
+        return TurnPickResult(not_event if pick == NONE else missing)
+    if continues is not None:
+        raise ValueError("pick 是词编号时 continues 必须是 null")
+    return ClassId.parse(_word_token(vocabulary, pick)), proposals
 
 
 def _merge_earlier_turns(

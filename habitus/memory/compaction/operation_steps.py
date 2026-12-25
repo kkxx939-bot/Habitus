@@ -207,7 +207,7 @@ class MemoryRestoreSteps(_OperationSteps):
             if not matches_planned_target(snapshot, current):
                 raise RuntimeError("restore source changed before L2 CAS")
         else:
-            if state is None or state.version != current.expected_state_version:
+            if (0 if state is None else state.version) != current.expected_state_version:
                 raise RuntimeError("lifecycle state changed before COLD_2 restore")
             assert current.planned_fields is not None
             await asyncio.to_thread(self.committer.replace_fields, snapshot, current.planned_fields)

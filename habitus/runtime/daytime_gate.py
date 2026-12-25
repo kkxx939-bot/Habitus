@@ -4,16 +4,17 @@
 
 那一刻怎么算（"那一天"是这一轮开口那一刻换成本地时区以后的日子）：
 1. 凡经会话 lane 正常描述、选词、记成并回调的轮次（词、「表外」「待定」「续话」「非事件」）都进入刷新；若本轮是「续话」且
-   所续目标为本支的词，先在查表早退前登记进程内短期活跃区间（仅用于 ``doing_now``，不进入事件序列与切段；
-   同一个词只留最后所见最晚的一条，最多留 ``_MAX_ACTIVE_SPANS`` 个词）。
+   所续目标为本支的词，先在查表早退前登记短期活跃区间（仅用于 ``doing_now``，不进入事件序列与切段；同一个词只留最后所见
+   最晚的一条，最多留 ``_MAX_ACTIVE_SPANS`` 个词；原子落盘到 ``DaytimeLog`` 目录下的 ``_active_spans.json`` 以便重启保留，
+   无盘目录时降级纯内存；对 ``<= 60s`` 的轻微未来时钟抖动安全夹回 ``seen_utc``）。
 2. 读盘上最晚的一张权重表；没有，或者表的截止日不早于那一天：什么都不做（也不碰出口）。有表可用时，那一天的记录文件不存在
    就先建一个空的（口在跑、一条都没记到的日子，对账照样数得出晚上到线而白天没记到的段）。线和每件事的状态取日子早于那一天
    的最晚一份读得出的提醒表记录当晚算完的那张表（日子不早于那一天的那份是算完那一天以后的，不能拿来判那一天）；一份都没有
    用起步的表（起步的线、全是"提醒"）。
 3. 拼出这一支那一天和前一天的事：先读还没落树的判断（桥 ``worded``），再读树（``SeriesReader.read_days``，不走缓存）；
    ``chain_digest`` 在树上已经有的判断丢掉（树上的为准），在转成序列记录之前丢。读的时候出错（正赶上归约在删判断）整个重来
-   一次。上下级用盘上的概念集，和换代同一个 ``parents_of``；续话活跃区间另按概念里管着这个编号的上级认（含还没有自己
-   概念的下级），不改事件的上下级。一轮只取一次词表换算，树上的事、还没落树的判断和续话活跃区间共用。
+   一次。上下级用盘上的概念集，和换代同一个 ``parents_of``（含还没有自己概念、只挂在上级 ``classes`` 里的下级），事件与
+   续话活跃区间共用。一轮只取一次词表换算，树上的事、还没落树的判断和续话活跃区间共用。
 4. 每个词还开着的那一段（``scene.weights.open_segments``），每个时刻的把握和晚上同一个口（``gate_facts.gate_moments``）。此刻
    在线上才算到线：只拿这一段最后一个时刻交给门禁的 ``first_reach``（第 1 关不过的段 ``judge_open_segment`` 不给到线时刻，所以
    先找），更早的时刻到过线不算；不在线上这个词什么都不做。他正在做的也什么都不做：这个词自己或它的下级在那两天的事或短期
@@ -36,6 +37,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import threading
@@ -51,12 +53,17 @@ from habitus.behavior.kinds.store import BehaviorKindStore
 from habitus.behavior.tree import BehaviorTree
 from habitus.conditions import DayTypeCalendar
 from habitus.config import HabitusConfig
+from habitus.infrastructure.store.filesystem import (
+    DurablePathIntegrityError,
+    atomic_replace_bytes,
+    durable_unlink,
+    read_regular_bytes,
+)
 from habitus.runtime.daytime_log import DaytimeLog, daytime_log_of
 from habitus.runtime.foresight_outlet import OpenOpportunity, ReminderOutlet
 from habitus.runtime.foresight_said import SaidLine, SaidLog, said_log_of
 from habitus.runtime.generation_weights import gate_rules, parents_of, scene_branch_root, weights_config
 from habitus.runtime.scene_vocabulary import kind_resolution
-from habitus.scene.concepts.model import ConceptSet
 from habitus.scene.concepts.store import SYNCED_FILENAME, ConceptStore
 from habitus.scene.weights import Event, Segment, WeightsConfig, WeightTable, day_calendar, events_of, open_segments
 from habitus.scene.weights.daytime import DaytimeLine
@@ -70,8 +77,12 @@ from habitus.series.reader import SeriesReader, unsealed_records
 
 logger = logging.getLogger("habitus.daytime_gate")
 
-#: 进程内短期续话活跃区间的容量保护闸：最多留几个不同的词（同一个词只占一条）。
+#: 短期续话活跃区间的容量保护闸：最多留几个不同的词（同一个词只占一条）。
 _MAX_ACTIVE_SPANS = 256
+#: 宿主与服务时钟存在微小正向抖动时的容差：不超此值安全夹回 ``seen_utc``，超过则拒收并写 warning。
+_ACTIVE_FUTURE_SLACK = timedelta(seconds=60)
+_ACTIVE_FILENAME = "_active_spans.json"
+_ACTIVE_MAX_BYTES = 64 * 1024
 _FileFingerprint = tuple[str, int, int, int]
 _MaterialMarker = tuple[
     date, tuple[_FileFingerprint, ...], tuple[_FileFingerprint, ...], tuple[_FileFingerprint, ...] | None
@@ -94,7 +105,6 @@ def today_events(
     days: Collection[date],
 ) -> tuple[Event, ...]:
     """树上读出的记录加还没落树的判断（``chain_digest`` 在树上已经有的先丢掉），只留 ``days`` 这几天的，转成片 1 的事。"""
-
     fresh = [row for row in rows if row.get("chain_digest") not in chains]
     records = [item for item in (*tree.records, *unsealed_records(fresh, resolve=resolve)) if item.day in days]
     return events_of(records, parents=parents)
@@ -102,11 +112,12 @@ def today_events(
 
 @dataclass(frozen=True)
 class _Say:
-    """这一轮判成"说"、要挂进出口的一条机会：词、到线的那一刻（这一段最后一个时刻）、这一段开段的时刻。"""
+    """这一轮判成"说"、要挂进出口的一条机会：词、到线的那一刻、这一段开段的时刻、此刻把握。"""
 
     word: str
     reached_at: datetime
     segment_started_at: datetime
+    confidence: float
 
 
 @dataclass(frozen=True)
@@ -121,7 +132,7 @@ class _Seen:
 
 @dataclass(frozen=True)
 class _ActiveRecord:
-    """进程内记录的一段「续话」活跃区间（原始未换算词编号与起止时刻，不落盘）。"""
+    """一段「续话」活跃区间（原始词编号与起止时刻，持久化到 ``_active_spans.json`` 供重启后 ``doing_now`` 复用）。"""
 
     word: str
     started_at: datetime
@@ -130,14 +141,11 @@ class _ActiveRecord:
 
 @dataclass(frozen=True)
 class _Material:
-    """缓存的权重表、上下级与提醒表：``marker`` 含那一天以及盘上全部权重表、早于那一天的全部提醒表、概念集的文件指纹；
-    ``parents`` 是换代同一个 ``parents_of``（只给事件用）；``active_parents`` 把概念里出现、有管辖上级的每个编号（含还没有
-    自己概念的下级）映射到上级的编号，只给续话活跃区间用；``gate_day`` 是用的那份提醒表记录的日子（起步表是 ``None``）。"""
+    """缓存的权重表、上下级（``parents``，事件与续话活跃区间共用）与提醒表及文件指纹记号。"""
 
     marker: _MaterialMarker
     table: WeightTable | None
     parents: Mapping[str, Collection[str]]
-    active_parents: Mapping[str, Collection[str]]
     gate: GateTable
     gate_day: date | None
 
@@ -177,8 +185,8 @@ class DaytimeGate:
         self._material: _Material | None = None
         #: 那一天 → 已经记过的（词, 段号）；只留那一天和前一天。
         self._recorded: dict[date, set[tuple[str, int]]] = {}
-        #: 进程内「续话」活跃区间（不落盘、只供 ``doing_now`` 使用）。
-        self._active: list[_ActiveRecord] = []
+        #: 短期「续话」活跃区间（重启从 ``_active_spans.json`` 水化，只供 ``doing_now`` 使用）。
+        self._active: list[_ActiveRecord] = _load_active(self.log, lane=self.said.lane)
         self._continued = continued_token(Lane(self.said.lane))
 
     async def recorded(
@@ -196,14 +204,7 @@ class DaytimeGate:
             day = instructed_at.astimezone(self.zone).date()
             async with self._lock:
                 await asyncio.to_thread(
-                    self._look,
-                    key,
-                    judgement_id,
-                    day,
-                    kind_token,
-                    instructed_at,
-                    completed_at,
-                    continued_token,
+                    self._look, key, judgement_id, day, kind_token, instructed_at, completed_at, continued_token
                 )
         except Exception:
             logger.warning("daytime gate lines were not looked at for turn %s", key, exc_info=True)
@@ -234,7 +235,7 @@ class DaytimeGate:
             # 读完表再看一次钟：读盘期间跨过午夜时按新的此刻判，不发前一天的清单
             seen = _Seen(key, judgement_id, day, self.clock())
             self._prune_active(seen.at)
-            active = _active_spans(self._active, material.active_parents, resolve=resolve, lane=self.said.lane)
+            active = _active_spans(self._active, material.parents, resolve=resolve, lane=self.said.lane)
             says = self._judge(seen, table, material, segments, events, said, active, done)
             if seen.at.astimezone(self.zone).date() == day:
                 # 前一天晚到的一轮不发：整份重写会用前一天的段清掉今天挂着的
@@ -253,7 +254,6 @@ class DaytimeGate:
         done: set[tuple[str, int]],
     ) -> list[_Say]:
         """逐个词看还开着的那一段：此刻在线上、他又没在做的用门禁判，这一段今天没记过就记一行；判成"说"、这一段还没说过的交回。"""
-
         says: list[_Say] = []
         for word in sorted(segments):
             segment, entry = segments[word], table.words[word]
@@ -269,22 +269,13 @@ class DaytimeGate:
             if (word, segment.number) not in done:
                 self.log.append(
                     DaytimeLine(
-                        seen_at=seen.at,
-                        key=seen.key,
-                        judgement_id=seen.judgement_id,
-                        word=word,
-                        day=seen.day,
-                        segment=segment.number,
-                        reached_at=reached[0],
-                        confidence=reached[1],
-                        verdict=verdict,
-                        table_through=table.through,
-                        gate_day=material.gate_day,
+                        seen.at, seen.key, seen.judgement_id, word, seen.day, segment.number,
+                        reached[0], reached[1], verdict, table.through, material.gate_day,
                     )
-                )
+                )  # fmt: skip
                 done.add((word, segment.number))
-            if verdict is Verdict.SAY and not _said_in(taken, segment.started_at):
-                says.append(_Say(word, reached[0], segment.started_at))
+            if verdict is Verdict.SAY and not any(line.reached_at >= segment.started_at for line in taken):
+                says.append(_Say(word, reached[0], segment.started_at, reached[1]))
         return says
 
     def _note_active(
@@ -296,27 +287,30 @@ class DaytimeGate:
         completed_at: datetime,
         seen_at: datetime,
     ) -> None:
-        """按 UTC 窗口清理过期续话活跃区间，本轮是合法本支词的「续话」时登记（同一个词只留一条）。"""
-
-        if not self._prune_active(seen_at):
+        """按 UTC 窗口清理过期续话活跃区间，本轮是合法本支词的「续话」时登记（同一个词只留一条）并落盘。"""
+        before = list(self._active)
+        if not self._prune_active(seen_at, persist=False):
             logger.warning("ignored active span maintenance with naive seen_at for turn %s", key)
             return
-        if kind_token != self._continued or continued is None:
-            return
-        window = self.doing_now_seconds
-        record = _continued_record(
-            key, continued, instructed_at, completed_at, seen_at, lane=self.said.lane, window=window
-        )
-        if record is not None:
-            self._active = _remembered(self._active, record)
+        if kind_token == self._continued and continued is not None:
+            record = _continued_record(
+                key, continued, instructed_at, completed_at, seen_at, lane=self.said.lane, window=self.doing_now_seconds
+            )
+            if record is not None:
+                self._active = _remembered(self._active, record)
+        if self._active != before:
+            _save_active(self.log, self._active)
 
-    def _prune_active(self, seen_at: datetime) -> bool:
+    def _prune_active(self, seen_at: datetime, *, persist: bool = True) -> bool:
         """按 UTC 窗口清掉最后所见早于 ``seen_at`` 往前一个窗口的续话活跃区间；``seen_at`` 没带时区时不动、返回 False。"""
-
         if seen_at.utcoffset() is None:
             return False
         cutoff = seen_at.astimezone(UTC) - timedelta(seconds=self.doing_now_seconds)
-        self._active = [item for item in self._active if item.last_seen.astimezone(UTC) >= cutoff]
+        kept = [item for item in self._active if item.last_seen.astimezone(UTC) >= cutoff]
+        changed = len(kept) != len(self._active)
+        self._active = kept
+        if persist and changed:
+            _save_active(self.log, self._active)
         return True
 
     def _material_of(self, day: date) -> _Material:
@@ -332,15 +326,11 @@ class DaytimeGate:
         if not trusted or self._material is None or self._material.marker != marker:
             table = self.weights.latest()
             parents: Mapping[str, Collection[str]] = {}
-            active_parents: Mapping[str, Collection[str]] = {}
             if table is not None:
-                concepts = self.concepts.read_all()
-                parents, active_parents = parents_of(concepts), _governed_parents(concepts)
+                parents = parents_of(self.concepts.read_all())
             found = self.gate.latest(before=day)
             gate = starting_table(self.rules) if found is None else found.table
-            self._material = _Material(
-                marker, table, parents, active_parents, gate, None if found is None else found.day
-            )
+            self._material = _Material(marker, table, parents, gate, None if found is None else found.day)
         return self._material
 
     def _events(
@@ -364,74 +354,108 @@ class DaytimeGate:
         return self._recorded[day]
 
 
-def _governed_parents(concepts: ConceptSet) -> dict[str, tuple[str, ...]]:
-    """概念里出现过的每个编号（含还没有自己概念、只被上级的 ``classes`` 管着的下级）→ 管着它的在用上级的编号。"""
-
-    found: dict[str, tuple[str, ...]] = {}
-    for identity in concepts.behaviors():
-        for item in concepts[identity].classes:
-            if item in found:
-                continue
-            above = tuple(concepts[name].classes[0] for name in concepts.above(item))
-            if above:
-                found[item] = above
-    return found
-
-
 def _continued_record(
-    key: str,
-    word: str,
-    instructed_at: datetime,
-    completed_at: datetime,
-    seen_at: datetime,
-    *,
-    lane: str,
-    window: int,
+    key: str, word: str, instructed_at: datetime, completed_at: datetime, seen_at: datetime, *, lane: str, window: int
 ) -> _ActiveRecord | None:
-    """「续话」所续的是本支的词、起止时刻带时区且不晚于 ``seen_at``、结束还在窗口内时给出要登记的活跃区间；不是本支的词、
-    已过窗口给 ``None``，时刻不对另写一条 warning。"""
-
+    """「续话」所续的是本支的词、起止时刻带时区且不超前 ``seen_at`` 超过容差（轻微前倾 ``<= 60s`` 安全夹回 ``seen_utc``）、
+    结束还在窗口内时给出要登记的活跃区间；不是本支的词、已过窗口给 ``None``，时刻不对另写一条 warning。"""
     if not is_word(word) or lane_of_token(word).value != lane:
         return None
     if instructed_at.utcoffset() is None or completed_at.utcoffset() is None:
         logger.warning("ignored active span with naive timestamp for turn %s", key)
         return None
     seen_utc = seen_at.astimezone(UTC)
+    max_utc = seen_utc + _ACTIVE_FUTURE_SLACK
     start_utc, end_utc = instructed_at.astimezone(UTC), completed_at.astimezone(UTC)
-    if end_utc < start_utc or start_utc > seen_utc or end_utc > seen_utc:
+    if end_utc < start_utc or start_utc > max_utc or end_utc > max_utc:
         logger.warning(
             "ignored active span with invalid timestamps for turn %s (start=%s, end=%s, seen=%s)",
-            key,
-            instructed_at.isoformat(),
-            completed_at.isoformat(),
-            seen_at.isoformat(),
-        )
+            key, instructed_at.isoformat(), completed_at.isoformat(), seen_at.isoformat(),
+        )  # fmt: skip
         return None
     if end_utc < seen_utc - timedelta(seconds=window):
         return None
-    return _ActiveRecord(word, instructed_at, completed_at)
+    return _ActiveRecord(
+        word, seen_utc if start_utc > seen_utc else instructed_at, seen_utc if end_utc > seen_utc else completed_at
+    )
+
+
+def _active_location(log: object) -> tuple[Path, Path] | None:
+    root, directory = getattr(log, "root", None), getattr(log, "directory", None)
+    if isinstance(root, (str, Path)) and isinstance(directory, (str, Path)):
+        return Path(root), Path(directory) / _ACTIVE_FILENAME
+    return None
+
+
+def _decode_active(entry: object, *, lane: str) -> _ActiveRecord | None:
+    if not isinstance(entry, dict):
+        return None
+    word, start_raw, end_raw = entry.get("word"), entry.get("started_at"), entry.get("last_seen")
+    if not (isinstance(word, str) and isinstance(start_raw, str) and isinstance(end_raw, str)):
+        return None
+    if not is_word(word) or lane_of_token(word).value != lane:
+        return None
+    try:
+        started, ended = datetime.fromisoformat(start_raw), datetime.fromisoformat(end_raw)
+    except ValueError:
+        return None
+    if started.utcoffset() is None or ended.utcoffset() is None or ended.astimezone(UTC) < started.astimezone(UTC):
+        return None
+    return _ActiveRecord(word, started, ended)
+
+
+def _load_active(log: object, *, lane: str) -> list[_ActiveRecord]:
+    if (location := _active_location(log)) is None:
+        return []
+    root, path = location
+    try:
+        raw = json.loads(read_regular_bytes(path, artifact_root=root, max_bytes=_ACTIVE_MAX_BYTES).decode("utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, UnicodeDecodeError, DurablePathIntegrityError) as exc:
+        logger.warning("ignored unreadable active spans %s: %s", path, exc)
+        return []
+    items = raw.get("spans") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        logger.warning("ignored malformed active spans %s", path)
+        return []
+    loaded: list[_ActiveRecord] = []
+    for entry in items:
+        if (record := _decode_active(entry, lane=lane)) is None:
+            logger.warning("ignored malformed active span entry in %s", path)
+        else:
+            loaded = _remembered(loaded, record)
+    return loaded
+
+
+def _save_active(log: object, active: Sequence[_ActiveRecord]) -> None:
+    if (location := _active_location(log)) is None:
+        return
+    root, path = location
+    try:
+        if not active:
+            durable_unlink(path, artifact_root=root)
+            return
+        spans = [{"word": x.word, "started_at": x.started_at.isoformat(), "last_seen": x.last_seen.isoformat()} for x in active]  # fmt: skip
+        encoded = (json.dumps({"spans": spans}, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+        atomic_replace_bytes(path, encoded, artifact_root=root)
+    except (OSError, DurablePathIntegrityError) as exc:
+        logger.warning("active spans %s were not saved: %s", path, exc)
 
 
 def _remembered(active: Sequence[_ActiveRecord], record: _ActiveRecord) -> list[_ActiveRecord]:
-    """登记一段续话活跃区间：同一个原始词只留一条（最后所见更晚的；一样晚留开始更早的），再按最后所见留最新的
-    ``_MAX_ACTIVE_SPANS`` 个词，同一个词连续续话挤不掉别的词。"""
-
+    """登记一段续话活跃区间：同一个原始词只留一条（最后所见更晚的；一样晚留开始更早的），最多留 ``_MAX_ACTIVE_SPANS`` 个词。"""
     kept: dict[str, _ActiveRecord] = {}
     for item in (*active, record):
         held = kept.get(item.word)
         if held is None or _fresher(item, held):
             kept[item.word] = item
-    ordered = sorted(kept.values(), key=lambda item: item.last_seen.astimezone(UTC))
-    return ordered[-_MAX_ACTIVE_SPANS:]
+    return sorted(kept.values(), key=lambda item: item.last_seen.astimezone(UTC))[-_MAX_ACTIVE_SPANS:]
 
 
 def _fresher(item: _ActiveRecord, held: _ActiveRecord) -> bool:
-    """``item`` 比 ``held`` 更该留：最后所见更晚，或一样晚而开始更早（均按 UTC 比）。"""
-
     seen, held_seen = item.last_seen.astimezone(UTC), held.last_seen.astimezone(UTC)
-    if seen != held_seen:
-        return seen > held_seen
-    return item.started_at.astimezone(UTC) < held.started_at.astimezone(UTC)
+    return seen > held_seen if seen != held_seen else item.started_at.astimezone(UTC) < held.started_at.astimezone(UTC)
 
 
 def _active_spans(
@@ -442,7 +466,6 @@ def _active_spans(
     lane: str,
 ) -> tuple[ActiveSpan, ...]:
     """把有效续话活跃区间按这一轮的词表换算成活着的上级词，构造成只供 ``doing_now`` 使用的 ``ActiveSpan``。"""
-
     spans: list[ActiveSpan] = []
     for item in active:
         word = item.word if resolve is None else resolve(item.word)
@@ -458,35 +481,25 @@ def _opportunities(
 ) -> list[OpenOpportunity]:
     """这一轮该挂着的全部机会：每一条的话是这一支词表里这个活着的词的提醒句（裁定 101），取不到（词删了）的不挂；
     请求身份交给出口在锁内按段锚定并分配（裁定 133）。"""
-
     if not says:
         return []
     vocabulary = kinds.read()
     deadline = datetime.combine(day + timedelta(days=1), time(0), tzinfo=zone)
     rows: list[OpenOpportunity] = []
     for say in says:
-        word_id = ClassId.parse(say.word)
-        if word_id not in vocabulary:
+        if (word_id := ClassId.parse(say.word)) not in vocabulary:
             continue
         rows.append(
             OpenOpportunity(
-                lane=lane,
-                day=day,
-                kind_token=say.word,
-                text=reminder_sentence(vocabulary.get(word_id)),
-                deadline=deadline,
-                formed_at=say.reached_at,
-                segment_started_at=say.segment_started_at,
-                daily_limit=daily_limit,
-                level=1,
+                lane, day, say.word, reminder_sentence(vocabulary.get(word_id)), deadline,
+                say.reached_at, say.segment_started_at, daily_limit, 1, say.confidence,
             )
-        )
+        )  # fmt: skip
     return rows
 
 
 def _file_fingerprint(path: Path) -> _FileFingerprint:
     """盘上文件的轻量指纹：``(文件名, st_mtime_ns, st_size, st_ino)``，捕获同日原子替换与原地改写。"""
-
     try:
         stat = os.lstat(path)
     except OSError:
@@ -496,7 +509,6 @@ def _file_fingerprint(path: Path) -> _FileFingerprint:
 
 def _concepts_fingerprint(directory: Path) -> tuple[_FileFingerprint, ...] | None:
     """概念目录下全部概念文件与 ``.vocabulary-version`` 的轻量指纹；目录不存在返回空元组，读异常返回 ``None`` 触发重读。"""
-
     try:
         entries = list(os.scandir(directory))
     except FileNotFoundError:
@@ -516,12 +528,6 @@ def _concepts_fingerprint(directory: Path) -> tuple[_FileFingerprint, ...] | Non
     return tuple(found)
 
 
-def _said_in(taken: Sequence[SaidLine], opened_at: datetime) -> bool:
-    """流水里这件事有一行落进这一段（到线时刻不早于开段；晚上 ``landing`` 会把它落进的就是这一段）：这一段已经说过。"""
-
-    return any(line.reached_at >= opened_at for line in taken)
-
-
 def build_daytime_gate(
     config: HabitusConfig,
     calendar: DayTypeCalendar | None,
@@ -536,7 +542,6 @@ def build_daytime_gate(
     （lane 用什么都不做的默认实现）。这一支的树、词表状态（换算口、提醒句）、权重表、概念集与提醒表记录（语义树根下，只读）、
     预测根下的记录文件与"说了"的流水（只读）；出口是组合根造的那一个；门禁的规矩从 ``scene.gate`` 抄，日历是组合根两支共用的
     那一份，时钟是这一支记判断用的那一个。"""
-
     if calendar is None or outlet is None:
         return None
     lane = kinds.lane.value

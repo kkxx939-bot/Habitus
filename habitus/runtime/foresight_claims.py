@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -23,7 +24,7 @@ CLOSING_POLARITIES = frozenset({"正", "负", "已做"})
 @dataclass(frozen=True)
 class OpenRequest:
     """可取清单里的一行：一条请求的身份、类、话、最晚时限、形成时刻、档、日子与是哪一支；``daily_limit`` 是这件事一天最多问几次
-    （白天判发布时带上，领取时按它给新请求留名额；直接给的清单可以不带）。"""
+    （白天判发布时带上，领取时按它给新请求留名额；直接给的清单可以不带）；``confidence`` 是该段首次到线时冻结的把握，供出口排序。"""
 
     request_id: str
     kind_token: str
@@ -35,6 +36,7 @@ class OpenRequest:
     #: 这条请求是哪一支的（传输状态写进那一支的目录）。
     lane: str
     daily_limit: int | None = None
+    confidence: float | None = None
 
     def __post_init__(self) -> None:
         for label in ("request_id", "kind_token", "text", "lane"):
@@ -46,6 +48,13 @@ class OpenRequest:
                 raise ForesightError(f"open request {label} must be a timezone-aware datetime")
         if isinstance(self.day, datetime):
             raise ForesightError("open request day must be a date")
+        if self.confidence is not None:
+            if isinstance(self.confidence, bool) or not isinstance(self.confidence, (int, float)):
+                raise ForesightError("open request confidence must be a finite float in [0.0, 1.0]")
+            score = float(self.confidence)
+            if not math.isfinite(score) or not 0.0 <= score <= 1.0:
+                raise ForesightError("open request confidence must be a finite float in [0.0, 1.0]")
+            object.__setattr__(self, "confidence", score)
 
     @property
     def topic(self) -> tuple[str, date, str]:
@@ -179,12 +188,19 @@ def encode_request(row: OpenRequest) -> dict[str, Any]:
     }
     if row.daily_limit is not None:
         encoded["daily_limit"] = row.daily_limit
+    if row.confidence is not None:
+        encoded["confidence"] = row.confidence
     return encoded
 
 
 def decode_request(raw: Mapping[str, Any]) -> OpenRequest:
     try:
         limit = raw.get("daily_limit")
+        raw_confidence = raw.get("confidence")
+        if raw_confidence is not None and (
+            isinstance(raw_confidence, bool) or not isinstance(raw_confidence, (int, float))
+        ):
+            raise ForesightError("open request confidence must be a finite float in [0.0, 1.0]")
         return OpenRequest(
             str(raw["request_id"]),
             str(raw["kind_token"]),
@@ -195,6 +211,7 @@ def decode_request(raw: Mapping[str, Any]) -> OpenRequest:
             date.fromisoformat(str(raw["day"])),
             str(raw["lane"]),
             None if limit is None else int(limit),
+            None if raw_confidence is None else float(raw_confidence),
         )
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise ForesightError(f"open request row is malformed: {exc}") from exc

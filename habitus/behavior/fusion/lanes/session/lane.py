@@ -291,12 +291,14 @@ class SessionLane:
         if await asyncio.to_thread(_on_tree, self.tree, self.recorder, turn):
             if commit:
                 await asyncio.to_thread(_commit_turn, self, turn.key)
+            await _run_shadow(self.picker, turn.key)
             return TurnOutcome(turn, TurnDisposition.ALREADY_RECORDED)
         unfinished = await asyncio.to_thread(self.recorder.readable_unfinished, turn)
         if unfinished is not None:
             judgement_id = await asyncio.to_thread(self.recorder.resume, turn, unfinished)
             if commit:
                 await asyncio.to_thread(_commit_turn, self, turn.key)
+            await _run_shadow(self.picker, turn.key)
             return TurnOutcome(turn, TurnDisposition.RECORDED, judgement_id)
         try:
             outcome = await self._describe(turn, (), commit=commit)
@@ -304,13 +306,11 @@ class SessionLane:
             # 被杀 / 取消（BaseException）不撤：留给下一次接着写完；上一次中途被杀剩下的由重试编排撤回（``abandon``）
             await asyncio.to_thread(self.withdraw, turn)
             raise
-        if commit:
-            await _run_shadow(self.picker, turn.key)
+        await _run_shadow(self.picker, turn.key)
         return outcome
 
     def retried(self, turn: SessionTurn) -> bool:
-        """``retry`` 写回的这一轮还在不在：落了树（这一支那天有一条从这一轮开口那一刻开始的行为），或判断还在存储里、凭据
-        也在（等归约）；确认补回后顺手幂等提交该轮暂存的提醒反馈。没给树就只认判断存储。"""
+        """``retry`` 写回的这一轮还在不在（落树或仍在待归约存储）；确认补回后幂等提交暂存的提醒反馈、线程变更与影子审计。"""
 
         found = self.recorder.readable_pending(turn) or _on_tree(self.tree, self.recorder, turn)
         if found:

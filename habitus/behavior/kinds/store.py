@@ -9,7 +9,7 @@
 行为树写入同一套），租约有界地等；写回前再比一次写入序号，是第二道防线（租约中途过期、被别人接手时不盖掉别人的修改）。
 原子替换只保证读不到半个文件。持着这个租约时不拿别的锁、不调模型：``update`` 的修改函数是纯计算（长节点、数词表）。
 
-状态文件只认 ``behavior_kinds_state_v2`` 这一种形状，别的读到就明确报错并点出文件。
+状态文件只认 ``behavior_kinds_state_v3`` 这一种形状，别的读到就明确报错并点出文件。
 """
 
 from __future__ import annotations
@@ -33,10 +33,12 @@ from habitus.infrastructure.store.filesystem import (
     read_regular_bytes,
 )
 
-STATE_SCHEMA_VERSION = "behavior_kinds_state_v2"
+STATE_SCHEMA_VERSION = "behavior_kinds_state_v3"
 STATE_FILENAME = "kinds.state.json"
 CATALOG_FILENAME = "kinds.md"
-_STATE_KEYS = frozenset({"schema_version", "lane", "revision", "sequence", "active", "exited", "grown", "deleted"})
+_STATE_KEYS = frozenset(
+    {"schema_version", "lane", "revision", "sequence", "active", "exited", "last_exited", "grown", "deleted"}
+)
 _ACTIVE_KEYS = frozenset({"id", "since"})
 _EXITED_KEYS = frozenset({"id", "on"})
 _GROWN_KEYS = frozenset({"id", "level", "name", "parent", "definition", "created_at", "last_picked", "status"})
@@ -125,6 +127,9 @@ class BehaviorKindStore:
                 {"id": str(word_id), "since": since.isoformat()} for word_id, since in vocabulary.active.items()
             ],
             "exited": [{"id": str(word_id), "on": on.isoformat()} for word_id, on in vocabulary.exited.items()],
+            "last_exited": [
+                {"id": str(word_id), "on": on.isoformat()} for word_id, on in vocabulary.last_exited.items()
+            ],
             "grown": [
                 {
                     "id": str(word.id),
@@ -169,8 +174,15 @@ class BehaviorKindStore:
             ClassId.parse(item["id"]): _day(item["since"], "since") for item in _entries(raw, "active", _ACTIVE_KEYS)
         }
         exited = {ClassId.parse(item["id"]): _day(item["on"], "on") for item in _entries(raw, "exited", _EXITED_KEYS)}
-        if len(active) != len(raw["active"]) or len(exited) != len(raw["exited"]):
-            raise BehaviorKindStoreError("active or exited words repeat")
+        last_exited = {
+            ClassId.parse(item["id"]): _day(item["on"], "on") for item in _entries(raw, "last_exited", _EXITED_KEYS)
+        }
+        if (
+            len(active) != len(raw["active"])
+            or len(exited) != len(raw["exited"])
+            or len(last_exited) != len(raw["last_exited"])
+        ):
+            raise BehaviorKindStoreError("active, exited, or last_exited words repeat")
         grown = self._grown(_entries(raw, "grown", _GROWN_KEYS), initial, active)
         deleted = [
             DeletedWord(
@@ -178,25 +190,25 @@ class BehaviorKindStore:
             )
             for item in _entries(raw, "deleted", _DELETED_KEYS)
         ]
-        vocabulary = Vocabulary(self.lane, (*initial.words, *grown), active, revision, deleted, exited)
+        vocabulary = Vocabulary(self.lane, (*initial.words, *grown), active, revision, deleted, exited, last_exited)
         return vocabulary, sequence
 
     def _grown(
         self, entries: list[Mapping[str, object]], initial: Vocabulary, active: Mapping[ClassId, date]
     ) -> list[Word]:
-        """自己长的节点（按编号：上级总比下级先写出来）；领域跟上级。"""
+        """自己长的节点（按编号：上级总比下级先写出来）；领域跟上级。
+
+        读盘仅校验结构基本合法性（``level >= 2``、非空名、上级活着、状态一致）；``max_level`` / ``max_name_chars``
+        属于建新节点入口约束（``grow.settle``），调小配置不拒读既有已落盘词表（BUG-25①）。
+        """
 
         grown: list[Word] = []
         domains = {word.id: word.domain for word in initial.words}
         for item in sorted(entries, key=lambda item: ClassId.parse(item["id"])):
             word_id, parent = ClassId.parse(item["id"]), ClassId.parse(item["parent"])
             level = item["level"]
-            if isinstance(level, bool) or not isinstance(level, int) or not 2 <= level <= self.config.max_level:
-                raise BehaviorKindStoreError(
-                    f"grown word {word_id} level must be between 2 and {self.config.max_level}"
-                )
-            if len(_string(item["name"], "name")) > self.config.max_name_chars:
-                raise BehaviorKindStoreError(f"grown word {word_id} name is longer than {self.config.max_name_chars}")
+            if isinstance(level, bool) or not isinstance(level, int) or level < 2:
+                raise BehaviorKindStoreError(f"grown word {word_id} level must be at least 2")
             if parent not in domains:
                 raise BehaviorKindStoreError(
                     f"grown word {word_id} points to a parent that is not a live word: {parent}"

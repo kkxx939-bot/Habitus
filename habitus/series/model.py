@@ -102,6 +102,8 @@ class SeriesRecord:
     summary: str
     #: 谁发起的（行为树 ``prompted_by``，裁定 54）：system / host_agent / self；不知道是 None。
     prompted_by: str | None = None
+    #: 行为树上未经词表换算的原始 ``kind_token``（换代数词表区分自身直选与已删子词墓碑用；未填时等同 ``kind_token``）。
+    raw_kind_token: str | None = None
 
     def __post_init__(self) -> None:
         for label in ("started_at", "last_observed_at"):
@@ -116,6 +118,8 @@ class SeriesRecord:
             value = getattr(self, label)
             if not value:
                 raise SeriesError(f"{label} must be non-empty text")
+        if self.raw_kind_token is not None and not self.raw_kind_token:
+            raise SeriesError("raw_kind_token must be non-empty text")
 
 
 @dataclass(frozen=True)

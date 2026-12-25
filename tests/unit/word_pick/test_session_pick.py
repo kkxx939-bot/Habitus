@@ -450,8 +450,8 @@ def test_c22_the_session_pick_prompt_keeps_the_fixed_choices_and_the_new_node_se
 
 def test_c23_recent_records_are_the_last_eight_plus_the_last_three_of_this_conversation(site: Site) -> None:
     """10 条已有记录，第 2、6、9 条与这一轮同会话：给最近 8 条（3–10）加同会话最近 3 条（2、6、9），去重；
-    v4（裁定 106）起分两段——"这场对话里的"（2、6、9）在前、"别的对话里的"（3、4、5、7、8、10）在后，各按时间排，
-    编号从 1 连着排下来；第 1 条不在里面。"""
+    分两段——"这场对话里的"（2、6、9）在前按 ``1..3`` 编号供 continue 续接，"别的对话里的"（3、4、5、7、8、10）在后
+    以 ``- `` 列出仅作参考不带编号；第 1 条不在里面。"""
 
     long_said = (
         "请把下面这一大段会议录音整理成要点并按议题分组然后标出每个议题的负责人和截止时间"
@@ -476,8 +476,10 @@ def test_c23_recent_records_are_the_last_eight_plus_the_last_three_of_this_conve
     expected_long = head_tail_excerpt(long_said, 60)
     assert len(expected_long) == 60 and "…" in expected_long
     assert expected_long in lines[-1] and long_said[:61] not in lines[-1]
-    numbers = [int(re.match(r"^\s*(\d+)", line)[1]) for line in lines]  # type: ignore[index]
-    assert numbers == list(range(1, 10))
+    mine_numbers = [int(re.match(r"^\s*(\d+)\. ", line)[1]) for line in lines[:3]]  # type: ignore[index]
+    assert mine_numbers == [1, 2, 3]
+    assert all(line.startswith("- ") for line in lines[3:])
+    assert "只有「这场对话里的」带编号" in text and "「别的对话里的」仅作参考、不带编号" in text
     block = section(text, "【最近的记录】")
     assert block[0] == "这场对话里的：" and block[4] == "别的对话里的："
 
@@ -485,18 +487,21 @@ def test_c23_recent_records_are_the_last_eight_plus_the_last_three_of_this_conve
 def test_c23b_with_nothing_from_this_conversation_yet_cross_conversation_continue_is_rejected(
     tmp_path: Path,
 ) -> None:
-    """这场对话里还没有记录时"这场对话里的"一段写"（还没有）"；跨对话 continue 被校验拒绝：
-    ① 重问后改选合法词成功；② 显式连续 3 次跨对话 continue 用尽重问落「待定」（绝不落成续话，也不掉到默认 none）。"""
+    """这场对话里还没有记录时"这场对话里的"一段写"（还没有）"，"别的对话里的"用 ``- `` 不带编号；
+    即使模型仍幻觉输出 continue 编号，边界校验仍拒绝并重问：
+    ① 重问后改选合法词成功；② 连续 3 次用尽重问落「待定」；③ 已有 1 条本对话记录时越界编号 2 同样被拒。"""
 
     retry_site = Site(tmp_path / "retry-word")
     try:
         retry_site.record("conv-a", at(DAY, 9), "帮我写一份本周周报", Word("s-k0005"))
-        retry_site.router.picks.append(Continue(said="帮我写一份本周周报"))
+        retry_site.router.picks.append(Continue(number=1))
         retry_site.record("conv-b", at(DAY, 10), "周报写得怎么样了", Word("s-k0002"))
         text = retry_site.router.texts("pick")[-1]
         block = section(text, "【最近的记录】")
         assert block[:3] == ["这场对话里的：", "（还没有）", "别的对话里的："]
-        assert record_number(text, "帮我写一份本周周报") == 1
+        assert block[3].startswith("- ") and "帮我写一份本周周报" in block[3]
+        with pytest.raises(AssertionError, match="no number"):
+            record_number(text, "帮我写一份本周周报")
         assert retry_site.router.count("pick") == 1 + 2
         assert sorted(marker(str(item["kind_token"])) for item in occurrences(retry_site)) == ["s-k0002", "s-k0005"]
     finally:
@@ -505,23 +510,24 @@ def test_c23b_with_nothing_from_this_conversation_yet_cross_conversation_continu
     exhaust_site = Site(tmp_path / "exhaust-pending")
     try:
         exhaust_site.record("conv-a", at(DAY, 9), "帮我写一份本周周报", Word("s-k0005"))
-        exhaust_site.router.picks.extend([Continue(said="帮我写一份本周周报"), Continue(said="帮我写一份本周周报")])
-        exhaust_site.record("conv-b", at(DAY, 10), "周报写得怎么样了", Continue(said="帮我写一份本周周报"))
+        exhaust_site.router.picks.extend([Continue(number=1), Continue(number=1)])
+        exhaust_site.record("conv-b", at(DAY, 10), "周报写得怎么样了", Continue(number=1))
         assert exhaust_site.router.count("pick") == 1 + 3
         assert sorted(marker(str(item["kind_token"])) for item in occurrences(exhaust_site)) == ["s-k0005", "待定"]
     finally:
         exhaust_site.close()
 
-    # 这场对话自己已有记录（编号 1），但 continue 指向别的对话里的编号 2，同样被拒并重问
+    # 这场对话自己已有记录（编号 1），别的对话用 `- ` 无编号；模型越界答编号 2 同样被拒并重问
     mixed_site = Site(tmp_path / "mixed-mine-and-other")
     try:
         mixed_site.record("conv-a", at(DAY, 9), "帮我写一份本周周报", Word("s-k0005"))
         mixed_site.record("conv-b", at(DAY, 9, 10), "帮我写一份项目方案", Word("s-k0004"))
-        mixed_site.router.picks.append(Continue(said="帮我写一份本周周报"))
+        mixed_site.router.picks.append(Continue(number=2))
         mixed_site.record("conv-b", at(DAY, 10), "顺便看看周报", Word("s-k0002"))
         text = mixed_site.router.texts("pick")[-1]
         assert record_number(text, "帮我写一份项目方案") == 1
-        assert record_number(text, "帮我写一份本周周报") == 2
+        with pytest.raises(AssertionError, match="no number"):
+            record_number(text, "帮我写一份本周周报")
         assert mixed_site.router.count("pick") == 2 + 2
         assert sorted(marker(str(item["kind_token"])) for item in occurrences(mixed_site)) == [
             "s-k0002",
@@ -530,3 +536,108 @@ def test_c23b_with_nothing_from_this_conversation_yet_cross_conversation_continu
         ]
     finally:
         mixed_site.close()
+
+
+# ── BUG-21①：待定（pending）绝不漏出【最近的记录】 ────────────────────────────
+
+
+def test_bug21_1_select_records_explicitly_blocks_pending_even_with_abnormal_missing_arg() -> None:
+    from habitus.behavior.kinds.pick.picker import PastRecord
+    from habitus.behavior.kinds.pick.recent import select_records
+
+    found = (
+        PastRecord(at(DAY, 9, 0), "conv-a", "合法词记录", "s-k0002"),
+        PastRecord(at(DAY, 9, 1), "conv-a", "表外记录", "s-表外"),
+        PastRecord(at(DAY, 9, 2), "conv-a", "会话待定记录", "s-待定"),
+        PastRecord(at(DAY, 9, 3), "conv-b", "物理待定记录", "p-待定"),
+        PastRecord(at(DAY, 9, 4), "conv-a", "非事件记录", "s-非事件"),
+        PastRecord(at(DAY, 9, 5), "conv-a", "续话记录", "s-续话"),
+    )
+    normal = select_records(
+        found, "conv-a", at(DAY, 10), recent_records=10, recent_same_conversation=10, missing="s-表外"
+    )
+    assert [item.token for item in normal] == ["s-k0002", "s-表外"]
+
+    for bogus_missing in ("s-待定", "p-待定", "s-非事件", "s-续话", ""):
+        guarded = select_records(
+            found, "conv-a", at(DAY, 10), recent_records=10, recent_same_conversation=10, missing=bogus_missing
+        )
+        assert [item.token for item in guarded] == ["s-k0002"], bogus_missing
+
+
+@pytest.mark.parametrize("reduced", [False, True], ids=["unsealed", "on-tree"])
+def test_bug21_1_pending_turn_never_leaks_into_recent_records(tmp_path: Path, reduced: bool) -> None:
+    site = Site(tmp_path)
+    try:
+        site.router.picks.extend([Raw("坏1"), Raw("坏2"), Raw("坏3")])
+        site.consume(site.turn("conv-p", at(DAY, 9, 0), "三轮不合格落待定的话"))
+        if reduced:
+            site.reduce()
+            assert [marker(str(item["kind_token"])) for item in occurrences(site)] == ["待定"]
+
+        site.router.picks.extend([Word("s-k0002"), Word("s-k0003")])
+        site.consume(site.turn("conv-p", at(DAY, 9, 10), "同会话下一轮"))
+        site.consume(site.turn("conv-other", at(DAY, 9, 15), "另一场对话"))
+
+        for pick_text in site.router.texts("pick")[-2:]:
+            block = "\n".join(section(pick_text, "【最近的记录】"))
+            assert "三轮不合格落待定的话" not in block
+    finally:
+        site.close()
+
+
+# ── BUG-25② + zone 预留：提示词动态反映 max_level / max_name_chars ────────────
+
+
+def test_bug25_2_prompt_reflects_configured_max_level_and_max_name_chars(tmp_path: Path) -> None:
+    from habitus.behavior.kinds.ids import Lane
+    from habitus.behavior.kinds.pick.prompt import physical_system, session_system
+    from habitus.behavior.kinds.words import initial_words
+    from tests.unit.word_pick.site import CST
+
+    vocab_s = initial_words(Lane.SESSION)
+    vocab_p = initial_words(Lane.PHYSICAL)
+
+    # max_level=1, max_name_chars=3：不自相矛盾（不提“四个字左右”）
+    for fn, vocab in ((session_system, vocab_s), (physical_system, vocab_p)):
+        p1 = fn(vocab, max_level=1, max_name_chars=3)
+        assert "词表一共最多 1 层" in p1 and "不能写新节点（new 一律填 null）" in p1
+        assert "不超过 3 个字" in p1 and "四个字左右" not in p1
+        assert "最多 3 层" not in p1 and "不超过 6 个字" not in p1
+
+        p2 = fn(vocab, max_level=2, max_name_chars=4)
+        assert "词表一共最多 2 层" in p2 and "选中的词在第 1 层，只能填 first；在第 2 层，不能写新节点。" in p2
+        assert "四个字左右，不超过 4 个字" in p2
+
+        p4 = fn(vocab, max_level=4, max_name_chars=10)
+        assert "词表一共最多 4 层" in p4
+        assert (
+            "选中的词在第 1 至第 2 层，可以填 first 和 second；在第 3 层，只能填 first；在第 4 层，不能写新节点。" in p4
+        )
+        assert "四个字左右，不超过 10 个字" in p4
+
+        p5 = fn(vocab, max_level=5, max_name_chars=12)
+        assert (
+            "词表一共最多 5 层" in p5
+            and "第 1 至第 3 层，可以填 first 和 second；在第 4 层，只能填 first；在第 5 层，不能写新节点。" in p5
+        )
+        assert "不超过 12 个字" in p5
+
+    # 端到端通过配置透传到 WordPicker -> session_system，并验证 WordPicker.zone 可选参数预留
+    site = Site(tmp_path, behavior={"kinds_max_level": 4, "kinds_max_name_chars": 10})
+    try:
+        site.record("conv-cfg", at(DAY, 9), "帮我写一份本周周报", Word("s-k0002"))
+        (pick_call,) = [call for call in site.router.calls if call.kind == "pick"]
+        sys_text = next(content for role, content in pick_call.messages if role == "system" and "【词表】" in content)
+        assert "词表一共最多 4 层" in sys_text and "不超过 10 个字" in sys_text
+        assert "最多 3 层" not in sys_text and "不超过 6 个字" not in sys_text
+
+        from habitus.behavior.kinds.pick.picker import WordPicker
+
+        assert site.session.picker._zone == site.runtime.config.locale.zone()
+        default_zone = WordPicker(site.session.picker.caller, vocab_s, state=site.session.picker.state)
+        assert default_zone._zone is None
+        with_zone = WordPicker(site.session.picker.caller, vocab_s, state=site.session.picker.state, zone=CST)
+        assert with_zone._zone is CST
+    finally:
+        site.close()

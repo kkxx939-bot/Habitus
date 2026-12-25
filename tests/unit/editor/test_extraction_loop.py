@@ -177,7 +177,9 @@ def test_loop_returns_model_candidates_without_second_semantic_review(tmp_path: 
 
 
 def test_final_round_insufficient_on_empty_tree_ends_retrieval_and_still_extracts(tmp_path: Path) -> None:
-    provider = QueueProvider([list_more(), list_more("habitus://entities"), ended_insufficient(), all_kind_candidates()])
+    provider = QueueProvider(
+        [list_more(), list_more("habitus://entities"), ended_insufficient(), all_kind_candidates()]
+    )
     loop = extraction_loop(
         tmp_path,
         [],
@@ -658,3 +660,409 @@ def test_a_content_search_skips_retired_cards(tmp_path: Path) -> None:
     hits = memory_content_search(tree, lifecycle, keywords=("剩余空间",), directory=None, limit=8)
 
     assert [str(hit.uri) for hit in hits] == [str(MemoryURI.from_address(kept.address))]
+
+
+def test_bug12b_editor_expands_cold2_baseline_for_prompt_merge_commit_and_noop(tmp_path: Path) -> None:
+    """BUG-12b 回归：Editor 提取 COLD_2 卡片时展开完整恢复基线给 prompt、merge 和提交；
+    更新时保留压缩前未变更细节并推进 rev + 1，无变化判 NOOP；NOOP 伴随只改关联保持压缩态并重绑基线。"""
+
+    from datetime import datetime, timedelta
+
+    from habitus.infrastructure.store.contracts import PathLock
+    from habitus.memory.compaction import (
+        MemoryFieldCompactor,
+        MemoryLifecycleCommitter,
+        MemoryLifecycleManager,
+        MemoryLifecycleOperationStore,
+        MemoryLifecycleScanStore,
+        MemoryRecoveryStore,
+    )
+    from habitus.memory.editor import MemoryCommitWriter, MemoryEditor, MemoryIdentityPlanner
+    from habitus.memory.recall import (
+        MemoryRecallLifecycle,
+        MemoryRecallLifecycleConfig,
+        SQLiteMemoryRecallLifecycleStore,
+    )
+    from habitus.runtime.memory_assembly import _relation_only_rebinder
+    from tests.lock_store import ProcessLocalLockStore
+    from tests.unit.conversation.test_summary_generation import RecordingProvider, structured
+
+    now = datetime(2026, 8, 3, 8, 0, tzinfo=UTC)
+    tree = MemoryTree(tmp_path / "memory")
+    reader = MemorySnapshotReader(tree)
+    path_lock = PathLock(ProcessLocalLockStore())
+    workflow_root = tmp_path / "workflow"
+    recall_config = MemoryRecallLifecycleConfig(entity_half_life_days=1, entity_retire_days=30)
+    recall = MemoryRecallLifecycle(
+        SQLiteMemoryRecallLifecycleStore(workflow_root / "recall.sqlite3", config=recall_config),
+        config=recall_config,
+    )
+    recovery_store = MemoryRecoveryStore(tree, workflow_root)
+    writer = MemoryCommitWriter(
+        tree,
+        reader,
+        path_lock,
+        clock=lambda: now,
+        on_relation_only_write=_relation_only_rebinder(recovery_store, recall),
+    )
+    lifecycle = MemoryLifecycleManager(
+        tree,
+        reader,
+        recall,
+        MemoryFieldCompactor(
+            structured(
+                RecordingProvider(
+                    [
+                        {
+                            "operations": [
+                                {"field": "details", "operation": "update", "content": "## 架构\n- 三层目录树"},
+                            ]
+                        }
+                    ]
+                )
+            )
+        ),
+        recovery_store,
+        MemoryLifecycleCommitter(writer, reader),
+        MemoryLifecycleOperationStore(tree, path_lock, workflow_root),
+        MemoryLifecycleScanStore(tree, path_lock, workflow_root),
+        clock=lambda: now,
+    )
+
+    detailed = document(
+        MemoryKind.ENTITY,
+        fields={
+            "category": "项目",
+            "name": "Habitus",
+            "summary": "个人长期记忆系统。",
+            "details": "## 架构\n- L0/L1/L2 三层目录树\n- 使用版本围栏保证写入一致",
+        },
+        timestamp=now - timedelta(days=10),
+    )
+    tree.write(detailed)
+    uri = MemoryURI.from_address(detailed.address)
+    assert asyncio.run(lifecycle.maintain()).compacted == (uri,)
+    compacted_doc = tree.read(detailed.address)
+    assert compacted_doc.metadata.revision == 2
+    assert compacted_doc.fields["details"] == "## 架构\n- 三层目录树"
+
+    def make_editor(responses: list[dict[str, object]]) -> tuple[MemoryEditor, QueueProvider]:
+        provider = QueueProvider(responses)
+        route = ProviderConfig(
+            provider="test", adapter="test", model="test", base_url="https://example.com", max_retries=0
+        )
+        client = StructuredChatClient(ChatClient(ChatModelConfig(route), provider), validation_retries=0)
+        retriever = MemoryRelatedRetriever(
+            schema_registry=MemorySchemaRegistry.load_default(),
+            snapshot_reader=reader,
+            recall_lifecycle=recall,
+        )
+        loop = MemoryExtractionLoop(
+            client=client,
+            retriever=retriever,
+            zone=UTC,
+            cold_expander=lifecycle.context_use.expand_for_probe,
+        )
+        return MemoryEditor(extraction_loop=loop, identity_planner=MemoryIdentityPlanner(), writer=writer), provider
+
+    # 场景 1：模型输出与压缩前完整基线一致 -> 判 NOOP，不乱写盘，保持 COLD_2
+    noop_batch = empty_candidates()
+    noop_batch["entities"] = [{"page_id": 1, **detailed.fields}]
+    editor_noop, provider_noop = make_editor([read_more(str(uri)), finish(), noop_batch])
+    noop_plan = asyncio.run(editor_noop.plan(segment()))
+    assert noop_plan.mutations.mutations[0].action.value == "noop"
+    assert noop_plan.commit.changed_uris == ()
+    prompt_payload = json.loads(str(provider_noop.requests[-1].messages[-1].content).split("\n", 1)[1])
+    snap_view = next(item for item in prompt_payload["old_memory_snapshots"] if item["uri"] == str(uri))
+    assert snap_view["revision"] == 2
+    assert snap_view["fields"] == dict(detailed.fields)
+    assert "L0/L1/L2 三层目录树" in snap_view["markdown_body"]
+    assert tree.read(detailed.address).metadata.revision == 2
+
+    # 场景 2：NOOP 候选 + 新卡片新增指向它的关联 -> A 走 relation-only 保持盘上压缩态并重绑基线（rev 2 -> 3）
+    relink_batch = empty_candidates()
+    relink_batch["entities"] = [{"page_id": 1, **detailed.fields}]
+    relink_batch["preferences"] = [candidate_item(MemoryKind.PREFERENCE, 100)]
+    relink_batch["relations"] = [{"action": "add", "from_page_id": 100, "to_page_id": 1, "link_type": "derived_from"}]
+    editor_relink, _ = make_editor([read_more(str(uri)), finish(), relink_batch])
+    relink_plan = asyncio.run(editor_relink.plan(segment()))
+    editor_relink.commit(relink_plan)
+    after_relink = reader.read(uri)
+    assert after_relink.revision == 3
+    assert after_relink.value is not None
+    assert after_relink.value.fields["details"] == "## 架构\n- 三层目录树"
+    assert len(after_relink.value.backlinks) == 1
+    assert recovery_store.for_compacted(after_relink) is not None
+    assert recall.store.read_many((uri,))[0].document_revision == 3
+    assert recall.store.read_many((uri,))[0].compacted_at == now
+
+    # 场景 3：模型更新 summary 并省略 PATCH 字段 details -> prompt 保留新 backlink + 展开 details，
+    # merge 保留压缩前 details，CAS 成功写入 rev=4 且保留 backlink，不错误重绑旧基线
+    update_batch = empty_candidates()
+    update_batch["entities"] = [
+        {"page_id": 1, "category": "项目", "name": "Habitus", "summary": "支持冷热展开的个人长期记忆系统。"}
+    ]
+    editor_update, provider_update = make_editor([read_more(str(uri)), finish(), update_batch])
+    update_plan = asyncio.run(editor_update.plan(segment()))
+    update_payload = json.loads(str(provider_update.requests[-1].messages[-1].content).split("\n", 1)[1])
+    update_view = next(item for item in update_payload["old_memory_snapshots"] if item["uri"] == str(uri))
+    assert update_view["revision"] == 3
+    assert update_view["fields"]["details"] == detailed.fields["details"]
+    assert len(update_view["backlinks"]) == 1
+    assert update_plan.mutations.mutations[0].action.value == "update"
+    assert update_plan.mutations.mutations[0].fields["details"] == detailed.fields["details"]
+
+    editor_update.commit(update_plan)
+    final_doc = tree.read(detailed.address)
+    assert final_doc.metadata.revision == 4
+    assert final_doc.fields["summary"] == "支持冷热展开的个人长期记忆系统。"
+    assert final_doc.fields["details"] == detailed.fields["details"]
+    assert len(final_doc.backlinks) == 1
+    assert recovery_store.for_compacted(reader.read(uri)) is None
+
+
+def test_bug12b_ruling_79b_accepts_preserved_expanded_tool_failure_recovery_and_rejects_fabricated(
+    tmp_path: Path,
+) -> None:
+    """BUG-12b + 裁定 79b：COLD_2 工具卡压缩后删减了 failure_recovery；展开基线后保留原 failure_recovery
+    不误拒，新编造未验证的 failure_recovery 照常拒绝。"""
+
+    from habitus.pre.conversation import (
+        ConversationMessage,
+        ConversationMessageRole,
+        ConversationToolResultContentMode,
+        ConversationToolResultStatus,
+    )
+
+    full_tool = document(
+        MemoryKind.TOOL,
+        fields={
+            "tool_name": "git.status",
+            "purpose": "查看工作区改动。",
+            "failure_recovery": "遇到 index.lock 残留时先确认无并发 git 进程再清理锁文件。",
+            "verification": "退出码为 0。",
+        },
+        revision=1,
+    )
+    compacted_tool = document(
+        MemoryKind.TOOL,
+        fields={"tool_name": "git.status", "purpose": "查看工作区改动。"},
+        revision=2,
+        timestamp=full_tool.metadata.created_at,
+    )
+    tree = MemoryTree(tmp_path / "memory")
+    tree.write(compacted_tool)
+    tool_uri = str(MemoryURI.from_address(compacted_tool.address))
+
+    # 本段只有成功调用（没有失败后成功），更新 verification 但原样保留压缩前的 failure_recovery
+    base = segment()
+    t0 = base.messages[0].occurred_at
+    success_only = segment(
+        messages=(
+            ConversationMessage(
+                message_id="m-1",
+                sequence=1,
+                role=ConversationMessageRole.PROMPT,
+                content="检查仓库状态",
+                occurred_at=t0,
+            ),
+            ConversationMessage(
+                message_id="m-2",
+                sequence=2,
+                role=ConversationMessageRole.TOOL_CALL,
+                content="{}",
+                occurred_at=t0,
+                tool_name="git.status",
+                tool_call_id="call-1",
+            ),
+            ConversationMessage(
+                message_id="m-3",
+                sequence=3,
+                role=ConversationMessageRole.TOOL_RESULT,
+                content="clean",
+                occurred_at=t0,
+                tool_name="git.status",
+                tool_call_id="call-1",
+                tool_status=ConversationToolResultStatus.COMPLETED,
+                content_mode=ConversationToolResultContentMode.INLINE,
+            ),
+        )
+    )
+
+    def run_with(candidate_fields: dict[str, object]) -> object:
+        batch = empty_candidates()
+        batch["tools"] = [{"page_id": 1, **candidate_fields}]
+        provider = QueueProvider([finish(), batch, batch])
+        route = ProviderConfig(
+            provider="test", adapter="test", model="test", base_url="https://example.com", max_retries=0
+        )
+        client = StructuredChatClient(ChatClient(ChatModelConfig(route), provider), validation_retries=0)
+        retriever = MemoryRelatedRetriever(
+            schema_registry=MemorySchemaRegistry.load_default(),
+            snapshot_reader=MemorySnapshotReader(tree),
+        )
+        loop = MemoryExtractionLoop(
+            client=client,
+            retriever=retriever,
+            zone=UTC,
+            cold_expander=lambda doc: full_tool if doc == compacted_tool else doc,
+        )
+        return asyncio.run(loop.extract(success_only))
+
+    preserved = run_with(
+        {
+            "tool_name": "git.status",
+            "purpose": "查看工作区改动。",
+            "failure_recovery": full_tool.fields["failure_recovery"],
+            "verification": "退出码为 0 且输出 clean。",
+        }
+    )
+    assert preserved.source_rejections == ()
+    assert len(preserved.mutations.mutations) == 1
+    assert preserved.mutations.mutations[0].uri == MemoryURI.parse(tool_uri)
+    assert preserved.mutations.mutations[0].fields["failure_recovery"] == full_tool.fields["failure_recovery"]
+
+    fabricated = run_with(
+        {
+            "tool_name": "git.status",
+            "purpose": "查看工作区改动。",
+            "failure_recovery": "本段编造的新恢复策略。",
+        }
+    )
+    assert fabricated.candidates.tools == ()
+    assert any("failure_recovery" in item.reason for item in fabricated.source_rejections)
+
+
+def test_bug14_cross_directory_round_robin_prevents_category_starvation_and_lists_omitted_dirs(
+    tmp_path: Path,
+) -> None:
+    """BUG-14 回归：大量 preferences 与 entities/人物 存在时，entities/项目 不在清单里整类饥饿；
+    超限时 _name_listing 明确列出每个省略目录的 URI 与张数；概览更新时间最新的目录优先。"""
+
+    from datetime import datetime, timedelta
+
+    from habitus.infrastructure.tree.overview import Overview, OverviewCard
+    from habitus.memory.model import MemoryDirectory
+
+    tree = MemoryTree(tmp_path / "memory")
+    for index in range(50):
+        tree.write(document(MemoryKind.PREFERENCE, fields={"topic": f"偏好-{index:02d}", "content": f"- 偏好 {index}"}))
+        tree.write(
+            document(
+                MemoryKind.ENTITY,
+                fields={"category": "人物", "name": f"人物-{index:02d}", "summary": f"人物 {index}"},
+            )
+        )
+    for index in range(6):
+        tree.write(
+            document(
+                MemoryKind.ENTITY,
+                fields={"category": "项目", "name": f"项目-{index:02d}", "summary": f"项目 {index}"},
+            )
+        )
+
+    # 给 entities/项目 写最新的 overview 时间，确保目录组按最新卡更新时间降序排列
+    t_old = datetime(2026, 7, 1, 8, 0, tzinfo=UTC)
+    t_new = t_old + timedelta(days=5)
+    project_dir = MemoryDirectory(("entities", "项目"))
+    tree.write_layers(
+        project_dir,
+        abstract="项目目录摘要",
+        overview=Overview(
+            label=project_dir.label,
+            cards=tuple(
+                OverviewCard(
+                    f"项目-{index:02d}.md",
+                    f"项目 {index}",
+                    t_old,
+                    t_new - timedelta(minutes=index),
+                    1,
+                )
+                for index in range(6)
+            ),
+            children=(),
+        ).render(),
+    )
+
+    provider = QueueProvider([finish(), empty_candidates()])
+    loop = extraction_loop(
+        tmp_path,
+        [],
+        config=MemoryExtractionConfig(max_listing_tokens=220),
+        provider=provider,
+    )
+    asyncio.run(loop.extract(segment()))
+
+    first_payload = json.loads(str(provider.requests[0].messages[-1].content).split("\n", 1)[1])
+    listing_text = first_payload["name_listing"]
+    lines = listing_text.splitlines()
+    # 第一条即来自最新更新的 entities/项目，且紧随其后跨目录轮询出现 entities/人物 与 preferences
+    assert lines[0].startswith("- habitus://entities/项目/项目-00.md")
+    shown_body = "\n".join(lines[:-1])
+    assert "habitus://entities/项目/" in shown_body
+    assert "habitus://entities/人物/" in shown_body
+    assert "habitus://preferences/" in shown_body
+    # 末尾省略说明明确写出省略目录 URI 与各自张数
+    omitted_line = lines[-1]
+    assert "没列出：" in omitted_line
+    assert "habitus://preferences " in omitted_line
+    assert "habitus://entities/人物 " in omitted_line
+    assert "可直接用 memory_list 列对应目录" in omitted_line
+
+    # 当 retriever 的 max_listing_entries 截断时，omitted_by_directory 也经 _fit_initial_context 进入 _name_listing
+    from habitus.memory.editor.retrieval import MemoryRetrievalConfig
+
+    capped_provider = QueueProvider([finish(), empty_candidates()])
+    route = ProviderConfig(provider="test", adapter="test", model="test", base_url="https://example.com", max_retries=0)
+    capped_loop = MemoryExtractionLoop(
+        client=StructuredChatClient(ChatClient(ChatModelConfig(route), capped_provider), validation_retries=0),
+        retriever=MemoryRelatedRetriever(
+            schema_registry=MemorySchemaRegistry.load_default(),
+            snapshot_reader=MemorySnapshotReader(tree),
+            config=MemoryRetrievalConfig(max_listing_entries=9),
+        ),
+        zone=UTC,
+    )
+    asyncio.run(capped_loop.extract(segment()))
+    capped_payload = json.loads(str(capped_provider.requests[0].messages[-1].content).split("\n", 1)[1])
+    capped_omitted = capped_payload["name_listing"].splitlines()[-1]
+    assert "还有 97 张没列出：" in capped_omitted
+    assert "habitus://entities/人物 47 张" in capped_omitted
+    assert "habitus://preferences 47 张" in capped_omitted
+    assert "habitus://entities/项目 3 张" in capped_omitted
+
+
+def test_bug14_default_three_iterations_reads_child_entity_after_listing_entities_parent(tmp_path: Path) -> None:
+    """BUG-14 回归：默认 max_retrieval_iterations=3 下，第 1 轮 memory_list(habitus://entities) 一跳暴露子目录卡片，
+    第 2 轮直接 memory_read 目标卡片，第 3 轮 finish，不耗尽动作轮。"""
+
+    tree = MemoryTree(tmp_path / "memory")
+    for index in range(25):
+        tree.write(
+            document(MemoryKind.PREFERENCE, fields={"topic": f"超长偏好主题名称-{index:02d}", "content": "- 偏好"})
+        )
+    target = document(
+        MemoryKind.ENTITY,
+        fields={"category": "项目", "name": "星河计划", "summary": "核心长期项目。"},
+    )
+    tree.write(target)
+    target_uri = str(MemoryURI.from_address(target.address))
+
+    # 极小 max_listing_tokens 让初始清单截断且不含目标卡，验证默认 3 轮内 list(entities) -> read(child) -> finish
+    config = MemoryExtractionConfig(max_listing_tokens=1)
+    assert config.max_retrieval_iterations == 3
+    provider = QueueProvider([list_more("habitus://entities"), read_more(target_uri), finish(), empty_candidates()])
+    loop = extraction_loop(tmp_path, [], config=config, provider=provider)
+
+    result = asyncio.run(loop.extract(segment()))
+
+    assert provider.responses == []
+    assert result.retrieval_ended_at_limit is False
+    assert tuple(decision.action.value for decision in result.retrieval_decisions) == (
+        "memory_list",
+        "memory_read",
+        "finish",
+    )
+    assert target_uri in result.retrieval_observations[0].result_uris
+    assert "habitus://entities/项目" in result.retrieval_observations[0].result_uris
+    assert target_uri in {snapshot.identity for snapshot in result.old_memories.snapshots if snapshot.exists}

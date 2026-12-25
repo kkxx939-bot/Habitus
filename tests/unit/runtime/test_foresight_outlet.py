@@ -647,3 +647,181 @@ def test_an_unreadable_claim_is_swept_away_and_counted(tmp_path) -> None:
     assert not claim.exists()
     (event,) = [found for found in recorder.events if found.operation == "outlet_sweep"]
     assert event.attributes["broken_removed"] == 1 and event.attributes["unreadable"] >= 1
+
+
+# ── P6 (L4 Score_Init)：confidence 编解码、按冻结分排队与 3 档优先级 ────────
+
+
+def test_confidence_codec_round_trip_legacy_compat_and_validation() -> None:
+    from habitus.runtime.foresight_claims import decode_claim, decode_request, encode_request
+
+    scored = OpenRequest(
+        "e1", "s-k0005", TEXT, FORMED + timedelta(hours=4), FORMED, 1, FORMED.date(), "session", 1, 0.85
+    )
+    raw = encode_request(scored)
+    assert raw["confidence"] == 0.85
+    assert decode_request(raw) == scored
+
+    legacy = OpenRequest("e2", "s-k0002", TEXT, FORMED + timedelta(hours=4), FORMED, 1, FORMED.date(), "session")
+    legacy_raw = encode_request(legacy)
+    assert "confidence" not in legacy_raw
+    assert decode_request(legacy_raw) == legacy
+    assert decode_request(legacy_raw).confidence is None
+
+    for bad in (float("nan"), float("inf"), float("-inf"), -0.01, 1.01, True):
+        with pytest.raises(ForesightError, match="confidence"):
+            OpenRequest("e3", "s-k0002", TEXT, FORMED + timedelta(hours=4), FORMED, 1, FORMED.date(), "session", 1, bad)
+
+    for bad_raw in ("0.5", True, -0.5, 1.5, float("nan")):
+        with pytest.raises(ForesightError, match="confidence"):
+            decode_request({**legacy_raw, "confidence": bad_raw})
+
+    assert decode_claim({"record": "claim", "request": {**legacy_raw, "confidence": "bad"}, "kind": "写周报"}) is None
+
+
+def test_score_init_orders_by_deadline_confidence_formed_at_and_stable_day_hash(tmp_path: Path) -> None:
+    """同 deadline 高分优先消除 s-k0001 词号饥饿；同分按首次到线时间升序；同分同时按稳定日哈希破平且跨日轮换。"""
+
+    import hashlib
+
+    run, _ = outlet(tmp_path, claim_limit=3)
+    now = ASKED + timedelta(minutes=10)
+    same_deadline = FORMED + timedelta(hours=6)
+    earlier_deadline = FORMED + timedelta(hours=3)
+    d = FORMED.date()
+
+    # 1) 更早 deadline 优先于更晚 deadline 的高分；同 deadline 高分 s-k0099 战胜低分 s-k0001
+    r_early = OpenRequest(
+        "session.20261022.s-k0010.r1", "s-k0010", TEXT, earlier_deadline, FORMED, 1, d, "session", 1, 0.56
+    )
+    r_low = OpenRequest("session.20261022.s-k0001.r1", "s-k0001", TEXT, same_deadline, FORMED, 1, d, "session", 1, 0.60)
+    r_high = OpenRequest(
+        "session.20261022.s-k0099.r1",
+        "s-k0099",
+        TEXT,
+        same_deadline,
+        FORMED + timedelta(minutes=20),
+        1,
+        d,
+        "session",
+        1,
+        0.91,
+    )
+    r_mid_late = OpenRequest(
+        "session.20261022.s-k0002.r1",
+        "s-k0002",
+        TEXT,
+        same_deadline,
+        FORMED + timedelta(minutes=10),
+        1,
+        d,
+        "session",
+        1,
+        0.80,
+    )
+    r_mid_early = OpenRequest(
+        "session.20261022.s-k0050.r1", "s-k0050", TEXT, same_deadline, FORMED, 1, d, "session", 1, 0.80
+    )
+
+    assert run.publish("session", [r_low, r_mid_late, r_high, r_early, r_mid_early], now=now) == 5
+    open_ids = [row["request_id"] for row in run.store.of("session").read_open()]
+    assert open_ids == [
+        r_early.request_id,
+        r_high.request_id,
+        r_mid_early.request_id,
+        r_mid_late.request_id,
+        r_low.request_id,
+    ]
+    assert ids(take(run, SESSION, now)) == [r_early.request_id, r_high.request_id, r_mid_early.request_id]
+
+    # 2) 同 deadline、同 confidence、同 formed_at：严格按 sha256(f"{day}|{request_id}") 破平，且跨日改变胜者顺序
+    run_tie, _ = outlet(tmp_path / "tie", claim_limit=3)
+    cands = [f"s-k{i:04d}" for i in range(1, 9)]
+    day1 = d
+    day2 = d + timedelta(days=1)
+    dl1 = FORMED + timedelta(hours=6)
+    dl2 = dl1 + timedelta(days=1)
+    for cur_day, cur_dl, cur_formed, cur_now in (
+        (day1, dl1, FORMED, now),
+        (day2, dl2, FORMED + timedelta(days=1), now + timedelta(days=1)),
+    ):
+        rows = [
+            OpenRequest(
+                f"session.{cur_day:%Y%m%d}.{tok}.r1", tok, TEXT, cur_dl, cur_formed, 1, cur_day, "session", 1, 0.75
+            )
+            for tok in cands
+        ]
+        run_tie.publish("session", rows, now=cur_now)
+        got_ids = [row["request_id"] for row in run_tie.store.of("session").read_open()]
+        expected = sorted(
+            (row.request_id for row in rows),
+            key=lambda rid: hashlib.sha256(f"{cur_day.isoformat()}|{rid}".encode()).hexdigest(),
+        )
+        assert got_ids == expected
+        assert got_ids != [row.request_id for row in rows]  # 打破纯字典序 s-k0001..s-k0008
+
+
+def test_confidence_none_preserves_legacy_order_and_ranks_after_scored(tmp_path: Path) -> None:
+    run, _ = outlet(tmp_path, claim_limit=3)
+    now = ASKED + timedelta(minutes=10)
+    dl = FORMED + timedelta(hours=4)
+    d = FORMED.date()
+    none_a = OpenRequest("a1", "s-k0001", TEXT, dl, FORMED, 1, d, "session")
+    none_b = OpenRequest("b1", "s-k0002", TEXT, dl, FORMED, 1, d, "session")
+    scored = OpenRequest("z9", "s-k0099", TEXT, dl, FORMED, 1, d, "session", 1, 0.60)
+
+    run.publish("session", [none_b, none_a], now=now)
+    assert [row["request_id"] for row in run.store.of("session").read_open()] == ["a1", "b1"]
+
+    run.publish("session", [none_b, none_a, scored], now=now)
+    assert [row["request_id"] for row in run.store.of("session").read_open()] == ["z9", "a1", "b1"]
+
+
+def test_three_tier_priority_never_starves_fresh_and_sorts_by_confidence_within_tiers(tmp_path: Path) -> None:
+    """严格保留 3 档（fresh → expired → active）不饿死新单，且每档内部按冻结 confidence 降序。"""
+
+    run, _ = outlet(tmp_path, claim_limit=1)
+    t0 = ASKED + timedelta(minutes=10)
+    dl = FORMED + timedelta(hours=6)
+    d = FORMED.date()
+
+    # 先发两条：低分 s-k0001(0.65) 与高分 s-k0099(0.92)，均在同一会话领走并随后租约过期（进 expired_pool）
+    exp_low = OpenRequest("s-k0001", "s-k0001", TEXT, dl, FORMED, 1, d, "session", 1, 0.65)
+    exp_high = OpenRequest("s-k0099", "s-k0099", TEXT, dl, FORMED, 1, d, "session", 1, 0.92)
+    run.publish("session", [exp_low, exp_high], now=t0)
+    run.clock.moment = t0
+    assert run.claim("codex", SESSION, t0, 1)[0].request_id == "s-k0099"
+    assert run.claim("codex", "other-s", t0, 1)[0].request_id == "s-k0001"
+
+    # t1 = t0 + 35m：两条均过期；同时有本会话活跃租约（0.98）和全新低分单（0.56）
+    t1 = t0 + timedelta(minutes=35)
+    act_high = OpenRequest("s-k0088", "s-k0088", TEXT, dl, FORMED, 1, d, "session", 1, 0.98)
+    act_low = OpenRequest("s-k0002", "s-k0002", TEXT, dl, FORMED, 1, d, "session", 1, 0.70)
+    run.publish("session", [act_low, act_high], now=t1)
+    run.clock.moment = t1
+    assert run.claim("codex", SESSION, t1, 1)[0].request_id == "s-k0088"
+    # 把 act_low 也给本会话拿进 active_pool
+    run.publish("session", [act_low], now=t1 + timedelta(seconds=1))
+    run.clock.moment = t1 + timedelta(seconds=1)
+    assert run.claim("codex", SESSION, t1 + timedelta(seconds=1), 1)[0].request_id == "s-k0002"
+
+    # 现在同时挂出：全新低分 fresh_low(0.56) + 过期 exp_low(0.65) & exp_high(0.92) + 活跃 act_low(0.70) & act_high(0.98)
+    fresh_low = OpenRequest("s-k0050", "s-k0050", TEXT, dl, FORMED, 1, d, "session", 1, 0.56)
+    t2 = t1 + timedelta(minutes=1)
+    run.publish("session", [exp_low, exp_high, act_low, act_high, fresh_low], now=t2)
+    run.clock.moment = t2
+
+    # 第 1 次 limit=1：档 1 全新低分单优先，不被高分过期单/活跃单饿死
+    assert run.claim("codex", SESSION, t2, 1)[0].request_id == "s-k0050"
+    # 第 2 次 limit=1（无新单）：档 2 过期单里高分 s-k0099(0.92) 优先于低分 s-k0001(0.65)
+    t3 = t2 + timedelta(seconds=1)
+    run.clock.moment = t3
+    assert run.claim("codex", SESSION, t3, 1)[0].request_id == "s-k0099"
+    # 第 3 次 limit=1：档 2 剩余过期单 s-k0001
+    t4 = t3 + timedelta(seconds=1)
+    run.clock.moment = t4
+    assert run.claim("codex", SESSION, t4, 1)[0].request_id == "s-k0001"
+    # 第 4 次 limit=1（只剩档 3 活跃单）：高分活跃单 s-k0088(0.98) 优先于低分 s-k0002(0.70)
+    t5 = t4 + timedelta(seconds=1)
+    run.clock.moment = t5
+    assert run.claim("codex", SESSION, t5, 1)[0].request_id == "s-k0088"

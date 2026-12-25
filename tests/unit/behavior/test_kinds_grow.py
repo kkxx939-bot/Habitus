@@ -1,11 +1,13 @@
-"""长新节点与生命周期的几处细节（阶段 C、D 复核补的测试）：重试补回的旧一轮不倒拨"最后被选中"、读状态文件按配置查名字长度、
-同一代里被删节点的日子帮上级凑够两天、换代读数进指标。"""
+"""长新节点与生命周期的几处细节（阶段 C、D 复核与批次 2 回归）：重试补回的旧一轮不倒拨"最后被选中"、
+调小配置后仍可读既有已落盘词表（BUG-25①）、B2_tier 两档抗噪驱逐、BUG-28 DST 回拨 UTC 比较与显式 zone、
+BUG-10 带在用子词的 L2 不锁死 L1 候选槽、同一代里被删节点的日子帮上级凑够两天、换代读数进指标。"""
 
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -46,18 +48,131 @@ def test_a_late_replay_of_an_earlier_turn_does_not_rewind_the_last_pick() -> Non
     assert x in counted.vocabulary and counted.deleted == ()
 
 
-def test_reading_a_state_file_checks_the_name_length_against_the_config(tmp_path: Path) -> None:
-    store = BehaviorKindStore(
-        tmp_path, lane=Lane.SESSION, lock_store=SQLiteLockStore(tmp_path / "locks.sqlite3"), lock_ttl_seconds=30
+def test_bug25_reading_a_state_file_survives_tightened_max_level_and_max_name_chars(tmp_path: Path) -> None:
+    """BUG-25①：配置调小 ``max_level`` / ``max_name_chars`` 后，既有已落盘自长词仍可正常读出；
+    结构非法条目继续拒读，而新节点入口仍按收紧后的配置拦截。"""
+
+    locks = SQLiteLockStore(tmp_path / "locks.sqlite3")
+    writer = BehaviorKindStore(tmp_path, lane=Lane.SESSION, lock_store=locks, lock_ttl_seconds=30, config=CONFIG)
+    writer.update(
+        lambda vocabulary: settle(
+            vocabulary,
+            WRITE_DOC,
+            (Proposal("写需求书文档", "二级六字词"), Proposal("写验收段明细", "三级六字词")),
+            at=at(4, 13),
+            config=CONFIG,
+        )[0]
     )
-    store.update(lambda vocabulary: grown(vocabulary, "写需求书文档", WRITE_DOC, at(4, 13))[0])
-    assert store.read().named("写需求书文档") is not None
+    tight = BehaviorKindConfig(max_level=2, max_name_chars=3)
+    reader = BehaviorKindStore(tmp_path, lane=Lane.SESSION, lock_store=locks, lock_ttl_seconds=30, config=tight)
+    loaded = reader.read()
+    assert loaded.named("写需求书文档") is not None
+    assert loaded.named("写验收段明细") is not None
+
+    # 建新节点入口仍受收紧配置限制：超 3 字或超 2 层均不建
+    settled_long, picked_long = settle(loaded, WRITE_DOC, (Proposal("写新规格书", "五字"),), at=at(4, 14), config=tight)
+    assert picked_long == WRITE_DOC and settled_long.named("写新规格书") is None
+    l2 = loaded.named("写需求书文档")
+    assert l2 is not None
+    settled_deep, picked_deep = settle(loaded, l2.id, (Proposal("写条款", "三字"),), at=at(4, 14), config=tight)
+    assert picked_deep == l2.id and settled_deep.named("写条款") is None
+
+    # 结构非法（level < 2 或空名字）依然硬拒
     state = tmp_path / "kinds.state.json"
     raw = json.loads(state.read_text(encoding="utf-8"))
-    raw["grown"][0]["name"] = "写一份需求书文档"
-    state.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
-    with pytest.raises(BehaviorKindStoreError, match="kinds.state.json.*longer than 6"):
-        store.read()
+    for mutate in (
+        lambda data: data["grown"][0].update(level=1),
+        lambda data: data["grown"][0].update(name=""),
+    ):
+        broken = json.loads(json.dumps(raw))
+        mutate(broken)
+        state.write_text(json.dumps(broken, ensure_ascii=False), encoding="utf-8")
+        with pytest.raises(BehaviorKindStoreError, match="kinds.state.json"):
+            reader.read()
+
+
+def test_b2_tier_evicts_same_day_noise_before_cross_day_candidate() -> None:
+    """B2_tier：同本地日 1-hit 杂词（tier 0）优先于跨本地日候选（tier 1）被驱逐，哪怕杂词更晚露面。"""
+
+    cfg = BehaviorKindConfig(candidate_slots=2)
+    voc = initial_words(Lane.SESSION)
+    voc, a = settle(voc, WRITE_DOC, (Proposal("写需求书", "需求"),), at=at(4, 13, 9), config=cfg, zone=CST)
+    voc, _ = settle(voc, a, (), at=at(4, 14, 9), config=cfg, zone=CST)  # 跨本地日：tier 1，seen=04-14 09:00
+    voc, b = settle(
+        voc, WRITE_DOC, (Proposal("写临时稿", "杂词"),), at=at(4, 14, 10), config=cfg, zone=CST
+    )  # tier 0，更晚
+    voc, c = settle(voc, WRITE_DOC, (Proposal("写设计书", "设计"),), at=at(4, 14, 11), config=cfg, zone=CST)
+    assert a in voc and c in voc and b not in voc  # 挤掉同日杂词 B，保住跨日保护词 A
+
+    # 两个剩余词都跨日（都是 tier 1）后，再满槽按 (seen_utc, id) 挤最老的
+    voc, _ = settle(voc, c, (), at=at(4, 15, 11), config=cfg, zone=CST)  # C 跨日，seen=04-15 11:00
+    voc, d = settle(voc, WRITE_DOC, (Proposal("写测试书", "测试"),), at=at(4, 15, 12), config=cfg, zone=CST)
+    assert a not in voc and c in voc and d in voc
+
+
+def test_bug28_dst_fallback_hour_uses_utc_for_last_picked_and_eviction() -> None:
+    """BUG-28：秋季 DST 回拨同一小时内（PEP 495 fold=0 vs fold=1）全链路按 UTC 排序比较，本地日按显式 zone 算。"""
+
+    la = ZoneInfo("America/Los_Angeles")
+    # 2026-11-01 01:30 PDT (UTC 08:30, fold=0) 实际早于 01:15 PST (UTC 09:15, fold=1)，但墙钟直接比 01:15 < 01:30
+    earlier = datetime(2026, 11, 1, 1, 30, tzinfo=la, fold=0)
+    later = datetime(2026, 11, 1, 1, 15, tzinfo=la, fold=1)
+    assert earlier.astimezone(UTC) < later.astimezone(UTC)
+
+    cfg = BehaviorKindConfig(candidate_slots=2)
+    voc = initial_words(Lane.SESSION)
+    voc, first = settle(voc, WRITE_DOC, (Proposal("写需求书", "需求"),), at=earlier, config=cfg, zone=la)
+    # 后来但墙钟更小的时刻仍推进 last_picked
+    voc, _ = settle(voc, first, (), at=later, config=cfg, zone=la)
+    assert voc.get(first).last_picked == later
+    # 重试补回更早的 fold=0 不倒拨 last_picked
+    voc, _ = settle(voc, first, (), at=earlier, config=cfg, zone=la)
+    assert voc.get(first).last_picked == later
+
+    # 驱逐排序按 UTC：old(08:30Z) 早于 new(09:15Z)，应挤掉 old 而非 new
+    voc2 = initial_words(Lane.SESSION)
+    voc2, old_w = settle(voc2, WRITE_DOC, (Proposal("写旧词", "旧"),), at=earlier, config=cfg, zone=la)
+    voc2, new_w = settle(voc2, WRITE_DOC, (Proposal("写新词", "新"),), at=later, config=cfg, zone=la)
+    after = datetime(2026, 11, 1, 2, 0, tzinfo=la)
+    voc2, third = settle(voc2, WRITE_DOC, (Proposal("写三词", "三"),), at=after, config=cfg, zone=la)
+    assert old_w not in voc2 and new_w in voc2 and third in voc2
+
+    # 显式 zone 决定 deleted_on 的本地日：2026-04-13 20:00 UTC 在上海是 2026-04-14
+    sh = ZoneInfo("Asia/Shanghai")
+    voc3 = initial_words(Lane.SESSION)
+    cfg1 = BehaviorKindConfig(candidate_slots=1)
+    voc3, w1 = settle(
+        voc3, WRITE_DOC, (Proposal("写甲词", "甲"),), at=datetime(2026, 4, 13, 19, 0, tzinfo=UTC), config=cfg1, zone=sh
+    )
+    voc3, _ = settle(
+        voc3, WRITE_DOC, (Proposal("写乙词", "乙"),), at=datetime(2026, 4, 13, 20, 0, tzinfo=UTC), config=cfg1, zone=sh
+    )
+    (mark,) = [item for item in voc3.deleted if item.id == w1]
+    assert mark.deleted_on == date(2026, 4, 14)
+
+
+def test_bug10_active_l3_parent_l2_does_not_lock_l1_candidate_slots() -> None:
+    """BUG-10：(L2, L3) 中 L3 转在用后 L2 仍非在用（丙一 C14），此类带在用后代的 L2 不再占 L1 的候选槽，
+    避免 5 条活跃两级链永久锁死 L1；纯候选 (L2, L3) 仍遵守裁定 101（不挤掉有活下级的候选）。"""
+
+    cfg = BehaviorKindConfig(candidate_slots=2)
+    voc = initial_words(Lane.SESSION)
+    voc, l3_a = settle(
+        voc, WRITE_DOC, (Proposal("写甲组", "甲"), Proposal("写甲细", "甲细")), at=at(4, 13, 9), config=cfg
+    )
+    voc, l3_b = settle(
+        voc, WRITE_DOC, (Proposal("写乙组", "乙"), Proposal("写乙细", "乙细")), at=at(4, 13, 10), config=cfg
+    )
+    # 两条全在候选态：L1 候选槽满且都有活下级，新词不建（裁定 101 C15）
+    blocked, picked_blocked = settle(voc, WRITE_DOC, (Proposal("写丙组", "丙"),), at=at(4, 13, 11), config=cfg)
+    assert picked_blocked == WRITE_DOC and blocked.named("写丙组") is None
+
+    # L3_a、L3_b 转在用（L2_a、L2_b 仍不在用）：它们不再占 L1 的候选槽，写丙组顺利建出且绝不动已有子树
+    active_voc = voc.with_active({l3_a: date(2026, 4, 15), l3_b: date(2026, 4, 15)})
+    unblocked, picked_new = settle(active_voc, WRITE_DOC, (Proposal("写丙组", "丙"),), at=at(4, 15, 11), config=cfg)
+    assert picked_new != WRITE_DOC and unblocked.named("写丙组") is not None
+    assert unblocked.named("写甲组") is not None and unblocked.named("写甲细") is not None
+    assert unblocked.named("写乙组") is not None and unblocked.named("写乙细") is not None
 
 
 def test_a_child_deleted_this_generation_lends_its_days_to_its_parent_in_the_same_generation() -> None:

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 
 from habitus.scene.weights.config import WeightsConfig
@@ -144,7 +144,14 @@ def _walk(
         for word in sorted(words):
             prior = logs[word].prior() if word in logs else WordPrior.of(None)
             calendar = history.calendars[day]
-            cut = cut_word_day(word, ordered, prior, calendar, spans, config, closed=True, bounds=bounds)
+            cut = cut_word_day(
+                word, ordered, prior, calendar, spans, config, closed=True, bounds=bounds, advance_progress=False
+            )
+            if history.excluded_segments:
+                cut = tuple(
+                    replace(seg, answer=Answer.UNKNOWN) if (day, word, seg.number) in history.excluded_segments else seg
+                    for seg in cut
+                )
             segments.setdefault(word, []).extend(cut)
         _record_day(logs, day, ordered)
     return segments, logs, bounds

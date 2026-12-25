@@ -30,6 +30,7 @@ from typing import Any
 
 from habitus.conditions import DayTypeCalendar
 from habitus.runtime.daytime_log import DaytimeLog
+from habitus.runtime.foresight_feedback import FeedbackLog
 from habitus.runtime.foresight_said import SaidLog
 from habitus.runtime.generation_weights import parents_of
 from habitus.runtime.said_days import read_said
@@ -37,7 +38,7 @@ from habitus.scene.concepts.model import ConceptSet
 from habitus.scene.weights import LaneHistory, WeightsConfig, day_calendar, lane_history
 from habitus.scene.weights.daytime import add_reconciliation, empty_reconciliation, reconcile
 from habitus.scene.weights.gate_day import GateDay, SettledDay, settle_day, tally
-from habitus.scene.weights.gate_model import GateRules, GateTable, SaidMoment, starting_table
+from habitus.scene.weights.gate_model import GateRules, GateTable, SaidFeedback, SaidMoment, starting_table
 from habitus.scene.weights.gate_store import GateStore
 from habitus.scene.weights.store import WeightStore
 from habitus.series import EventSeries
@@ -83,7 +84,7 @@ class GateRun:
 
 class LaneGate:
     """一支的提醒表：``weights`` 是这一支的权重表存储（只读），``store`` 是提醒表记录的存储，数值与规矩由组合根抄好；
-    ``daytime`` 是这一支白天判的文件、``said`` 是这一支"说了"的流水（都只读；没接是 None）。"""
+    ``daytime`` 是这一支白天判的文件、``said`` 是这一支"说了"的流水、``feedback`` 是审计反馈流水（都只读；没接是 None）。"""
 
     def __init__(
         self,
@@ -93,12 +94,14 @@ class LaneGate:
         rules: GateRules,
         daytime: DaytimeLog | None = None,
         said: SaidLog | None = None,
+        feedback: FeedbackLog | None = None,
     ) -> None:
         if weights.lane != store.lane:
             raise ValueError("the weight tables and the gate records must belong to the same lane")
         self.weights, self.store, self.config, self.rules = weights, store, config, rules
         self.daytime = daytime
         self.said = said
+        self.feedback = feedback
 
     def refresh(
         self, series: EventSeries, concepts: ConceptSet, calendar: DayTypeCalendar, *, yesterday: date
@@ -107,7 +110,7 @@ class LaneGate:
         latest = self.store.latest()
         first = yesterday if latest is None else min(latest.day + timedelta(days=1), yesterday)
         days = [first + timedelta(days=offset) for offset in range((yesterday - first).days + 1)]
-        said = read_said(self.said, days)
+        said = read_said(self.said, days, feedback=self.feedback)
         history = lane_history(
             series,
             lane=self.store.lane,
@@ -115,6 +118,7 @@ class LaneGate:
             calendar=calendar,
             said=said.moments,
             window_seconds=self.config.merge_window_seconds,
+            feedback=said.feedback,
         )
         found = self.store.latest(before=first)
         last, previous = (starting_table(self.rules), None) if found is None else (found.table, found.day)
@@ -124,7 +128,9 @@ class LaneGate:
         reconciled = empty_reconciliation()
         no_table = 0
         for day in days:
-            one = self._settle(history, calendar, day, last, previous, earlier, said.of(day))
+            one = self._settle(
+                history, calendar, day, last, previous, earlier, said.of(day), feedback=said.feedback_of(day)
+            )
             if one is None:
                 missing.append(day)
                 no_table += sum(len(moments) for moments in said.of(day).values())
@@ -151,6 +157,8 @@ class LaneGate:
         previous: date | None,
         earlier: list[date],
         said: Mapping[str, Sequence[SaidMoment]],
+        *,
+        feedback: Mapping[str, Sequence[Sequence[SaidFeedback]]] | None = None,
     ) -> SettledDay | None:
         """算一天、写盘；那一天没有能用的权重表是 None（不算不写）。"""
 
@@ -161,7 +169,16 @@ class LaneGate:
             earlier.append(day)
         events = [event for event in history.events if abs((event.day - day).days) <= 1]
         settled = settle_day(
-            table, events, day_calendar(day, calendar), history.unseen, self.config, self.rules, last, previous, said
+            table,
+            events,
+            day_calendar(day, calendar),
+            history.unseen,
+            self.config,
+            self.rules,
+            last,
+            previous,
+            said,
+            feedback=feedback,
         )
         self.store.write(settled.record)
         return settled

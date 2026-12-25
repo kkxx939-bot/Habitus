@@ -68,9 +68,7 @@ def test_a_word_table_must_hang_together() -> None:
     with pytest.raises(BehaviorKindError, match="unknown parent"):
         Vocabulary(Lane.SESSION, (Word(S2, 2, "写周报", S1, "写周报", "文档"),))
     with pytest.raises(BehaviorKindError, match="does not follow"):
-        Vocabulary(
-            Lane.SESSION, (Word(S1, 1, "写文档", None, "写", "文档"), Word(S2, 3, "写周报", S1, "写", "文档"))
-        )
+        Vocabulary(Lane.SESSION, (Word(S1, 1, "写文档", None, "写", "文档"), Word(S2, 3, "写周报", S1, "写", "文档")))
     with pytest.raises(BehaviorKindError, match="name repeats"):
         Vocabulary(Lane.SESSION, (Word(S1, 1, "写文档", None, "写", "文档"), Word(S3, 1, "写文档", None, "写", "文档")))
     with pytest.raises(BehaviorKindError, match="only level-1"):
@@ -82,7 +80,9 @@ def test_the_data_file_decoder_names_the_file_on_every_error() -> None:
     body = {"schema_version": "behavior_initial_words_v1", "lane": "session", "words": []}
     with pytest.raises(BehaviorKindError, match="here.json"):
         parse_words(json.dumps(body), lane=Lane.SESSION, source="here.json")
-    body["words"] = [{"id": "s-k0001", "level": "1", "name": "写", "parent": None, "definition": "写", "domain": "文档"}]
+    body["words"] = [
+        {"id": "s-k0001", "level": "1", "name": "写", "parent": None, "definition": "写", "domain": "文档"}
+    ]
     with pytest.raises(BehaviorKindError, match="here.json.*level must be an integer"):
         parse_words(json.dumps(body), lane=Lane.SESSION, source="here.json")
 
@@ -158,4 +158,63 @@ def test_the_state_store_is_strict_and_writes_under_one_lease(tmp_path: Path) ->
             store.read()
     state.write_text(state.read_text(encoding="utf-8")[:20], encoding="utf-8")
     with pytest.raises(BehaviorKindStoreError, match="kinds.state.json"):
+        store.read()
+
+
+def test_last_exited_persists_across_reentry_and_cleans_on_delete(tmp_path: Path) -> None:
+    """P0-2：``last_exited`` 持久落盘（v3），重入后保留不与 active 冲突，with_word 保留、without 清理，旧 v2 明确拒读。"""
+
+    from datetime import UTC, datetime
+
+    from habitus.behavior.kinds.model import WordOrigin
+
+    store = BehaviorKindStore(
+        tmp_path,
+        lane=Lane.SESSION,
+        lock_store=SQLiteLockStore(tmp_path / "locks.sqlite3"),
+        lock_ttl_seconds=30,
+        config=BehaviorKindConfig(),
+    )
+    d1, d2, d3 = date(2026, 4, 10), date(2026, 4, 20), date(2026, 4, 25)
+    # 退出后写入 exited + last_exited
+    after_exit = store.update(lambda voc: voc.with_active({}, {S2: d2}))
+    assert dict(after_exit.exited) == {S2: d2} and dict(after_exit.last_exited) == {S2: d2}
+    # 重入在用：exited 清掉（守住 active & exited == ∅），last_exited 持久保留并落盘
+    reentered = store.update(lambda voc: voc.with_active({S2: d3}, {}))
+    assert dict(reentered.active) == {S2: d3} and dict(reentered.exited) == {}
+    assert dict(reentered.last_exited) == {S2: d2}
+    assert store.read() == reentered
+    assert store.read().last_exited[S2] == d2
+    # 未变化短路返回同一对象；仅改 last_exited 时不短路、且不涨 revision
+    assert reentered.with_active({S2: d3}, {}) is reentered
+    bumped_last = reentered.with_active({S2: d3}, {}, {S2: d3})
+    assert bumped_last is not reentered and bumped_last.revision == reentered.revision
+    assert bumped_last.last_exited[S2] == d3
+    # with_word 保留 last_exited，without 同步清理 last_exited
+    grown_id = reentered.next_id()
+    grown_word = Word(
+        grown_id,
+        2,
+        "测试自长词",
+        S1,
+        "测试",
+        reentered.get(S1).domain,
+        WordOrigin.GROWN,
+        created_at=datetime(2026, 4, 1, 9, tzinfo=UTC),
+    )
+    with_grown = reentered.with_word(grown_word)
+    assert dict(with_grown.last_exited) == {S2: d2}
+    with_grown_exited = with_grown.with_active(with_grown.active, {grown_id: d1})
+    assert grown_id in with_grown_exited.last_exited
+    after_del = with_grown_exited.without(grown_id, on=d3)
+    assert grown_id not in after_del.last_exited and after_del.last_exited[S2] == d2
+    # 校验：active & exited 仍互斥；旧 v2 schema 与指向已删词的 last_exited 均拒读
+    with pytest.raises(BehaviorKindError, match="both active and exited"):
+        Vocabulary(Lane.SESSION, reentered.words, {S2: d3}, 0, (), {S2: d2})
+    raw = json.loads((tmp_path / "kinds.state.json").read_text(encoding="utf-8"))
+    assert raw["schema_version"] == "behavior_kinds_state_v3"
+    v2_raw = {key: value for key, value in raw.items() if key != "last_exited"}
+    v2_raw["schema_version"] = "behavior_kinds_state_v2"
+    (tmp_path / "kinds.state.json").write_text(json.dumps(v2_raw), encoding="utf-8")
+    with pytest.raises(BehaviorKindStoreError, match="kinds.state.json.*no migration"):
         store.read()

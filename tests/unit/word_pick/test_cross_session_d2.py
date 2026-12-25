@@ -2039,3 +2039,208 @@ def test_5d_d2_verifier_and_thread_excerpts_preserve_code_error_and_avoid_1600_c
         assert rows[0]["latest_excerpt"] == rows[0]["first_excerpt"]
     finally:
         site.close()
+
+
+# ── BUG-21③：before_settle 预解析已有活子词号（active 与 shadow） ───────────────
+
+
+def test_bug21_3_resolve_picked_and_before_settle_match_existing_child_word(tmp_path: Path) -> None:
+    """模型选父词并在 new 里写出已存在的同上级活子词（1 层与 2 层）时，before_settle 拿到实际复用子词号命中线程。"""
+
+    from habitus.behavior.kinds.ids import Lane
+    from habitus.behavior.kinds.pick.cross_session import resolve_picked
+    from habitus.behavior.kinds.words import initial_words
+
+    # 1) 纯函数 resolve_picked：1 层/2 层复用、首尾空白、异父同名阻断、超字数/超层数阻断
+    vocab0 = initial_words(Lane.SESSION)
+    doc_id = ClassId(Lane.SESSION, 1)  # 写文档（1 层）
+    weekly_id = ClassId(Lane.SESSION, 2)  # 写周报（2 层，父=写文档）
+    assert resolve_picked(vocab0, doc_id, (), max_level=3, max_name_chars=6) == doc_id
+    assert resolve_picked(vocab0, doc_id, (" 写周报 ",), max_level=3, max_name_chars=6) == weekly_id
+    assert resolve_picked(vocab0, doc_id, ("写周报",), max_level=3, max_name_chars=2) == doc_id  # 超字数不复用
+    assert resolve_picked(vocab0, doc_id, ("写周报",), max_level=1, max_name_chars=6) == doc_id  # 超层数不复用
+    assert resolve_picked(vocab0, doc_id, ("查数据",), max_level=3, max_name_chars=6) == doc_id  # 异父同名不复用
+    assert resolve_picked(vocab0, doc_id, ("全新子词",), max_level=3, max_name_chars=6) == doc_id
+
+    # 2) active 模式端到端：1 层与 2 层已有自长子词命中线程并跳过 _settle()
+    ws = str(tmp_path / "repo-bug21-3")
+    active_site = Site(tmp_path / "active", scene=False, behavior={"kinds_cross_session_mode": "active"})
+    try:
+        grow_l2 = Raw(
+            json.dumps(
+                {
+                    "pick": 1,
+                    "continues": None,
+                    "new": {"first": {"name": "写规格", "definition": "写产品功能规格书"}, "second": None},
+                },
+                ensure_ascii=False,
+            )
+        )
+        t_l2, out_l2 = _record(active_site, "conv-a", at(D13, 8, 0), "起草支付规格书", grow_l2, workspace=ws)
+        l2_id = ClassId.parse(out_l2.kind_token)
+        assert l2_id.number == 280
+        l2_last_before = active_site.session.kind_store.read().get(l2_id).last_picked
+
+        # 新会话模型仍选父词 1 + new.first="写规格"（已存在的活子词 280）：必须命中 280 线程、答续话且不碰词表
+        _, out_b = _record(
+            active_site,
+            "conv-b",
+            at(D13, 8, 10),
+            "继续完善支付规格书",
+            grow_l2,
+            workspace=ws,
+            verify=Verify(attach=1, reason="同一份支付规格书"),
+        )
+        assert out_b.kind_token == "s-续话"
+        assert out_b.continued_token == str(l2_id)
+        assert active_site.session.kind_store.read().get(l2_id).last_picked == l2_last_before
+        assert any(
+            r["conversation"] == "conv-b"
+            and r["stage1_word"] == str(l2_id)
+            and r["outcome"] == "attached"
+            and r["target_thread_id"] == thread_id_for(t_l2.key)
+            for r in _audit_rows(active_site, D13)
+        )
+
+        # 2 层复用：新建第 3 层 "写接口规格"（281），新会话选父词 1 + first="写规格" + second="写接口规格" 命中 281 线程
+        grow_l3 = Raw(
+            json.dumps(
+                {
+                    "pick": 1,
+                    "continues": None,
+                    "new": {
+                        "first": {"name": "写规格", "definition": "写产品功能规格书"},
+                        "second": {"name": "写接口规格", "definition": "写接口字段规格"},
+                    },
+                },
+                ensure_ascii=False,
+            )
+        )
+        t_l3, out_l3 = _record(active_site, "conv-c", at(D13, 8, 20), "起草支付接口规格", grow_l3, workspace=ws)
+        l3_id = ClassId.parse(out_l3.kind_token)
+        assert l3_id.number == 281
+        _, out_d = _record(
+            active_site,
+            "conv-d",
+            at(D13, 8, 30),
+            "继续完善支付接口规格",
+            grow_l3,
+            workspace=ws,
+            verify=Verify(attach=1, reason="同一份接口规格"),
+        )
+        assert out_d.kind_token == "s-续话" and out_d.continued_token == str(l3_id)
+        assert any(
+            r["conversation"] == "conv-d"
+            and r["stage1_word"] == str(l3_id)
+            and r["outcome"] == "attached"
+            and r["target_thread_id"] == thread_id_for(t_l3.key)
+            for r in _audit_rows(active_site, D13)
+        )
+    finally:
+        active_site.close()
+
+    # 3) shadow 模式端到端：预解析出已有子词号，影子审计不漏配
+    shadow_site = Site(tmp_path / "shadow", scene=False, behavior={"kinds_cross_session_mode": "shadow"})
+    try:
+        grow_l2 = Raw(
+            json.dumps(
+                {
+                    "pick": 1,
+                    "continues": None,
+                    "new": {"first": {"name": "写规格", "definition": "写产品功能规格书"}, "second": None},
+                },
+                ensure_ascii=False,
+            )
+        )
+        t_sa, out_sa = _record(shadow_site, "conv-sa", at(D13, 9, 0), "起草订单规格书", grow_l2, workspace=ws)
+        _, out_sb = _record(
+            shadow_site,
+            "conv-sb",
+            at(D13, 9, 10),
+            "继续完善订单规格书",
+            grow_l2,
+            workspace=ws,
+            verify=Verify(attach=1, reason="同一份订单规格书"),
+        )
+        assert out_sb.kind_token == out_sa.kind_token
+        assert any(
+            r["conversation"] == "conv-sb"
+            and r["stage1_word"] == out_sa.kind_token
+            and r["outcome"] == "attached"
+            and r["applied"] is False
+            and r["target_thread_id"] == thread_id_for(t_sa.key)
+            for r in _audit_rows(shadow_site, D13)
+        )
+    finally:
+        shadow_site.close()
+
+
+# ── BUG-21④：retry(commit=False) -> retried() 不丢影子审计且撤回零泄漏 ─────────
+
+
+def test_bug21_4_retry_stage_retried_commits_thread_and_shadow_audit_and_withdraw_leaks_nothing(
+    tmp_path: Path,
+) -> None:
+    """经 RetryStage（retry(commit=False) -> reduce -> retried()）补回的轮次正确提交线程且落盘 shadow 审计；
+    未落成被 withdraw() 撤回时线程与审计均零泄漏；重复 retried() 幂等不写双条审计。"""
+
+    import time
+
+    from habitus.behavior.retry import RetryReport
+    from habitus.model_client import ModelAuthenticationError
+    from habitus.runtime.behavior import retry_stage_of
+
+    site = Site(tmp_path, scene=True, behavior={"kinds_cross_session_mode": "shadow"})
+    ws = str(tmp_path / "repo-bug21-4")
+    try:
+        t_a, _ = _record(
+            site, "conv-a", at(D13, 9, 0), "帮我写本周项目周报", Word("s-k0002"), workspace=ws, reduce=True
+        )
+
+        # 1) conv-b 正常消费时选词遇鉴权错 -> 落 ERROR 进重试堆
+        site.router.picks.append(ModelAuthenticationError("auth down"))
+        t_b = _turn(site, "conv-b", at(D13, 9, 20), "接着补完本周项目周报", workspace=ws)
+        (err_out,) = site.consume(t_b)
+        assert err_out.disposition is TurnDisposition.ERROR
+        assert not any(r["conversation"] == "conv-b" for r in _audit_rows(site, D13))
+
+        # 恢复熔断，经真实 RetryStage（retry(commit=False) -> reduce -> retried()）补回
+        breaker = site.runtime.components.models.chat.breaker
+        breaker._monotonic = lambda: time.monotonic() + 86_400.0
+        site.router.picks.append(Word("s-k0002"))
+        site.router.verifies.append(Verify(attach=1, reason="重试补回的同一份周报"))
+        stage = retry_stage_of((site.session,))
+        assert stage is not None
+        report = asyncio.run(stage.run_once(through=D13))
+        assert report == RetryReport(taken=1, recovered=1)
+        assert _staged_files(site) == []
+        assert any(r["conversation"] == "conv-b" and r["kind"] == "create" for r in _thread_rows(site, D13))
+        b_audits = [r for r in _audit_rows(site, D13) if r["conversation"] == "conv-b"]
+        assert len(b_audits) == 1
+        assert b_audits[0]["mode"] == "shadow"
+        assert b_audits[0]["outcome"] == "attached"
+        assert b_audits[0]["applied"] is False
+        assert b_audits[0]["target_thread_id"] == thread_id_for(t_a.key)
+        assert b_audits[0]["reason"] == "重试补回的同一份周报"
+
+        # 重复同步调 retried() 幂等：审计不重复写
+        assert site.session.fusion.retried(t_b) is True
+        assert len([r for r in _audit_rows(site, D13) if r["conversation"] == "conv-b"]) == 1
+
+        # 2) retry(commit=False) 后被 withdraw() 撤回：线程变更与影子审计均零泄漏
+        t_c = _turn(site, "conv-c", at(D13, 9, 30), "未提交被撤回的周报", workspace=ws)
+        asyncio.run(site.session.fusion.abandon((t_c,), reason="temporary"))
+        site.router.picks.append(Word("s-k0002"))
+        site.router.verifies.append(Verify(attach=1, reason="不应落盘的审计"))
+        asyncio.run(site.session.fusion.retry(t_c, commit=False))
+        # commit=False 在 retried() 前既未提交线程、也未写审计到盘
+        assert len(_staged_files(site)) == 1
+        assert not any(r["conversation"] == "conv-c" for r in _thread_rows(site, D13))
+        assert not any(r["conversation"] == "conv-c" for r in _audit_rows(site, D13))
+
+        site.session.fusion.withdraw(t_c)
+        assert _staged_files(site) == []
+        assert not any(r["conversation"] == "conv-c" for r in _thread_rows(site, D13))
+        assert not any(r["conversation"] == "conv-c" for r in _audit_rows(site, D13))
+    finally:
+        site.close()

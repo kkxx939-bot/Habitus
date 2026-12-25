@@ -276,7 +276,9 @@ def test_a_last_seen_written_with_another_offset_is_read_in_the_start_offset(tmp
     site = Site(tmp_path, now=NOW)
     started = at(DAY1, 23, 0)
     last = datetime(DAY1.year, DAY1.month, DAY1.day + 1, 0, 55, tzinfo=timezone(timedelta(hours=9)))
-    writer = BehaviorDocumentWriter(site.behavior_tree, ProcessLocalLockStore(), clock=lambda: started + timedelta(hours=3))
+    writer = BehaviorDocumentWriter(
+        site.behavior_tree, ProcessLocalLockStore(), clock=lambda: started + timedelta(hours=3)
+    )
     writer.publish(
         BehaviorKind.OCCURRENCE,
         occurrence_payload(
@@ -357,3 +359,39 @@ def test_parallel_session_occurrence_never_erases_unrecovered_error_gap(tmp_path
         (at(day(0), 23, 50), at(day(1), 0, 0), GapKind.ERROR),
         (at(day(1), 0, 0), at(day(1), 0, 10), GapKind.ERROR),
     ]
+
+
+def test_raw_kind_token_preserves_pre_resolution_id_while_kind_token_resolves_to_parent(tmp_path) -> None:
+    """Carbon-05 P0-1：SeriesReader 换算已删子词为父词时，``kind_token`` 给下游用换算后父词，
+    ``raw_kind_token`` 保留树上原始未换算 ID，且 ``until()`` 完整保留该字段。"""
+
+    from habitus.series.model import SeriesRecord
+    from habitus.series.reader import SeriesReader
+
+    site = Site(tmp_path, now=NOW)
+    child_id, parent_id = "s-k0280", "s-k0001"
+    publish(site.behavior_tree, day(0), "子词事件", 10, 0, kind=child_id)
+    publish(site.behavior_tree, day(1), "父词事件", 10, 0, kind=parent_id)
+
+    reader = SeriesReader(site.behavior_tree, kinds=lambda: lambda token: parent_id if token == child_id else token)
+    full = reader.read(cutoff=day(2))
+    assert [(rec.kind_token, rec.raw_kind_token) for rec in full.records] == [
+        (parent_id, child_id),
+        (parent_id, parent_id),
+    ]
+    assert full.until(day(1)).records[0].raw_kind_token == child_id
+
+    with pytest.raises(SeriesError, match="raw_kind_token"):
+        SeriesRecord(
+            uri="occ:bad",
+            name="测试",
+            day=day(0),
+            started_at=at(day(0), 10, 0),
+            last_observed_at=at(day(0), 10, 5),
+            kind_token=parent_id,
+            lane="session",
+            classified=True,
+            reminded=False,
+            summary="测试",
+            raw_kind_token="",
+        )

@@ -396,6 +396,12 @@ def test_disabled_lifecycle_neither_reads_nor_writes_store() -> None:
     assert ranking.hotness is None
     assert ranking.temperature is None
     assert instance.record_use((item.target,), used_at=NOW) == ()
+    assert (
+        instance.rebind_relation_revision(
+            item.uri, created_at=item.target.document_created_at, from_revision=1, to_revision=2
+        )
+        is None
+    )
     assert instance.forget((item.uri,)) == 0
 
 
@@ -444,3 +450,98 @@ def test_store_rejects_wrongly_typed_count_columns_read_back_from_sqlite(
     with pytest.raises(MemoryRecallLifecycleError, match="failed to read memory recall lifecycle state") as raised:
         store.read_many((item.uri,))
     assert message in str(raised.value.__cause__)
+
+
+def test_rebind_relation_revision_is_safe_when_uninitialized_or_mismatched_and_preserves_lifecycle(
+    tmp_path: Path,
+) -> None:
+    item = candidate(updated_at=NOW - timedelta(days=30), revision=2)
+    uninit_path = tmp_path / "never_created.sqlite3"
+    uninit_store = SQLiteMemoryRecallLifecycleStore(uninit_path, initialize=False)
+    uninit_lifecycle = MemoryRecallLifecycle(uninit_store)
+    assert (
+        uninit_lifecycle.rebind_relation_revision(
+            item.uri, created_at=item.target.document_created_at, from_revision=2, to_revision=3
+        )
+        is None
+    )
+    assert not uninit_path.exists()
+
+    empty_db_path = tmp_path / "empty_no_table.sqlite3"
+    with closing(sqlite3.connect(empty_db_path)) as connection:
+        connection.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+        connection.commit()
+    empty_store = SQLiteMemoryRecallLifecycleStore(empty_db_path, initialize=False)
+    assert (
+        empty_store.rebind_relation_revision(
+            item.uri, created_at=item.target.document_created_at, from_revision=2, to_revision=3
+        )
+        is None
+    )
+
+    instance = lifecycle(tmp_path)
+    # 尚未有行记录 -> 返回 None
+    assert (
+        instance.rebind_relation_revision(
+            item.uri, created_at=item.target.document_created_at, from_revision=2, to_revision=3
+        )
+        is None
+    )
+
+    used_at = NOW - timedelta(days=25)
+    compacted_at = NOW - timedelta(days=10)
+    candidate_at = NOW - timedelta(days=5)
+    retired_at = NOW - timedelta(days=1)
+    used = instance.record_use((item.target,), used_at=used_at)[0]
+    compacted = instance.mark_compacted(
+        item.target,
+        lifecycle_activity_at=used_at,
+        compacted_at=compacted_at,
+        expected_version=used.version,
+    )
+    cand_state = instance.mark_retire_candidate(
+        item.target,
+        marked_at=candidate_at,
+        expected_version=compacted.version,
+    )
+    retired = instance.mark_retired(
+        item.target,
+        retired_at=retired_at,
+        expected_version=cand_state.version,
+    )
+
+    # revision / created_at 不匹配 -> 原行不受影响
+    assert (
+        instance.rebind_relation_revision(
+            item.uri, created_at=item.target.document_created_at, from_revision=1, to_revision=3
+        )
+        is None
+    )
+    assert (
+        instance.rebind_relation_revision(
+            item.uri,
+            created_at=item.target.document_created_at + timedelta(seconds=1),
+            from_revision=2,
+            to_revision=3,
+        )
+        is None
+    )
+    assert instance.store.read_many((item.uri,))[0] == retired
+
+    # 精确匹配 -> 仅推进 document_revision 与 version，严格保留全部 6 个冷热/压缩/退休字段
+    rebound = instance.rebind_relation_revision(
+        item.uri,
+        created_at=item.target.document_created_at,
+        from_revision=2,
+        to_revision=3,
+    )
+    assert rebound is not None
+    assert rebound.document_revision == 3
+    assert rebound.version == retired.version + 1
+    assert rebound.useful_recall_count == retired.useful_recall_count == 1
+    assert rebound.last_useful_recall_at == used_at
+    assert rebound.lifecycle_activity_at == used_at
+    assert rebound.compacted_at == compacted_at
+    assert rebound.retire_candidate_at == candidate_at
+    assert rebound.retired_at == retired_at
+    assert instance.store.read_many((item.uri,))[0] == rebound

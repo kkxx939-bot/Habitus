@@ -238,6 +238,31 @@ def render_verifier_user(
     )
 
 
+def resolve_picked(
+    vocabulary: Vocabulary,
+    picked: ClassId,
+    proposals: Sequence[str],
+    *,
+    max_level: int,
+    max_name_chars: int,
+) -> ClassId:
+    """纯只读预解析：沿提案名匹配同上级下已存在的活子节点，返回 ``settle`` 会复用到的最深已有活节点（不改词表、不建新词）。"""
+
+    if picked not in vocabulary:
+        return vocabulary.resolve(picked)
+    current = picked
+    for raw_name in proposals:
+        name = raw_name.strip()
+        parent = vocabulary.get(current)
+        if len(name) > max_name_chars or parent.level + 1 > max_level:
+            break
+        same = vocabulary.named(name)
+        if same is None or same.parent != current:
+            break
+        current = same.id
+    return current
+
+
 def validate_verifier(parsed: object, count: int) -> tuple[int | None, str]:
     """判同器答复：``attach`` 是 1..count 的整数或 null，``reason`` 是文字；不合格抛 ``ValueError`` 由结构化客户端重问。"""
 
@@ -265,6 +290,7 @@ class CrossSessionJudge:
         self.threads = threads
         self._audits: OrderedDict[str, CrossSessionAudit] = OrderedDict()
         self._shadows: OrderedDict[str, ShadowTask] = OrderedDict()
+        self._uncommitted: OrderedDict[str, bool] = OrderedDict()
 
     async def bound(self, conversation: str, at: datetime, turn_id: str | None) -> frozenset[str]:
         """这场对话已挂上的线程（只有 ``active`` 才读；``shadow`` 不改第一段）。"""
@@ -289,33 +315,23 @@ class CrossSessionJudge:
         return thread_id if await self._stage(facts, "create", thread_id, token) else None
 
     async def before_settle(
-        self, facts: TurnFacts, picked: str, vocabulary: Vocabulary, found: Sequence[_RecordStart]
+        self,
+        facts: TurnFacts,
+        picked: str,
+        vocabulary: Vocabulary,
+        found: Sequence[_RecordStart],
+        *,
+        staged: bool = False,
     ) -> ThreadCandidate | None:
         """收词之前过三道门；``active`` 当场判同，挂上了返回目标线程，``shadow`` 只记下记成后要跑的判同。"""
 
         if facts.turn_id is None or not facts.opener:
             return None
-        word = ClassId.parse(vocabulary.resolve_token(picked))
-        name = vocabulary.get(word).name if word in vocabulary else picked
-        candidates: tuple[ThreadCandidate, ...] = ()
-        others = 0
-        gate: AuditOutcome | None = None
-        if facts.workspace is None:
-            gate = "gate_no_workspace"
-        else:
-            starts = frozenset((past.conversation, past.at.astimezone(UTC)) for past in found)
-            candidates, others = await asyncio.to_thread(
-                self.threads.candidates, conversation=facts.conversation, at=facts.at, workspace=facts.workspace,
-                word_token=picked, window_minutes=self.window_minutes, resolve_token=vocabulary.resolve_token,
-                recorded_starts=starts,
-            )  # fmt: skip
-            gate = None if candidates else "gate_no_same_word_candidate"
-        task = ShadowTask(
-            facts.turn_id, facts.conversation, facts.at, facts.completed_at, facts.workspace, picked, name,
-            facts.raw_instruction, candidates, others, gate,
-        )  # fmt: skip
+        task = await self._build_task(facts, picked, vocabulary, found)
         if self.mode == "shadow":
+            self._audits.pop(facts.turn_id, None)
             _keep(self._shadows, facts.turn_id, task)
+            _keep(self._uncommitted, facts.turn_id, True) if staged else self._uncommitted.pop(facts.turn_id, None)
             return None
         audit = await self._judge(task)
         _keep(self._audits, facts.turn_id, audit)
@@ -327,16 +343,34 @@ class CrossSessionJudge:
                 self._audits,
                 facts.turn_id,
                 replace(
-                    audit,
-                    outcome="error",
-                    applied=False,
-                    target_thread_id=None,
-                    target_word_token=None,
+                    audit, outcome="error", applied=False, target_thread_id=None, target_word_token=None,
                     reason="stage_error",
                 ),
-            )
+            )  # fmt: skip
             return None
         return target
+
+    async def _build_task(
+        self, facts: TurnFacts, picked: str, vocabulary: Vocabulary, found: Sequence[_RecordStart]
+    ) -> ShadowTask:
+        assert facts.turn_id is not None
+        word = ClassId.parse(vocabulary.resolve_token(picked))
+        name = vocabulary.get(word).name if word in vocabulary else picked
+        candidates: tuple[ThreadCandidate, ...] = ()
+        others = 0
+        gate: AuditOutcome | None = "gate_no_workspace" if facts.workspace is None else None
+        if facts.workspace is not None:
+            starts = frozenset((past.conversation, past.at.astimezone(UTC)) for past in found)
+            candidates, others = await asyncio.to_thread(
+                self.threads.candidates, conversation=facts.conversation, at=facts.at, workspace=facts.workspace,
+                word_token=picked, window_minutes=self.window_minutes, resolve_token=vocabulary.resolve_token,
+                recorded_starts=starts,
+            )  # fmt: skip
+            gate = None if candidates else "gate_no_same_word_candidate"
+        return ShadowTask(
+            facts.turn_id, facts.conversation, facts.at, facts.completed_at, facts.workspace, picked, name,
+            facts.raw_instruction, candidates, others, gate,
+        )  # fmt: skip
 
     async def _judge(self, task: ShadowTask) -> CrossSessionAudit:
         """被门挡下的直接记审计；否则问一次判同器。出任何错都记 ``error``，不往外抛。"""
@@ -383,9 +417,19 @@ class CrossSessionJudge:
         return True
 
     def commit(self, turn_id: str) -> None:
-        """这一轮记成：线程变更生效，``active`` 的审计落盘（幂等：重复提交找不到暂存就什么都不做）。"""
+        """这一轮记成：线程变更生效，暂存的审计（``active`` 或延迟提交的 ``shadow``）一并落盘（幂等）。"""
 
-        self.threads.commit_mutation(turn_id)
+        try:
+            self.threads.commit_mutation(turn_id)
+        except Exception:
+            if self.mode == "active":
+                raise
+            self._flush_audit(turn_id)
+            raise
+        self._flush_audit(turn_id)
+
+    def _flush_audit(self, turn_id: str) -> None:
+        self._uncommitted.pop(turn_id, None)
         audit = self._audits.pop(turn_id, None)
         if audit is not None:
             self.threads.record_audit(audit)
@@ -396,14 +440,20 @@ class CrossSessionJudge:
         self.threads.discard_mutation(turn_id)
         self._audits.pop(turn_id, None)
         self._shadows.pop(turn_id, None)
+        self._uncommitted.pop(turn_id, None)
 
     async def run_shadow(self, turn_id: str) -> None:
-        """影子判同（这一轮记成之后）：只写审计，不改任何结果。"""
+        """影子判同（这一轮记成之后）：已提交的轮直接落审计，尚未提交的暂存轮（如重试编排 ``commit=False``）先把审计
+        暂存到 ``_audits``，等 ``commit`` 确认落成时一并落盘（撤回时由 ``discard`` 丢弃，零泄漏）。"""
 
         task = self._shadows.pop(turn_id, None)
-        if task is not None:
-            audit = await self._judge(task)
-            await asyncio.to_thread(self.threads.record_audit, audit)
+        if task is None:
+            return
+        audit = await self._judge(task)
+        if turn_id in self._uncommitted:
+            _keep(self._audits, turn_id, audit)
+            return
+        await asyncio.to_thread(self.threads.record_audit, audit)
 
     async def settle_now(self, turn_id: str) -> None:
         """不走 lane 暂存时（直接调选词器）：当场提交并跑影子判同。"""
@@ -443,6 +493,7 @@ __all__ = [
     "TurnFacts",
     "build_judge",
     "render_verifier_user",
+    "resolve_picked",
     "thread_id_for",
     "validate_verifier",
     "workspace_label",

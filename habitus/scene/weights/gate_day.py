@@ -26,6 +26,7 @@ from habitus.scene.weights.gate_model import (
     GateSegment,
     GateTable,
     Result,
+    SaidFeedback,
     SaidMoment,
     SegmentAccount,
     Verdict,
@@ -71,6 +72,7 @@ class GateEntry:
     reached_at: datetime | None
     confidence: float | None
     before: bool | None
+    said_after_start: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,6 +123,7 @@ def _entry(segment: GateSegment, account: SegmentAccount) -> GateEntry:
         reached_at=account.reached_at,
         confidence=account.confidence,
         before=account.before,
+        said_after_start=account.said_after_start,
     )
 
 
@@ -151,13 +154,15 @@ def settle_day(
     last_night: GateTable,
     previous: date | None,
     said: Mapping[str, Sequence[SaidMoment]],
+    *,
+    feedback: Mapping[str, Sequence[Sequence[SaidFeedback]]] | None = None,
 ) -> SettledDay:
     """``events`` 是这条 lane 前一天、这一天、后一天的事；``table`` 是这一天用的权重表（截止日早于这一天）；
     ``last_night`` 是上一晚的表，``previous`` 是它的日子（起步表是 ``None``）；``said`` 是这一天每件事"说了"的
-    （到线时刻, 被取走的时刻）。"""
+    （到线时刻, 被取走的时刻）；``feedback`` 可选，与 ``said`` 对齐的显式用户反馈。"""
 
     cut = cut_day(table, events, calendar, unseen, config)
-    facts = gate_facts_of_day(table, cut, said)
+    facts = gate_facts_of_day(table, cut, said, feedback=feedback)
     night = settle_gate_day(rules, last_night, facts.segments)
     record = GateDay(
         lane=table.lane,
@@ -189,9 +194,9 @@ def _loss(item: GateEntry) -> float | None:
 
 
 def _after_start(item: GateEntry) -> bool:
-    """说了、答案是做了、结果却是不算的段：只有"取走时他已经开始做了"这一格会这样（裁定 129）。"""
+    """显式撞车标记（P7a）：只读 ``said_after_start``，不再把「已做」等 ``DONE + UNCOUNTED`` 误算撞车。"""
 
-    return item.said and item.answer is Answer.DONE and item.result is Result.UNCOUNTED
+    return item.said_after_start
 
 
 def tally(days: Sequence[SettledDay]) -> dict[str, Any]:

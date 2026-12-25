@@ -25,6 +25,10 @@ class GateDocumentError(ValueError):
 
 
 def encode_day(record: GateDay) -> str:
+    return _encode_day(record, include_after_start=True)
+
+
+def _encode_day(record: GateDay, *, include_after_start: bool) -> str:
     body = {
         "schema": GATE_SCHEMA,
         "lane": record.lane,
@@ -32,7 +36,7 @@ def encode_day(record: GateDay) -> str:
         "table_through": record.table_through,
         "previous": record.previous,
         "line": float(record.line),
-        "segments": [_segment(item) for item in record.segments],
+        "segments": [_segment(item, include_after_start=include_after_start) for item in record.segments],
         "table": _table(record.table),
     }
     try:
@@ -42,7 +46,7 @@ def encode_day(record: GateDay) -> str:
 
 
 def decode_day(text: str, *, lane: str, day: date) -> GateDay:
-    """``lane``、``day`` 是文件名说的那一条 lane、那一天；文件里写的必须和它们一致。"""
+    """``lane``、``day`` 是文件名说的那一条 lane、那一天；文件里写的必须和它们一致。兼容缺 ``said_after_start`` 的旧盘文件。"""
 
     try:
         payload = json.loads(text)
@@ -53,6 +57,12 @@ def decode_day(text: str, *, lane: str, day: date) -> GateDay:
     schema = payload.get("schema")
     if schema != GATE_SCHEMA:
         raise GateDocumentError(f"gate record has an unsupported schema: {schema!r}")
+    raw_segments = payload.get("segments")
+    if not isinstance(raw_segments, list):
+        raise GateDocumentError("gate record segments must be a list")
+    legacy = bool(raw_segments) and all(
+        isinstance(item, dict) and "said_after_start" not in item for item in raw_segments
+    )
     try:
         previous = payload["previous"]
         record = GateDay(
@@ -61,7 +71,7 @@ def decode_day(text: str, *, lane: str, day: date) -> GateDay:
             table_through=date.fromisoformat(payload["table_through"]),
             previous=None if previous is None else date.fromisoformat(previous),
             line=float(payload["line"]),
-            segments=tuple(_segment_from(item) for item in payload["segments"]),
+            segments=tuple(_segment_from(item, legacy=legacy) for item in raw_segments),
             table=_table_from(payload["table"]),
         )
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
@@ -70,13 +80,13 @@ def decode_day(text: str, *, lane: str, day: date) -> GateDay:
         raise GateDocumentError(
             f"gate record is for lane {record.lane!r} on {record.day}, not the file's {lane!r} {day}"
         )
-    if encode_day(record) != text:
+    if _encode_day(record, include_after_start=not legacy) != text:
         raise GateDocumentError("gate record is not in canonical form")
     return record
 
 
-def _segment(item: GateEntry) -> dict[str, Any]:
-    return {
+def _segment(item: GateEntry, *, include_after_start: bool = True) -> dict[str, Any]:
+    encoded: dict[str, Any] = {
         "word": item.word,
         "number": item.number,
         "opened_at": item.opened_at.isoformat(),
@@ -90,6 +100,9 @@ def _segment(item: GateEntry) -> dict[str, Any]:
         "confidence": None if item.confidence is None else float(item.confidence),
         "before": item.before,
     }
+    if include_after_start:
+        encoded["said_after_start"] = item.said_after_start
+    return encoded
 
 
 def _table(table: GateTable) -> dict[str, Any]:
@@ -103,21 +116,32 @@ def _table(table: GateTable) -> dict[str, Any]:
     }
 
 
-def _segment_from(body: Mapping[str, Any]) -> GateEntry:
-    result, reached_at, confidence, before = body["result"], body["reached_at"], body["confidence"], body["before"]
+def _legacy_after_start(said: bool, answer: Answer, result: Result | None) -> bool:
+    """兼容旧盘文件缺 ``said_after_start`` 栏时的回退口径。"""
+
+    return said and answer is Answer.DONE and result is Result.UNCOUNTED
+
+
+def _segment_from(body: Mapping[str, Any], *, legacy: bool = False) -> GateEntry:
+    result_raw, reached_at, confidence, before = body["result"], body["reached_at"], body["confidence"], body["before"]
+    answer = Answer(body["answer"])
+    said = _flag(body["said"])
+    result = None if result_raw is None else Result(result_raw)
+    after_start = _legacy_after_start(said, answer, result) if legacy else _flag(body["said_after_start"])
     return GateEntry(
         word=str(body["word"]),
         number=int(body["number"]),
         opened_at=_moment(body["opened_at"]),
         ended_at=_moment(body["ended_at"]),
-        answer=Answer(body["answer"]),
-        said=_flag(body["said"]),
+        answer=answer,
+        said=said,
         bucket=Bucket(body["bucket"]),
         counted=_flag(body["counted"]),
-        result=None if result is None else Result(result),
+        result=result,
         reached_at=None if reached_at is None else _moment(reached_at),
         confidence=None if confidence is None else float(confidence),
         before=None if before is None else _flag(before),
+        said_after_start=after_start,
     )
 
 

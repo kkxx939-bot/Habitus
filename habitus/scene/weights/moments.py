@@ -3,7 +3,12 @@
 - 同一个词相邻两条开始相差不超过窗口就并成一次（``temporal.merge_starts``，一条接一条往下连，跨午夜照并、归到开始那天）；
   并完的最后所见取几条里最晚的，算不算被提醒看第一条，上级取几条的并集。
 - 给一个词切段时，它自己、它的下级、没选上词的事用并好的一次；别的词按没并的每一条算（日子、算不算下级都跟它所在那一次）。
-- 一件事做完的那一刻是它的最后所见；晚于当天下一件事的开始（两件交叠）时取它自己的开始。
+- 严格因果切段（``NoLeak_B``，不偷看未来非目标事件的开始时刻）：
+  - 目标词自己或它的下级按开始时刻结束本段，新段开在它的最后所见；若晚于下一条目标/下级的开始，则收口到下一条的开始
+    （0 宽段，守住段起点单调不倒流）。
+  - 非目标事件在真实完成（最后所见）落入本段 ``[段起, 段止)``（最后一段闭区间 ``[段起, 段止]``，``closed=False`` 为
+    ``[段起, +∞)``）时推进时刻，按 ``(最后所见, 开始时刻, 词)`` 升序严格单调处理。只有开始时刻不早于本段起点的非目标有词
+    事件才注入"今天做过"（早于本段起点的跨段陈旧交叠完成事件绝不注入"今天做过"，避免污染跨段权重）。
 - 一天开始那一刻（当天第一件事的开始）开第 1 段，在场的是一天开始就有的那几样；不是这个词的事做完，"今天做过它"在这一段
   第一次出现；这个词自然做完，这一段做了；被提醒才做的，开关 ``learn_reminded`` 开着是做了、关着是不知道（段上的事实
   ``reminded`` 都为真，裁定 130）；下级做了，这一段不知道；几种都在做完那一刻开下一段，新段只有"自己今天做过"那一样。
@@ -11,9 +16,11 @@
   不知道）。
 - 一个词第一次自然发生的那天之前不切段；那一天到第一次自然做完为止的段也不要（被提醒才做的不算；留下的段号、"今天已经
   做了几次"不重排）。
-- 没选上词的事不切段、不当信息，只算进一天开始、当天结束和交叠判断里的"下一件"。
+- 没选上词的事不切段、不当"今天做过"信息，算进一天开始、当天结束；开启推理拨钟时也参与推进钟点。
 - 今天过了多少（``progress``，裁定 125）：给了这一代的边界时，一段里到此为止各时刻钟点的最大值不低于某条边界，"今天过了 …"
-  就在这一刻新出现（排在这一刻原有的新信息后面）；挂在已有的时刻上，不新开时刻，每段从头判。边界只从调用方给的那一份来。
+  就在这一刻新出现（排在这一刻原有的新信息后面），每段从头判，边界只从调用方给的那一份来。训练端（``advance_progress=False``）
+  只挂在已有时刻上、不新开纯时间刻；日间推理与夜间结算（``advance_progress=True``）在重复旧词、没选上词的事或跨段陈旧事件
+  完成并跨过尚未出现的边界时，于完成时刻补记一条只带新"今天过了 …"信息的时刻，日夜严格同构。
 """
 
 from __future__ import annotations
@@ -22,7 +29,7 @@ import math
 import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from habitus.conditions import WEEKDAY_NAMES
 from habitus.scene.weights.config import WeightsConfig
@@ -208,6 +215,19 @@ class _DayCutter:
     def seen(self, signal: Signal) -> bool:
         return bool(self.moments) and signal in self.moments[-1].present
 
+    def advance_clock(self, at: datetime, source: datetime) -> None:
+        """无新事件信号时的推理拨钟：跨过至少一条尚未出现的进度边界才补记一条纯进度时刻，否则只推进钟点。"""
+
+        if not self.bounds:
+            return
+        hour = hour_of(at, self.day)
+        if hour <= self.latest_hour:
+            return
+        if any(hour >= limit and not self.seen(signal) for signal, limit in self.bounds):
+            self.see(at, [], source)
+        else:
+            self.latest_hour = hour
+
     def close(self, at: datetime | None, answer: Answer | None, reminded: bool = False) -> None:
         assert self.started_at is not None
         number = len(self.done) + 1
@@ -216,10 +236,121 @@ class _DayCutter:
         )
 
 
+@dataclass(frozen=True)
+class _SegmentSpan:
+    started_at: datetime
+    source_started_at: datetime
+    ended_at: datetime | None
+    is_final: bool
+    closer: Occurrence | None
+
+
+_SegmentEvent = tuple[datetime, int, datetime, str, Occurrence]
+
+
 def ends_segment(word: str, item: Occurrence) -> bool:
     """``item`` 结束 ``word`` 的一段：它自己做的，或它的下级做的。"""
 
     return item.word == word or word in item.parents
+
+
+def _utc(moment: datetime) -> datetime:
+    return moment.astimezone(UTC)
+
+
+def _segment_spans(
+    targets: Sequence[Occurrence], day_start: datetime, day_end: datetime, *, closed: bool
+) -> list[_SegmentSpan]:
+    """按目标/下级事件切出单调不倒流的各段起止边界；两目标交叠时下一段收口为 0 宽段。"""
+
+    spans: list[_SegmentSpan] = []
+    cur_start, cur_source = day_start, day_start
+    count = len(targets)
+    for index, target in enumerate(targets):
+        spans.append(_SegmentSpan(cur_start, cur_source, target.started_at, False, target))
+        if index + 1 < count:
+            next_start = targets[index + 1].started_at
+            raw_next = target.last_seen if _utc(target.last_seen) <= _utc(next_start) else next_start
+        else:
+            raw_next = target.last_seen
+        cur_start = raw_next if _utc(raw_next) >= _utc(cur_start) else cur_start
+        cur_source = target.started_at
+    spans.append(_SegmentSpan(cur_start, cur_source, day_end if closed else None, True, None))
+    return spans
+
+
+def _in_segment(finish_utc: datetime, start_utc: datetime, end_utc: datetime | None, *, is_final: bool) -> bool:
+    if finish_utc < start_utc:
+        return False
+    if not is_final:
+        assert end_utc is not None
+        return finish_utc < end_utc
+    return end_utc is None or finish_utc <= end_utc
+
+
+def _segment_events(
+    span: _SegmentSpan, non_targets: Sequence[Occurrence], *, advance_clock: bool
+) -> list[_SegmentEvent]:
+    """收集落入本段的非目标完成事件（``NoLeak_B``：早于本段起点的跨段陈旧事件不注入 ``TODAY_DID``，仅在开启拨钟时推钟）。"""
+
+    start_utc = _utc(span.started_at)
+    end_utc = None if span.ended_at is None else _utc(span.ended_at)
+    found: list[_SegmentEvent] = []
+    for item in non_targets:
+        finish_utc = _utc(item.last_seen)
+        if not _in_segment(finish_utc, start_utc, end_utc, is_final=span.is_final):
+            continue
+        item_start_utc = _utc(item.started_at)
+        if item.word is not None and item_start_utc >= start_utc:
+            found.append((finish_utc, 0, item_start_utc, item.word, item))
+        elif advance_clock:
+            found.append((finish_utc, 1, item_start_utc, "", item))
+    found.sort(key=lambda row: (row[0], row[1], row[2], row[3]))
+    return found
+
+
+def _apply_segment_events(cutter: _DayCutter, events: Sequence[_SegmentEvent], *, advance_clock: bool) -> None:
+    """按完成时刻严格单调推进本段时刻；同一完成时刻优先注入新 ``TODAY_DID``，否则按需纯拨钟。"""
+
+    index, total = 0, len(events)
+    while index < total:
+        current = events[index][0]
+        end = index
+        while end < total and events[end][0] == current:
+            end += 1
+        emitted = False
+        for pos in range(index, end):
+            _, priority, _, word, item = events[pos]
+            if priority == 0 and not cutter.seen((TODAY_DID, word)):
+                cutter.see(item.last_seen, [(TODAY_DID, word)], item.started_at)
+                emitted = True
+        if advance_clock and not emitted:
+            first = events[index][4]
+            cutter.advance_clock(first.last_seen, first.started_at)
+        index = end
+
+
+def _close_span(
+    cutter: _DayCutter,
+    span: _SegmentSpan,
+    word: str,
+    day_end: datetime,
+    unseen: Sequence[Unseen],
+    config: WeightsConfig,
+    *,
+    closed: bool,
+) -> None:
+    if not span.is_final:
+        assert span.closer is not None
+        reminded = span.closer.word == word and span.closer.reminded
+        learned = span.closer.word == word and (not span.closer.reminded or config.learn_reminded)
+        cutter.close(span.closer.started_at, Answer.DONE if learned else Answer.UNKNOWN, reminded)
+        cutter.count += 1
+    elif closed:
+        assert cutter.started_at is not None
+        cutter.close(day_end, _unfinished_answer(cutter.started_at, day_end, unseen))
+    else:
+        cutter.close(None, None)
 
 
 def cut_word_day(
@@ -232,9 +363,11 @@ def cut_word_day(
     *,
     closed: bool,
     bounds: DayProgressBounds | None,
+    advance_progress: bool = False,
 ) -> tuple[Segment, ...]:
     """``ordered``：这条 lane 这一天（到此刻为止）并好的事，已按当天的顺序排。``closed`` 为假时最后一段不结束（白天读）。
     ``bounds``：这一天用的那张表的"今天过了多少"边界（训练时是正在训练的那张），``None`` 时不加那几样。
+    ``advance_progress``：是否允许重复旧词、没选上词的事及跨段陈旧完成事件在跨过新进度边界时补记纯时间刻（训练关闭、推理与夜间开启）。
 
     今天是这个词第一次自然发生的那天（``prior`` 里还没有）时，到第一次自然做完为止的段不要。
     """
@@ -244,26 +377,24 @@ def cut_word_day(
     first_day = prior.first_natural is None
     if first_day and not any(item.word == word and not item.reminded for item in ordered):
         return ()
-    ordered = word_day(word, ordered)
+    chain = word_day(word, ordered)
+    if not chain:
+        return ()
+    targets = sorted(
+        (item for item in chain if item.word is not None and ends_segment(word, item)),
+        key=lambda item: (_utc(item.started_at), _utc(item.last_seen), item.word or ""),
+    )
+    non_targets = [item for item in chain if item.word is None or not ends_segment(word, item)]
+    day_start = min(chain, key=lambda item: _utc(item.started_at)).started_at
+    day_end = max(chain, key=lambda item: _utc(item.last_seen)).last_seen
     cutter = _DayCutter(word, calendar.day, prior.usual_per_day, bounds)
-    cutter.open(ordered[0].started_at, ordered[0].started_at, opening_signals(prior, calendar, config))
-    for item, finish in zip(ordered, finish_moments(ordered), strict=True):
-        if item.word is None:
-            continue
-        if ends_segment(word, item):
-            reminded = item.word == word and item.reminded
-            learned = item.word == word and (not item.reminded or config.learn_reminded)
-            cutter.close(item.started_at, Answer.DONE if learned else Answer.UNKNOWN, reminded)
-            cutter.count += 1
-            cutter.open(finish, item.started_at, None)
-        elif not cutter.seen((TODAY_DID, item.word)):
-            cutter.see(finish, [(TODAY_DID, item.word)], item.started_at)
-    if closed:
-        assert cutter.started_at is not None
-        end = max(item.last_seen for item in ordered)
-        cutter.close(end, _unfinished_answer(cutter.started_at, end, unseen))
-    else:
-        cutter.close(None, None)
+    opening = opening_signals(prior, calendar, config)
+    advance_clock = advance_progress and bool(bounds)
+    for index, span in enumerate(_segment_spans(targets, day_start, day_end, closed=closed)):
+        cutter.open(span.started_at, span.source_started_at, opening if index == 0 else None)
+        seg_events = _segment_events(span, non_targets, advance_clock=advance_clock)
+        _apply_segment_events(cutter, seg_events, advance_clock=advance_clock)
+        _close_span(cutter, span, word, day_end, unseen, config, closed=closed)
     if first_day:
         first = next(
             index for index, item in enumerate(cutter.done) if item.answer is Answer.DONE and not item.reminded
@@ -300,10 +431,13 @@ def cut_day(
     calendar: DayCalendar,
     unseen: Sequence[Unseen],
     config: WeightsConfig,
+    *,
+    advance_progress: bool = True,
 ) -> Mapping[str, tuple[Segment, ...]]:
     """某一天完整的事 → 每个词这一天的段（切不了段的词不出现）。历史和"今天过了多少"的边界取自 ``table``（截止日早于这一天）。
 
     ``events`` 是这条 lane 的事，可以带前后一天的（跨午夜并成一次要用）；只切开始在这一天的那些次。
+    默认开启推理拨钟（``advance_progress=True``），与白天读 ``open_segments`` / ``read_moment`` 严格同构。
     """
 
     if calendar.day <= table.through:
@@ -316,7 +450,15 @@ def cut_day(
     for word in sorted(words):
         prior = WordPrior.of(table.words.get(word))
         segments = cut_word_day(
-            word, ordered, prior, calendar, spans, config, closed=True, bounds=table.day_progress_bounds
+            word,
+            ordered,
+            prior,
+            calendar,
+            spans,
+            config,
+            closed=True,
+            bounds=table.day_progress_bounds,
+            advance_progress=advance_progress,
         )
         if segments:
             found[word] = segments

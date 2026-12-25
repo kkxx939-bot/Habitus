@@ -1289,3 +1289,345 @@ def test_retirement_interrupted_after_neighbour_write_finishes_on_rerun(
     assert not value.tree.exists(retired_uri.to_address())
     neighbour = value.tree.read(neighbour_uri.to_address())
     assert (neighbour.links, neighbour.backlinks) == ((), ())
+
+
+def test_bug12a_relation_only_neighbour_write_preserves_cold2_recovery_and_compaction_state(tmp_path) -> None:
+    """BUG-12a 回归：邻居 B 写入指向已压缩 COLD_2 卡片 A 的关联时，A 仅改关联不改内容，
+    恢复基线与冷热压缩态同步重绑，不误打回 WARM，后续使用确认仍无损恢复原稿且保留新关联；
+    而 A 自身发生内容更新时，绝不错误重绑旧基线。"""
+
+    from habitus.infrastructure.editor.snapshot import SnapshotBatch
+    from habitus.memory.compaction.lifecycle_fences import recall_candidate
+    from habitus.memory.document import MemoryLinkType
+    from habitus.memory.editor import (
+        MemoryCandidate,
+        MemoryCommitPlan,
+        MemoryFinalIdentity,
+        MemoryFinalIdentityMap,
+        MemoryMutation,
+        MemoryMutationAction,
+        MemoryMutationPlan,
+        MemoryMutationReadSet,
+        MemoryNodeDisposition,
+        MemoryNodeMatch,
+        MemoryNodeMatchStatus,
+        MemoryRelationAction,
+        MemoryRelationPlanner,
+        MemoryRelationReadSet,
+        MemoryResolvedRelation,
+    )
+    from habitus.memory.recall import MemoryTemperature
+    from habitus.runtime.memory_assembly import _relation_only_rebinder
+
+    value, recall, current, _refreshed = manager(
+        tmp_path,
+        [
+            {
+                "operations": [
+                    {
+                        "field": "content",
+                        "operation": "update",
+                        "content": "- 偏好简洁回答",
+                    }
+                ]
+            }
+        ],
+    )
+    value.committer.writer.on_relation_only_write = _relation_only_rebinder(value.recovery_store, recall)
+
+    card_a = document(
+        MemoryKind.PREFERENCE,
+        fields={
+            "topic": "回答风格",
+            "content": "- 偏好简洁回答\n- 开头先给结论\n- 涉及代码时保留精确路径与行号",
+        },
+        timestamp=NOW - timedelta(days=10),
+    )
+    card_b = document(
+        MemoryKind.ENTITY,
+        fields={"category": "项目", "name": "Habitus", "summary": "长期记忆系统。"},
+        timestamp=NOW,
+    )
+    value.tree.write(card_a)
+    value.tree.write(card_b)
+    uri_a = MemoryURI.from_address(card_a.address)
+    uri_b = MemoryURI.from_address(card_b.address)
+
+    # 1) A 压缩为 COLD_2（revision=2）并激活恢复基线
+    compacted = asyncio.run(value.maintain())
+    assert compacted.compacted == (uri_a,)
+    snap_a_rev2 = value.snapshot_reader.read(uri_a)
+    assert snap_a_rev2.revision == 2
+    state_before = recall.store.read_many((uri_a,))[0]
+    assert state_before.compacted_at == NOW
+    assert state_before.lifecycle_activity_at == card_a.metadata.updated_at
+
+    # 2) 卡片 B 更新内容并新增一条指向 A 的关系（A 只是 relation-only 邻居，content_changed=False）
+    current[0] = NOW + timedelta(hours=1)
+    snap_b_rev1 = value.snapshot_reader.read(uri_b)
+    b_candidate = MemoryCandidate(
+        page_id=1,
+        kind=MemoryKind.ENTITY,
+        fields={"category": "项目", "name": "Habitus", "summary": "支持冷热压缩的长期记忆系统。"},
+    )
+    old_batch = SnapshotBatch(
+        tuple(sorted((snap_a_rev2, snap_b_rev1), key=lambda item: item.identity)),
+        snap_a_rev2.size_bytes + snap_b_rev1.size_bytes,
+    )
+    target_batch = SnapshotBatch((snap_b_rev1,), snap_b_rev1.size_bytes)
+    mutation_plan = MemoryMutationPlan(
+        MemoryMutationReadSet(old_batch, target_batch),
+        (
+            MemoryMutation(
+                MemoryNodeMatch(b_candidate, uri_b, MemoryNodeMatchStatus.EXISTING, snap_b_rev1),
+                MemoryMutationAction.UPDATE,
+                b_candidate.fields,
+                ("summary",),
+            ),
+        ),
+    )
+    identities = MemoryFinalIdentityMap(
+        (
+            MemoryFinalIdentity(1, MemoryNodeDisposition.UPDATE, uri_b, uri_b),
+            MemoryFinalIdentity(2, MemoryNodeDisposition.NOOP, uri_a, uri_a),
+        )
+    )
+    op = MemoryResolvedRelation(MemoryRelationAction.ADD, uri_b, uri_a, MemoryLinkType.RELATED_TO)
+    rel_read_set = MemoryRelationReadSet.build(old_batch, identities, (op,))
+    rel_plan = MemoryRelationPlanner().plan(identities, (op,), rel_read_set)
+    value.committer.writer.commit(MemoryCommitPlan.build(mutation_plan, identities, rel_plan))
+
+    # 3) A 推进到 revision=3、带新 backlink，但仍保持压缩态与活动恢复基线，不误复位为 WARM
+    snap_a_rev3 = value.snapshot_reader.read(uri_a)
+    assert snap_a_rev3.revision == 3
+    assert snap_a_rev3.value is not None
+    assert snap_a_rev3.value.fields["content"] == "- 偏好简洁回答"
+    assert snap_a_rev3.value.backlinks == (op.to_stored(),)
+    assert value.recovery_store.for_compacted(snap_a_rev3) is not None
+    state_after = recall.store.read_many((uri_a,))[0]
+    assert state_after.document_revision == 3
+    assert state_after.version == state_before.version + 1
+    assert state_after.compacted_at == state_before.compacted_at
+    assert state_after.lifecycle_activity_at == state_before.lifecycle_activity_at
+    ranking = recall.rank((recall_candidate(snap_a_rev3.value),), now=current[0])[0]
+    assert ranking.temperature is MemoryTemperature.COLD_2
+    assert ranking.state.compacted_at == state_before.compacted_at
+    assert value.expand_for_probe(snap_a_rev3.value).fields == card_a.fields
+
+    # 4) 随后使用确认仍能无损还原 A 的完整字段，同时保留 B->A 的新 backlink
+    current[0] = NOW + timedelta(hours=2)
+    used = asyncio.run(value.record_context_use((value._target(snap_a_rev3.value),), used_at=current[0]))
+    assert used.rejected_uris == ()
+    assert used.documents[0].fields == card_a.fields
+    assert used.documents[0].backlinks == (op.to_stored(),)
+    restored = value.tree.read(uri_a.to_address())
+    assert restored.metadata.revision == 4
+    assert restored.fields == card_a.fields
+    assert restored.backlinks == (op.to_stored(),)
+
+
+def test_bug12a_content_update_does_not_rebind_old_baseline_and_hook_error_is_non_fatal(
+    tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """内容更新（content_changed=True）不触发只改关联重绑；回调抛异常只记 warning 不破坏已落盘 commit。"""
+
+    import logging
+
+    from habitus.infrastructure.editor.snapshot import SnapshotBatch
+    from habitus.memory.document import MemoryLinkType
+    from habitus.memory.editor import (
+        MemoryCommitPlan,
+        MemoryFinalIdentity,
+        MemoryFinalIdentityMap,
+        MemoryMutationPlan,
+        MemoryMutationReadSet,
+        MemoryNodeDisposition,
+        MemoryRelationAction,
+        MemoryRelationPlanner,
+        MemoryRelationReadSet,
+        MemoryResolvedRelation,
+    )
+    from habitus.runtime.memory_assembly import _relation_only_rebinder
+
+    value, recall, current, _refreshed = manager(
+        tmp_path,
+        [{"operations": [{"field": "content", "operation": "update", "content": "- 偏好简洁回答"}]}],
+    )
+    value.committer.writer.on_relation_only_write = _relation_only_rebinder(value.recovery_store, recall)
+    card_a = document(
+        MemoryKind.PREFERENCE,
+        fields={"topic": "回答风格", "content": "- 偏好简洁回答\n- 保留精确路径"},
+        timestamp=NOW - timedelta(days=10),
+    )
+    card_b = document(MemoryKind.ENTITY, timestamp=NOW)
+    value.tree.write(card_a)
+    value.tree.write(card_b)
+    uri_a = MemoryURI.from_address(card_a.address)
+    uri_b = MemoryURI.from_address(card_b.address)
+    assert asyncio.run(value.maintain()).compacted == (uri_a,)
+
+    # 内容更新（replace_fields -> content_changed=True）绝不重绑旧基线
+    updated, _ = value.committer.replace_fields(
+        value.snapshot_reader.read(uri_a),
+        {"topic": "回答风格", "content": "- 改成详细说明"},
+    )
+    snap_updated = value.snapshot_reader.read(uri_a)
+    assert updated.metadata.revision == 3
+    assert value.recovery_store.for_compacted(snap_updated) is None
+    assert recall.store.read_many((uri_a,))[0].document_revision == 2
+
+    # 回调抛异常只记 warning，不让已成功落盘的 relation-only commit 崩溃
+    def failing_hook(_before, _written) -> None:
+        raise RuntimeError("hook boom")
+
+    value.committer.writer.on_relation_only_write = failing_hook
+    snap_a = value.snapshot_reader.read(uri_a)
+    snap_b = value.snapshot_reader.read(uri_b)
+    old_batch = SnapshotBatch(
+        tuple(sorted((snap_a, snap_b), key=lambda item: item.identity)),
+        snap_a.size_bytes + snap_b.size_bytes,
+    )
+    identities = MemoryFinalIdentityMap(
+        (
+            MemoryFinalIdentity(1, MemoryNodeDisposition.NOOP, uri_a, uri_a),
+            MemoryFinalIdentity(2, MemoryNodeDisposition.NOOP, uri_b, uri_b),
+        )
+    )
+    op = MemoryResolvedRelation(MemoryRelationAction.ADD, uri_b, uri_a, MemoryLinkType.RELATED_TO)
+    rel_read = MemoryRelationReadSet.build(old_batch, identities, (op,))
+    rel_plan = MemoryRelationPlanner().plan(identities, (op,), rel_read)
+    empty = SnapshotBatch((), 0)
+    plan = MemoryCommitPlan.build(MemoryMutationPlan(MemoryMutationReadSet(old_batch, empty), ()), identities, rel_plan)
+    with caplog.at_level(logging.WARNING):
+        result = value.committer.writer.commit(plan)
+    assert result.added_relations == (op.to_stored(),)
+    assert value.tree.read(uri_a.to_address()).backlinks == (op.to_stored(),)
+    assert "relation-only write callback failed" in caplog.text
+
+
+def test_mf1_and_mf2_half_failure_preserves_baseline_and_probe_preserves_new_backlinks(
+    tmp_path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MF-1 & MF-2 回归：
+    1) _relation_only_rebinder 半失败（active.json 已重绑到 rev=3 而 SQLite 停在 rev=2）时，
+       expand_for_probe 与 record_context_use 绝不删掉恢复基线，仍无损自愈恢复并保住新 backlinks；
+    2) 反向半失败（rebind_compacted 抛错）不阻止第 2 步 rebind_relation_revision；
+    3) expand_for_probe 保留压缩后新增的 backlinks，且并发 TOCTOU 异常时打 warning 安全降级回 L2。"""
+
+    import logging
+
+    from habitus.infrastructure.editor.snapshot import SnapshotBatch
+    from habitus.memory.compaction.recovery import MemoryRecoveryError
+    from habitus.memory.document import MemoryLinkType
+    from habitus.memory.editor import (
+        MemoryCommitPlan,
+        MemoryFinalIdentity,
+        MemoryFinalIdentityMap,
+        MemoryMutationPlan,
+        MemoryMutationReadSet,
+        MemoryNodeDisposition,
+        MemoryRelationAction,
+        MemoryRelationPlanner,
+        MemoryRelationReadSet,
+        MemoryResolvedRelation,
+    )
+    from habitus.memory.recall import MemoryRecallTarget
+    from habitus.runtime.memory_assembly import _relation_only_rebinder
+
+    value, recall, current, _refreshed = manager(
+        tmp_path,
+        [{"operations": [{"field": "content", "operation": "update", "content": "- 压缩摘要"}]}],
+    )
+    card_a = document(
+        MemoryKind.PREFERENCE,
+        fields={"topic": "写文档风格", "content": "- 压缩摘要\n- 完整细节：保留全部代码行号"},
+        timestamp=NOW - timedelta(days=10),
+    )
+    card_b = document(
+        MemoryKind.ENTITY,
+        fields={"category": "项目", "name": "Habitus", "summary": "主项目。"},
+        timestamp=NOW,
+    )
+    value.tree.write(card_a)
+    value.tree.write(card_b)
+    uri_a, uri_b = MemoryURI.from_address(card_a.address), MemoryURI.from_address(card_b.address)
+    assert asyncio.run(value.maintain()).compacted == (uri_a,)
+
+    # 1) 模拟第 2 步 SQLite BUSY 失败：active.json 重绑到 rev=3，SQLite 滞留在 rev=2
+    orig_rebind_recall = recall.rebind_relation_revision
+    monkeypatch.setattr(
+        recall, "rebind_relation_revision", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("busy"))
+    )
+    value.committer.writer.on_relation_only_write = _relation_only_rebinder(value.recovery_store, recall)
+
+    snap_a = value.snapshot_reader.read(uri_a)
+    snap_b = value.snapshot_reader.read(uri_b)
+    old_batch = SnapshotBatch(
+        tuple(sorted((snap_a, snap_b), key=lambda item: item.identity)),
+        snap_a.size_bytes + snap_b.size_bytes,
+    )
+    identities = MemoryFinalIdentityMap(
+        (
+            MemoryFinalIdentity(1, MemoryNodeDisposition.NOOP, uri_a, uri_a),
+            MemoryFinalIdentity(2, MemoryNodeDisposition.NOOP, uri_b, uri_b),
+        )
+    )
+    op = MemoryResolvedRelation(MemoryRelationAction.ADD, uri_b, uri_a, MemoryLinkType.RELATED_TO)
+    rel_read = MemoryRelationReadSet.build(old_batch, identities, (op,))
+    rel_plan = MemoryRelationPlanner().plan(identities, (op,), rel_read)
+    empty = SnapshotBatch((), 0)
+    plan = MemoryCommitPlan.build(MemoryMutationPlan(MemoryMutationReadSet(old_batch, empty), ()), identities, rel_plan)
+    with caplog.at_level(logging.WARNING):
+        value.committer.writer.commit(plan)
+    assert "failed to rebind recall revision" in caplog.text
+
+    snap_a_rev3 = value.snapshot_reader.read(uri_a)
+    assert snap_a_rev3.revision == 3 and snap_a_rev3.value is not None
+    assert value.recovery_store.for_compacted(snap_a_rev3) is not None
+    assert recall.store.read_many((uri_a,))[0].document_revision == 2
+
+    # MF-2: expand_for_probe 展开完整字段，同时保留 rev=3 新增的 backlinks 与 metadata
+    probed = value.context_use.expand_for_probe(snap_a_rev3.value)
+    assert "完整细节：保留全部代码行号" in probed.fields["content"]
+    assert probed.backlinks == (op.to_stored(),)
+    assert probed.metadata == snap_a_rev3.value.metadata
+
+    # MF-2: 并发 TOCTOU 抛 MemoryRecoveryError 时安全降级回 L2 文档
+    orig_restore = value.recovery_store.restore
+    monkeypatch.setattr(
+        value.recovery_store,
+        "restore",
+        lambda *_a, **_kw: (_ for _ in ()).throw(MemoryRecoveryError("concurrent restore")),
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        fallback = value.context_use.expand_for_probe(snap_a_rev3.value)
+    assert fallback == snap_a_rev3.value
+    assert "failed to expand COLD_2 probe baseline" in caplog.text
+    monkeypatch.setattr(value.recovery_store, "restore", orig_restore)
+
+    # MF-1: 随后 record_context_use 走自愈 RESTORE（不误删 active.json），恢复完整原稿并保住新 backlinks
+    monkeypatch.setattr(recall, "rebind_relation_revision", orig_rebind_recall)
+    current[0] = NOW + timedelta(hours=2)
+    target = MemoryRecallTarget(uri_a, 3, snap_a_rev3.value.metadata.created_at)
+    ack = asyncio.run(value.context_use.record_context_use((target,), used_at=current[0]))
+    assert ack.rejected_uris == ()
+    assert len(ack.documents) == 1
+    assert "完整细节：保留全部代码行号" in ack.documents[0].fields["content"]
+    assert ack.documents[0].backlinks == (op.to_stored(),)
+    assert recall.store.read_many((uri_a,))[0].document_revision == ack.documents[0].metadata.revision
+
+    # MF-1 反向半失败：rebind_compacted 抛错不跳过 rebind_relation_revision
+    called: list[int] = []
+    monkeypatch.setattr(
+        value.recovery_store,
+        "rebind_compacted",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("disk hiccup")),
+    )
+    monkeypatch.setattr(
+        recall,
+        "rebind_relation_revision",
+        lambda _u, **kw: called.append(int(kw["to_revision"])) or None,
+    )
+    _relation_only_rebinder(value.recovery_store, recall)(snap_a, snap_a_rev3)
+    assert called == [3]

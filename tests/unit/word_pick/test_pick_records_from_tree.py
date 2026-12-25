@@ -90,8 +90,9 @@ def mine_and_others(text: str) -> tuple[list[str], list[str]]:
     block = section(text, RECORDS)
     split = block.index("别的对话里的：")
     numbered = re.compile(r"^\d+\. ")
+    bullet = re.compile(r"^- ")
     return [line for line in block[1:split] if numbered.match(line)], [
-        line for line in block[split + 1 :] if numbered.match(line)
+        line for line in block[split + 1 :] if bullet.match(line)
     ]
 
 
@@ -145,13 +146,13 @@ def test_two_interleaved_conversations_each_see_their_own_records_first(tmp_path
         a_text, b_text = site.router.texts("pick")
         assert mine_and_others(a_text) == (
             ["1. 04-13 10:00 他说「帮我写一份本周周报」→ 写周报"],
-            ["2. 04-13 10:02 他说「把上个月的报告整理一下」→ 写报告"],
+            ["- 04-13 10:02 他说「把上个月的报告整理一下」→ 写报告"],
         )
         mine, others = mine_and_others(b_text)
         assert mine == ["1. 04-13 10:02 他说「把上个月的报告整理一下」→ 写报告"]
         assert others == [
-            "2. 04-13 10:00 他说「帮我写一份本周周报」→ 写周报",
-            "3. 04-13 10:05 他说「周报再加一节」→ 写周报",
+            "- 04-13 10:00 他说「帮我写一份本周周报」→ 写周报",
+            "- 04-13 10:05 他说「周报再加一节」→ 写周报",
         ]
     finally:
         site.close()
@@ -223,7 +224,11 @@ def test_small_files_older_than_today_minus_recent_days_are_removed(tmp_path: Pa
         ]
         site.router.picks.append(Word("s-k0002"))
         site.consume(site.turn("conv-a", at(date(2026, 12, 9), 10), "今天的周报"))
-        assert sorted(path.name for path in directory.iterdir()) == ["2026-12-07.jsonl", "2026-12-08.jsonl", "2026-12-09.jsonl"]
+        assert sorted(path.name for path in directory.iterdir()) == [
+            "2026-12-07.jsonl",
+            "2026-12-08.jsonl",
+            "2026-12-09.jsonl",
+        ]
         mine, _others = mine_and_others(site.router.texts("pick")[-1])
         assert mine == ["1. 12-08 10:02 他说「第8天的周报」→ 写周报"]  # 只读 8 日、9 日
     finally:
@@ -233,9 +238,7 @@ def test_small_files_older_than_today_minus_recent_days_are_removed(tmp_path: Pa
 # ── 坏的一天 ────────────────────────────────────────────────────────────────
 
 
-def test_an_unreadable_day_on_the_tree_is_skipped_and_named(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_an_unreadable_day_on_the_tree_is_skipped_and_named(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     site = Site(tmp_path)
     try:
         site.router.picks.extend([Word("s-k0002"), Word("s-k0002"), Word("s-k0003")])
@@ -276,7 +279,10 @@ def test_the_three_settings_have_their_defaults_in_code_and_in_the_example() -> 
     config = BehaviorKindConfig()
     assert (config.recent_days, config.said_stored_chars, config.said_shown_chars) == (2, 200, 60)
     added = added_keys(EXAMPLE_CONFIG)
-    assert {key: added.get(("behavior", key)) for key in ("kinds_recent_days", "kinds_said_stored_chars", "kinds_said_shown_chars")} == {
+    assert {
+        key: added.get(("behavior", key))
+        for key in ("kinds_recent_days", "kinds_said_stored_chars", "kinds_said_shown_chars")
+    } == {
         "kinds_recent_days": "2",
         "kinds_said_stored_chars": "200",
         "kinds_said_shown_chars": "60",
@@ -319,7 +325,12 @@ def test_the_last_line_for_the_same_moment_wins_and_bad_lines_are_counted(tmp_pa
     log.note(at=at(D13, 10), conversation="conv-a", said="第二次")
     with log.path(D13).open("a", encoding="utf-8") as handle:
         handle.write("不是 JSON\n")
-        handle.write(json.dumps({"schema": "habitus.pick_turn/v1", "at": "2026-04-13T10:00:00", "conversation": "c", "said": "s"}) + "\n")
+        handle.write(
+            json.dumps(
+                {"schema": "habitus.pick_turn/v1", "at": "2026-04-13T10:00:00", "conversation": "c", "said": "s"}
+            )
+            + "\n"
+        )
     read = log.read(D13)
     assert read.turns == {at(D13, 10): ("conv-a", "第二次")}
     assert read.unreadable == 2
@@ -347,7 +358,9 @@ def test_a_small_file_day_that_cannot_be_read_still_picks(tmp_path: Path, caplog
         with caplog.at_level(logging.WARNING):
             outcomes = site.consume(site.turn("conv-a", at(D13, 10), "把这个季度的工作写个总结"))
         assert [outcome.disposition.value for outcome in outcomes] == ["recorded"]
-        assert mine_and_others(site.router.texts("pick")[-1])[0] == ["1. 04-13 09:00 他说「帮我写一份本周周报」→ 写周报"]
+        assert mine_and_others(site.router.texts("pick")[-1])[0] == [
+            "1. 04-13 09:00 他说「帮我写一份本周周报」→ 写周报"
+        ]
         assert any("2026-04-12" in record.getMessage() for record in caplog.records)
     finally:
         site.close()
@@ -377,7 +390,10 @@ def test_a_judgement_vanishing_mid_read_rereads_the_whole_group(tmp_path: Path) 
         records.unsealed = flaky
         (found,) = records.recent(at(D13, 10))
         assert (found.at, found.conversation, found.said, found.token) == (
-            at(D13, 9), "conv-a", "帮我写一份本周周报", "s-k0002"
+            at(D13, 9),
+            "conv-a",
+            "帮我写一份本周周报",
+            "s-k0002",
         )
         assert flaky.calls == 2
     finally:
@@ -390,7 +406,9 @@ def test_a_not_yet_reduced_record_shows_the_local_time_when_messages_arrive_in_u
         site.router.picks.extend([Word("s-k0002"), Word("s-k0003")])
         site.consume(site.turn("conv-utc", at(D13, 9).astimezone(UTC), "帮我写一份本周周报"))
         site.consume(site.turn("conv-utc", at(D13, 10).astimezone(UTC), "把这个季度的工作写个总结"))
-        assert mine_and_others(site.router.texts("pick")[-1])[0] == ["1. 04-13 09:00 他说「帮我写一份本周周报」→ 写周报"]
+        assert mine_and_others(site.router.texts("pick")[-1])[0] == [
+            "1. 04-13 09:00 他说「帮我写一份本周周报」→ 写周报"
+        ]
     finally:
         site.close()
 
@@ -488,7 +506,9 @@ def test_r7_an_earlier_record_in_the_repeated_dst_hour_is_listed(tmp_path: Path)
         site.router.picks.extend([Word("s-k0002"), Word("s-k0002")])
         site.consume(site.turn("conv-a", first.astimezone(UTC), "帮我写一份本周周报"))
         site.consume(site.turn("conv-a", second.astimezone(UTC), "周报写得怎么样了"))
-        assert mine_and_others(site.router.texts("pick")[-1])[0] == ["1. 11-01 01:55 他说「帮我写一份本周周报」→ 写周报"]
+        assert mine_and_others(site.router.texts("pick")[-1])[0] == [
+            "1. 11-01 01:55 他说「帮我写一份本周周报」→ 写周报"
+        ]
     finally:
         site.close()
 
@@ -781,7 +801,7 @@ def test_1b_recent_disambiguates_same_start_moment_across_conversations_by_compl
         site.consume(site.turn("conv-a", at(D13, 10, 10), "继续改周报"))
         mine, others = mine_and_others(_pick_user_messages(site)[-1])
         assert mine == ["1. 04-13 10:00 他说「A会话写周报」→ 写周报"]
-        assert others == ["2. 04-13 10:00 他说「B会话写方案」→ 写方案"]
+        assert others == ["- 04-13 10:00 他说「B会话写方案」→ 写方案"]
     finally:
         site.close()
 

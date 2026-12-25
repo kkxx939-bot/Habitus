@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import tzinfo
 from typing import TypeVar
@@ -64,13 +65,17 @@ class MemoryExtractionLoop:
         config: MemoryExtractionConfig | None = None,
         mutation_reader: MemoryMutationReadSetLoader | None = None,
         mutation_planner: MemoryMutationPlanner | None = None,
+        cold_expander: Callable[[MemoryDocument], MemoryDocument] | None = None,
     ) -> None:
         self.client = client
         self.retriever = retriever
         self.config = config or MemoryExtractionConfig()
+        self.cold_expander = cold_expander
         self.mutation_reader = mutation_reader or MemoryMutationReadSetLoader(retriever.snapshot_reader)
-        self.mutation_planner = mutation_planner or MemoryMutationPlanner(retriever.schema_registry)
-        self.prompt_builder = MemoryExtractionPromptBuilder(self.config, zone=zone)
+        self.mutation_planner = mutation_planner or MemoryMutationPlanner(
+            retriever.schema_registry, cold_expander=cold_expander
+        )
+        self.prompt_builder = MemoryExtractionPromptBuilder(self.config, zone=zone, cold_expander=cold_expander)
 
     def turn_fits_whole(self, whole: ConversationSegment) -> bool:
         """整轮拼起来能不能一次抽取：对话材料（不带旧记忆的检索判定与候选两种请求，按真实请求投影估）放得进
@@ -98,7 +103,7 @@ class MemoryExtractionLoop:
         if turn_context is not None:
             while turn_context.earlier_summaries and not self._material_fits(segment, turn_context):
                 turn_context = turn_context.without_oldest_summary()
-        initial = self._fit_initial_context(segment, await self.retriever.retrieve(segment))
+        initial = _fit_initial_context(self.config, segment, await self.retriever.retrieve(segment))
         context = MemoryExtractionContext(
             initial,
             snapshot_reader=self.retriever.snapshot_reader,
@@ -291,61 +296,63 @@ class MemoryExtractionLoop:
                 "model-visible extraction request exceeds its configured token limit"
             ) from exc
 
-    def _fit_initial_context(
-        self,
-        segment: ConversationSegment,
-        initial: MemoryRelatedContext,
-    ) -> MemoryRelatedContext:
-        """完整保留档案与本段工具卡片；放不下明确失败。"""
 
-        by_identity = {snapshot.identity: snapshot for snapshot in initial.snapshots.snapshots}
-        essential = {str(MemoryURI.from_address(MemoryAddress.profile()))}
-        for message in segment.messages:
-            if message.role is ConversationMessageRole.TOOL_CALL:
-                assert message.tool_name is not None
-                essential.add(str(MemoryURI.from_address(MemoryAddress.tool(message.tool_name))))
+def _fit_initial_context(
+    config: MemoryExtractionConfig,
+    segment: ConversationSegment,
+    initial: MemoryRelatedContext,
+) -> MemoryRelatedContext:
+    """完整保留档案与本段工具卡片；放不下明确失败。"""
 
-        priority: list[str] = []
-        seen: set[str] = set()
-        for identity in sorted(essential):
-            if identity in by_identity and identity not in seen:
-                priority.append(identity)
-                seen.add(identity)
-        priority.extend(identity for identity in sorted(by_identity) if identity not in seen)
+    by_identity = {snapshot.identity: snapshot for snapshot in initial.snapshots.snapshots}
+    essential = {str(MemoryURI.from_address(MemoryAddress.profile()))}
+    for message in segment.messages:
+        if message.role is ConversationMessageRole.TOOL_CALL:
+            assert message.tool_name is not None
+            essential.add(str(MemoryURI.from_address(MemoryAddress.tool(message.tool_name))))
 
-        selected: list[VersionedSnapshot[MemoryDocument]] = []
-        total_bytes = 0
-        total_tokens = 0
-        for identity in priority:
-            snapshot = by_identity[identity]
-            next_bytes = total_bytes + snapshot.size_bytes
-            next_tokens = total_tokens + estimate_utf8_bytes_tokens(snapshot.size_bytes)
-            fits = (
-                len(selected) < self.config.max_old_memory_items
-                and next_bytes <= self.config.max_old_memory_bytes
-                and next_tokens <= self.config.max_old_memory_tokens
-            )
-            if not fits:
-                if identity in essential and snapshot.exists:
-                    raise MemoryExtractionCapacityError(
-                        "required profile or tool memory cannot fit the extraction input budget"
-                    )
-                continue
-            selected.append(snapshot)
-            total_bytes = next_bytes
-            total_tokens = next_tokens
+    priority: list[str] = []
+    seen: set[str] = set()
+    for identity in sorted(essential):
+        if identity in by_identity and identity not in seen:
+            priority.append(identity)
+            seen.add(identity)
+    priority.extend(identity for identity in sorted(by_identity) if identity not in seen)
 
-        return MemoryRelatedContext(
-            conversation_id=initial.conversation_id,
-            segment_id=initial.segment_id,
-            source_segment_digest=initial.source_segment_digest,
-            listing=initial.listing,
-            omitted_listing_entries=initial.omitted_listing_entries,
-            snapshots=SnapshotBatch(
-                snapshots=tuple(sorted(selected, key=lambda snapshot: snapshot.identity)),
-                total_bytes=total_bytes,
-            ),
+    selected: list[VersionedSnapshot[MemoryDocument]] = []
+    total_bytes = 0
+    total_tokens = 0
+    for identity in priority:
+        snapshot = by_identity[identity]
+        next_bytes = total_bytes + snapshot.size_bytes
+        next_tokens = total_tokens + estimate_utf8_bytes_tokens(snapshot.size_bytes)
+        fits = (
+            len(selected) < config.max_old_memory_items
+            and next_bytes <= config.max_old_memory_bytes
+            and next_tokens <= config.max_old_memory_tokens
         )
+        if not fits:
+            if identity in essential and snapshot.exists:
+                raise MemoryExtractionCapacityError(
+                    "required profile or tool memory cannot fit the extraction input budget"
+                )
+            continue
+        selected.append(snapshot)
+        total_bytes = next_bytes
+        total_tokens = next_tokens
+
+    return MemoryRelatedContext(
+        conversation_id=initial.conversation_id,
+        segment_id=initial.segment_id,
+        source_segment_digest=initial.source_segment_digest,
+        listing=initial.listing,
+        omitted_listing_entries=initial.omitted_listing_entries,
+        omitted_by_directory=initial.omitted_by_directory,
+        snapshots=SnapshotBatch(
+            snapshots=tuple(sorted(selected, key=lambda snapshot: snapshot.identity)),
+            total_bytes=total_bytes,
+        ),
+    )
 
 
 async def _candidate_batch(
@@ -367,15 +374,17 @@ async def _candidate_batch(
         candidates = response.value
         unread = await asyncio.to_thread(read_unread_targets, context, candidates)
         old_memories, page_ids = context.snapshots, context.page_ids
-        violations = candidates.context_violations(segment, old_memories, page_ids)
+        violations = candidates.context_violations(segment, old_memories, page_ids, cold_expander=loop.cold_expander)
         if violations or unread:
             if unread:  # 补读进来的旧卡片要出现在修补请求里
                 request = loop.prompt_builder.candidate_request(segment, context, turn_context=turn_context)
             notes = (*(violation.describe() for violation in violations), *repair_notes(context, unread))
             candidates = await loop._repaired_candidates(request, response, notes)
-        candidates, rejections = candidates.without_context_violations(segment, old_memories, page_ids)
+        candidates, rejections = candidates.without_context_violations(
+            segment, old_memories, page_ids, cold_expander=loop.cold_expander
+        )
         candidates, stale = candidates.without(await asyncio.to_thread(stale_new_targets, context, candidates))
-        candidates.validate_context(segment, old_memories, page_ids)
+        candidates.validate_context(segment, old_memories, page_ids, cold_expander=loop.cold_expander)
     except MemoryCandidateError as exc:
         raise MemoryExtractionPermanentError("memory candidate batch failed source-context validation") from exc
     return candidates, (*rejections, *stale)

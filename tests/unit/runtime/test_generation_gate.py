@@ -26,6 +26,7 @@ import pytest
 from habitus.conditions import LocalCalendar
 from habitus.runtime import generation_gate
 from habitus.runtime.daytime_log import DaytimeLog
+from habitus.runtime.foresight_feedback import FEEDBACK_SCHEMA, FeedbackLog
 from habitus.runtime.foresight_said import SaidLine, SaidLog
 from habitus.runtime.generation_gate import GateRun, LaneGate
 from habitus.runtime.generation_result import (
@@ -91,11 +92,12 @@ def parts(
     lane: str = LANE,
     daytime: DaytimeLog | None = None,
     said: SaidLog | None = None,
+    feedback: FeedbackLog | None = None,
 ) -> tuple[WeightStore, GateStore, LaneGate]:
     root = tmp_path / "scene" / lane
     weights = WeightStore(root, lane=lane, fallback_generations=2)
     store = GateStore(root, lane=lane)
-    return weights, store, LaneGate(weights, store, CONFIG, gate_rules, daytime=daytime, said=said)
+    return weights, store, LaneGate(weights, store, CONFIG, gate_rules, daytime=daytime, said=said, feedback=feedback)
 
 
 def said_log(tmp_path: Path) -> SaidLog:
@@ -726,3 +728,99 @@ def test_a_failing_step_degrades_reports_no_numbers_and_does_not_stop_the_genera
     assert step.report == {}
     assert outcomes(result)[RELATION_CARDS] == DONE and outcomes(result)[MARK] == DONE and result.complete
     assert run.marks.read(TODAY).steps[GATE] == {"outcome": DEGRADED, "reason": step.reason}  # type: ignore[union-attr]
+
+
+# ── P7a：LaneGate 接 FeedbackLog 端到端回归（5/5 反例） ──────────────────
+
+
+def _append_fb(
+    fb: FeedbackLog,
+    line: SaidLine,
+    *,
+    polarity: str,
+    source: str,
+    occurred: tuple[int, int],
+    suffix: str = "",
+) -> None:
+    stamp = at(line.day, *occurred).isoformat()
+    fb.append_missing(
+        [
+            {
+                "schema": FEEDBACK_SCHEMA,
+                "event_id": f"{line.request_id}:{source}:{polarity}:{suffix or stamp}",
+                "event": "responded",
+                "request_id": line.request_id,
+                "lane": line.request_id.split(".")[0],
+                "day": line.day.isoformat(),
+                "word": line.word,
+                "occurred_at": stamp,
+                "observed_at": stamp,
+                "host": "h1",
+                "session": "s1",
+                "polarity": polarity,
+                "source": source,
+                "turn_key": None,
+                "call_id": None,
+                "question_index": None,
+            }
+        ]
+    )
+
+
+def test_lane_gate_p7a_end_to_end_feedback_decoupling(tmp_path: Path) -> None:
+    """经 ``LaneGate`` + ``SaidLog`` + ``FeedbackLog`` 全链路验证 P7a 全部 5 类反例。"""
+
+    log = said_log(tmp_path)
+    fb = FeedbackLog(log.root, lane=LANE)
+    weights, store, lane = parts(tmp_path, said=log, feedback=fb)
+    stored_table(weights, day(1))
+
+    # Day 2 (CE1): weekly 10:00 自然做了，但 9:10 收到 option="负" -> WRONG、推高 line、misses=1、非撞车
+    w2 = say(log, "weekly", 2, (9, 0), (9, 5))
+    _append_fb(fb, w2, polarity="负", source="option", occurred=(9, 10))
+    # Day 3 (CE2): mail 第 2 段未做 + weekly 第 1 段做了，两者 9:10 均收到 option="已做" -> UNCOUNTED、不动 line、0 撞车
+    m3 = say(log, "mail", 3, (8, 10), (8, 12))
+    w3 = say(log, "weekly", 3, (9, 0), (9, 5))
+    _append_fb(fb, m3, polarity="已做", source="option", occurred=(8, 15))
+    _append_fb(fb, w3, polarity="已做", source="option", occurred=(9, 10))
+    # Day 4 (CE4): weekly 收到 model="正"(9:06) + option="负"(9:08) -> option 覆盖 model，WRONG 且累计第 2 次错转 SILENT
+    w4 = say(log, "weekly", 4, (9, 0), (9, 5))
+    _append_fb(fb, w4, polarity="正", source="model", occurred=(9, 6))
+    _append_fb(fb, w4, polarity="负", source="option", occurred=(9, 8))
+    # Day 5 (CE5a): weekly 10:00 做了，10:15 才收到晚回应 option="负" -> 忽略晚回应，保持 RIGHT 降线
+    w5 = say(log, "weekly", 5, (9, 0), (9, 5))
+    _append_fb(fb, w5, polarity="负", source="option", occurred=(10, 15))
+    # Day 6 (CE5c): weekly 10:00 做了，10:05 才取走（真撞车）+ 10:10 收到 option="负" -> UNCOUNTED 且显式 said_after_start=True
+    w6 = say(log, "weekly", 6, (9, 0), (10, 5))
+    _append_fb(fb, w6, polarity="负", source="option", occurred=(10, 10))
+
+    # 逐日落盘跑完第 2-6 天
+    for n in range(2, 7):
+        stored_table(weights, day(n - 1))
+        run = refresh(lane, n, n)
+        rec = store.read(day(n))
+        by_key = {(item.word, item.number): item for item in rec.segments}
+        if n == 2:
+            w = by_key[("weekly", 1)]
+            assert (w.answer, w.result, w.counted, w.said_after_start) == (Answer.DONE, Result.WRONG, True, False)
+            assert rec.table.words["weekly"] == WordGate(Mode.REMIND, 1, 0)
+            assert run.report()["said"]["after_start"] == 0  # type: ignore[index]
+        elif n == 3:
+            m, w = by_key[("mail", 2)], by_key[("weekly", 1)]
+            assert (m.result, m.counted, m.said_after_start) == (Result.UNCOUNTED, False, False)
+            assert (w.answer, w.result, w.counted, w.said_after_start) == (Answer.DONE, Result.UNCOUNTED, False, False)
+            assert rec.table.line == rec.line  # 两段都 UNCOUNTED，线不动
+            assert rec.table.words["weekly"] == WordGate(Mode.REMIND, 1, 0)
+            assert run.report()["said"]["after_start"] == 0  # type: ignore[index]
+        elif n == 4:
+            w = by_key[("weekly", 1)]
+            assert (w.result, w.counted, w.said_after_start) == (Result.WRONG, True, False)
+            assert rec.table.words["weekly"] == WordGate(Mode.SILENT, 2, 0)
+        elif n == 5:
+            w = by_key[("weekly", 1)]
+            assert (w.result, w.counted, w.said_after_start) == (Result.RIGHT, True, False)
+            assert rec.table.words["weekly"] == WordGate(Mode.SILENT, 0, 0)
+        elif n == 6:
+            w = by_key[("weekly", 1)]
+            assert (w.result, w.counted, w.said_after_start) == (Result.UNCOUNTED, False, True)
+            assert run.report()["said"]["after_start"] == 1  # type: ignore[index]

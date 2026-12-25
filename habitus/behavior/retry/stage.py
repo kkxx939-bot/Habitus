@@ -18,7 +18,8 @@
 - 同一项不重复试：试之前先在堆上占这一项（``RetryBacklogStore.claim``），写回了在等归约的一直占着。
 - 试的时候那一天封口了：这一次写下的撤回（裁定 68：写回的判断不落进已经做过重试收尾的那一天）。
 - 归约抛了是 bug：原样抛给调用方；写回的那几项留着，下一次先归约它们。
-- 试出的结果（补回 / 内容不合格 / 确定性失败）按项所属的那一天攒着（只在进程里），那一天封口时并进重试收尾的报告。
+- 试出的结果（补回 / 内容不合格 / 确定性失败）按支、按项所属的那一天攒着并原子落盘到该支堆目录的 ``_tried.json``
+  （纯内存堆替身则优雅降级仅存进程内），进程重启后自动读回水化，那一天封口时并进重试收尾的报告并清掉已封口日期。
 
 重试收尾（``close``，换代的重试收尾一步调）：不试，只做推日子、丢弃、撤回。先把"重试到哪一天"推到 ``through``（之后属于
 这些天的项不再收），堆里属于这些天的项全部丢掉——能重试而到封口还没补回的记一项 ``unavailable``（原来就是格式不合的记
@@ -33,14 +34,30 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from habitus.behavior.retry.model import RetryCause, RetryItem, RetryKind
 from habitus.behavior.retry.store import RetryBacklogStore
+from habitus.infrastructure.store.filesystem import (
+    DurablePathIntegrityError,
+    atomic_replace_bytes,
+    durable_unlink,
+    read_regular_bytes,
+)
+
+logger = logging.getLogger("habitus.behavior.retry")
+
+_TRIED_FILENAME = "_tried.json"
+_TRIED_MAX_BYTES = 64 * 1024
+_TRIED_FIELDS = ("taken", "recovered", "invalid", "deterministic")
 
 
 class Attempt(str, Enum):
@@ -152,8 +169,12 @@ class RetryStage:
         self.branches = tuple(branches)
         #: 各支写回了、还在等归约的那几项（只在这个进程里）：下一次不再试，直接归约。
         self._waiting: dict[str, tuple[RetryItem, ...]] = {}
-        #: 就近试出的结果按项所属的那一天攒着（只在这个进程里），那一天封口时并进重试收尾的报告。
-        self._tried: dict[date, _Tally] = {}
+        self._tried_lock = threading.RLock()
+        #: 就近试出的结果按支、按项所属的那一天攒着（落盘到各支堆目录的 ``_tried.json``，无盘路径时仅存内存），
+        #: 那一天封口时并进重试收尾的报告并清理已封口日期。
+        self._tried: dict[str, dict[date, _Tally]] = {
+            branch.name: _load_tried(branch.backlog) for branch in self.branches
+        }
 
     def due(self, *, through: date) -> tuple[RetryItem, ...]:
         """就近要试的项：各支堆里属于还没封口的日子（不晚于 ``through``）、能重试、有处理器的（写回了在等归约的也在里面）。"""
@@ -194,12 +215,6 @@ class RetryStage:
             # 日子（裁定 68）。什么都不动，报告记下在等的支
             return _Tally().report(reducing)
         tally = _Tally()
-        for day in sorted(day for day in self._tried if day <= through):
-            tried = self._tried.pop(day)
-            tally.taken += tried.taken
-            tally.recovered += tried.recovered
-            tally.invalid += tried.invalid
-            tally.deterministic += tried.deterministic
         for branch in self.branches:
             previous = branch.backlog.through()
             branch.backlog.advance(through)
@@ -224,6 +239,7 @@ class RetryStage:
                     handler.abandon(item)  # 就近试过、写到一半的撤回
                 branch.backlog.discard((item.item_id,))
                 branch.backlog.release(item.item_id)
+            self._consume_tried(branch, through, tally)
         return tally.report(())
 
     def clean_leftovers(self) -> int:
@@ -252,13 +268,54 @@ class RetryStage:
         if kept:
             self._waiting[branch] = kept
 
-    def _settled(self, item: RetryItem, outcome: str, tally: _Tally) -> None:
+    def _record_tried(
+        self,
+        branch: RetryBranch,
+        day: date,
+        *,
+        taken: int = 0,
+        recovered: int = 0,
+        invalid: int = 0,
+        deterministic: int = 0,
+    ) -> None:
+        """把一项或一批定论记到这一支那一天的就近试计数并落盘。"""
+
+        with self._tried_lock:
+            entries = self._tried.setdefault(branch.name, {})
+            tried = entries.setdefault(day, _Tally())
+            tried.taken += taken
+            tried.recovered += recovered
+            tried.invalid += invalid
+            tried.deterministic += deterministic
+            _save_tried(branch.backlog, entries, branch.name)
+
+    def _consume_tried(self, branch: RetryBranch, through: date, tally: _Tally) -> None:
+        """封口时取走这一支不晚于 ``through`` 的就近试计数，并把剩余日期写回盘上。"""
+
+        with self._tried_lock:
+            entries = self._tried.setdefault(branch.name, {})
+            closed_days = sorted(day for day in entries if day <= through)
+            for day in closed_days:
+                tried = entries.pop(day)
+                tally.taken += tried.taken
+                tally.recovered += tried.recovered
+                tally.invalid += tried.invalid
+                tally.deterministic += tried.deterministic
+            if closed_days:
+                _save_tried(branch.backlog, entries, branch.name)
+
+    def _settled(self, branch: RetryBranch, item: RetryItem, outcome: str, tally: _Tally) -> None:
         """一项有了定论（补回 / 内容不合格 / 确定性失败）：这一趟与它所属的那一天各记一次。"""
 
-        tried = self._tried.setdefault(item.day, _Tally())
-        tried.taken += 1
-        for counts in (tally, tried):
-            setattr(counts, outcome, getattr(counts, outcome) + 1)
+        setattr(tally, outcome, getattr(tally, outcome) + 1)
+        self._record_tried(
+            branch,
+            item.day,
+            taken=1,
+            recovered=1 if outcome == "recovered" else 0,
+            invalid=1 if outcome == "invalid" else 0,
+            deterministic=1 if outcome == "deterministic" else 0,
+        )
 
     async def _branch(self, branch: RetryBranch, through: date, tally: _Tally) -> bool:
         """这一支试一遍、归约；返回这一支做完了没有（锁被占是没做完，``_waiting`` 记下等归约的那几项）。"""
@@ -271,10 +328,10 @@ class RetryStage:
         batch = backlog.snapshot(through=through)
         if batch.unreadable:
             unreadable = backlog.discard(batch.unreadable)
-            tried = self._tried.setdefault(through, _Tally())
-            for counts in (tally, tried):
-                counts.taken += unreadable
-                counts.deterministic += unreadable
+            if unreadable:
+                tally.taken += unreadable
+                tally.deterministic += unreadable
+                self._record_tried(branch, through, taken=unreadable, deterministic=unreadable)
         busy = False
         # 这一趟要试的（会话轮排前面：第一条就探出模型能不能用）：已封口的日子剩下的留给重试收尾 / ``clean_leftovers``，
         # 不白试的留到封口时按类计数
@@ -313,7 +370,7 @@ class RetryStage:
             if outcome is Attempt.BUSY:
                 busy = True
                 continue  # 锁被另一进程拿着：还没准备好，不删，下一次再试
-            self._settled(item, "invalid" if outcome is Attempt.INVALID else "deterministic", tally)
+            self._settled(branch, item, "invalid" if outcome is Attempt.INVALID else "deterministic", tally)
             backlog.discard((item.item_id,))
         if written and not await self._reduce(branch, written, tally):
             return False
@@ -337,14 +394,90 @@ class RetryStage:
             if _closed(backlog, item):
                 continue  # 归约的时候那一天封口了：重试收尾已经把它丢掉、撤回
             if branch.handlers[item.kind].recovered(item):
-                self._settled(item, "recovered", tally)
+                self._settled(branch, item, "recovered", tally)
             elif down:
                 tally.unavailable += 1  # 归类时模型用不了：这一次不算试过，项留着
                 continue
             else:
-                self._settled(item, "deterministic", tally)
+                self._settled(branch, item, "deterministic", tally)
             backlog.discard((item.item_id,))
         return True
+
+
+def _tried_location(backlog: object) -> tuple[Path, Path] | None:
+    """这一支重试堆带落盘路径时返回 ``(artifact_root, _tried.json)``，纯内存替身返回 ``None``。"""
+
+    root, directory = getattr(backlog, "root", None), getattr(backlog, "directory", None)
+    if isinstance(root, (str, Path)) and isinstance(directory, (str, Path)):
+        return Path(root), Path(directory) / _TRIED_FILENAME
+    return None
+
+
+def _decode_tried_entry(raw: object) -> _Tally | None:
+    if not isinstance(raw, dict):
+        return None
+    values = [raw.get(name) for name in _TRIED_FIELDS]
+    if not all(type(value) is int and value >= 0 for value in values):
+        return None
+    taken, recovered, invalid, deterministic = (int(value) for value in values)  # type: ignore[arg-type]
+    if not (taken or recovered or invalid or deterministic):
+        return None
+    return _Tally(taken=taken, recovered=recovered, invalid=invalid, deterministic=deterministic)
+
+
+def _load_tried(backlog: object) -> dict[date, _Tally]:
+    """从这一支堆目录读回未封口日期的就近试计数；无盘路径或文件不存在为空，文件损坏安全降级并写 warning。"""
+
+    location = _tried_location(backlog)
+    if location is None:
+        return {}
+    root, path = location
+    try:
+        encoded = read_regular_bytes(path, artifact_root=root, max_bytes=_TRIED_MAX_BYTES)
+        raw = json.loads(encoded.decode("utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, UnicodeDecodeError, DurablePathIntegrityError) as exc:
+        logger.warning("ignored unreadable retry tried state %s: %s", path, exc)
+        return {}
+    days = raw.get("days") if isinstance(raw, dict) else None
+    if not isinstance(days, dict):
+        logger.warning("ignored malformed retry tried state %s", path)
+        return {}
+    loaded: dict[date, _Tally] = {}
+    for key, value in days.items():
+        try:
+            day = date.fromisoformat(key) if isinstance(key, str) else None
+        except ValueError:
+            day = None
+        tally = None if day is None else _decode_tried_entry(value)
+        if day is None or tally is None:
+            logger.warning("ignored malformed retry tried entry %r in %s", key, path)
+            continue
+        loaded[day] = tally
+    return loaded
+
+
+def _save_tried(backlog: object, entries: Mapping[date, _Tally], branch_name: str) -> None:
+    """原子写回这一支未封口日期的就近试计数；已无残留日期时删掉文件；写盘失败只写 warning，不阻断主流程。"""
+
+    location = _tried_location(backlog)
+    if location is None:
+        return
+    root, path = location
+    days = {
+        day.isoformat(): {name: getattr(tally, name) for name in _TRIED_FIELDS}
+        for day, tally in sorted(entries.items())
+        if any(getattr(tally, name) for name in _TRIED_FIELDS)
+    }
+    try:
+        if not days:
+            durable_unlink(path, artifact_root=root)
+            return
+        encoded = (json.dumps({"days": days}, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+        atomic_replace_bytes(path, encoded, artifact_root=root)
+    except (OSError, DurablePathIntegrityError) as exc:
+        logger.warning("retry tried state for branch %s (%s) was not saved: %s", branch_name, path, exc)
 
 
 def _closed(backlog: RetryBacklogStore, item: RetryItem) -> bool:

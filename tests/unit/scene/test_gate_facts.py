@@ -26,7 +26,7 @@ from habitus.scene.weights import (
     cut_day,
 )
 from habitus.scene.weights.gate_facts import DayFacts, gate_facts_of_day, gate_moments, landing
-from habitus.scene.weights.gate_model import SaidMoment
+from habitus.scene.weights.gate_model import SaidFeedback, SaidMoment
 
 CST = timezone(timedelta(hours=8))
 LANE = "session"
@@ -304,3 +304,21 @@ def test_each_said_segment_hands_out_the_reach_moment_that_landed_in_it() -> Non
     assert found.reached == {("w", 1): T("9:30"), ("w", 2): T("10:20")}
     assert found.unplaced == 2
     assert facts(table(entry("w")), DAY).reached == {}
+
+
+def test_feedback_aligns_by_said_index_ignoring_unplaced_moments() -> None:
+    """显式反馈按 ``said`` 下标挂到实际落段的段上；挂不上的条目对应的反馈不串位。"""
+
+    fb0 = (SaidFeedback("负", "option", T("9:35")),)
+    fb_unplaced = (SaidFeedback("正", "option", T("9:45")),)
+    fb_early = (SaidFeedback("正", "model", T("7:05")),)
+    fb2 = (SaidFeedback("已做", "option", T("10:25")),)
+    found = gate_facts_of_day(
+        table(entry("w")),
+        cut_of(table(entry("w")), DAY),
+        {"w": [(T("9:30"), T("9:31")), (T("9:40"), T("9:41")), (T("7:00"), T("7:01")), (T("10:20"), T("10:21"))]},
+        feedback={"w": [fb0, fb_unplaced, fb_early, fb2]},
+    )
+    by_num = {item.number: item for item in found.segments}
+    assert by_num[1].feedback == fb0
+    assert by_num[2].feedback == fb2

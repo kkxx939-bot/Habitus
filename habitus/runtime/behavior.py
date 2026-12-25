@@ -337,7 +337,7 @@ def _build_branch(
     tree = BehaviorTree(config.tree_root, lane=lane.value, tree_config=domain.tree, document_config=domain.document)
     reduction_ledger = BehaviorReductionLedger(root / "reduction")
     ports = session_pick_ports(lane, root, WordedFromJudgements(judgements, reduction_ledger), tree, config, domain)
-    picker = vocabulary_picker(structured_chat, lane, kind_store, domain, ports=ports)  # 裁定 101、132
+    picker = vocabulary_picker(structured_chat, lane, kind_store, domain, ports=ports, zone=config.locale.zone())
     # 重试的堆只在有换代时建（换代随语义树开）：没人来试的堆只会一直满着
     backlog = RetryBacklogStore(root, max_items=behavior_config.retry_backlog_max) if config.scene.enabled else None
     reduction_runner = _reduction_runner(

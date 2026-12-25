@@ -355,9 +355,17 @@ def test_behavior_kinds_fields_are_typed_and_derived_by_prefix() -> None:
     for kwargs, match in (
         ({"kinds_active_cap": 1.5}, "kinds_active_cap must be an integer"),
         ({"kinds_pick_retries": True}, "kinds_pick_retries must be an integer"),
+        ({"kinds_active_retire_days": 35.5}, "kinds_active_retire_days must be an integer"),
+        ({"kinds_active_min_span_days": False}, "kinds_active_min_span_days must be an integer"),
     ):
         with pytest.raises(ValueError, match=match):
             BehaviorConfig(**kwargs)
+    assert BehaviorKindConfig().active_retire_days == 35
+    assert BehaviorKindConfig().active_min_span_days == 5
+    with pytest.raises(ValueError, match="active_retire_days must not be less than retire_days"):
+        BehaviorKindConfig(retire_days=25, active_retire_days=20)
+    with pytest.raises(ValueError, match="active_min_span_days must be an integer between 1 and 365"):
+        BehaviorKindConfig(active_min_span_days=0)
 
 
 def test_scene_config_is_a_switch_plus_the_generation_and_queue_settings(tmp_path) -> None:
@@ -875,5 +883,7 @@ def test_the_store_limits_of_the_removed_ledger_and_tables_are_rejected(tmp_path
         payload["foresight"] = {"store": {key: 1000}}
         with pytest.raises(ConfigError, match=key):
             HabitusConfig.from_mapping(payload)
-    payload["foresight"] = {"store": {"record_max_bytes": 2_000_000, "outlet_max_entries": 500, "unreadable_max_paths": 50}}
+    payload["foresight"] = {
+        "store": {"record_max_bytes": 2_000_000, "outlet_max_entries": 500, "unreadable_max_paths": 50}
+    }
     assert HabitusConfig.from_mapping(payload).foresight.store.outlet_max_entries == 500

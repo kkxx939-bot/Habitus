@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from habitus.runtime.components import RuntimeComponents
@@ -38,13 +39,18 @@ class RuntimeHealthService:
     """聚合现有组件状态，不触发索引重建或业务写入。"""
 
     def __init__(
-        self, components: RuntimeComponents, capacity_warning_share: float = 0.8, zone: ZoneInfo | None = None
+        self,
+        components: RuntimeComponents,
+        capacity_warning_share: float = 0.8,
+        zone: ZoneInfo | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         if not 0.0 < capacity_warning_share < 1.0:
             raise ValueError("capacity_warning_share must lie in (0, 1)")
         self.components = components
         self.capacity_warning_share = float(capacity_warning_share)
         self.zone = zone  # 配置的主体时区（``locale.timezone``）：与系统时区比（``timezone_checks``）；没给不比
+        self._clock = clock
 
     async def report(self, runtime_state: str, *, deep: bool = False) -> RuntimeHealthReport:
         if not runtime_state:
@@ -128,13 +134,8 @@ class RuntimeHealthService:
         for item in pipelines:
             found = [*_generation_state_checks(item.generation), *_model_queue_checks(item.queue)]
             checks.extend(_branch_named(found, item.lane))
-        calendar = getattr(pipelines[0].scene, "calendar", None)
-        problems = tuple(getattr(calendar, "problems", ()))
-        if problems:
-            # 放假数据有年份读不了：那几年日型未知，进程照常——但要让人看见、去改文件（两支读同一份日历）
-            checks.append(
-                RuntimeHealthCheck("calendar", RuntimeHealthStatus.DEGRADED, "; ".join(problems)[:500], critical=False)
-            )
+        today = _local_today(getattr(self, "zone", None), getattr(self, "_clock", None))
+        checks.extend(calendar_checks(getattr(pipelines[0].scene, "calendar", None), today))
         return checks
 
     @staticmethod
@@ -307,6 +308,57 @@ class RuntimeHealthService:
     @staticmethod
     def _error(error: BaseException | None) -> str:
         return "none" if error is None else type(error).__name__
+
+
+_CALENDAR_ADVANCE_DAYS = 30
+
+
+def _local_today(zone: ZoneInfo | None, clock: Callable[[], datetime] | None) -> date:
+    now = datetime.now(UTC) if clock is None else clock()
+    return now.astimezone(zone).date() if zone is not None else now.astimezone().date()
+
+
+def _calendar_region(calendar: object, day: date) -> str | None:
+    region_on = getattr(calendar, "region_on", None)
+    if callable(region_on):
+        found = region_on(day)
+        if isinstance(found, str) and found:
+            return found
+    region = getattr(calendar, "region", None)
+    return region if isinstance(region, str) and region else None
+
+
+def calendar_checks(
+    calendar: object, today: date, *, advance_days: int = _CALENDAR_ADVANCE_DAYS
+) -> list[RuntimeHealthCheck]:
+    """放假数据健康面（non-critical）：报解析错误、当年放假表缺失，以及距下一年不足 ``advance_days`` 天且下年缺失的预警。"""
+
+    if calendar is None:
+        return []
+    details: list[str] = list(getattr(calendar, "problems", ()))
+    day_type = getattr(calendar, "day_type", None)
+    if callable(day_type):
+        if day_type(today) is None:
+            region = _calendar_region(calendar, today)
+            where = f" for region {region}" if region else ""
+            details.append(
+                f"missing {today.year} holiday data{where}; configure locale.calendar_path with {today.year}.json"
+            )
+        else:
+            horizon = today + timedelta(days=advance_days)
+            if horizon.year > today.year:
+                next_jan1 = date(today.year + 1, 1, 1)
+                if day_type(next_jan1) is None:
+                    region = _calendar_region(calendar, next_jan1)
+                    where = f" for region {region}" if region else ""
+                    days_left = (next_jan1 - today).days
+                    details.append(
+                        f"upcoming {next_jan1.year} holiday data missing{where} (in {days_left} days); "
+                        f"add {next_jan1.year}.json under locale.calendar_path"
+                    )
+    if not details:
+        return []
+    return [RuntimeHealthCheck("calendar", RuntimeHealthStatus.DEGRADED, "; ".join(details)[:500], critical=False)]
 
 
 def timezone_checks(zone: ZoneInfo, system: datetime) -> list[RuntimeHealthCheck]:

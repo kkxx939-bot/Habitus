@@ -2817,3 +2817,105 @@ def test_claim_reminders_isolates_by_session_and_emits_deferral_observability(
         assert any("reminder claim deferred" in rec.message and "src-self-123" in rec.message for rec in caplog.records)
     finally:
         site.close()
+
+
+def test_p6_opportunities_freeze_anchor_across_refresh_lease_and_reissue(tmp_path: Path) -> None:
+    """P6 保锚：未领刷新、活跃租约续领、租约过期重发全程保住首次到线 formed_at 与冻结 confidence；旧缺省记录自动补填。"""
+
+    from habitus.foresight import ForesightError
+
+    for bad in (float("nan"), float("inf"), -0.1, 1.2, True, False):
+        with pytest.raises(ForesightError, match="confidence"):
+            OpenOpportunity("session", DAY, "s-k0005", "该写周报了", DEADLINE, at("9:00"), at("8:30"), 1, 1, bad)
+    norm_opp = OpenOpportunity("session", DAY, "s-k0005", "该写周报了", DEADLINE, at("9:00"), at("8:30"), 1, 1, 1)
+    assert norm_opp.confidence == 1.0 and type(norm_opp.confidence) is float
+
+    run, clock = _outlet(tmp_path / "anchor", at("9:00"))
+    opp1 = OpenOpportunity("session", DAY, "s-k0005", "该写周报了", DEADLINE, at("9:00"), at("8:30"), 1, 1, 0.82)
+    assert run.publish_opportunities("session", [opp1], now=at("9:00")) == 1
+
+    # 1) 未领同段刷新：live score 变为 0.61、时间推后到 9:08 → 仍保住 r1、formed_at=9:00 与 confidence=0.82
+    opp_refresh = OpenOpportunity(
+        "session", DAY, "s-k0005", "该写周报了（改文案）", DEADLINE, at("9:08"), at("8:30"), 1, 1, 0.61
+    )
+    clock.moment = at("9:08")
+    assert run.publish_opportunities("session", [opp_refresh], now=at("9:08")) == 1
+    row = run.store.of("session").read_open()[0]
+    assert (row["request_id"], row["formed_at"], row["confidence"], row["text"]) == (
+        "session.20261022.s-k0005.r1",
+        at("9:00").isoformat(),
+        0.82,
+        "该写周报了（改文案）",
+    )
+
+    # 2) 活跃租约内刷新：自动保留原 formed_at=9:00 与 confidence=0.82，仅更新 daily_limit
+    (claimed1,) = run.claim("codex", "s-a", at("9:10"), 1)
+    assert claimed1.request_id == "session.20261022.s-k0005.r1"
+    opp_live = OpenOpportunity("session", DAY, "s-k0005", "改不动", DEADLINE, at("9:20"), at("8:30"), 2, 1, 0.95)
+    clock.moment = at("9:20")
+    assert run.publish_opportunities("session", [opp_live], now=at("9:20")) == 1
+    row_live = run.store.of("session").read_open()[0]
+    assert (row_live["request_id"], row_live["formed_at"], row_live["confidence"], row_live["daily_limit"]) == (
+        "session.20261022.s-k0005.r1",
+        at("9:00").isoformat(),
+        0.82,
+        2,
+    )
+
+    # 3) 租约过期未问出后重签 r2：继承同段过期领取的最早首次到线 formed_at=9:00 与冻结 confidence=0.82
+    clock.moment = at("9:50")
+    opp_reissue = OpenOpportunity("session", DAY, "s-k0005", "该写周报了", DEADLINE, at("9:50"), at("8:30"), 1, 1, 0.58)
+    assert run.publish_opportunities("session", [opp_reissue], now=at("9:50")) == 1
+    row_r2 = run.store.of("session").read_open()[0]
+    assert (row_r2["request_id"], row_r2["formed_at"], row_r2["confidence"]) == (
+        "session.20261022.s-k0005.r2",
+        at("9:00").isoformat(),
+        0.82,
+    )
+
+    # 4) r2 未领继续刷新，live score 跳变到 0.99 → 依旧冻结在 9:00 / 0.82
+    clock.moment = at("9:55")
+    opp_r2_next = OpenOpportunity("session", DAY, "s-k0005", "该写周报了", DEADLINE, at("9:55"), at("8:30"), 1, 1, 0.99)
+    assert run.publish_opportunities("session", [opp_r2_next], now=at("9:55")) == 1
+    row_r2_next = run.store.of("session").read_open()[0]
+    assert (row_r2_next["request_id"], row_r2_next["formed_at"], row_r2_next["confidence"]) == (
+        "session.20261022.s-k0005.r2",
+        at("9:00").isoformat(),
+        0.82,
+    )
+
+    # 5) 兼容旧格式未领请求（confidence=None）：刷新时保住原 formed_at，并用新机会的 confidence 补填
+    run_legacy, clock_legacy = _outlet(tmp_path / "legacy", at("9:00"))
+    legacy_req = OpenRequest(
+        "session.20261022.s-k0005.r1", "s-k0005", "该写周报了", DEADLINE, at("9:00"), 1, DAY, "session", 1
+    )
+    run_legacy.publish("session", [legacy_req], now=at("9:00"))
+    clock_legacy.moment = at("9:10")
+    opp_fill = OpenOpportunity("session", DAY, "s-k0005", "该写周报了", DEADLINE, at("9:10"), at("8:30"), 1, 1, 0.77)
+    assert run_legacy.publish_opportunities("session", [opp_fill], now=at("9:10")) == 1
+    filled = run_legacy.store.of("session").read_open()[0]
+    assert (filled["request_id"], filled["formed_at"], filled["confidence"]) == (
+        "session.20261022.s-k0005.r1",
+        at("9:00").isoformat(),
+        0.77,
+    )
+
+    # 6) 跨 3 轮过期重签且首轮为旧格式 confidence=None：r1(None) 过期 → r2(0.82) 过期 → r3(live=0.55) 保持 r1.formed_at + 0.82
+    run_chain, clock_chain = _outlet(tmp_path / "chain", at("9:00"))
+    run_chain.publish("session", [legacy_req], now=at("9:00"))
+    (c1,) = run_chain.claim("codex", "s-1", at("9:05"), 1)
+    assert c1.request_id == "session.20261022.s-k0005.r1"
+    clock_chain.moment = at("9:45")
+    opp_r2 = OpenOpportunity("session", DAY, "s-k0005", "该写周报了", DEADLINE, at("9:45"), at("8:30"), 1, 1, 0.82)
+    assert run_chain.publish_opportunities("session", [opp_r2], now=at("9:45")) == 1
+    (c2,) = run_chain.claim("codex", "s-2", at("9:46"), 1)
+    assert c2.request_id == "session.20261022.s-k0005.r2"
+    clock_chain.moment = at("10:30")
+    opp_r3 = OpenOpportunity("session", DAY, "s-k0005", "该写周报了", DEADLINE, at("10:30"), at("8:30"), 1, 1, 0.55)
+    assert run_chain.publish_opportunities("session", [opp_r3], now=at("10:30")) == 1
+    row_r3 = run_chain.store.of("session").read_open()[0]
+    assert (row_r3["request_id"], row_r3["formed_at"], row_r3["confidence"]) == (
+        "session.20261022.s-k0005.r3",
+        at("9:00").isoformat(),
+        0.82,
+    )

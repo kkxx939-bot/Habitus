@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, tzinfo
 
 from habitus.behavior.kinds.active import ActiveCount, count_active
 from habitus.behavior.kinds.config import BehaviorKindConfig
@@ -34,9 +34,16 @@ class Counted:
 
 
 class VocabularyCounter:
-    def __init__(self, store: BehaviorKindStore, config: BehaviorKindConfig) -> None:
+    def __init__(
+        self,
+        store: BehaviorKindStore,
+        config: BehaviorKindConfig,
+        *,
+        zone: tzinfo | None = None,
+    ) -> None:
         self.store = store
         self.config = config
+        self.zone = zone
 
     def revision(self) -> int:
         """在用状态此刻的修订号（下游记的"词表版本"）。"""
@@ -46,10 +53,11 @@ class VocabularyCounter:
     def count(self, series: EventSeries, today: date) -> Counted:
         """按这一代的序列数一遍、写回盘；什么都没变不写。"""
 
-        picks = tuple((record.kind_token, record.day) for record in series.records)
+        picks = tuple((record.raw_kind_token or record.kind_token, record.day) for record in series.records)
         found: list[ActiveCount] = []
 
         def change(vocabulary: Vocabulary) -> Vocabulary:
+            found.clear()
             found.append(
                 count_active(
                     vocabulary,
@@ -58,6 +66,9 @@ class VocabularyCounter:
                     min_days=self.config.active_min_days,
                     cap=self.config.active_cap,
                     retire_days=self.config.retire_days,
+                    active_retire_days=self.config.active_retire_days,
+                    active_min_span_days=self.config.active_min_span_days,
+                    zone=self.zone,
                 )
             )
             return found[0].vocabulary

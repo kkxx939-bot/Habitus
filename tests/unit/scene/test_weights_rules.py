@@ -27,11 +27,12 @@ from habitus.scene.weights import (
     day_calendar,
     events_of,
     lane_segments,
+    open_segments,
     read_moment,
     train_table,
     unseen_of,
 )
-from habitus.scene.weights.moments import merge_events
+from habitus.scene.weights.moments import finish_moments, merge_events
 from habitus.series.model import SeriesGap, SeriesRecord
 from tests.unit.temporal.fixtures import LANE, at, gap, record, series
 
@@ -184,8 +185,8 @@ def test_merging_ignores_reminders_and_follows_the_first_record() -> None:
 # ── 做完的那一刻、一天开始、"今天做过 X" ──
 
 
-def test_an_overlapped_event_finishes_at_its_own_start() -> None:
-    # A 9:00–9:30 和 B 9:10–9:20 交叠：A 做完那一刻取 A 的开始 9:00；B 9:20 做完（不晚于 w 10:00 开始）
+def test_overlapped_non_target_events_finish_at_their_own_last_seen_in_monotonic_order() -> None:
+    # A 9:00–9:30 和 B 9:10–9:20 交叠：因果切段不偷看后续非目标开始，B 先在 9:20 做完、A 后在 9:30 做完，单调不倒流
     history = lane(did_before(E("A", "9:00", "9:30"), E("B", "9:10", "9:20"), E("w", "10:00", "10:05")))
     assert shape(cut(history, "w", D1)) == [
         (
@@ -193,7 +194,7 @@ def test_an_overlapped_event_finishes_at_its_own_start() -> None:
             DONE,
             "09:00",
             "10:00",
-            [("09:00", D1_OPENING), ("09:00", [("今天做过", "A")]), ("09:20", [("今天做过", "B")])],
+            [("09:00", D1_OPENING), ("09:20", [("今天做过", "B")]), ("09:30", [("今天做过", "A")])],
         ),
         (2, NOT_DONE, "10:05", "10:05", [("10:05", [("自己今天做过", "已经到了平时")])]),
     ]
@@ -234,9 +235,9 @@ def test_events_without_a_word_bound_the_day_but_are_neither_cut_nor_signals() -
             E(None, "7:30", "7:40"), E("A", "9:00", "9:30"), E(None, "9:10"), E("w", "10:00"), E(None, "12:00", "12:30")
         )
     )
-    # 一天从没选上词的 7:30 开始、到它的 12:30 结束；A 和没选上词的 9:10 交叠，A 做完取它自己的开始 9:00
+    # 一天从没选上词的 7:30 开始、到它的 12:30 结束；因果切段下 A 不因没选上词的 9:10 交叠而回退，照常在 9:30 完成
     assert shape(cut(history, "w", D1)) == [
-        (1, DONE, "07:30", "10:00", [("07:30", D1_OPENING), ("09:00", [("今天做过", "A")])]),
+        (1, DONE, "07:30", "10:00", [("07:30", D1_OPENING), ("09:30", [("今天做过", "A")])]),
         (2, NOT_DONE, "10:00", "12:30", [("10:00", [("自己今天做过", "已经到了平时")])]),
     ]
     # w 从没自然发生的日子不切
@@ -410,7 +411,9 @@ def test_on_the_first_natural_day_segments_start_after_the_first_own_occurrence(
 def test_daytime_reading_on_the_first_natural_day_waits_for_the_first_own_occurrence() -> None:
     d2 = D1 + timedelta(days=1)
     # 表里有 w（D1 只被提醒做过），它今天才第一次自己做
-    history = lane([E("w", "9:00", reminded=True), E("A", "8:00", day=d2), E("w", "9:00", day=d2), E("A", "10:00", day=d2)])
+    history = lane(
+        [E("w", "9:00", reminded=True), E("A", "8:00", day=d2), E("w", "9:00", day=d2), E("A", "10:00", day=d2)]
+    )
     table = train_table(history, CONFIG, through=D1)
     assert table.words["w"].first_natural is None
     today = DayCalendar(day=d2, day_type="工作日")
@@ -433,10 +436,10 @@ def test_another_word_counts_each_record_while_the_word_itself_stays_merged() ->
     assert shape(cut(history, "w", D1)) == [
         (2, NOT_DONE, "09:20", "10:20", [("09:20", [REACHED]), ("09:40", [("今天做过", "A")])]),
     ]
-    # w 9:00、9:30 是一次：这一次还没完 A 9:10 就开始了，w 做完那一刻取它自己的开始 9:00，A 在 9:10 进来
+    # w 9:00、9:30 并成一次（9:00–9:30）：因果切段不偷看非目标 A 9:10，新段开在 w 真实完成 9:30；A 9:10 落于 w 进行中不进第 2 段
     history = lane([E("w", "9:00"), E("A", "9:10"), E("w", "9:30"), E("A", "11:00")])
     assert shape(cut(history, "w", D1)) == [
-        (2, NOT_DONE, "09:00", "11:00", [("09:00", [REACHED]), ("09:10", [("今天做过", "A")])]),
+        (2, NOT_DONE, "09:30", "11:00", [("09:30", [REACHED]), ("11:00", [("今天做过", "A")])]),
     ]
     assert train_table(history, CONFIG, through=D1).words["w"].usual_per_day == 1.0  # w 当天一次，不是两次
 
@@ -620,3 +623,126 @@ def test_config_rejects_bad_values() -> None:
     other = replace(CONFIG, passes=1, merge_window_seconds=0, gap_bands=(1, 6, 7))
     assert other.band_of(7) == "7 天"
     assert replace(CONFIG, day_progress_quantiles=(0.0, 1.0)).day_progress_quantiles == (0.0, 1.0)
+
+
+# ── 因果切段（NoLeak_B）：零未来泄露、跨段陈旧交叠阻断、M0 兼容 ──
+
+
+def test_parallel_overlapping_turns_have_zero_future_leakage() -> None:
+    """并行重叠轮零未来泄露：新增或修改后续非目标事件绝不改变此前任意时刻的 ``Moment.at`` 与 ``present``。"""
+
+    base_history = lane(did_before(E("A", "9:00", "9:30"), E("w", "10:00", "10:05")))
+    table = train_table(base_history, CONFIG, through=D0)
+    calendar = DayCalendar(day=D1, day_type="工作日")
+    base_events = [item for item in base_history.events if item.day == D1]
+    base_prefix = [
+        (moment.at, moment.present)
+        for moment in cut_day(table, base_events, calendar, (), CONFIG)["w"][0].moments
+        if moment.at <= T("9:30")
+    ]
+    assert base_prefix == [
+        (T("9:00"), tuple(D1_OPENING)),
+        (T("9:30"), (*D1_OPENING, ("今天做过", "A"))),
+    ]
+
+    # 在 A 进行中插入多个后续完成的非目标事件（有词 / 没选上词），A 的完成时刻与在场信号必须丝毫不变
+    mutated = lane(
+        did_before(
+            E("A", "9:00", "9:30"),
+            E("B", "9:10", "9:45"),
+            E(None, "9:15", "9:50"),
+            E("C", "9:20", "11:00"),
+            E("w", "10:00", "10:05"),
+        )
+    )
+    mut_events = [item for item in mutated.events if item.day == D1]
+    mut_prefix = [
+        (moment.at, moment.present)
+        for moment in cut_day(table, mut_events, calendar, (), CONFIG)["w"][0].moments
+        if moment.at <= T("9:30")
+    ]
+    assert mut_prefix == base_prefix
+
+    # 白天读在 9:30（仅 A 已完成）与夜间整天切到 9:30 为止的时刻前缀严格一致
+    daytime_930 = open_segments(table, [item for item in mut_events if item.last_seen <= T("9:30")], calendar, CONFIG)
+    assert [(m.at, m.present) for m in daytime_930["w"].moments] == base_prefix
+    reading_930 = read_moment(
+        table, [item for item in mut_events if item.last_seen <= T("9:30")], calendar, CONFIG, "w"
+    )
+    assert reading_930 is not None and (reading_930.at, reading_930.present) == base_prefix[-1]
+
+
+def test_noleak_b_blocks_cross_segment_stale_overlap_from_injecting_today_did() -> None:
+    """``NoLeak_B``：A 在第 1 段开始（9:00）、跨过目标 w（9:30–9:31）到第 2 段才结束（10:00）：
+    第 1 段未完成不进第 1 段；第 2 段因 A 开始早于段起（9:31）绝不注入 ``今天做过 A``，只让新起于段内的事件注入。"""
+
+    history = lane(
+        did_before(
+            E("A", "9:00", "10:00"),
+            E("w", "9:30", "9:31"),
+            E("C", "9:31", "9:40"),
+            E("B", "10:15", "10:16"),
+        )
+    )
+    segments = cut(history, "w", D1)
+    assert shape(segments) == [
+        (1, DONE, "09:00", "09:30", [("09:00", D1_OPENING)]),
+        (
+            2,
+            NOT_DONE,
+            "09:31",
+            "10:16",
+            [
+                ("09:31", [REACHED]),
+                ("09:40", [("今天做过", "C")]),
+                ("10:16", [("今天做过", "B")]),
+            ],
+        ),
+    ]
+    assert ("今天做过", "A") not in segments[0].signals
+    assert ("今天做过", "A") not in segments[1].signals
+
+    # 白天读与夜间切段同样不注入陈旧交叠事件 A
+    table = train_table(history, CONFIG, through=D0)
+    calendar = DayCalendar(day=D1, day_type="工作日")
+    day_events = [item for item in history.events if item.day == D1]
+    assert cut_day(table, day_events, calendar, (), CONFIG)["w"] == tuple(segments)
+    live = read_moment(table, [item for item in day_events if item.last_seen <= T("10:00")], calendar, CONFIG, "w")
+    assert live is not None and ("今天做过", "A") not in live.present and ("今天做过", "C") in live.present
+
+
+def test_overlapping_targets_close_a_zero_width_monotonic_segment() -> None:
+    """两个目标/下级交叠（w 9:00–9:30 与下级 x 9:10–9:20）：第 2 段收口为 0 宽段 9:10–9:10，不倒流且不把 w 进行中的 A 塞进第 2 段。"""
+
+    records = [E("w", "7:00", day=D0), E("x", "7:30", day=D0)]
+    records += [
+        E("O", "8:00", "8:05"),
+        E("w", "9:00", "9:30"),
+        E("A", "9:05", "9:08"),
+        E("x", "9:10", "9:20"),
+        E("B", "9:40", "9:45"),
+    ]
+    segments = cut(lane(records, parents={"x": ["w"]}), "w", D1)
+    assert shape(segments) == [
+        (1, DONE, "08:00", "09:00", [("08:00", D1_OPENING), ("08:05", [("今天做过", "O")])]),
+        (2, UNKNOWN, "09:10", "09:10", [("09:10", [("自己今天做过", "还没到平时")])]),
+        (3, NOT_DONE, "09:20", "09:45", [("09:20", [REACHED]), ("09:45", [("今天做过", "B")])]),
+    ]
+
+
+def test_m0_feature_set_and_finish_moments_export_remain_intact() -> None:
+    """保持现有 M0 特征体系完整（含 ``几号`` 等全部既有特征）及 ``finish_moments`` 公开导出向后兼容。"""
+
+    history = lane(did_before(E("A", "8:00", "8:05"), E("w", "9:00", "9:05"), E("B", "10:00", "10:05")))
+    table = train_table(history, CONFIG, through=D1)
+    assert {signal[0] for signal in table.words["w"].presence} >= {
+        "自己昨天做过",
+        "自己离上次",
+        "周几",
+        "日型",
+        "几号",
+        "今天做过",
+        "自己今天做过",
+    }
+    ordered = merge_events(history.events, window_seconds=CONFIG.merge_window_seconds)
+    assert len(finish_moments(ordered)) == len(ordered)

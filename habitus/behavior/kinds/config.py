@@ -24,6 +24,8 @@ _INTEGER_BOUNDS: tuple[tuple[str, int, int], ...] = (
     ("max_name_chars", 1, 100),
     ("candidate_slots", 1, 100),
     ("retire_days", 1, 3650),
+    ("active_retire_days", 1, 3650),
+    ("active_min_span_days", 1, 365),
     ("max_level", 1, 10),
     ("cross_session_window_minutes", 5, 720),
 )
@@ -45,7 +47,9 @@ class BehaviorKindConfig:
     - 物理 lane 选词时每条最多列几步（``prompt_max_steps``）。
     - ``max_encoded_bytes``：词表状态文件与清单视图的字节上限（保护闸）。
     - 新节点（裁定 101）：模型写的名字最多 ``max_name_chars`` 个字；词表最多 ``max_level`` 层；每个上级
-      下面最多 ``candidate_slots`` 个候选，满了挤掉最久没被选中的；``retire_days`` 天没被直接选中的节点退出在用或删掉。
+      下面最多 ``candidate_slots`` 个候选，满了先挤同本地日杂词再挤跨本地日保护词；``retire_days`` 天没被直接选中的
+      候选或短突发词退出在用或删掉；已在用且退出后自身直选跨度不少于 ``active_min_span_days`` 天的老词宽限至
+      ``active_retire_days`` 天。
     - 跨会话同任务线程（裁定 132 修订 ④）：``cross_session_mode`` 是 ``off`` / ``shadow``（只写影子日志、不改结果）/
       ``active``（正式挂载）；候选线程只看同一本地日、上次做完距这一轮开口不超过 ``cross_session_window_minutes`` 分钟的。
     """
@@ -65,6 +69,8 @@ class BehaviorKindConfig:
     max_name_chars: int = 6
     candidate_slots: int = 5
     retire_days: int = 20
+    active_retire_days: int = 35
+    active_min_span_days: int = 5
     max_level: int = 3
     cross_session_mode: str = "shadow"
     cross_session_window_minutes: int = 120
@@ -76,6 +82,8 @@ class BehaviorKindConfig:
             value = getattr(self, name)
             if not lower <= value <= upper:
                 raise ValueError(f"{name} must be an integer between {lower} and {upper}")
+        if self.active_retire_days < self.retire_days:
+            raise ValueError("active_retire_days must not be less than retire_days")
         if self.said_shown_chars > self.said_stored_chars:
             raise ValueError("said_shown_chars must not exceed said_stored_chars")
 

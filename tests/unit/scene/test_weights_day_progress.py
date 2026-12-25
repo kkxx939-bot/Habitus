@@ -27,9 +27,11 @@ from habitus.scene.weights import (
     WeightTable,
     cut_day,
     lane_segments,
+    open_segments,
     read_moment,
     train_table,
 )
+from habitus.scene.weights.moments import WordPrior, cut_word_day, day_occurrences
 from habitus.scene.weights.progress import DAY_PASSED, day_progress_bounds, finish_hour, hour_of, quantile
 
 CST = timezone(timedelta(hours=8))
@@ -129,7 +131,10 @@ def test_switched_off_there_are_no_bounds_and_nothing_appears() -> None:
 def test_the_minimum_number_of_days_comes_from_the_config() -> None:
     table = train_table(history(uniform(5)), replace(CONFIG, day_progress_min_days=5), through=nth(4))
     assert table.day_progress_bounds is not None
-    assert train_table(history(uniform(5)), replace(CONFIG, day_progress_min_days=6), through=nth(4)).day_progress_bounds is None
+    assert (
+        train_table(history(uniform(5)), replace(CONFIG, day_progress_min_days=6), through=nth(4)).day_progress_bounds
+        is None
+    )
 
 
 def test_the_quantiles_come_from_the_config() -> None:
@@ -142,7 +147,12 @@ def test_the_quantiles_come_from_the_config() -> None:
 
 
 def test_a_moment_exactly_at_a_bound_counts_as_past_it() -> None:
-    events = [*all_at_noon(14), E("B", "11:59", day=nth(14)), E("C", "12:00", day=nth(14)), E("w", "13:00", day=nth(14))]
+    events = [
+        *all_at_noon(14),
+        E("B", "11:59", day=nth(14)),
+        E("C", "12:00", day=nth(14)),
+        E("w", "13:00", day=nth(14)),
+    ]
     table = train_table(history(events), CONFIG, through=nth(13))
     assert hours(table) == [12.0, 12.0, 12.0]
     cut = cut_day(table, events, DayCalendar(nth(14), "工作日"), (), CONFIG)
@@ -168,7 +178,10 @@ def test_an_event_across_midnight_counts_its_own_day_for_bounds_and_the_segment_
     # 第 1 段第 1 个时刻（一天开始 23:00）就过了三条：和开头那几样一起新出现，排在它们后面
     first = segments[0].moments[0].new
     assert list(first[-3:]) == THREE and not set(first[:-3]) & set(THREE)
-    assert passed(segments) == [[("23:00", ["一半", "四分之三", "九成"]), ("23:00", [])], [("00:20", ["一半", "四分之三", "九成"])]]
+    assert passed(segments) == [
+        [("23:00", ["一半", "四分之三", "九成"]), ("23:00", [])],
+        [("00:20", ["一半", "四分之三", "九成"])],
+    ]
     assert list(segments[1].moments[0].new) == [("自己今天做过", "已经到了平时"), *THREE]
 
 
@@ -206,7 +219,12 @@ def test_each_segment_of_a_day_starts_over_and_no_moment_is_added() -> None:
 def test_reading_during_the_day_carries_what_has_passed_so_far() -> None:
     table = train_table(history(uniform(14)), CONFIG, through=nth(13))
     calendar = DayCalendar(nth(14), "工作日")
-    today = [E("A", "7:00", day=nth(14)), E("B", "9:00", day=nth(14)), E("C", "14:00", day=nth(14)), E("D", "16:00", day=nth(14))]
+    today = [
+        E("A", "7:00", day=nth(14)),
+        E("B", "9:00", day=nth(14)),
+        E("C", "14:00", day=nth(14)),
+        E("D", "16:00", day=nth(14)),
+    ]
     early = read_moment(table, today[:3], calendar, CONFIG, "w")
     assert early is not None
     assert HALF in early.present and THREE_QUARTERS not in early.present and NINE_TENTHS not in early.present
@@ -256,3 +274,116 @@ def test_the_quantile_interpolates_linearly() -> None:
     assert quantile([0.0, 10.0], 0.75) == 7.5
     with pytest.raises(ValueError):
         quantile([], 0.5)
+
+
+# ── P3_ord_serveOnly：训练严格关闭纯拨钟，日间推理与夜间结算严格同构开启 ──
+
+
+def test_p3_serve_only_keeps_training_free_of_clock_moments_and_advances_identically_day_and_night() -> None:
+    """训练端（``lane_segments`` / ``train_table``）零纯时钟刻插入，绝不稀释 ``1 / len(s.moments)``；
+    日间推理（``open_segments`` / ``read_moment``）与夜间 ``cut_day`` 在重复旧词或表外事跨过新边界时同步拨钟，日夜完全同构。"""
+
+    day15 = nth(14)
+    # 边界来自 uniform(14)：7.5（一半）、14.25（四分之三）、18.3（九成）；含 day15 训练时一半约 10.0，11:00 均已过一半
+    today = [
+        E("A", "11:00", "11:05", day=day15),  # 11:00 已过一半，11:05 出现 今天做过 A
+        E("A", "15:00", "15:05", day=day15),  # 重复旧词 A，跨过四分之三（14.25）
+        E("A", "16:00", "16:05", day=day15),  # 重复旧词 A，未跨新边界（< 18.3），不加多余时刻
+        E(None, "19:00", "19:05", day=day15),  # 表外事，跨过九成（18.3）
+        E("w", "20:00", "20:05", day=day15),
+    ]
+    whole = history([*uniform(14), *today])
+    table = train_table(whole, CONFIG, through=nth(13))
+    calendar = DayCalendar(day15, "工作日")
+
+    # 1. 训练端：lane_segments 显式关闭纯拨钟，第 1 段仅有 11:00（开段）与 11:05（A）两个时刻，和关掉 day_progress 时刻数相同
+    trained_on = [s for s in lane_segments(whole, CONFIG, through=day15)["w"] if s.day == day15]
+    trained_off = [
+        s for s in lane_segments(whole, replace(CONFIG, day_progress=False), through=day15)["w"] if s.day == day15
+    ]
+    assert [len(s.moments) for s in trained_on] == [len(s.moments) for s in trained_off] == [2, 1]
+    assert passed(trained_on)[0] == [("11:00", ["一半"]), ("11:05", [])]
+    assert THREE_QUARTERS not in trained_on[0].signals and NINE_TENTHS not in trained_on[0].signals
+
+    # 2. 夜间 cut_day：在 15:05（重复 A）补记四分之三、16:05 不补、19:05（表外事）补记九成
+    nightly = cut_day(table, today, calendar, (), CONFIG)["w"]
+    assert passed(nightly)[0] == [
+        ("11:00", ["一半"]),
+        ("11:05", []),
+        ("15:05", ["四分之三"]),
+        ("19:05", ["九成"]),
+    ]
+    assert nightly[0].moments[2].new == (THREE_QUARTERS,)
+    assert nightly[0].moments[3].new == (NINE_TENTHS,)
+
+    # 3. 日间 open_segments / read_moment：每个检查点与夜间 cut_day 对应前缀 100% 同构
+    entry = table.words["w"]
+    for upto_count, expected_moments in ((2, 3), (3, 3), (4, 4)):
+        prefix_events = today[:upto_count]
+        seg_live = open_segments(table, prefix_events, calendar, CONFIG)["w"]
+        assert seg_live.moments == nightly[0].moments[:expected_moments]
+        reading = read_moment(table, prefix_events, calendar, CONFIG, "w")
+        assert reading is not None
+        last = seg_live.moments[-1]
+        assert (reading.at, reading.new, reading.present) == (last.at, last.new, last.present)
+        assert reading.confidence == entry.confidence(last.present)
+        assert reading.without_new == entry.confidence(last.without_new)
+
+    # 4. 边界为空时即使 advance_progress=True 也不新增任何纯时钟刻
+    no_bounds_table = replace(table, day_progress_bounds=None)
+    assert len(cut_day(no_bounds_table, today, calendar, (), CONFIG)["w"][0].moments) == 2
+    assert len(open_segments(no_bounds_table, today[:4], calendar, CONFIG)["w"].moments) == 2
+
+
+def test_p3_stale_cross_segment_overlap_ticks_clock_without_injecting_today_did() -> None:
+    """``NoLeak_B + P3_ord_serveOnly``：跨段陈旧交叠事件 ``LONG_X``（9:00–10:30）在第 2 段（9:32 开）完成时，
+    绝不注入 ``今天做过 LONG_X``；训练端不拨钟，推理端与夜间 ``cut_day`` 照常推进 ``DAY_PASSED``。"""
+
+    day15 = nth(14)
+    base_table = train_table(history(uniform(14)), CONFIG, through=nth(13))
+    custom_bounds = ((HALF, 9.75), (THREE_QUARTERS, 10.25))
+    table = replace(base_table, day_progress_bounds=custom_bounds)
+    calendar = DayCalendar(day15, "工作日")
+    today = [
+        E("LONG_X", "9:00", "10:30", day=day15),
+        E("w", "9:30", "9:32", day=day15),
+    ]
+    ordered = day_occurrences(LANE, today, day15, CONFIG)
+    prior = WordPrior.of(table.words["w"])
+
+    # 训练端（advance_progress=False）：第 2 段只有开段时刻 9:32，无 LONG_X 也无新进度刻
+    train_seg2 = cut_word_day(
+        "w", ordered, prior, calendar, (), CONFIG, closed=True, bounds=custom_bounds, advance_progress=False
+    )[1]
+    assert len(train_seg2.moments) == 1
+    assert ("今天做过", "LONG_X") not in train_seg2.signals
+    assert HALF not in train_seg2.signals and THREE_QUARTERS not in train_seg2.signals
+
+    # 夜间 cut_day 与日间 open_segments / read_moment：不注入 LONG_X，但 10:30 补记一半与四分之三
+    night_seg2 = cut_day(table, today, calendar, (), CONFIG)["w"][1]
+    live_seg2 = open_segments(table, today, calendar, CONFIG)["w"]
+    reading = read_moment(table, today, calendar, CONFIG, "w")
+    assert live_seg2.moments == night_seg2.moments
+    assert passed([night_seg2]) == [[("09:32", []), ("10:30", ["一半", "四分之三"])]]
+    assert ("今天做过", "LONG_X") not in night_seg2.signals
+    assert (
+        reading is not None and reading.new == (HALF, THREE_QUARTERS) and ("今天做过", "LONG_X") not in reading.present
+    )
+
+
+def test_p3_same_instant_new_word_and_clock_event_share_one_moment() -> None:
+    """同一完成时刻既有新词 ``B`` 又有重复旧词 / 表外事跨过边界时，只记新词那一条（顺带挂上新边界），不重复补纯时钟刻。"""
+
+    day15 = nth(14)
+    table = train_table(history(uniform(14)), CONFIG, through=nth(13))
+    calendar = DayCalendar(day15, "工作日")
+    today = [
+        E("A", "8:00", "8:05", day=day15),
+        E("A", "14:50", "15:00", day=day15),
+        E(None, "14:55", "15:00", day=day15),
+        E("B", "14:58", "15:00", day=day15),
+    ]
+    seg = cut_day(table, today, calendar, (), CONFIG)["w"][0]
+    assert passed([seg]) == [[("08:00", ["一半"]), ("08:05", []), ("15:00", ["四分之三"])]]
+    assert seg.moments[-1].new == (("今天做过", "B"), THREE_QUARTERS)
+    assert open_segments(table, today, calendar, CONFIG)["w"].moments == seg.moments

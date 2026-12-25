@@ -171,6 +171,7 @@ class World:
         summaries=None,  # type: ignore[no-untyped-def]
         config: MemorySearchServiceConfig | None = None,
         expander=None,  # type: ignore[no-untyped-def]
+        summary_use_recorder=None,  # type: ignore[no-untyped-def]
         observer: Recorder | None = None,
         catalog: MemoryCatalogReader | None = None,
         conversation_context: ConversationSearchContext | None = None,
@@ -187,6 +188,7 @@ class World:
             zone=CST,
             config=resolved,
             cold_probe_expander=expander,
+            summary_use_recorder=summary_use_recorder,
             clock=lambda: NOW,
             observer=observer,
         )
@@ -829,7 +831,9 @@ def test_full_size_materials_catalog_summary_and_five_recent_messages_stay_withi
         )
     large_records = FakeRecords(
         tuple(
-            record(f"大记录{index:02d}", 9, day=date(2026, 3, 1) + timedelta(days=index), summary="广告 " + ("录" * 3_500))
+            record(
+                f"大记录{index:02d}", 9, day=date(2026, 3, 1) + timedelta(days=index), summary="广告 " + ("录" * 3_500)
+            )
             for index in range(15)
         )
     )
@@ -1037,3 +1041,534 @@ def test_round_two_judge_failure_merges_round_one_selected_and_round_two_new_mat
     assert [memory.uri for memory in result.memories] == [first_uri, second_uri]
     assert any(item.stage is MemorySearchDegradationStage.JUDGE for item in result.degradations)
     assert not any("只交出了档案" in note for note in result.notes)
+
+
+# ── BUG-12c/d、BUG-13、BUG-23 回归 ───────────────────────────────────────────
+
+
+def test_relation_expander_skips_retired_neighbor_returns_active_and_degrades_on_store_error(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """BUG-12c：一跳邻居已退休时跳过不泄漏；非退休或已更新 revision 正常返回；冷热库异常时记日志安全放行。"""
+
+    import logging
+
+    from habitus.memory.document import MemoryLinkType, MemoryStoredLink
+    from habitus.memory.retrieval.model import MemoryMatchedMemory
+    from habitus.memory.retrieval.relations import RelationExpander
+
+    w = world(tmp_path)
+    old = NOW - timedelta(days=400)
+    seed = MemoryURI.parse("habitus://preferences/方案文档表述与结构.md")
+    retired_uri = MemoryURI.parse("habitus://entities/项目/已退休项目.md")
+    active_uri = MemoryURI.parse("habitus://entities/项目/活跃项目.md")
+    revived_uri = MemoryURI.parse("habitus://entities/项目/复活项目.md")
+    links = tuple(
+        sorted(
+            (
+                MemoryStoredLink(seed, target, MemoryLinkType.BELONGS_TO)
+                for target in (retired_uri, active_uri, revived_uri)
+            ),
+            key=lambda item: item.identity,
+        )
+    )
+    meta = DocumentMetadata(revision=1, created_at=old, updated_at=old)
+    revived_meta = DocumentMetadata(revision=2, created_at=old, updated_at=NOW - timedelta(days=1))
+    seed_doc = codec().build(MemoryKind.PREFERENCE, PREFERENCE, metadata=meta, links=links)
+    w.tree.write(seed_doc)
+    w.tree.write(
+        codec().build(
+            MemoryKind.ENTITY,
+            {"category": "项目", "name": "已退休项目", "summary": "绝不应经一跳泄漏。"},
+            metadata=meta,
+            backlinks=(MemoryStoredLink(seed, retired_uri, MemoryLinkType.BELONGS_TO),),
+        )
+    )
+    w.tree.write(
+        codec().build(
+            MemoryKind.ENTITY,
+            {"category": "项目", "name": "活跃项目", "summary": "正常返回的一跳邻居。"},
+            metadata=meta,
+            backlinks=(MemoryStoredLink(seed, active_uri, MemoryLinkType.BELONGS_TO),),
+        )
+    )
+    w.tree.write(
+        codec().build(
+            MemoryKind.ENTITY,
+            {"category": "项目", "name": "复活项目", "summary": "revision 推进后不再算退休。"},
+            metadata=revived_meta,
+            backlinks=(MemoryStoredLink(seed, revived_uri, MemoryLinkType.BELONGS_TO),),
+        )
+    )
+    w.refresher.rebuild()
+
+    for uri in (retired_uri, revived_uri):
+        target = MemoryRecallTarget(uri, 1, old)
+        w.lifecycle.store.mark_retire_candidate(target, marked_at=NOW - timedelta(days=40), expected_version=0)
+        w.lifecycle.store.mark_retired(target, retired_at=NOW - timedelta(days=1), expected_version=1)
+
+    client = ScriptedClient([pick(read=["preferences/方案文档表述与结构.md"]), judge(["c1"])])
+    result = search(w.service(client))
+
+    related_uris = {item.relation.to_uri for memory in result.memories for item in memory.related}
+    assert active_uri in related_uris
+    assert revived_uri in related_uris
+    assert retired_uri not in related_uris
+    assert "绝不应经一跳泄漏" not in result.context
+
+    # 冷热库读取抛异常时记 warning 并安全放行，不拖垮检索
+    class BrokenStore:
+        def read_many(self, _uris):  # type: ignore[no-untyped-def]
+            raise RuntimeError("sqlite busy")
+
+    broken_lifecycle = MemoryRecallLifecycle(BrokenStore(), config=MemoryRecallLifecycleConfig())  # type: ignore[arg-type]
+    expander = RelationExpander(
+        snapshot_reader=MemorySnapshotReader(w.tree),
+        config=MemorySearchServiceConfig(),
+        recall_lifecycle=broken_lifecycle,
+    )
+    with caplog.at_level(logging.WARNING):
+        expanded = expander.expand((MemoryMatchedMemory(seed_doc),))
+    degraded_uris = {item.relation.to_uri for item in expanded[0].related}
+    assert degraded_uris == {retired_uri, active_uri, revived_uri}
+    assert "failed to read recall lifecycle state" in caplog.text
+
+
+def test_hand_over_accounts_only_for_budget_kept_cards_and_summaries(tmp_path: Path) -> None:
+    """BUG-12d：max_context_chars 裁掉部分卡片或摘要时，只对实际交付的材料记账（如 8 份摘要预算容 7 份 -> 严格只记 7 份）。"""
+
+    from dataclasses import replace
+
+    class SummaryUseSpy:
+        def __init__(self) -> None:
+            self.recorded: list[tuple[Any, ...]] = []
+
+        def record_use(self, references: tuple[Any, ...], *, used_at: datetime) -> tuple[Any, ...]:
+            self.recorded.append(references)
+            return ()
+
+    # 1) 卡片按预算裁掉第 2 张 -> 第 2 张不记 useful_recall_count
+    w = world(tmp_path)
+    kept_uri = w.put(MemoryKind.PREFERENCE, {"topic": "保留卡片", "content": "- " + ("保" * 700)})
+    dropped_uri = w.put(MemoryKind.PREFERENCE, {"topic": "裁掉卡片", "content": "- " + ("裁" * 700)})
+    card_config = MemorySearchServiceConfig(max_context_chars=1_200)
+    client = ScriptedClient([pick(read=["preferences/保留卡片.md", "preferences/裁掉卡片.md"]), judge(["c1", "c2"])])
+
+    card_result = search(w.service(client, config=card_config))
+
+    assert card_result.budget_exhausted
+    assert [memory.uri for memory in card_result.memories] == [kept_uri]
+    assert [state.useful_recall_count for state in w.lifecycle.store.read_many((kept_uri,))] == [1]
+    assert w.lifecycle.store.read_many((dropped_uri,)) == ()
+
+    # 2) 8 份摘要预算只容 7 份 -> summary_use_recorder 严格只记 7 份
+    base = segment_summary()
+    eight_matches = []
+    for index in range(8):
+        shift = timedelta(days=index)
+        summary = replace(
+            base,
+            segment_id=f"{index * 2:012d}-{index * 2 + 1:012d}",
+            started_at=base.started_at + shift,
+            ended_at=base.ended_at + shift,
+            generated_at=base.generated_at + shift,
+            overview=f"第{index}份摘要：预算测试内容" + ("摘" * 240),
+        )
+        address = ConversationAddress(summary.conversation_id, summary.started_at.date())
+        eight_matches.append(
+            ConversationSummaryMatch(summary_reference(address, summary), summary, f"overview: {summary.overview}")
+        )
+    # 每条摘要块约 440 字符，头约 100 字符 -> 7 条约 3,180，8 条约 3,620
+    summary_config = MemorySearchServiceConfig(max_summary_hits=8, max_context_chars=3_400)
+    spy = SummaryUseSpy()
+    summary_client = ScriptedClient(
+        [pick(summaries=source(None, None, ["预算测试内容"])), judge([f"s{i}" for i in range(1, 9)])]
+    )
+
+    summary_result = search(
+        w.service(
+            summary_client,
+            summaries=FakeSummaries(tuple(eight_matches)),
+            config=summary_config,
+            summary_use_recorder=spy,
+        )
+    )
+
+    assert summary_result.budget_exhausted
+    assert len(summary_result.summaries) == 7
+    assert len(spy.recorded) == 1
+    assert len(spy.recorded[0]) == 7
+    assert spy.recorded[0] == tuple(item.reference for item in summary_result.summaries)
+
+
+def test_hand_over_reassembles_after_card_rejection_and_accounts_final_summaries(tmp_path: Path) -> None:
+    """BUG-12d：若记账阶段有卡片失去版本围栏被拒收，重装后只对最终交付的摘要集合记账。"""
+
+    from dataclasses import replace
+
+    class RejectCardExpander:
+        def __init__(self, rejected: MemoryURI) -> None:
+            self.rejected = rejected
+
+        def expand_for_probe(self, document):  # type: ignore[no-untyped-def]
+            return document
+
+        async def record_context_use(self, targets, *, used_at=None, lock_wait_seconds=5.0):  # type: ignore[no-untyped-def]
+            return type(
+                "Receipt",
+                (),
+                {"documents": (), "rejected_uris": (self.rejected,), "skipped_uris": ()},
+            )()
+
+    class SummaryUseSpy:
+        def __init__(self) -> None:
+            self.recorded: list[tuple[Any, ...]] = []
+
+        def record_use(self, references: tuple[Any, ...], *, used_at: datetime) -> tuple[Any, ...]:
+            self.recorded.append(references)
+            return ()
+
+    w = world(tmp_path)
+    rejected_uri = w.put(MemoryKind.PREFERENCE, {"topic": "过时卡片", "content": "- " + ("旧" * 600)})
+    base = segment_summary()
+    two_summaries = []
+    for index in range(2):
+        summary = replace(
+            base,
+            segment_id=f"{index * 2:012d}-{index * 2 + 1:012d}",
+            started_at=base.started_at + timedelta(days=index),
+            ended_at=base.ended_at + timedelta(days=index),
+            generated_at=base.generated_at + timedelta(days=index),
+            overview=f"重装摘要{index}：" + ("文" * 260),
+        )
+        address = ConversationAddress(summary.conversation_id, summary.started_at.date())
+        two_summaries.append(
+            ConversationSummaryMatch(summary_reference(address, summary), summary, f"overview: {summary.overview}")
+        )
+    # 含卡片时只能放进 1 份摘要；卡片被拒收重装后 2 份摘要都放得进，最终摘要记账必须与交付的 2 份完全一致
+    config = MemorySearchServiceConfig(max_context_chars=1_350)
+    spy = SummaryUseSpy()
+    client = ScriptedClient(
+        [
+            pick(read=["preferences/过时卡片.md"], summaries=source(None, None, ["重装摘要"])),
+            judge(["c1", "s1", "s2"]),
+        ]
+    )
+
+    result = search(
+        w.service(
+            client,
+            summaries=FakeSummaries(tuple(two_summaries)),
+            config=config,
+            expander=RejectCardExpander(rejected_uri),
+            summary_use_recorder=spy,
+        )
+    )
+
+    assert result.memories == ()
+    assert not result.budget_exhausted
+    assert len(result.summaries) == 2
+    assert spy.recorded == [tuple(item.reference for item in result.summaries)]
+
+
+def test_long_summary_tail_and_omitted_chronology_keywords_match_and_render_in_search(tmp_path: Path) -> None:
+    """BUG-13：超 16k chronology 摘要末尾的 corrections/ending_state/open_threads 与中间被省略条目均 100% 命中并展示。"""
+
+    from dataclasses import replace
+
+    from habitus.memory.conversation.summary_reader import render_summary
+
+    w = world(tmp_path)
+    base = segment_summary()
+    chronology = tuple(
+        f"过程{index:02d}：{'中段隐秘校验码-XYZ ' if index == 20 else ''}" + ("程" * 520) for index in range(40)
+    )
+    long_summary = replace(
+        base,
+        overview="主线：梳理灰度迁移计划。",
+        chronology=chronology,
+        corrections=("重要纠正：取消自动回退，改为人工确认令牌-CORR。",),
+        ending_state="收尾状态：等待 DBA 签字令牌-END。",
+        open_threads=("未完事项：补做冷备演练令牌-OPEN。",),
+    )
+    address = ConversationAddress(long_summary.conversation_id, long_summary.started_at.date())
+    initial_rendered = render_summary(long_summary, max_chars=16_000)
+    assert "中段隐秘校验码-XYZ" not in initial_rendered
+    match = ConversationSummaryMatch(summary_reference(address, long_summary), long_summary, initial_rendered)
+
+    # 1) 搜索末尾 corrections / ending_state / open_threads 关键词 100% 命中且在最终上下文完整保留
+    tail_client = ScriptedClient(
+        [pick(summaries=source(None, None, ["令牌-CORR", "令牌-END", "令牌-OPEN"])), judge(["s1"])]
+    )
+    tail_result = search(w.service(tail_client, summaries=FakeSummaries((match,))))
+    assert len(tail_result.summaries) == 1
+    assert "令牌-CORR" in tail_result.context
+    assert "令牌-END" in tail_result.context
+    assert "令牌-OPEN" in tail_result.context
+
+    # 2) 搜索在展示版被省略的中间 chronology 关键词：仍命中，并重排展示预算保留命中条目与全部核心尾字段
+    mid_client = ScriptedClient([pick(summaries=source(None, None, ["中段隐秘校验码-XYZ"])), judge(["s1"])])
+    mid_result = search(w.service(mid_client, summaries=FakeSummaries((match,))))
+    assert len(mid_result.summaries) == 1
+    assert len(mid_result.summaries[0].content) <= 16_000
+    assert "中段隐秘校验码-XYZ" in mid_client.prompts[1][1]
+    assert "中段隐秘校验码-XYZ" in mid_result.context
+    assert "令牌-CORR" in mid_result.context and "令牌-END" in mid_result.context and "令牌-OPEN" in mid_result.context
+
+
+def test_conversation_search_context_prunes_long_chronology_to_valid_json_with_core_fields(tmp_path: Path) -> None:
+    """BUG-13：context.py 超预算时优先收缩 chronology（带 chronology_omitted）并保证合法 JSON 与核心字段保留。"""
+
+    import json
+    from dataclasses import replace
+
+    from habitus.infrastructure.store.contracts import PathLock
+    from habitus.memory.conversation import (
+        ConversationMessageJournal,
+        ConversationRangeSummaryGenerator,
+        ConversationRangeSummaryStore,
+        ConversationSummaryCompactor,
+        ConversationSummaryStore,
+    )
+    from habitus.memory.retrieval import ConversationSearchContextReader
+    from habitus.pre.conversation import ConversationBatch
+
+    journal = ConversationMessageJournal(tmp_path, PathLock(ProcessLocalLockStore()))
+    segment_store = ConversationSummaryStore(journal.layout)
+    range_store = ConversationRangeSummaryStore(journal.layout)
+    compactor = ConversationSummaryCompactor(
+        journal,
+        segment_store,
+        range_store,
+        ConversationRangeSummaryGenerator(object()),  # type: ignore[arg-type]
+    )
+    address = ConversationAddress("conv-long-ctx", date(2026, 7, 1))
+    messages = (
+        ConversationMessage(
+            message_id="m0",
+            sequence=0,
+            role=ConversationMessageRole.PROMPT,
+            occurred_at=datetime(2026, 7, 1, 8, 0, tzinfo=UTC),
+            content="开始",
+        ),
+        ConversationMessage(
+            message_id="m1",
+            sequence=1,
+            role=ConversationMessageRole.COMPLETION,
+            occurred_at=datetime(2026, 7, 1, 8, 5, tzinfo=UTC),
+            content="完成",
+        ),
+    )
+    journal.append(address, ConversationBatch(address.conversation_id, messages))
+    sealed = journal.seal(address, through_sequence=1).segment
+    long_summary = replace(
+        segment_summary(sealed),
+        overview="本次会话确定了数据库切换与降级预案。",
+        chronology=tuple(f"过程步骤{idx:02d}：" + ("长" * 500) for idx in range(40)),
+        corrections=("纠正：不能跳过双写校验。",),
+        ending_state="最终决定周六凌晨切换。",
+        open_threads=("待确认回滚演练负责人。",),
+    )
+    segment_store.create(address, sealed, long_summary)
+
+    # 1) 预算 1500：完整保留 overview/corrections/ending_state/open_threads，收缩 chronology 并附 chronology_omitted
+    reader = ConversationSearchContextReader(
+        journal, compactor, config=MemorySearchServiceConfig(max_summary_context_chars=1_500)
+    )
+    ctx = reader.read(address)
+    assert len(ctx.summary_context) <= 1_500
+    decoded = json.loads(ctx.summary_context)
+    assert decoded["overview"] == long_summary.overview
+    assert decoded["ending_state"] == long_summary.ending_state
+    assert decoded["corrections"] == list(long_summary.corrections)
+    assert decoded["open_threads"] == list(long_summary.open_threads)
+    assert decoded["chronology_omitted"] > 0
+    assert decoded["conversation_id"] == address.conversation_id
+
+    # 2) 极紧预算（连核心字段都超预算，以及仅能装下最小对象 / "{}"）：只要能装下 JSON 对象就始终合法可解析
+    for tight_limit in (320, 80, 20, 2):
+        tight_reader = ConversationSearchContextReader(
+            journal, compactor, config=MemorySearchServiceConfig(max_summary_context_chars=tight_limit)
+        )
+        tight_ctx = tight_reader.read(address)
+        assert len(tight_ctx.summary_context) <= tight_limit
+        parsed = json.loads(tight_ctx.summary_context)
+        assert isinstance(parsed, dict)
+        if tight_limit == 320:
+            assert {"overview", "ending_state", "corrections", "open_threads"} <= set(parsed)
+
+
+def test_search_service_pushes_date_bounds_to_date_aware_summary_reader(tmp_path: Path) -> None:
+    """BUG-13：SearchService._find_summaries 把 date_from/date_to 下推给支持日期参数的 walk()。"""
+
+    w = world(tmp_path)
+    match = summary_match()
+    received: list[tuple[date | None, date | None]] = []
+
+    class DateAwareSummaries:
+        config = type("C", (), {"max_record_chars": 16_000})()
+
+        def walk(
+            self,
+            *,
+            date_from: date | None = None,
+            date_to: date | None = None,
+        ) -> tuple[ConversationSummaryMatch, ...]:
+            received.append((date_from, date_to))
+            return (match,)
+
+    client = ScriptedClient([pick(summaries=source("2026-07-01", "2026-07-02", ["转写"])), judge(["s1"])])
+    result = search(w.service(client, summaries=DateAwareSummaries()))
+
+    assert len(result.summaries) == 1
+    assert received == [(date(2026, 7, 1), date(2026, 7, 2))]
+
+
+def test_match_unlisted_searches_full_body_beyond_overview_line_while_keeping_overview_description(
+    tmp_path: Path,
+) -> None:
+    """BUG-23：match_unlisted 读出概览省略卡片的全文时，关键词匹配正文（不限于前 160 字 overview_line），展示描述不变。"""
+
+    w = world(tmp_path, semantic=MemorySemanticConfig(max_direct_entries=1))
+    long_body = "- " + ("前导说明" * 60) + "\n- 尾部独家暗语-7788：只出现在 160 字概览之后"
+    omitted_uri = w.put(
+        MemoryKind.PREFERENCE,
+        {"topic": "超长偏好卡片", "content": long_body},
+        updated=NOW - timedelta(days=3),
+    )
+    w.put(MemoryKind.PREFERENCE, {"topic": "最新偏好卡片", "content": "- 占位"}, updated=NOW - timedelta(days=1))
+
+    config = MemorySearchServiceConfig()
+    catalog_reader = w.catalog(config)
+    catalog = catalog_reader.read(kinds=(), now=NOW, on_recall_failure=lambda _e: None)
+    matched = catalog_reader.match_unlisted(catalog, ("尾部独家暗语-7788",), limit=5, now=NOW)
+    assert [card.uri for card in matched] == [omitted_uri]
+    assert "尾部独家暗语-7788" not in matched[0].description  # description 仍保持简洁 overview_line
+
+    client = ScriptedClient([pick(card_keywords=["尾部独家暗语-7788"]), judge(["c1"])])
+    result = search(w.service(client, config=config))
+    assert [memory.uri for memory in result.memories] == [omitted_uri]
+    assert "尾部独家暗语-7788" in result.context
+
+
+def test_picking_multiple_cold2_cards_records_skip_explanation_in_notes(tmp_path: Path) -> None:
+    """BUG-23：同时挑多张 COLD_2 卡片（无论通过 plan.read 还是 match_unlisted），第 2 张被跳过且明确写入 notes。"""
+
+    # 1) 通过 plan.read 挑 2 张最冷卡
+    w = world(tmp_path)
+    old = NOW - timedelta(days=400)
+    w.put(MemoryKind.ENTITY, {"category": "人", "name": "老王", "summary": "老王是前同事。"}, updated=old)
+    w.put(MemoryKind.ENTITY, {"category": "人", "name": "老李", "summary": "老李是房东。"}, updated=old)
+    client = ScriptedClient([pick(read=["entities/人/老王.md", "entities/人/老李.md"]), judge(["c1"])])
+
+    result = search(w.service(client))
+
+    assert len(result.memories) == 1
+    assert any("最冷卡片每次检索最多展开 1 张" in note and "entities/人/老李.md" in note for note in result.notes)
+    assert "entities/人/老李.md" in client.prompts[1][1]  # judge 材料说明里也清晰可见
+
+    # 2) 通过 match_unlisted 命中 2 张未列出的最冷卡
+    w2 = world(tmp_path / "unlisted", semantic=MemorySemanticConfig(max_direct_entries=1))
+    w2.put(MemoryKind.PREFERENCE, {"topic": "冷习惯甲", "content": "- 远古习惯"}, updated=old)
+    w2.put(MemoryKind.PREFERENCE, {"topic": "冷习惯乙", "content": "- 远古习惯"}, updated=old - timedelta(days=1))
+    w2.put(MemoryKind.PREFERENCE, {"topic": "热卡片", "content": "- 最新内容"}, updated=NOW - timedelta(days=1))
+    client2 = ScriptedClient([pick(card_keywords=["远古习惯"]), judge(["c1"])])
+
+    result2 = search(w2.service(client2))
+
+    assert len(result2.memories) == 1
+    assert any("最冷卡片每次检索最多展开 1 张" in note and "preferences/冷习惯" in note for note in result2.notes)
+
+
+def test_mf3_rejected_card_is_scrubbed_from_surviving_memory_related_blocks(tmp_path: Path) -> None:
+    """MF-3 回归：A 与 B 互相关联且同时命中，若 B 在记账阶段失去版本围栏被拒收，
+    重装时必须从 A.related 中剔除 B，绝不能经 <related_memory> 反向泄漏 B 的完整正文。"""
+
+    from habitus.memory.document import MemoryLinkType, MemoryStoredLink
+
+    class RejectBExpander:
+        def __init__(self, rejected: MemoryURI) -> None:
+            self.rejected = rejected
+
+        def expand_for_probe(self, document):  # type: ignore[no-untyped-def]
+            return document
+
+        async def record_context_use(self, targets, *, used_at=None, lock_wait_seconds=5.0):  # type: ignore[no-untyped-def]
+            docs = tuple(w.tree.read(t.uri.to_address()) for t in targets if t.uri != self.rejected)
+            return type(
+                "Receipt",
+                (),
+                {"documents": docs, "rejected_uris": (self.rejected,), "skipped_uris": ()},
+            )()
+
+    w = world(tmp_path)
+    uri_a = w.put(MemoryKind.PREFERENCE, {"topic": "保留卡片甲", "content": "- 正常留存内容"})
+    uri_b = w.put(MemoryKind.ENTITY, {"category": "项目", "name": "被拒卡片乙", "summary": "涉密过期内容-LEAK-999"})
+    link = MemoryStoredLink(uri_b, uri_a, MemoryLinkType.RELATED_TO)
+    doc_a = w.tree.read(uri_a.to_address())
+    doc_b = w.tree.read(uri_b.to_address())
+    w.tree.write(
+        w.tree.document_codec.build(
+            doc_a.kind, doc_a.fields, metadata=doc_a.metadata.next_revision(NOW), backlinks=(link,)
+        )
+    )
+    w.tree.write(
+        w.tree.document_codec.build(doc_b.kind, doc_b.fields, metadata=doc_b.metadata.next_revision(NOW), links=(link,))
+    )
+    w.refresher.refresh_for_many((uri_a.to_address(), uri_b.to_address()))
+
+    client = ScriptedClient(
+        [
+            pick(read=["preferences/保留卡片甲.md", "entities/项目/被拒卡片乙.md"]),
+            judge(["c1", "c2"]),
+        ]
+    )
+    result = search(w.service(client, expander=RejectBExpander(uri_b)))
+
+    assert [memory.uri for memory in result.memories] == [uri_a]
+    assert result.memories[0].related == ()
+    assert "涉密过期内容-LEAK-999" not in result.context
+    assert "<related_memory" not in result.context
+
+
+def test_si3b_second_round_keyword_search_replaces_cached_summary_with_focused_content(tmp_path: Path) -> None:
+    """SI-3b 回归：第 1 轮按纯日期查到超长摘要（中段条目被省略），第 2 轮用关键词再次命中同一摘要时，
+    更新为聚焦重排后的摘要内容供第 2 轮 judge 与最终交付使用。"""
+
+    from dataclasses import replace
+
+    from habitus.memory.conversation.summary_reader import render_summary
+
+    w = world(tmp_path)
+    base = segment_summary()
+    chronology = tuple(
+        f"过程{index:02d}：{'二轮补查关键词-FOCUS77 ' if index == 20 else ''}" + ("程" * 520) for index in range(40)
+    )
+    long_summary = replace(
+        base,
+        overview="主线：多轮查摘要。",
+        chronology=chronology,
+        ending_state="收尾：完成。",
+    )
+    address = ConversationAddress(long_summary.conversation_id, long_summary.started_at.date())
+    rendered = render_summary(long_summary, max_chars=16_000)
+    assert "二轮补查关键词-FOCUS77" not in rendered
+    match = ConversationSummaryMatch(summary_reference(address, long_summary), long_summary, rendered)
+
+    day = long_summary.started_at.date().isoformat()
+    client = ScriptedClient(
+        [
+            pick(summaries=source(day, day, ())),
+            judge(
+                ["s1"],
+                enough=False,
+                following=pick(summaries=source(day, day, ["二轮补查关键词-FOCUS77"])),
+            ),
+            judge(["s1"], last=True),
+        ]
+    )
+    result = search(w.service(client, summaries=FakeSummaries((match,))))
+
+    assert len(result.summaries) == 1
+    assert "二轮补查关键词-FOCUS77" in client.prompts[2][1]
+    assert "二轮补查关键词-FOCUS77" in result.context

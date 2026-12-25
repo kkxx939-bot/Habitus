@@ -184,10 +184,11 @@ def test_list_returns_direct_cards_and_child_directories_and_exposes_cards(tmp_p
     assert preferences.action is MemoryRetrievalAction.LIST
     assert preferences.inputs == ("habitus://preferences",)
     assert preferences.result_uris == (top_uri,)
-    assert entities.result_uris == ("habitus://entities/项目",)
+    assert entities.result_uris == (entity_uri, "habitus://entities/项目")
     assert project.result_uris == (entity_uri,)
     assert preferences.added_uris == () and project.added_uris == ()
     assert set(context.allowed_read_uris) == {top_uri, entity_uri}
+    assert [entry.uri for entry in context.listed_directories["habitus://entities"]] == [MemoryURI.parse(entity_uri)]
     assert set(context.listed_directories) == {"habitus://preferences", "habitus://entities", "habitus://entities/项目"}
     assert context.snapshots.snapshots == ()
 
@@ -495,8 +496,85 @@ def test_names_cut_from_the_listing_by_its_token_budget_are_not_readable_until_l
 
     assert [entry.uri for entry in context.shown_listing] == [uris[0]]
     assert context.omitted_listing == 1
+    assert context.omitted_by_directory == (("habitus://preferences", 1),)
     with pytest.raises(MemoryExtractionError, match="not exposed"):
         asyncio.run(context.execute(read_decision(str(uris[1])), iteration=1))
     asyncio.run(context.execute(list_decision("habitus://preferences"), iteration=1))
     observation = asyncio.run(context.execute(read_decision(str(uris[1])), iteration=2))
     assert observation.added_uris == (str(uris[1]),)
+
+
+def test_list_on_parent_entities_directory_bounds_child_cards_by_max_observation_chars_round_robin(
+    tmp_path: Path,
+) -> None:
+    """BUG-14：列 habitus://entities 一跳带出跨类别轮询的子目录卡片，且严格受 max_observation_chars 有界约束。"""
+
+    docs = [
+        *(
+            document(
+                MemoryKind.ENTITY,
+                fields={"category": "人物", "name": f"联系人-{index:02d}", "summary": f"人物 {index}"},
+            )
+            for index in range(15)
+        ),
+        *(
+            document(
+                MemoryKind.ENTITY,
+                fields={"category": "项目", "name": f"工程-{index:02d}", "summary": f"项目 {index}"},
+            )
+            for index in range(15)
+        ),
+    ]
+    context, _tree, _reader = extraction_context(
+        tmp_path,
+        documents=docs,
+        config=MemoryExtractionConfig(max_observation_chars=600),
+    )
+
+    first = asyncio.run(context.execute(list_decision("habitus://entities"), iteration=1))
+    second = asyncio.run(context.execute(list_decision("habitus://entities"), iteration=2))
+
+    assert second.cached is True
+    assert second.result_uris == first.result_uris
+    assert "habitus://entities/人物" in first.result_uris
+    assert "habitus://entities/项目" in first.result_uris
+    listed_uris = [str(entry.uri) for entry in context.listed_directories["habitus://entities"]]
+    assert 2 <= len(listed_uris) < len(docs)
+    assert any(uri.startswith("habitus://entities/人物/") for uri in listed_uris)
+    assert any(uri.startswith("habitus://entities/项目/") for uri in listed_uris)
+    assert set(listed_uris) <= set(context.allowed_read_uris)
+    # 一跳后无需再列子目录，直接读子目录卡片成功
+    read_obs = asyncio.run(context.execute(read_decision(listed_uris[0]), iteration=2))
+    assert read_obs.added_uris == (listed_uris[0],)
+
+
+def test_fit_listing_merges_token_truncated_and_retriever_omitted_directory_counts(tmp_path: Path) -> None:
+    pref = preference("偏好A")
+    entity_a = document(MemoryKind.ENTITY, fields={"category": "项目", "name": "项目A", "summary": "A"})
+    entity_b = document(MemoryKind.ENTITY, fields={"category": "项目", "name": "项目B很长很长" * 4, "summary": "B"})
+    tree = MemoryTree(tmp_path / "memory")
+    for item in (pref, entity_a, entity_b):
+        tree.write(item)
+    reader = MemorySnapshotReader(tree)
+    initial = MemoryRelatedContext(
+        conversation_id="c-1",
+        segment_id="s-1",
+        source_segment_digest="0" * 64,
+        listing=(
+            MemoryNameEntry(MemoryURI.from_address(pref.address)),
+            MemoryNameEntry(MemoryURI.from_address(entity_a.address)),
+            MemoryNameEntry(MemoryURI.from_address(entity_b.address)),
+        ),
+        snapshots=reader.read_many(()),
+        omitted_listing_entries=5,
+        omitted_by_directory=(("habitus://entities/项目", 3), ("habitus://preferences", 2)),
+    )
+    context = MemoryExtractionContext(
+        initial,
+        snapshot_reader=reader,
+        config=MemoryExtractionConfig(max_listing_tokens=len(str(MemoryURI.from_address(pref.address))) // 2 + 4),
+    )
+
+    assert len(context.shown_listing) == 1
+    assert context.omitted_listing == 7
+    assert context.omitted_by_directory == (("habitus://entities/项目", 5), ("habitus://preferences", 2))

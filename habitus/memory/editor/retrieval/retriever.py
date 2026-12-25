@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 
 from habitus.infrastructure.tree.overview import Overview
 from habitus.memory.editor.retrieval.model import (
@@ -58,21 +59,23 @@ class MemoryRelatedRetriever:
     def _retrieve(self, segment: ConversationSegment) -> MemoryRelatedContext:
         fixed = (MemoryURI.from_address(MemoryAddress.profile()), *self._tool_uris(segment))
         snapshots = self.snapshot_reader.read_many(tuple(sorted({str(uri) for uri in fixed})))
-        entries: list[MemoryNameEntry] = []
+        directories: list[MemoryDirectory] = []
         for directory in _LISTED_DIRECTORIES:
             if not self.tree.directory_exists(directory):
                 continue
-            children = self.tree.child_directories(directory)
-            for child in (directory, *children):
-                entries.extend(memory_directory_listing(self.tree, child))
-        kept = tuple(entries[: self.config.max_listing_entries])
+            directories.append(directory)
+            directories.extend(self.tree.child_directories(directory))
+        entries = memory_directories_round_robin(self.tree, directories)
+        kept = entries[: self.config.max_listing_entries]
+        dropped = entries[self.config.max_listing_entries :]
         return MemoryRelatedContext(
             conversation_id=segment.conversation_id,
             segment_id=segment.segment_id,
             source_segment_digest=segment.digest,
             listing=kept,
             snapshots=snapshots,
-            omitted_listing_entries=len(entries) - len(kept),
+            omitted_listing_entries=len(dropped),
+            omitted_by_directory=_count_by_directory(dropped),
         )
 
     def search(
@@ -104,8 +107,34 @@ class MemoryRelatedRetriever:
 def memory_directory_listing(tree: MemoryTree, directory: MemoryDirectory) -> tuple[MemoryNameEntry, ...]:
     """一个目录里直接的卡片：名字取目录本身（完整），说明取模板概览；最近更新的在前，没有概览的按名字。"""
 
+    return _directory_listing_ranked(tree, directory)[1]
+
+
+def memory_directories_round_robin(
+    tree: MemoryTree, directories: Iterable[MemoryDirectory]
+) -> tuple[MemoryNameEntry, ...]:
+    """多个目录按最新更新降序、目录名升序排好后跨目录轮询交错，避免单类大目录饿死其他类别。"""
+
+    groups: list[tuple[float, str, tuple[MemoryNameEntry, ...]]] = []
+    for directory in dict.fromkeys(directories):
+        latest_updated, entries = _directory_listing_ranked(tree, directory)
+        if entries:
+            groups.append((-latest_updated, str(MemoryURI.from_directory(directory)), entries))
+    groups.sort(key=lambda item: (item[0], item[1]))
+    ordered: list[MemoryNameEntry] = []
+    max_len = max((len(group) for _, _, group in groups), default=0)
+    for index in range(max_len):
+        for _neg_updated, _dir_uri, group in groups:
+            if index < len(group):
+                ordered.append(group[index])
+    return tuple(ordered)
+
+
+def _directory_listing_ranked(
+    tree: MemoryTree, directory: MemoryDirectory
+) -> tuple[float, tuple[MemoryNameEntry, ...]]:
     if not tree.directory_exists(directory):
-        return ()
+        return 0.0, ()
     descriptions: dict[str, tuple[str, float]] = {}
     if tree.layer_exists(directory, MemoryLevel.OVERVIEW):
         try:
@@ -122,7 +151,17 @@ def memory_directory_listing(tree: MemoryTree, directory: MemoryDirectory) -> tu
         description, updated = descriptions.get(filename, ("", 0.0))
         entries.append((-updated, filename, MemoryNameEntry(MemoryURI.from_address(address), description)))
     entries.sort(key=lambda item: (item[0], item[1]))
-    return tuple(entry for _updated, _filename, entry in entries)
+    if not entries:
+        return 0.0, ()
+    return -entries[0][0], tuple(entry for _updated, _filename, entry in entries)
 
 
-__all__ = ["MemoryRelatedRetriever", "memory_directory_listing"]
+def _count_by_directory(entries: Iterable[MemoryNameEntry]) -> tuple[tuple[str, int], ...]:
+    counts: dict[str, int] = {}
+    for entry in entries:
+        directory = str(entry.uri.parent) if entry.uri.parent is not None else str(MemoryURI.root())
+        counts[directory] = counts.get(directory, 0) + 1
+    return tuple(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
+__all__ = ["MemoryRelatedRetriever", "memory_directories_round_robin", "memory_directory_listing"]

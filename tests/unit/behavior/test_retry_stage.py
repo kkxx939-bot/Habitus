@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -19,6 +21,8 @@ from habitus.behavior.retry import (
     Admission,
     Attempt,
     Reduction,
+    RetryBacklogStore,
+    RetryBatch,
     RetryBranch,
     RetryCause,
     RetryItem,
@@ -27,7 +31,8 @@ from habitus.behavior.retry import (
     RetryStage,
     retry_id,
 )
-from habitus.model_client import ModelQuotaError
+from habitus.behavior.retry import stage as retry_stage_module
+from habitus.model_client import ModelQuotaError, ModelStructuredOutputError
 from tests.unit.behavior.session_fixtures import Stores, description, lane, prompt, reply
 
 DAY = date(2026, 10, 20)
@@ -569,7 +574,7 @@ def test_an_item_stuck_on_an_unavailable_model_is_kept_and_tried_again_next_pass
     slow = _turn("一直超时的一轮", 0)
     down = [True]
 
-    async def describe(turn, reminders=()):  # type: ignore[no-untyped-def]
+    async def describe(turn: Any, reminders: Any = ()) -> Any:
         if turn.key == slow.key and down[0]:
             raise ModelTransportError("read timed out")
         return await real(turn, reminders)
@@ -586,3 +591,204 @@ def test_an_item_stuck_on_an_unavailable_model_is_kept_and_tried_again_next_pass
     down[0] = False
     second = asyncio.run(stage.run_once(through=DAY))
     assert not second.unreachable and first.recovered + second.recovered == 2
+
+
+# ── BUG-25③：_tried 按日持久化、重启水化幂等与坏文件/纯内存容错 ──────────────────────────
+
+
+def test_tried_counts_survive_restarts_without_duplication_and_clear_on_close(tmp_path: Path) -> None:
+    """就近试出的计数落盘到各支堆目录 ``_tried.json``：多次重启水化幂等不重复累加，跨重启续试正常累加，
+    ``close(through=...)`` 完整汇入并只清理已收尾日期（更晚日期保留至其收尾后删文件）。"""
+
+    next_day = DAY + timedelta(days=1)
+    stores = Stores(tmp_path / "session")
+    session, _provider = lane(stores, [description(), description(), description()])
+    real_describe = session.describer.describe
+    bad_turn = _turn("格式不合的一轮", 10)
+
+    async def describe(turn: Any, reminders: Any = ()) -> Any:
+        if turn.key == bad_turn.key:
+            raise ModelStructuredOutputError("schema mismatch")
+        return await real_describe(turn, reminders)
+
+    session.describer.describe = describe  # type: ignore[method-assign]
+    stores.backlog.put(_turn_item(_turn("重启前补回", 0)))
+    stores.backlog.put(_turn_item(bad_turn))
+    stores.backlog.put(_turn_item(_turn("次日提前补回", 20), day=next_day))
+    unreadable_id = "a" * 32
+    (stores.backlog.directory / f"{unreadable_id}.json").write_text("{broken", encoding="utf-8")
+
+    physical_backlog = RetryBacklogStore(tmp_path / "physical", max_items=10)
+    physical_backlog.put(_chain_item("确定性失败链"))
+
+    def make_stage() -> RetryStage:
+        return RetryStage(
+            [
+                RetryBranch(
+                    "session",
+                    stores.backlog,
+                    {RetryKind.TURN: TurnHandler(session), RetryKind.CHAIN: _Chains()},
+                    _Reduce(),
+                ),
+                RetryBranch("physical", physical_backlog, {RetryKind.CHAIN: _Chains()}, _Reduce()),
+            ]
+        )
+
+    stage1 = make_stage()
+    first = asyncio.run(stage1.run_once(through=DAY))
+    assert first == RetryReport(taken=4, recovered=1, invalid=1, deterministic=2)
+    second = asyncio.run(stage1.run_once(through=next_day))
+    assert second == RetryReport(taken=1, recovered=1)
+    session_tried = stores.backlog.directory / "_tried.json"
+    physical_tried = physical_backlog.directory / "_tried.json"
+    assert session_tried.is_file() and physical_tried.is_file()
+
+    # 连续两次重启但不调用 close：幂等水化，不会重复累加
+    _stage2 = make_stage()
+    stage3 = make_stage()
+    # 重启后再就近补回一条 DAY 的项，应累加到已水化的计数里
+    stores.backlog.put(_turn_item(_turn("重启后再补回", 30)))
+    assert asyncio.run(stage3.run_once(through=DAY)) == RetryReport(taken=1, recovered=1)
+
+    # 再次重启后由新进程调用 close(through=DAY)：完整汇报重启前后全部计数，且不吞掉 next_day
+    stage4 = make_stage()
+    closed = stage4.close(through=DAY)
+    assert closed == RetryReport(taken=5, recovered=2, invalid=1, deterministic=2)
+    assert not physical_tried.exists()
+    assert json.loads(session_tried.read_text(encoding="utf-8")) == {
+        "days": {next_day.isoformat(): {"deterministic": 0, "invalid": 0, "recovered": 1, "taken": 1}}
+    }
+
+    # 收尾后再重启：已收尾的 DAY 不会重复汇报，next_day 仍在并在其收尾后清理文件
+    stage5 = make_stage()
+    assert stage5.close(through=DAY) == RetryReport()
+    assert stage5.close(through=next_day) == RetryReport(taken=1, recovered=1)
+    assert not session_tried.exists()
+    assert make_stage().close(through=next_day) == RetryReport()
+
+
+def test_corrupt_tried_state_file_degrades_safely_without_crashing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``_tried.json`` 损坏、结构错误或混有非法条目时记录 warning 并安全降级，绝不崩盘。"""
+
+    # 1. 完全损坏的 JSON
+    stores1 = Stores(tmp_path / "broken")
+    stores1.backlog.directory.mkdir(parents=True, exist_ok=True)
+    (stores1.backlog.directory / "_tried.json").write_text("{not json", encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="habitus.behavior.retry"):
+        stage1 = _stage(stores1, None)
+    assert stage1.close(through=DAY) == RetryReport()
+    assert any("unreadable retry tried state" in rec.getMessage() for rec in caplog.records)
+
+    # 2. 顶层结构不对
+    caplog.clear()
+    stores2 = Stores(tmp_path / "malformed")
+    stores2.backlog.directory.mkdir(parents=True, exist_ok=True)
+    (stores2.backlog.directory / "_tried.json").write_text('{"days": []}', encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="habitus.behavior.retry"):
+        stage2 = _stage(stores2, None)
+    assert stage2.close(through=DAY) == RetryReport()
+    assert any("malformed retry tried state" in rec.getMessage() for rec in caplog.records)
+
+    # 3. 混有合法日与非法日（坏日期、布尔值、负数）：跳过坏条目，保留合法条目
+    caplog.clear()
+    stores3 = Stores(tmp_path / "partial")
+    stores3.backlog.directory.mkdir(parents=True, exist_ok=True)
+    (stores3.backlog.directory / "_tried.json").write_text(
+        json.dumps(
+            {
+                "days": {
+                    DAY.isoformat(): {"taken": 2, "recovered": 2, "invalid": 0, "deterministic": 0},
+                    "bad-date": {"taken": 1, "recovered": 1, "invalid": 0, "deterministic": 0},
+                    (DAY + timedelta(days=1)).isoformat(): {
+                        "taken": True,
+                        "recovered": 0,
+                        "invalid": 0,
+                        "deterministic": 0,
+                    },
+                    (DAY + timedelta(days=2)).isoformat(): {
+                        "taken": -1,
+                        "recovered": 0,
+                        "invalid": 0,
+                        "deterministic": 0,
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    with caplog.at_level(logging.WARNING, logger="habitus.behavior.retry"):
+        stage3 = _stage(stores3, None)
+    assert stage3.close(through=DAY + timedelta(days=2)) == RetryReport(taken=2, recovered=2)
+    assert len([rec for rec in caplog.records if "malformed retry tried entry" in rec.getMessage()]) == 3
+
+
+def test_in_memory_backlog_double_without_disk_path_still_works() -> None:
+    """无 ``root``/``directory`` 属性的纯内存重试堆替身优雅降级仅内存，100% 兼容。"""
+
+    class _MemoryBacklog:
+        def __init__(self) -> None:
+            self._items: dict[str, RetryItem] = {}
+            self._claimed: set[str] = set()
+            self._through: date | None = None
+
+        def put(self, item: RetryItem) -> None:
+            self._items[item.item_id] = item
+
+        def through(self) -> date | None:
+            return self._through
+
+        def advance(self, through: date) -> None:
+            if self._through is None or through > self._through:
+                self._through = through
+
+        def snapshot(self, *, through: date | None = None) -> RetryBatch:
+            items = tuple(item for item in self._items.values() if through is None or item.day <= through)
+            return RetryBatch(items, ())
+
+        def claim(self, identity: str) -> bool:
+            if identity in self._claimed:
+                return False
+            self._claimed.add(identity)
+            return True
+
+        def release(self, identity: str) -> None:
+            self._claimed.discard(identity)
+
+        def discard(self, ids: Any) -> int:
+            removed = 0
+            for identity in ids:
+                if self._items.pop(identity, None) is not None:
+                    removed += 1
+            return removed
+
+    backlog = _MemoryBacklog()
+    backlog.put(_chain_item("内存链"))
+    stage = RetryStage(
+        [RetryBranch("memory", backlog, {RetryKind.CHAIN: _Chains(good=frozenset({"内存链"}))}, _Reduce())]  # type: ignore[arg-type]
+    )
+
+    assert asyncio.run(stage.run_once(through=DAY)) == RetryReport(taken=1, recovered=1)
+    assert stage.close(through=DAY) == RetryReport(taken=1, recovered=1)
+
+
+def test_tried_save_failure_degrades_to_memory_without_blocking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``_tried.json`` 写盘失败时只写 warning，不中断就近重试与内存计数。"""
+
+    stores = Stores(tmp_path)
+    chains = _Chains(good=frozenset({"链"}))
+    stores.backlog.put(_chain_item("链"))
+    stage = _stage(stores, None, chains)
+
+    def broken_replace(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(retry_stage_module, "atomic_replace_bytes", broken_replace)
+    with caplog.at_level(logging.WARNING, logger="habitus.behavior.retry"):
+        assert asyncio.run(stage.run_once(through=DAY)) == RetryReport(taken=1, recovered=1)
+    assert stores.backlog.count() == 0
+    assert stage.close(through=DAY) == RetryReport(taken=1, recovered=1)
+    assert any("was not saved" in rec.getMessage() for rec in caplog.records)

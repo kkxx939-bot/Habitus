@@ -217,6 +217,49 @@ class MemoryRecoveryStore:
             raise MemoryRecoveryError("active recovery baseline failed read-back verification")
         return verified
 
+    def rebind_compacted(
+        self,
+        uri: MemoryURI | str,
+        *,
+        from_revision: int,
+        from_digest: str,
+        to_snapshot: MemorySnapshot,
+    ) -> MemoryRecoveryRecord | None:
+        """只改关联推进压缩版 L2 版本时，把活动恢复基线重绑到新指纹；条件不满足什么都不做返回 ``None``。"""
+
+        parsed = MemoryURI.parse(uri)
+        parsed.to_address()
+        if (
+            not to_snapshot.exists
+            or to_snapshot.value is None
+            or to_snapshot.identity != str(parsed)
+            or to_snapshot.revision is None
+            or to_snapshot.source_digest is None
+        ):
+            return None
+        record = self.latest(parsed, created_at=to_snapshot.value.metadata.created_at)
+        if (
+            record is None
+            or not record.active
+            or record.compacted_revision != from_revision
+            or record.compacted_digest != from_digest
+            or to_snapshot.revision <= record.source_revision
+            or to_snapshot.revision < from_revision
+        ):
+            return None
+        if record.compacted_revision == to_snapshot.revision and record.compacted_digest == to_snapshot.source_digest:
+            return record
+        rebound = replace(
+            record,
+            compacted_revision=to_snapshot.revision,
+            compacted_digest=to_snapshot.source_digest,
+        )
+        self._write(rebound)
+        verified = self._read(parsed)
+        if verified != rebound:
+            raise MemoryRecoveryError("rebound recovery baseline failed read-back verification")
+        return verified
+
     def for_compacted(self, snapshot: MemorySnapshot) -> MemoryRecoveryRecord | None:
         if not snapshot.exists or snapshot.value is None:
             return None

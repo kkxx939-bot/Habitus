@@ -52,6 +52,12 @@ class SharedCalendar:
     def version(self) -> str:
         return self._current.version
 
+    @property
+    def years(self) -> tuple[int, ...]:
+        """当前已载入放假数据的年份（升序）。"""
+
+        return tuple(sorted(self._current.table.years))
+
     def day_type(self, day: date) -> DayType | None:
         return self._on(day).day_type(day)
 

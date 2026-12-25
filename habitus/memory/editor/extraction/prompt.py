@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import tzinfo
 
 from habitus.foundation.integrity import canonical_json, canonicalize
@@ -34,9 +36,11 @@ class MemoryExtractionPromptBuilder:
         config: MemoryExtractionConfig,
         *,
         zone: tzinfo,
+        cold_expander: Callable[[MemoryDocument], MemoryDocument] | None = None,
     ) -> None:
         self.config = config
         self.zone = zone
+        self.cold_expander = cold_expander
 
     def retrieval_request(
         self,
@@ -194,7 +198,7 @@ class MemoryExtractionPromptBuilder:
             }
             if snapshot.exists:
                 assert isinstance(snapshot.value, MemoryDocument)
-                document = snapshot.value
+                document = _display_document(snapshot.value, self.cold_expander)
                 item.update(
                     {
                         "revision": snapshot.revision,
@@ -222,13 +226,11 @@ class MemoryExtractionPromptBuilder:
 
     @staticmethod
     def _name_listing(context: MemoryExtractionContext) -> str:
-        """偏好主题与实体名字清单（已按 ``max_listing_tokens`` 截好）；放不下的写明张数，可以再列目录找。"""
+        """偏好主题与实体名字清单（已按 ``max_listing_tokens`` 截好）；放不下的写明各目录张数，可以直接列对应目录找。"""
 
         lines = [entry.line() for entry in context.shown_listing]
         if context.omitted_listing:
-            lines.append(
-                f"（还有 {context.omitted_listing} 张没列出，可以用 memory_list 列目录或 memory_search 按内容查找）"
-            )
+            lines.append(_omitted_listing_note(context.omitted_listing, context.omitted_by_directory))
         return "\n".join(lines) or "（还没有偏好或实体卡片）"
 
     def _local_segment(self, segment: ConversationSegment) -> dict[str, object]:
@@ -254,6 +256,27 @@ class MemoryExtractionPromptBuilder:
                 "complete conversation and old-memory context exceeds its configured character limit"
             )
         return text
+
+
+def _display_document(
+    document: MemoryDocument,
+    cold_expander: Callable[[MemoryDocument], MemoryDocument] | None,
+) -> MemoryDocument:
+    """展示 COLD_2 卡片时叠加活动恢复基线的完整字段与正文，保留当前盘上的元数据与双向关联。"""
+
+    if cold_expander is None:
+        return document
+    expanded = cold_expander(document)
+    if expanded == document or expanded.kind is not document.kind or expanded.address != document.address:
+        return document
+    return replace(document, fields=expanded.fields, markdown_body=expanded.markdown_body)
+
+
+def _omitted_listing_note(total: int, by_directory: tuple[tuple[str, int], ...]) -> str:
+    if not by_directory:
+        return f"（还有 {total} 张没列出，可以用 memory_list 列目录或 memory_search 按内容查找）"
+    details = "、".join(f"{directory} {count} 张" for directory, count in by_directory)
+    return f"（还有 {total} 张没列出：{details}；可直接用 memory_list 列对应目录或 memory_search 按内容查找）"
 
 
 def _decision(decision: MemoryRetrievalDecision) -> dict[str, object]:

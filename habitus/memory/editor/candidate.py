@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, ClassVar
 
 from habitus.foundation.integrity import canonicalize, immutable_snapshot
-from habitus.memory.document import MemoryLinkType
+from habitus.infrastructure.editor.snapshot import SnapshotBatch, VersionedSnapshot
+from habitus.memory.document import MemoryDocument, MemoryLinkType
 from habitus.memory.editor.page_id import (
     EXISTING_PAGE_ID_MAX,
     MemoryPageIdError,
@@ -310,10 +311,12 @@ class MemoryCandidateBatch:
         segment: ConversationSegment,
         old_memories: MemorySnapshotBatch,
         page_ids: MemoryPageIdMap,
+        *,
+        cold_expander: Callable[[MemoryDocument], MemoryDocument] | None = None,
     ) -> MemoryCandidateBatch:
         """绑定原始会话和旧记忆，执行无法由静态 JSON Schema 表达的约束；有一条不过就明确失败。"""
 
-        violations = self.context_violations(segment, old_memories, page_ids)
+        violations = self.context_violations(segment, old_memories, page_ids, cold_expander=cold_expander)
         if violations:
             raise MemoryCandidateError(violations[0].reason)
         return self
@@ -323,6 +326,8 @@ class MemoryCandidateBatch:
         segment: ConversationSegment,
         old_memories: MemorySnapshotBatch,
         page_ids: MemoryPageIdMap,
+        *,
+        cold_expander: Callable[[MemoryDocument], MemoryDocument] | None = None,
     ) -> tuple[MemoryCandidateViolation, ...]:
         """逐条列出通不过来源校验的候选、关系与身份提议。
 
@@ -332,20 +337,24 @@ class MemoryCandidateBatch:
         # 编解码与来源校验模块要用本模块的值对象，放到调用时导入以免循环导入。
         from habitus.memory.editor.candidate_context_validator import MemoryCandidateContextValidator
 
-        return MemoryCandidateContextValidator(self).violations(segment, old_memories, page_ids)
+        expanded = _expand_snapshot_batch(old_memories, cold_expander)
+        return MemoryCandidateContextValidator(self).violations(segment, expanded, page_ids)
 
     def without_context_violations(
         self,
         segment: ConversationSegment,
         old_memories: MemorySnapshotBatch,
         page_ids: MemoryPageIdMap,
+        *,
+        cold_expander: Callable[[MemoryDocument], MemoryDocument] | None = None,
     ) -> tuple[MemoryCandidateBatch, tuple[MemoryCandidateViolation, ...]]:
         """剔除通不过来源校验的条目，连同引用被剔候选的关系与身份提议；返回剩下的批次与剔掉的每一条及原因。"""
 
         batch = self
         dropped: list[MemoryCandidateViolation] = []
+        expanded = _expand_snapshot_batch(old_memories, cold_expander)
         while True:
-            violations = batch.context_violations(segment, old_memories, page_ids)
+            violations = batch.context_violations(segment, expanded, page_ids)
             if not violations:
                 return batch, tuple(dropped)
             batch, removed = batch.without(violations)
@@ -401,6 +410,34 @@ class MemoryCandidateBatch:
         """按 Schema 字段顺序返回本批次的全部记忆候选。"""
 
         return tuple(candidate for field_name in self._MEMORY_FIELD_NAMES for candidate in getattr(self, field_name))
+
+
+def _expand_snapshot_batch(
+    old_memories: MemorySnapshotBatch,
+    cold_expander: Callable[[MemoryDocument], MemoryDocument] | None,
+) -> MemorySnapshotBatch:
+    """只为来源校验临时展开 COLD_2 完整基线字段，保留当前盘上快照的元数据与双向关联。"""
+
+    if cold_expander is None:
+        return old_memories
+    snapshots: list[VersionedSnapshot[MemoryDocument]] = []
+    changed = False
+    for snapshot in old_memories.snapshots:
+        if snapshot.exists and snapshot.value is not None:
+            expanded = cold_expander(snapshot.value)
+            if (
+                expanded != snapshot.value
+                and expanded.kind is snapshot.value.kind
+                and expanded.address == snapshot.value.address
+            ):
+                merged = replace(snapshot.value, fields=expanded.fields, markdown_body=expanded.markdown_body)
+                snapshots.append(replace(snapshot, value=merged))
+                changed = True
+                continue
+        snapshots.append(snapshot)
+    if not changed:
+        return old_memories
+    return SnapshotBatch(snapshots=tuple(snapshots), total_bytes=old_memories.total_bytes)
 
 
 def _reject_empty_present_strings(fields: Mapping[str, Any], field_name: str) -> None:

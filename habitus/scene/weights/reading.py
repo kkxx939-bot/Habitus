@@ -1,7 +1,8 @@
 """白天读：给权重表、今天到此刻为止的事、今天的日历，出一个词这一刻的把握，和去掉这一刻新出现的信息以后的把握；或者表里每个
 词到此刻为止还开着的那一段（``open_segments``，白天找第一次到线用）。
 
-和换代用同一套切段（``moments.cut_word_day``），只是最后一段不结束；"今天过了多少"的边界只从表里取，不看配置的开关、不现算。"这一刻"是今天到此刻为止的最后一个时刻；
+和换代用同一套切段（``moments.cut_word_day``），只是最后一段不结束并开启推理拨钟（``advance_progress=True``，与夜间
+``cut_day`` 严格同构）；"今天过了多少"的边界只从表里取，不看配置的开关、不现算。"这一刻"是今天到此刻为止的最后一个时刻；
 刚开了一段（一天开始，或这个词 / 它的下级刚做完）时，这一段开头那几样都是新的，去掉以后只剩常数项。
 """
 
@@ -30,7 +31,17 @@ def read_moment(
         return None
     ordered = day_occurrences(table.lane, events, calendar.day, config)
     prior = WordPrior.of(entry)
-    segments = cut_word_day(word, ordered, prior, calendar, (), config, closed=False, bounds=table.day_progress_bounds)
+    segments = cut_word_day(
+        word,
+        ordered,
+        prior,
+        calendar,
+        (),
+        config,
+        closed=False,
+        bounds=table.day_progress_bounds,
+        advance_progress=True,
+    )
     if not segments:
         return None
     segment = segments[-1]
@@ -61,7 +72,15 @@ def open_segments(
     for word, entry in table.words.items():
         prior = WordPrior.of(entry)
         segments = cut_word_day(
-            word, ordered, prior, calendar, (), config, closed=False, bounds=table.day_progress_bounds
+            word,
+            ordered,
+            prior,
+            calendar,
+            (),
+            config,
+            closed=False,
+            bounds=table.day_progress_bounds,
+            advance_progress=True,
         )
         if segments:
             found[word] = segments[-1]

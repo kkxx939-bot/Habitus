@@ -229,10 +229,9 @@ def _counted(
     reason = _skip(fields)
     if reason is not None:
         return reason
-    token = _text(fields.get("kind_token"), "kind_token")
-    if resolve is not None:
-        token = resolve(token)
-    return _record(fields, day, uri, token, _lane(token))
+    raw_token = _text(fields.get("kind_token"), "kind_token")
+    token = raw_token if resolve is None else resolve(raw_token)
+    return _record(fields, day, uri, token, _lane(token), raw_token=raw_token)
 
 
 def _skip(fields: Mapping[str, Any]) -> SkipReason | None:
@@ -245,7 +244,15 @@ def _skip(fields: Mapping[str, Any]) -> SkipReason | None:
     return None if reason is None else SkipReason(reason)
 
 
-def _record(fields: Mapping[str, Any], day: date, uri: str, token: str, lane: Lane) -> SeriesRecord:
+def _record(
+    fields: Mapping[str, Any],
+    day: date,
+    uri: str,
+    token: str,
+    lane: Lane,
+    *,
+    raw_token: str | None = None,
+) -> SeriesRecord:
     started_at = _local(fields.get("started_at"), "started_at")
     return SeriesRecord(
         uri=uri,
@@ -261,6 +268,7 @@ def _record(fields: Mapping[str, Any], day: date, uri: str, token: str, lane: La
         reminded=_flag(fields.get("reminded")),
         summary=_text(fields.get("summary"), "summary"),
         prompted_by=_prompter(fields.get("prompted_by")),
+        raw_kind_token=raw_token,
     )
 
 

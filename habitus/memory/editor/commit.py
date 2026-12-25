@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -30,9 +31,11 @@ from habitus.memory.editor.mutation.model import (
     MemoryMutationPlan,
 )
 from habitus.memory.model import MemoryKind
-from habitus.memory.snapshot import MemorySnapshotBatch, MemorySnapshotReader
+from habitus.memory.snapshot import MemorySnapshot, MemorySnapshotBatch, MemorySnapshotReader
 from habitus.memory.tree import MemoryDocumentLockKeyspace, MemoryTree
 from habitus.memory.uri import MemoryURI
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class MemoryCommitError(RuntimeError):
@@ -162,7 +165,8 @@ class MemoryCommitPlan:
                 raise MemoryCommitError("write target is missing from the unified read set")
             mutation = mutations.get(identity)
             relation_update = relation_updates.get(identity)
-            if mutation is not None:
+            if identity in content_targets:
+                assert mutation is not None
                 kind = mutation.match.candidate.kind
                 fields = mutation.fields
             else:
@@ -288,6 +292,7 @@ class MemoryCommitWriter:
         *,
         config: MemoryCommitConfig | None = None,
         clock: Callable[[], datetime] | None = None,
+        on_relation_only_write: Callable[[MemorySnapshot, MemorySnapshot], None] | None = None,
     ) -> None:
         if snapshot_reader.tree.root != tree.root:
             raise ValueError("snapshot_reader and tree must use the same memory root")
@@ -296,6 +301,7 @@ class MemoryCommitWriter:
         self.path_lock = path_lock
         self.config = config or MemoryCommitConfig()
         self.clock = clock or (lambda: datetime.now(UTC))
+        self.on_relation_only_write = on_relation_only_write
         self.lock_keys = MemoryDocumentLockKeyspace(tree.root)
 
     def commit(self, plan: MemoryCommitPlan) -> MemoryCommitResult:
@@ -307,7 +313,9 @@ class MemoryCommitWriter:
         timestamp = self._timestamp()
         logical = plan.logical_writes()
         content = tuple(self._document(item, timestamp) for item in logical if item.content_changed)
-        neighbours = tuple(self._document(item, timestamp) for item in logical if not item.content_changed)
+        neighbour_writes = tuple(
+            (item, self._document(item, timestamp)) for item in logical if not item.content_changed
+        )
         with ExitStack() as stack:
             guards = tuple(
                 stack.enter_context(
@@ -321,13 +329,26 @@ class MemoryCommitWriter:
             with self.path_lock.fenced(guards):
                 self._assert_current(plan.read_set)
                 try:
-                    for document in (*content, *neighbours):
+                    for document in content:
                         self.tree.write(document)
+                    for _item, document in neighbour_writes:
+                        self.tree.write(document)
+                    for item, _document in neighbour_writes:
+                        self._notify_relation_only_write(item)
                     for uri in plan.retired_uris:
                         self.tree.delete(uri.to_address())
                 except Exception as exc:
                     raise MemoryCommitError("memory write stopped part-way; written files are kept") from exc
         return result
+
+    def _notify_relation_only_write(self, item: _LogicalWrite) -> None:
+        if self.on_relation_only_write is None:
+            return
+        try:
+            written = self.snapshot_reader.read(item.uri)
+            self.on_relation_only_write(item.before, written)
+        except Exception:
+            _LOGGER.warning("relation-only write callback failed for %s", item.uri, exc_info=True)
 
     def _document(self, logical: _LogicalWrite, timestamp: datetime) -> MemoryDocument:
         if logical.before.exists:

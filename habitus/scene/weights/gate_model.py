@@ -7,20 +7,59 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from enum import Enum
 from types import MappingProxyType
 
-from habitus.scene.weights.model import Answer, WeightsError
+from habitus.scene.weights.model import Answer, WeightsError, require_aware
 
 #: 目标（说错不超过几成）只许这三档。
 TARGETS = (0.15, 0.20, 0.25)
+#: 关掉一条提醒的显式反馈方向（非终结「中」忽略）。
+CLOSING_POLARITIES = ("正", "负", "已做")
 #: 一段的时刻：(那一刻, 把握)，按先后。
 GateMoment = tuple[datetime, float]
 #: 一条"说了"：(到线时刻, 被取走的时刻)。
 SaidMoment = tuple[datetime, datetime]
+
+
+@dataclass(frozen=True)
+class SaidFeedback:
+    """挂在一条"说了"上的显式用户反馈（对应审计流水 ``event == "responded"``）。"""
+
+    polarity: str
+    source: str
+    at: datetime
+
+    def __post_init__(self) -> None:
+        require_aware("at", self.at)
+        if not self.polarity:
+            raise WeightsError("feedback polarity must be non-empty text")
+        if not self.source:
+            raise WeightsError("feedback source must be non-empty text")
+
+
+def resolve_feedback(
+    responses: Sequence[SaidFeedback],
+    *,
+    behavior_done: Answer,
+    ended_at: datetime | None,
+) -> SaidFeedback | None:
+    """裁定一条"说了"的有效显式反馈（P7a）：忽略非终结「中」；若行为已做则忽略 ``at >= ended_at`` 的晚到回应；
+    固定选项 ``option`` 严格优先于模型判出 ``model``，同档按 UTC 取最早的一条。"""
+
+    cutoff = ended_at.astimezone(UTC) if behavior_done is Answer.DONE and ended_at is not None else None
+    valid = [
+        item
+        for item in responses
+        if item.polarity in CLOSING_POLARITIES and (cutoff is None or item.at.astimezone(UTC) < cutoff)
+    ]
+    if not valid:
+        return None
+    options = [item for item in valid if item.source == "option"]
+    return min(options or valid, key=lambda item: item.at.astimezone(UTC))
 
 
 def _at_least(name: str, value: int, minimum: int) -> None:
@@ -144,9 +183,11 @@ class GateSegment:
     moments: tuple[GateMoment, ...]
     said: bool
     said_after_start: bool = False
+    feedback: tuple[SaidFeedback, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "moments", tuple((at, float(confidence)) for at, confidence in self.moments))
+        object.__setattr__(self, "feedback", tuple(self.feedback))
         if not self.word:
             raise WeightsError("word must be non-empty text")
         if self.natural_count < 0:
@@ -190,6 +231,7 @@ class SegmentAccount:
     before: bool | None
     reached_at: datetime | None
     confidence: float | None
+    said_after_start: bool = False
 
 
 @dataclass(frozen=True)
@@ -201,6 +243,7 @@ class GateNight:
 
 
 __all__ = [
+    "CLOSING_POLARITIES",
     "TARGETS",
     "Bucket",
     "DaytimeVerdict",
@@ -211,9 +254,11 @@ __all__ = [
     "GateTable",
     "Mode",
     "Result",
+    "SaidFeedback",
     "SaidMoment",
     "SegmentAccount",
     "Verdict",
     "WordGate",
+    "resolve_feedback",
     "starting_table",
 ]

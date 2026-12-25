@@ -7,13 +7,18 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Protocol
 
+from habitus.foundation.observability import ObservationEvent, ObservationStatus
+from habitus.memory.conversation.summary_reference import ConversationSummaryMatch
 from habitus.memory.document import MemoryDocument
 from habitus.memory.recall import MemoryRecallLifecycle, MemoryRecallTarget
-from habitus.memory.retrieval.model import MemoryMatchedMemory
+from habitus.memory.retrieval.assembler import MemoryContextAssembler, MemoryContextAssembly
+from habitus.memory.retrieval.model import MemoryMatchedMemory, MemoryRelatedMemory, MemorySearchResult
+from habitus.memory.retrieval.records import BehaviorRecord
 from habitus.memory.uri import MemoryURI
 
 
@@ -80,11 +85,105 @@ async def account_use(
     rejected = set(receipt.rejected_uris)
     confirmed = {MemoryURI.from_address(document.address): document for document in receipt.documents}
     kept = tuple(
-        replace(memory, document=confirmed.get(memory.uri, memory.document))
+        replace(
+            memory,
+            document=confirmed.get(memory.uri, memory.document),
+            related=_reconcile_related(memory, rejected, confirmed),
+        )
         for memory in memories
         if memory.uri not in rejected
     )
     return UseAccounting(kept, len(receipt.skipped_uris), "TimeoutError" if receipt.skipped_uris else None)
 
 
-__all__ = ["MemoryColdProbeExpander", "MemoryContextUseReceipt", "UseAccounting", "account_use"]
+def _reconcile_related(
+    memory: MemoryMatchedMemory,
+    rejected: set[MemoryURI],
+    confirmed: dict[MemoryURI, MemoryDocument],
+) -> tuple[MemoryRelatedMemory, ...]:
+    """剔除指向已拒收卡片的关联项，并将已同步恢复的关联邻居更新为最新文档。"""
+
+    if not memory.related:
+        return ()
+    cleaned = []
+    for item in memory.related:
+        neighbor = item.relation.to_uri if item.relation.from_uri == memory.uri else item.relation.from_uri
+        if neighbor in rejected:
+            continue
+        cleaned.append(replace(item, document=confirmed[neighbor]) if neighbor in confirmed else item)
+    return tuple(cleaned)
+
+
+async def assemble_and_account(
+    memories: tuple[MemoryMatchedMemory, ...],
+    *,
+    records: tuple[BehaviorRecord, ...],
+    summaries: tuple[ConversationSummaryMatch, ...],
+    notes: tuple[str, ...],
+    assembler: MemoryContextAssembler,
+    targets: dict[MemoryURI, MemoryRecallTarget],
+    used_at: datetime,
+    seconds: float,
+    recall_lifecycle: MemoryRecallLifecycle,
+    expander: MemoryColdProbeExpander | None,
+) -> tuple[MemoryContextAssembly, UseAccounting]:
+    """先按上下文预算试装配，再只对实际留下的卡片记账；若记账拒收或更新了卡片则按结果重装。"""
+
+    assembly = assembler.assemble(memories, records=records, summaries=summaries, notes=notes)
+    accounting = await account_use(
+        assembly.memories,
+        targets=targets,
+        used_at=used_at,
+        seconds=seconds,
+        recall_lifecycle=recall_lifecycle,
+        expander=expander,
+    )
+    if accounting.memories != assembly.memories:
+        rebuilt = assembler.assemble(accounting.memories, records=records, summaries=summaries, notes=notes)
+        orig_related = {item.uri: len(item.related) for item in memories}
+        cards_trimmed = len(assembly.memories) < len(memories) or any(
+            len(item.related) < orig_related.get(item.uri, 0) for item in assembly.memories
+        )
+        assembly = (
+            replace(rebuilt, budget_exhausted=True) if cards_trimmed and not rebuilt.budget_exhausted else rebuilt
+        )
+    return assembly, accounting
+
+
+def skipped_accounting_event(skipped: int, error_type: str | None) -> ObservationEvent:
+    return ObservationEvent(
+        category="retrieval",
+        operation="use_accounting",
+        status=ObservationStatus.DEGRADED,
+        duration_seconds=0.0,
+        attributes={"skipped": skipped, "error_type": error_type or "TimeoutError"},
+    )
+
+
+def search_observation_event(result: MemorySearchResult, started: float) -> ObservationEvent:
+    return ObservationEvent(
+        category="retrieval",
+        operation="search",
+        status=ObservationStatus.DEGRADED if result.degradations else ObservationStatus.SUCCESS,
+        duration_seconds=max(0.0, time.monotonic() - started),
+        attributes={
+            "rounds": result.rounds,
+            "memories": len(result.memories),
+            "records": len(result.records),
+            "summaries": len(result.summaries),
+            "timed_out": result.timed_out,
+            "degradations": len(result.degradations),
+            "result_count": len(result.memories) + len(result.records) + len(result.summaries),
+        },
+    )
+
+
+__all__ = [
+    "MemoryColdProbeExpander",
+    "MemoryContextUseReceipt",
+    "UseAccounting",
+    "account_use",
+    "assemble_and_account",
+    "search_observation_event",
+    "skipped_accounting_event",
+]

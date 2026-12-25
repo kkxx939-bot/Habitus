@@ -14,6 +14,7 @@ from pathlib import Path
 
 from habitus.conditions import DayTypeCalendar
 from habitus.config import HabitusConfig
+from habitus.runtime.foresight_feedback import FeedbackLog
 from habitus.runtime.foresight_said import SaidLog
 from habitus.runtime.said_days import lane_days, read_said
 from habitus.scene.concepts.model import ConceptSet
@@ -65,14 +66,16 @@ def gate_rules(config: HabitusConfig) -> GateRules:
 
 
 def parents_of(concepts: ConceptSet) -> dict[str, tuple[str, ...]]:
-    """词的编号 → 管着它的在用上级的编号（``ConceptSet.above`` 给的是概念身份，换回它们自己的那个编号）。"""
+    """词的编号（含只挂在上级 ``classes`` 里的未在用/候选下级）→ 管着它的在用上级的编号（去重、确定顺序）。"""
 
     found: dict[str, tuple[str, ...]] = {}
-    for identity in concepts.behaviors():
-        word = concepts[identity].classes[0]
-        above = tuple(concepts[item].classes[0] for item in concepts.above(word))
-        if above:
-            found[word] = above
+    for identity in sorted(concepts.behaviors()):
+        for item in concepts[identity].classes:
+            if item in found:
+                continue
+            above = tuple(dict.fromkeys(concepts[name].classes[0] for name in concepts.above(item)))
+            if above:
+                found[item] = above
     return found
 
 
@@ -97,11 +100,18 @@ class WeightsRun:
 
 class LaneWeights:
     """一支的权重表：``store`` 是这一支的存储（lane 由它定），``config`` 是组合根抄好的那几个数；``said`` 是这一支"说了"的
-    流水（只读；没接是 None）。"""
+    流水，``feedback`` 是这一支显式反馈审计流水（都只读；没接是 None）。"""
 
-    def __init__(self, store: WeightStore, config: WeightsConfig, said: SaidLog | None = None) -> None:
+    def __init__(
+        self,
+        store: WeightStore,
+        config: WeightsConfig,
+        said: SaidLog | None = None,
+        feedback: FeedbackLog | None = None,
+    ) -> None:
         self.store, self.config = store, config
         self.said = said
+        self.feedback = feedback
 
     def refresh(
         self, series: EventSeries, concepts: ConceptSet, calendar: DayTypeCalendar, *, through: date
@@ -110,7 +120,7 @@ class LaneWeights:
         标出被提醒才做的（裁定 130）；某一天整份读不了那一天按没有算、计数，表照训照写（标记每晚从头重算，读得了以后
         下一晚就对了）。"""
 
-        said = read_said(self.said, lane_days(series, self.store.lane))
+        said = read_said(self.said, lane_days(series, self.store.lane), feedback=self.feedback)
         parents: Mapping[str, tuple[str, ...]] = parents_of(concepts)
         history = lane_history(
             series,
@@ -119,6 +129,7 @@ class LaneWeights:
             calendar=calendar,
             said=said.moments,
             window_seconds=self.config.merge_window_seconds,
+            feedback=said.feedback,
         )
         table = train_table(history, self.config, through=through)
         self.store.write(table)

@@ -15,9 +15,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 
-from habitus.scene.weights.gate_model import GateMoment, GateSegment, SaidMoment
+from habitus.scene.weights.gate_model import GateMoment, GateSegment, SaidFeedback, SaidMoment
 from habitus.scene.weights.model import Answer, Segment, WeightTable, WordEntry
 
 
@@ -60,38 +60,52 @@ def _fact(entry: WordEntry, segment: Segment) -> GateSegment:
     )
 
 
+def place_said_indexed(
+    spans: Sequence[tuple[int, datetime, datetime]], said: Sequence[SaidMoment]
+) -> tuple[dict[int, tuple[int, SaidMoment]], int]:
+    """一件事的"说了"按到线时刻落到哪几段（段号 → (在 ``said`` 里的下标, 落进来的那一条)），和挂不上的条数。"""
+
+    ends = {number: (opened_at, ended_at) for number, opened_at, ended_at in spans}
+    opened = [(number, opened_at) for number, opened_at, _ in spans]
+    placed: dict[int, tuple[int, SaidMoment]] = {}
+    unplaced = 0
+    for index, moment in enumerate(said):
+        number = landing(opened, moment[0])
+        if number is None or number in placed or ends[number][0] >= ends[number][1]:
+            unplaced += 1
+            continue
+        placed[number] = (index, moment)
+    return placed, unplaced
+
+
 def place_said(
     spans: Sequence[tuple[int, datetime, datetime]], said: Sequence[SaidMoment]
 ) -> tuple[dict[int, SaidMoment], int]:
     """一件事的"说了"按到线时刻落到哪几段（段号 → 落进来的那一条），和挂不上的条数。``spans`` 是这件事这一天已结束的
     各段 (段号, 开段, 结束)；``said`` 按流水的先后。晚上算账和标"被提醒才做的"（``reminded``）都只用这一份。"""
 
-    ends = {number: (opened_at, ended_at) for number, opened_at, ended_at in spans}
-    opened = [(number, opened_at) for number, opened_at, _ in spans]
-    placed: dict[int, SaidMoment] = {}
-    unplaced = 0
-    for moment in said:
-        number = landing(opened, moment[0])
-        if number is None or number in placed or ends[number][0] >= ends[number][1]:
-            unplaced += 1
-            continue
-        placed[number] = moment
-    return placed, unplaced
+    placed, unplaced = place_said_indexed(spans, said)
+    return {number: moment for number, (_, moment) in placed.items()}, unplaced
 
 
-def _with_said(fact: GateSegment, moment: SaidMoment | None) -> GateSegment:
-    """挂上"说了"：取走的时刻不早于这一段的结束、答案是做了，就是说了的时候他已经开始做了。"""
+def _with_said(fact: GateSegment, moment: SaidMoment | None, feedback: Sequence[SaidFeedback] = ()) -> GateSegment:
+    """挂上"说了"与显式反馈：取走的时刻不早于这一段的结束、答案是做了，就是说了的时候他已经开始做了。"""
 
     if moment is None:
-        return replace(fact, said=False)
-    after_start = fact.answer is Answer.DONE and moment[1] >= fact.ended_at
-    return replace(fact, said=True, said_after_start=after_start)
+        return replace(fact, said=False, feedback=())
+    after_start = fact.answer is Answer.DONE and moment[1].astimezone(UTC) >= fact.ended_at.astimezone(UTC)
+    return replace(fact, said=True, said_after_start=after_start, feedback=tuple(feedback))
 
 
 def gate_facts_of_day(
-    table: WeightTable, cut: Mapping[str, Sequence[Segment]], said: Mapping[str, Sequence[SaidMoment]]
+    table: WeightTable,
+    cut: Mapping[str, Sequence[Segment]],
+    said: Mapping[str, Sequence[SaidMoment]],
+    *,
+    feedback: Mapping[str, Sequence[Sequence[SaidFeedback]]] | None = None,
 ) -> DayFacts:
-    """``cut`` 是 ``cut_day`` 用这张表切出的那一天；``said`` 是这一天每件事"说了"的（到线时刻, 被取走的时刻）。"""
+    """``cut`` 是 ``cut_day`` 用这张表切出的那一天；``said`` 是这一天每件事"说了"的（到线时刻, 被取走的时刻）；
+    ``feedback`` 可选，与 ``said`` 同词同下标对齐的显式用户反馈列表。"""
 
     by_word: dict[str, list[GateSegment]] = {}
     unlisted = 0
@@ -105,12 +119,22 @@ def gate_facts_of_day(
     reached: dict[tuple[str, int], datetime] = {}
     for word, moments in said.items():
         spans = [(item.number, item.opened_at, item.ended_at) for item in by_word.get(word, ())]
-        placed, missed = place_said(spans, moments)
+        placed, missed = place_said_indexed(spans, moments)
         unplaced += missed
-        reached.update({(word, number): moment[0] for number, moment in placed.items()})
-        by_word[word] = [_with_said(item, placed.get(item.number)) for item in by_word.get(word, ())]
+        reached.update({(word, number): moment[0] for number, (_, moment) in placed.items()})
+        word_fb = () if feedback is None else feedback.get(word, ())
+        updated: list[GateSegment] = []
+        for item in by_word.get(word, ()):
+            hit = placed.get(item.number)
+            if hit is None:
+                updated.append(_with_said(item, None))
+            else:
+                index, moment = hit
+                responses = word_fb[index] if index < len(word_fb) else ()
+                updated.append(_with_said(item, moment, responses))
+        by_word[word] = updated
     ordered = sorted((item for items in by_word.values() for item in items), key=lambda item: (item.word, item.number))
     return DayFacts(tuple(ordered), unlisted, unplaced, reached)
 
 
-__all__ = ["DayFacts", "gate_facts_of_day", "gate_moments", "landing", "place_said"]
+__all__ = ["DayFacts", "gate_facts_of_day", "gate_moments", "landing", "place_said", "place_said_indexed"]

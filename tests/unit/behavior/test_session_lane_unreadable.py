@@ -379,3 +379,44 @@ def test_a_turn_the_model_cannot_take_now_is_unreadable_and_kept_for_the_generat
     retried = asyncio.run(session.retry(decode_turn(item.payload)))
     assert retried.disposition is TurnDisposition.RECORDED and provider.calls == 1
     assert sorted((judgement["behavior"] is None) for judgement in stores.judgements.list()) == [False, True]
+
+
+def test_retry_without_commit_runs_shadow_and_commits_on_retried_or_discards_on_withdraw(tmp_path: Path) -> None:
+    """BUG-21④：``retry(commit=False)`` 跑 ``run_shadow``（暂存态），``retried()`` 同步提交，``withdraw()`` 同步丢弃。"""
+
+    class _LifecyclePicker:
+        def __init__(self) -> None:
+            self.events: list[tuple[str, str]] = []
+
+        async def pick_turn(self, *, turn_id: str | None = None, **_kwargs: object) -> str:
+            self.events.append(("pick", str(turn_id)))
+            return "s-k0001"
+
+        def commit_thread(self, turn_id: str) -> None:
+            self.events.append(("commit", turn_id))
+
+        def discard_thread(self, turn_id: str) -> None:
+            self.events.append(("discard", turn_id))
+
+        async def run_shadow(self, turn_id: str) -> None:
+            self.events.append(("shadow", turn_id))
+
+    stores = Stores(tmp_path)
+    picker = _LifecyclePicker()
+    session, _provider = lane(stores, [description(), description()], picker=picker)
+    turn_ok = _turn()
+    asyncio.run(session.abandon((turn_ok,), reason="down"))
+    picker.events.clear()
+
+    asyncio.run(session.retry(turn_ok, commit=False))
+    assert picker.events == [("pick", turn_ok.key), ("shadow", turn_ok.key)]
+    assert session.retried(turn_ok) is True
+    assert picker.events == [("pick", turn_ok.key), ("shadow", turn_ok.key), ("commit", turn_ok.key)]
+
+    turn_drop = _turn_at("被撤回的一轮", datetime(2026, 10, 20, 3, 0, tzinfo=UTC))
+    asyncio.run(session.abandon((turn_drop,), reason="down"))
+    picker.events.clear()
+    asyncio.run(session.retry(turn_drop, commit=False))
+    assert picker.events == [("pick", turn_drop.key), ("shadow", turn_drop.key)]
+    session.withdraw(turn_drop)
+    assert picker.events == [("pick", turn_drop.key), ("shadow", turn_drop.key), ("discard", turn_drop.key)]

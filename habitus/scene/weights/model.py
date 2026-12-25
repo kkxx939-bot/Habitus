@@ -95,17 +95,23 @@ class DayCalendar:
 
 @dataclass(frozen=True)
 class LaneHistory:
-    """一条 lane 的历史：事、看不到的时段、日历。有事的日子都得有日历。"""
+    """一条 lane 的历史：事、看不到的时段、日历。有事的日子都得有日历。
+
+    ``excluded_segments``：训练侧显式屏蔽为 ``Answer.UNKNOWN`` 的 ``(日子, 词, 段号)``（如 P7a 有效「已做」反馈段），
+    不影响 ``cut_day`` 供给门禁的真实行为答案。
+    """
 
     lane: str
     events: tuple[Event, ...]
     unseen: tuple[Unseen, ...]
     calendars: Mapping[date, DayCalendar]
+    excluded_segments: frozenset[tuple[date, str, int]] = frozenset()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "events", tuple(self.events))
         object.__setattr__(self, "unseen", tuple(self.unseen))
         object.__setattr__(self, "calendars", MappingProxyType(dict(self.calendars)))
+        object.__setattr__(self, "excluded_segments", frozenset(self.excluded_segments))
         if any(item.lane != self.lane for item in self.events) or any(item.lane != self.lane for item in self.unseen):
             raise WeightsError("a lane history holds only its own lane")
         if any(day != calendar.day for day, calendar in self.calendars.items()):

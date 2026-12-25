@@ -23,9 +23,11 @@ from habitus.scene.weights.gate_model import (
     GateTable,
     Mode,
     Result,
+    SaidFeedback,
     SegmentAccount,
     Verdict,
     WordGate,
+    resolve_feedback,
 )
 from habitus.scene.weights.model import Answer, Event, WeightsError, require_aware
 
@@ -127,17 +129,38 @@ def _ordered(segments: Iterable[GateSegment]) -> list[GateSegment]:
     return ordered
 
 
-def _said(rules: GateRules, current: WordGate, answer: Answer, after_start: bool) -> tuple[Result, bool, WordGate]:
-    """说了的段：结果、进不进线、走过以后的状态。进静默时连错不清零。不知道的、做了但取走时他已经开始做了的：不算。"""
-
-    if answer is Answer.UNKNOWN or (answer is Answer.DONE and after_start):
-        return Result.UNCOUNTED, False, current
-    if answer is Answer.DONE:
-        return Result.RIGHT, True, WordGate(current.mode, 0, current.hits)
+def _miss(rules: GateRules, current: WordGate) -> WordGate:
     misses = current.misses + 1
     if current.mode is Mode.REMIND and misses >= rules.misses_to_silence:
-        return Result.WRONG, True, WordGate(Mode.SILENT, misses, 0)
-    return Result.WRONG, True, WordGate(current.mode, misses, current.hits)
+        return WordGate(Mode.SILENT, misses, 0)
+    return WordGate(current.mode, misses, current.hits)
+
+
+def _said(
+    rules: GateRules,
+    current: WordGate,
+    answer: Answer,
+    after_start: bool,
+    feedback: Sequence[SaidFeedback] = (),
+    ended_at: datetime | None = None,
+) -> tuple[Result, bool, bool | None, bool, WordGate]:
+    """说了的段（P7a 解耦）：结果、进不进线、进线方向（True 降线 / False 升线 / None 不进）、是否显式撞车、走过以后的状态。
+
+    优先级：显式撞车（做了且取走不早于开始）→ 有效显式反馈「负」（无论后来做没做一律说错升线）/「已做」（不算、不撞车、
+    不动状态）→ 原有行为答案口径。进静默时连错不清零。"""
+
+    if answer is Answer.DONE and after_start:
+        return Result.UNCOUNTED, False, None, True, current
+    effective = resolve_feedback(feedback, behavior_done=answer, ended_at=ended_at)
+    if effective is not None and effective.polarity == "负":
+        return Result.WRONG, True, False, False, _miss(rules, current)
+    if effective is not None and effective.polarity == "已做":
+        return Result.UNCOUNTED, False, None, False, current
+    if answer is Answer.UNKNOWN:
+        return Result.UNCOUNTED, False, None, False, current
+    if answer is Answer.DONE:
+        return Result.RIGHT, True, True, False, WordGate(current.mode, 0, current.hits)
+    return Result.WRONG, True, False, False, _miss(rules, current)
 
 
 def _silent(rules: GateRules, current: WordGate, answer: Answer, before: bool) -> tuple[Result, WordGate]:
@@ -166,47 +189,56 @@ class _Night:
 
     def account(self, segment: GateSegment) -> SegmentAccount:
         reached = first_reach(segment.moments, self.last_night.line)
-        before = None if reached is None else (segment.answer is Answer.DONE and reached[0] < segment.ended_at)
+        before = (
+            None
+            if reached is None
+            else (segment.answer is Answer.DONE and reached[0].astimezone(UTC) < segment.ended_at.astimezone(UTC))
+        )
         if segment.opened_at >= segment.ended_at:
-            bucket, counted, result = Bucket.NEVER_OPEN, False, None
+            bucket, counted, result, line_outcome, after_start = Bucket.NEVER_OPEN, False, None, None, False
         elif segment.said:
-            bucket, counted, result = self._said(segment)
+            bucket, counted, result, line_outcome, after_start = self._said(segment)
         else:
-            bucket, counted, result = self._unsaid(segment, reached, before)
+            bucket, counted, result, line_outcome = self._unsaid(segment, reached, before)
+            after_start = False
         if counted:
-            self.counted.append(segment.answer is Answer.DONE)
+            assert line_outcome is not None
+            self.counted.append(line_outcome)
         at, confidence = (None, None) if reached is None else reached
         return SegmentAccount(
-            segment.word, segment.number, segment.said, bucket, counted, result, before, at, confidence
+            segment.word, segment.number, segment.said, bucket, counted, result, before, at, confidence, after_start
         )
 
-    def _said(self, segment: GateSegment) -> tuple[Bucket, bool, Result]:
+    def _said(self, segment: GateSegment) -> tuple[Bucket, bool, Result, bool | None, bool]:
         word = segment.word
         self.taken[word] = self.taken.get(word, 0) + 1
         current = self.words.get(word, WordGate())
-        result, counted, self.words[word] = _said(self.rules, current, segment.answer, segment.said_after_start)
-        return Bucket.SAID, counted, result
+        result, counted, line_outcome, after_start, self.words[word] = _said(
+            self.rules, current, segment.answer, segment.said_after_start, segment.feedback, segment.ended_at
+        )
+        return Bucket.SAID, counted, result, line_outcome, after_start
 
     def _unsaid(
         self, segment: GateSegment, reached: GateMoment | None, before: bool | None
-    ) -> tuple[Bucket, bool, Result | None]:
+    ) -> tuple[Bucket, bool, Result | None, bool | None]:
         word = segment.word
         if segment.natural_count < self.rules.min_occurrences:
-            return Bucket.TOO_FEW, False, None
+            return Bucket.TOO_FEW, False, None, None
         if reached is None:
-            return Bucket.BELOW_LINE, False, None
+            return Bucket.BELOW_LINE, False, None, None
         if _at_limit(self.rules, self.taken.get(word, 0)):
-            return Bucket.DAILY_LIMIT, False, None
-        counted = segment.answer is not Answer.UNKNOWN
+            return Bucket.DAILY_LIMIT, False, None, None
+        counted = segment.answer is Answer.NOT_DONE or (segment.answer is Answer.DONE and bool(before))
+        line_outcome: bool | None = (segment.answer is Answer.DONE) if counted else None
         if self.last_night.gate_of(word).mode is Mode.REMIND:
-            return Bucket.NOT_TAKEN, counted, Result.UNCOUNTED
+            return Bucket.NOT_TAKEN, counted, Result.UNCOUNTED, line_outcome
         if word in self.resumed:
-            return Bucket.AFTER_RESUME, counted, Result.UNCOUNTED
+            return Bucket.AFTER_RESUME, counted, Result.UNCOUNTED, line_outcome
         result, after = _silent(self.rules, self.words.get(word, WordGate()), segment.answer, bool(before))
         self.words[word] = after
         if after.mode is Mode.REMIND:
             self.resumed.add(word)
-        return Bucket.SILENT, counted, result
+        return Bucket.SILENT, counted, result, line_outcome
 
     def line(self) -> float:
         """昨晚的线按先后一段一段加完，再夹一次。"""

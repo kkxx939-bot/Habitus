@@ -132,10 +132,10 @@ class SQLiteMemoryRecallLifecycleStore:
         values = self._targets(targets)
         if not values:
             return ()
-        timestamp = self._timestamp(used_at)
+        timestamp = _timestamp(used_at)
 
         def update(current: MemoryRecallState | None, target: MemoryRecallTarget) -> MemoryRecallState:
-            if current is None or not self._same_generation(current, target):
+            if current is None or not _same_generation(current, target):
                 return MemoryRecallState(
                     uri=target.uri,
                     document_revision=target.document_revision,
@@ -177,8 +177,8 @@ class SQLiteMemoryRecallLifecycleStore:
         compacted_at: datetime,
         expected_version: int,
     ) -> MemoryRecallState:
-        activity = self._timestamp(lifecycle_activity_at)
-        timestamp = self._timestamp(compacted_at)
+        activity = _timestamp(lifecycle_activity_at)
+        timestamp = _timestamp(compacted_at)
         if activity > timestamp:
             raise ValueError("memory lifecycle activity cannot follow compaction")
 
@@ -214,10 +214,10 @@ class SQLiteMemoryRecallLifecycleStore:
         retired_at: datetime,
         expected_version: int,
     ) -> MemoryRecallState:
-        timestamp = self._timestamp(retired_at)
+        timestamp = _timestamp(retired_at)
 
         def update(current: MemoryRecallState | None, value: MemoryRecallTarget) -> MemoryRecallState:
-            if current is None or not self._same_document(current, value):
+            if current is None or not _same_document(current, value):
                 raise MemoryRecallLifecycleError("cannot retire an unknown or stale memory lifecycle target")
             if current.version != expected_version:
                 raise MemoryRecallLifecycleError("memory lifecycle version changed before retirement")
@@ -245,20 +245,20 @@ class SQLiteMemoryRecallLifecycleStore:
         marked_at: datetime,
         expected_version: int,
     ) -> MemoryRecallState:
-        timestamp = self._timestamp(marked_at)
+        timestamp = _timestamp(marked_at)
 
         def update(current: MemoryRecallState | None, value: MemoryRecallTarget) -> MemoryRecallState:
             current_version = 0 if current is None else current.version
             if current_version != expected_version:
                 raise MemoryRecallLifecycleError("memory lifecycle version changed before candidate marking")
-            if current is not None and self._same_document(current, value):
+            if current is not None and _same_document(current, value):
                 if current.retired_at is not None:
                     raise MemoryRecallLifecycleError("memory retirement candidate state is invalid")
                 base = current
             else:
                 # 从没写过状态（没被用到、没压缩过），或内容已推进到新 revision：与 rank 看到的一致，
                 # 同一内容代沿用使用计数，活动时刻回落到文档的内容更新时刻。
-                same_generation = current is not None and self._same_generation(current, value)
+                same_generation = current is not None and _same_generation(current, value)
                 base = MemoryRecallState(
                     uri=value.uri,
                     document_revision=value.document_revision,
@@ -285,6 +285,13 @@ class SQLiteMemoryRecallLifecycleStore:
             )
 
         return self._update_targets((target,), update, "mark memory retirement candidate")[0]
+
+    def rebind_relation_revision(
+        self, uri: MemoryURI | str, *, created_at: datetime, from_revision: int, to_revision: int
+    ) -> MemoryRecallState | None:
+        return _rebind_relation_revision(
+            self, uri, created_at=created_at, from_revision=from_revision, to_revision=to_revision
+        )
 
     def delete_many(self, uris: tuple[MemoryURI, ...]) -> int:
         values = self._uris(uris)
@@ -321,7 +328,7 @@ class SQLiteMemoryRecallLifecycleStore:
                     (str(target.uri),),
                 ).fetchone()
                 current = None if row is None else self._state(row)
-                if current is not None and self._is_stale(current, target):
+                if current is not None and _is_stale(current, target):
                     result.append(current)
                     continue
                 state = update(current, target)
@@ -359,13 +366,13 @@ class SQLiteMemoryRecallLifecycleStore:
             (
                 str(state.uri),
                 state.document_revision,
-                cls._format_timestamp(state.document_created_at),
+                _format_timestamp(state.document_created_at),
                 state.useful_recall_count,
-                cls._optional_timestamp(state.last_useful_recall_at),
-                cls._optional_timestamp(state.lifecycle_activity_at),
-                cls._optional_timestamp(state.compacted_at),
-                cls._optional_timestamp(state.retire_candidate_at),
-                cls._optional_timestamp(state.retired_at),
+                _optional_timestamp(state.last_useful_recall_at),
+                _optional_timestamp(state.lifecycle_activity_at),
+                _optional_timestamp(state.compacted_at),
+                _optional_timestamp(state.retire_candidate_at),
+                _optional_timestamp(state.retired_at),
                 state.version,
             ),
         )
@@ -421,57 +428,116 @@ class SQLiteMemoryRecallLifecycleStore:
         return MemoryRecallState(
             uri=decode_memory_uri(row["uri"]),
             document_revision=_row_count(row, "document_revision"),
-            document_created_at=cls._parse_timestamp(row["document_created_at"]),
+            document_created_at=_parse_timestamp(row["document_created_at"]),
             useful_recall_count=_row_count(row, "useful_recall_count"),
-            last_useful_recall_at=cls._parse_optional_timestamp(row["last_useful_recall_at"]),
-            lifecycle_activity_at=cls._parse_optional_timestamp(row["lifecycle_activity_at"]),
-            compacted_at=cls._parse_optional_timestamp(row["compacted_at"]),
-            retire_candidate_at=cls._parse_optional_timestamp(row["retire_candidate_at"]),
-            retired_at=cls._parse_optional_timestamp(row["retired_at"]),
+            last_useful_recall_at=_parse_optional_timestamp(row["last_useful_recall_at"]),
+            lifecycle_activity_at=_parse_optional_timestamp(row["lifecycle_activity_at"]),
+            compacted_at=_parse_optional_timestamp(row["compacted_at"]),
+            retire_candidate_at=_parse_optional_timestamp(row["retire_candidate_at"]),
+            retired_at=_parse_optional_timestamp(row["retired_at"]),
             version=_row_count(row, "version"),
         )
 
-    @staticmethod
-    def _same_generation(state: MemoryRecallState, target: MemoryRecallTarget) -> bool:
-        return state.document_created_at == target.document_created_at
 
-    @staticmethod
-    def _same_document(state: MemoryRecallState, target: MemoryRecallTarget) -> bool:
-        return (
-            state.document_created_at == target.document_created_at
-            and state.document_revision == target.document_revision
+def _rebind_relation_revision(
+    store: SQLiteMemoryRecallLifecycleStore,
+    uri: MemoryURI | str,
+    *,
+    created_at: datetime,
+    from_revision: int,
+    to_revision: int,
+) -> MemoryRecallState | None:
+    """只改关联推进文档修订号时，原子重绑已有冷热行的 ``document_revision``，严格保留其余生命周期字段。"""
+
+    parsed = MemoryURI.parse(uri)
+    parsed.to_address()
+    if from_revision <= 0 or to_revision <= 0:
+        raise ValueError("memory recall lifecycle revision must be positive")
+    created = _timestamp(created_at)
+    if to_revision <= from_revision or (not store.initialized and not store.path.exists()):
+        return None
+    connection = store._connect()
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        has_table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (_TABLE,)
+        ).fetchone()
+        if has_table is None:
+            connection.rollback()
+            return None
+        row = connection.execute(f"SELECT * FROM {_TABLE} WHERE uri = ?", (str(parsed),)).fetchone()
+        if row is None:
+            connection.rollback()
+            return None
+        current = store._state(row)
+        if current.document_created_at != created or current.document_revision != from_revision:
+            connection.rollback()
+            return None
+        rebound = MemoryRecallState(
+            uri=current.uri,
+            document_revision=to_revision,
+            document_created_at=current.document_created_at,
+            useful_recall_count=current.useful_recall_count,
+            last_useful_recall_at=current.last_useful_recall_at,
+            lifecycle_activity_at=current.lifecycle_activity_at,
+            compacted_at=current.compacted_at,
+            retire_candidate_at=current.retire_candidate_at,
+            retired_at=current.retired_at,
+            version=current.version + 1,
         )
+        store._write(connection, rebound)
+        connection.commit()
+        return rebound
+    except MemoryRecallLifecycleError:
+        if connection.in_transaction:
+            connection.rollback()
+        raise
+    except Exception as exc:
+        if connection.in_transaction:
+            connection.rollback()
+        raise MemoryRecallLifecycleError("failed to rebind memory recall lifecycle relation revision") from exc
+    finally:
+        connection.close()
 
-    @staticmethod
-    def _is_stale(state: MemoryRecallState, target: MemoryRecallTarget) -> bool:
-        return state.document_created_at > target.document_created_at or (
-            state.document_created_at == target.document_created_at
-            and state.document_revision > target.document_revision
-        )
 
-    @staticmethod
-    def _timestamp(value: datetime) -> datetime:
-        return require_aware_utc(value, "memory recall lifecycle timestamp must include a timezone")
+def _same_generation(state: MemoryRecallState, target: MemoryRecallTarget) -> bool:
+    return state.document_created_at == target.document_created_at
 
-    @classmethod
-    def _optional_timestamp(cls, value: datetime | None) -> str | None:
-        return None if value is None else cls._format_timestamp(value)
 
-    @staticmethod
-    def _format_timestamp(value: datetime) -> str:
-        return format_utc_z(value)
+def _same_document(state: MemoryRecallState, target: MemoryRecallTarget) -> bool:
+    return (
+        state.document_created_at == target.document_created_at and state.document_revision == target.document_revision
+    )
 
-    @classmethod
-    def _parse_optional_timestamp(cls, value: object) -> datetime | None:
-        return None if value is None else cls._parse_timestamp(value)
 
-    @staticmethod
-    def _parse_timestamp(value: object) -> datetime:
-        return parse_utc_z(
-            value,
-            invalid="memory recall lifecycle stored timestamp is invalid",
-            naive="memory recall lifecycle stored timestamp lacks timezone",
-        )
+def _is_stale(state: MemoryRecallState, target: MemoryRecallTarget) -> bool:
+    return state.document_created_at > target.document_created_at or (
+        state.document_created_at == target.document_created_at and state.document_revision > target.document_revision
+    )
+
+
+def _timestamp(value: datetime) -> datetime:
+    return require_aware_utc(value, "memory recall lifecycle timestamp must include a timezone")
+
+
+def _optional_timestamp(value: datetime | None) -> str | None:
+    return None if value is None else _format_timestamp(value)
+
+
+def _format_timestamp(value: datetime) -> str:
+    return format_utc_z(value)
+
+
+def _parse_optional_timestamp(value: object) -> datetime | None:
+    return None if value is None else _parse_timestamp(value)
+
+
+def _parse_timestamp(value: object) -> datetime:
+    return parse_utc_z(
+        value,
+        invalid="memory recall lifecycle stored timestamp is invalid",
+        naive="memory recall lifecycle stored timestamp lacks timezone",
+    )
 
 
 __all__ = ["SQLiteMemoryRecallLifecycleStore"]

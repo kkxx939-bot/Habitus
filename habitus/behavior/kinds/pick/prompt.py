@@ -51,20 +51,49 @@ _PICK_RULES = """选词的规矩：
 - "# " 开头的行只是分组标题，不是词，不能选。"""
 
 
-def _new_section(unit: str) -> str:
+def _level_rule(max_level: int) -> str:
+    if max_level <= 1:
+        return "- 词表一共最多 1 层：不缩进的是第 1 层。词表已达最大层数，不能写新节点（new 一律填 null）。"
+    if max_level == 2:
+        return (
+            "- 词表一共最多 2 层：不缩进的是第 1 层，缩进一级的是第 2 层。"
+            "选中的词在第 1 层，只能填 first；在第 2 层，不能写新节点。"
+        )
+    if max_level == 3:
+        return (
+            "- 词表一共最多 3 层：不缩进的是第 1 层，缩进一级的是第 2 层，缩进两级的是第 3 层。"
+            "选中的词在第 1 层，可以填 first 和 second；在第 2 层，只能填 first；在第 3 层，不能写新节点。"
+        )
+    return (
+        f"- 词表一共最多 {max_level} 层：不缩进的是第 1 层，每多缩进一级层数加 1（最深到第 {max_level} 层）。"
+        f"选中的词在第 1 至第 {max_level - 2} 层，可以填 first 和 second；"
+        f"在第 {max_level - 1} 层，只能填 first；在第 {max_level} 层，不能写新节点。"
+    )
+
+
+def _name_rule(max_name_chars: int) -> str:
+    length = f"四个字左右，不超过 {max_name_chars} 个字" if max_name_chars >= 4 else f"不超过 {max_name_chars} 个字"
+    return (
+        f"- 名字和词表里的词同一个写法：一个动作 + 一种东西，{length}；不带替谁、在哪、哪个行业，"
+        "不带具体是哪一个（哪个人、哪个项目、哪一天），不按做法、工具命名，时间不进名字。"
+        "每一格配一句定义，只写一句，只说这一种是什么。"
+    )
+
+
+def _new_section(unit: str, *, max_level: int = 3, max_name_chars: int = 6) -> str:
     """【新节点：new】一节（裁定 101）；两条 lane 同一份文字，只有说这一条的那个词不同（会话"这一轮"、物理"这一段"）。"""
 
     return f"""【新节点：new】（可不填，默认填 null）
 - 只有同时满足这几条才填：pick 是词表里一个词的编号；这个词下面还有层数可长（见下）；{unit}的事是这个词里更具体的一种；这个词下面已有的下级都不是这件事；而且你拿得准。拿不准就填 null，{unit}记在选中的词上。
 - 新节点挂在你选中的那个词下面，位置由系统放，你不能指定挂到别处。它说的必须是选中的词那件事里更窄的一种，不能比选中的词宽，也不能和它无关。
 - 两个按顺序排的格子：first 是选中的词紧挨着的下一层，要写新节点就必须填 first；second 是 first 下面再细一层，可不填。不许只填 second。
-- 词表一共最多 3 层：不缩进的是第 1 层，缩进一级的是第 2 层，缩进两级的是第 3 层。选中的词在第 1 层，可以填 first 和 second；在第 2 层，只能填 first；在第 3 层，不能写新节点。
-- 名字和词表里的词同一个写法：一个动作 + 一种东西，四个字左右，不超过 6 个字；不带替谁、在哪、哪个行业，不带具体是哪一个（哪个人、哪个项目、哪一天），不按做法、工具命名，时间不进名字。每一格配一句定义，只写一句，只说这一种是什么。
+{_level_rule(max_level)}
+{_name_rule(max_name_chars)}
 
 """
 
 
-def session_system(vocabulary: Vocabulary) -> str:
+def session_system(vocabulary: Vocabulary, *, max_level: int = 3, max_name_chars: int = 6) -> str:
     return f"""你在给一个人和助手的对话编码。下面有一张固定的词表，每个词是一件事。请判断【这一轮】是什么，在下面选一项，并可选地写一个新节点。
 
 {SAMENESS_RULE}
@@ -81,7 +110,7 @@ def session_system(vocabulary: Vocabulary) -> str:
 
 {_PICK_RULES}
 
-{_new_section("这一轮")}【词表】
+{_new_section("这一轮", max_level=max_level, max_name_chars=max_name_chars)}【词表】
 {vocabulary_block(vocabulary)}
 
 只输出一个 JSON 对象，不要别的文字：
@@ -89,12 +118,12 @@ def session_system(vocabulary: Vocabulary) -> str:
 
 
 def session_user(material: str, earlier: Sequence[str], mine: Sequence[str], others: Sequence[str]) -> str:
-    """``mine`` 是这场对话里的记录、``others`` 是别的对话里的，各自已按时间排、带好编号（编号连着：先 ``mine`` 后 ``others``）。"""
+    """``mine`` 是这场对话里的记录（按时间排、带 ``1..M`` 编号可续接），``others`` 是别的对话里的记录（按时间排、以 ``- `` 列出、仅作参考不带编号）。"""
 
     earlier_text = "\n\n".join(earlier) if earlier else "（这场对话里之前没有别的轮）"
     mine_text = "\n".join(mine) if mine else "（还没有）"
     others_text = "\n".join(others) if others else "（还没有）"
-    return f"""【最近的记录】（编号、时刻、他当时说的、归到的词）
+    return f"""【最近的记录】（时刻、他当时说的、归到的词；只有「这场对话里的」带编号、可供 continue 续接，「别的对话里的」仅作参考、不带编号）
 这场对话里的：
 {mine_text}
 别的对话里的：
@@ -107,7 +136,7 @@ def session_user(material: str, earlier: Sequence[str], mine: Sequence[str], oth
 {material}"""
 
 
-def physical_system(vocabulary: Vocabulary) -> str:
+def physical_system(vocabulary: Vocabulary, *, max_level: int = 3, max_name_chars: int = 6) -> str:
     return f"""你在给一个人的现实活动编码：下面【这一段】是摄像头、手表看到的他做的一段活动，已经写成了一条记录。下面有一张固定的词表，每个词是一件事。请判断【这一段】是什么，在下面选一项，并可选地写一个新节点。
 
 {SAMENESS_RULE}
@@ -118,7 +147,7 @@ def physical_system(vocabulary: Vocabulary) -> str:
 
 {_PICK_RULES}
 
-{_new_section("这一段")}【词表】
+{_new_section("这一段", max_level=max_level, max_name_chars=max_name_chars)}【词表】
 {vocabulary_block(vocabulary)}
 
 只输出一个 JSON 对象，不要别的文字：

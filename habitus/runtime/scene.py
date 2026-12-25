@@ -34,6 +34,7 @@ from habitus.model_client import StructuredChatClient
 from habitus.runtime.behavior import BehaviorRuntimeComponents, behavior_domain_configs, retry_stage_of
 from habitus.runtime.conditions import SharedCalendar, local_calendar
 from habitus.runtime.daytime_log import daytime_log_of
+from habitus.runtime.foresight_feedback import FeedbackLog
 from habitus.runtime.foresight_said import said_log_of
 from habitus.runtime.generation import Generation
 from habitus.runtime.generation_gate import LaneGate
@@ -129,7 +130,7 @@ def build_generation(
         # 每一代开头重读放假数据（节假日在换代时判断）；两支与预测层读的是同一份，换了一起换
         refresh_calendar=scene.calendar.refresh if isinstance(scene.calendar, SharedCalendar) else None,
         closed_days=closed_days,
-        vocabulary=VocabularyCounter(kind_store, kind_store.config),
+        vocabulary=VocabularyCounter(kind_store, kind_store.config, zone=config.locale.zone()),
         marks=marks,
         clock=clock,
         retry=retry,
@@ -155,30 +156,36 @@ def foresight_wired(config: HabitusConfig, lane: str) -> bool:
 
 def lane_weights(config: HabitusConfig, lane: str) -> LaneWeights:
     """一支的权重表：存在这一支的语义树根下（``<scene_root>/<lane>/weights/<lane>/``），最晚一代之外留
-    ``lifecycle.fallback_generations`` 代。接了预测层的会话一支另接"说了"的流水（出口写、这里读），标出被提醒才做的（裁定 130）。"""
+    ``lifecycle.fallback_generations`` 代。接了预测层的会话一支另接"说了"的流水与显式反馈审计流水（出口写、这里读），
+    标出被提醒才做的（裁定 130、P7a）。"""
 
     store = WeightStore(
         scene_branch_root(config, lane), lane=lane, fallback_generations=config.lifecycle.fallback_generations
     )
     said = said_log_of(config, lane) if foresight_wired(config, lane) else None
-    return LaneWeights(store, weights_config(config), said=said)
+    feedback = FeedbackLog(said.root, lane=lane) if said is not None else None
+    return LaneWeights(store, weights_config(config), said=said, feedback=feedback)
 
 
 def lane_gate(config: HabitusConfig, lane: str) -> LaneGate:
     """一支的提醒表（裁定 128）：记录存在这一支的语义树根下（``<scene_root>/<lane>/gate/<lane>/``），和权重表读同一个根；
     门禁的规矩从 ``scene.gate`` 抄。接了预测层的会话一支另接白天判的文件（``<foresight_root>/<lane>/gate/``，这一步
-    顺带对账）和"说了"的流水（``<foresight_root>/<lane>/said/``，出口写、这里读，裁定 129、130）。记录和白天的文件由换代在
-    这一代写成以后按 ``scene.generation_kept_days`` 清（裁定 122）；流水不清（裁定 130）。"""
+    顺带对账）、"说了"的流水（``<foresight_root>/<lane>/said/``）和显式反馈审计流水（``<foresight_root>/<lane>/feedback/``，
+    出口写、这里读，裁定 129、130、P7a）。记录和白天的文件由换代在这一代写成以后按 ``scene.generation_kept_days`` 清
+    （裁定 122）；流水不清（裁定 130）。"""
 
     root = scene_branch_root(config, lane)
     wired = foresight_wired(config, lane)
+    said = said_log_of(config, lane) if wired else None
+    feedback = FeedbackLog(said.root, lane=lane) if said is not None else None
     return LaneGate(
         WeightStore(root, lane=lane, fallback_generations=config.lifecycle.fallback_generations),
         GateStore(root, lane=lane),
         weights_config(config),
         gate_rules(config),
         daytime=daytime_log_of(config, lane) if wired else None,
-        said=said_log_of(config, lane) if wired else None,
+        said=said,
+        feedback=feedback,
     )
 
 

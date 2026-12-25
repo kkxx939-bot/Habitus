@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
@@ -51,7 +52,7 @@ Observe = Callable[[ObservationStatus, str, Mapping[str, Any]], None]
 
 @dataclass(frozen=True)
 class OpenOpportunity:
-    """白天判交来的一次机会：哪一支、哪一天、哪件事、话、最晚时限、到线的时刻、这一段开段的时刻、这件事一天最多问几次。"""
+    """白天判交来的一次机会：哪一支、哪一天、哪件事、话、最晚时限、到线的时刻、这一段开段的时刻、这件事一天最多问几次，以及此刻把握。"""
 
     lane: str
     day: date
@@ -62,6 +63,19 @@ class OpenOpportunity:
     segment_started_at: datetime
     daily_limit: int | None
     level: int = 1
+    confidence: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.confidence is None:
+            return
+        if (
+            self.confidence is True
+            or self.confidence is False
+            or not math.isfinite(self.confidence)
+            or not 0.0 <= self.confidence <= 1.0
+        ):
+            raise ForesightError("open opportunity confidence must be a finite float in [0.0, 1.0]")
+        object.__setattr__(self, "confidence", float(self.confidence))
 
     @property
     def topic(self) -> tuple[str, date, str]:

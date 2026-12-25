@@ -343,17 +343,17 @@ def word_number(text: str, name: str) -> object:
 
 
 def record_lines(text: str) -> list[str]:
-    """【最近的记录】里带编号的各行（v4 起分"这场对话里的""别的对话里的"两段，段名与"（还没有）"不算）。"""
+    """【最近的记录】里的各条记录行（「这场对话里的」以 ``1. `` 编号、「别的对话里的」以 ``- `` 列出，段名与"（还没有）"不算）。"""
 
-    return [line for line in section(text, RECORDS_HEADER) if re.match(r"^\s*\d+\. ", line)]
+    return [line for line in section(text, RECORDS_HEADER) if re.match(r"^\s*(?:\d+\. |- )", line)]
 
 
 def record_number(text: str, said: str) -> int:
-    """【最近的记录】里含 ``said`` 的那一行的编号。"""
+    """【最近的记录】里含 ``said`` 的那一行的编号（仅「这场对话里的」带编号）。"""
 
     for line in record_lines(text):
         if said in line:
-            match = re.match(r"^\s*(\d+)", line)
+            match = re.match(r"^\s*(\d+)\. ", line)
             if match is None:
                 raise AssertionError(f"record line has no number: {line!r}")
             return int(match[1])

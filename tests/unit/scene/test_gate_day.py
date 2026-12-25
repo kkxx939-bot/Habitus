@@ -31,6 +31,7 @@ from habitus.scene.weights.gate_model import (
     GateTable,
     Mode,
     Result,
+    SaidFeedback,
     SaidMoment,
     WordGate,
     starting_table,
@@ -305,7 +306,26 @@ def test_tally_adds_up_every_number() -> None:
             _item("d", 1, ended_at=T("8:00"), bucket=Bucket.NEVER_OPEN, counted=False, result=None, confidence=0.8),
             _item("e", 1, bucket=Bucket.BELOW_LINE, counted=False, result=None, reached_at=None, confidence=None),
             _item("f", 1, answer=Answer.NOT_DONE, bucket=Bucket.SILENT, result=Result.MISPREDICTED, confidence=0.7),
-            _item("g", 1, said=True, bucket=Bucket.SAID, counted=False, result=Result.UNCOUNTED, confidence=0.7),
+            _item(
+                "g",
+                1,
+                said=True,
+                bucket=Bucket.SAID,
+                counted=False,
+                result=Result.UNCOUNTED,
+                confidence=0.7,
+                said_after_start=True,
+            ),
+            _item(
+                "g",
+                2,
+                said=True,
+                bucket=Bucket.SAID,
+                counted=False,
+                result=Result.UNCOUNTED,
+                confidence=0.7,
+                said_after_start=False,
+            ),
             _item("h", 1, answer=Answer.UNKNOWN, said=True, bucket=Bucket.SAID, counted=False, result=Result.UNCOUNTED),
         ],
         day=D1,
@@ -321,7 +341,7 @@ def test_tally_adds_up_every_number() -> None:
     assert found["said"] == {"unplaced": 1, "mismatched": 3, "after_start": 1, "shifted": 3}
     assert found["segments"] == {
         "never_open": 1,
-        "said": 4,
+        "said": 5,
         "too_few": 1,
         "below_line": 1,
         "daily_limit": 0,
@@ -329,12 +349,12 @@ def test_tally_adds_up_every_number() -> None:
         "silent": 1,
         "after_resume": 0,
     }
-    assert found["results"] == {"right": 1, "wrong": 1, "predicted": 0, "mispredicted": 1, "uncounted": 4}
+    assert found["results"] == {"right": 1, "wrong": 1, "predicted": 0, "mispredicted": 1, "uncounted": 5}
     assert (found["line"], found["target"]) == (0.62, 0.25)
-    # 有 loss 的：a1 做了 0.9、a2 没做 0.99999→夹到 0.9999、b1 做了 0.00001→夹到 0.0001、f1 没做 0.7、g1 做了 0.7；
+    # 有 loss 的：a1 做了 0.9、a2 没做 0.99999→夹到 0.9999、b1 做了 0.00001→夹到 0.0001、f1 没做 0.7、g1 做了 0.7、g2 做了 0.7；
     # c1、h1 不知道没有、d1 一开段就结束不算、e1 没到线没有
-    expected = -math.log(0.9) - math.log(1 - 0.9999) - math.log(0.0001) - math.log(1 - 0.7) - math.log(0.7)
-    assert found["loss_segments"] == 5
+    expected = -math.log(0.9) - math.log(1 - 0.9999) - math.log(0.0001) - math.log(1 - 0.7) - 2 * math.log(0.7)
+    assert found["loss_segments"] == 6
     assert found["loss_sum"] == pytest.approx(expected, abs=1e-12)
 
 
@@ -362,3 +382,53 @@ def test_tally_of_the_built_day_matches_its_record() -> None:
     assert found["loss_segments"] == 1
     assert found["loss_sum"] == pytest.approx(-math.log(HIGH), abs=1e-12)
     assert found["line"] == day.record.table.line
+
+
+def test_settle_day_decouples_explicit_feedback_and_collision_counting() -> None:
+    """P7a 经 ``settle_day``：``负``+DONE 推高线；``已做``+DONE 不算撞车且不动线；真撞车显式计 ``after_start=1``。"""
+
+    last_night = GateTable(target=0.2, line=0.6, words={"w": WordGate(Mode.REMIND, 1, 0)})
+    rejected = settle_day(
+        WEIGHTS,
+        EVENTS,
+        CALENDAR,
+        (),
+        CONFIG,
+        FINAL,
+        last_night,
+        None,
+        {"w": [(T("9:00"), T("9:05"))]},
+        feedback={"w": [(SaidFeedback("负", "option", T("9:10")),)]},
+    )
+    first = _entry(rejected, "w", 1)
+    assert (first.answer, first.result, first.counted, first.said_after_start) == (
+        Answer.DONE,
+        Result.WRONG,
+        True,
+        False,
+    )
+    assert rejected.record.table.line == pytest.approx(0.6 + 0.02 * (1.0 - 0.2))
+    assert rejected.record.table.words["w"] == WordGate(Mode.SILENT, 2, 0)
+    assert tally([rejected])["said"]["after_start"] == 0
+
+    already = settle_day(
+        WEIGHTS,
+        EVENTS,
+        CALENDAR,
+        (),
+        CONFIG,
+        FINAL,
+        last_night,
+        None,
+        {"w": [(T("9:00"), T("9:05"))]},
+        feedback={"w": [(SaidFeedback("已做", "option", T("9:10")),)]},
+    )
+    first = _entry(already, "w", 1)
+    assert (first.answer, first.result, first.counted, first.said_after_start) == (
+        Answer.DONE,
+        Result.UNCOUNTED,
+        False,
+        False,
+    )
+    assert already.record.table.line == 0.6 and already.record.table.words["w"] == WordGate(Mode.REMIND, 1, 0)
+    assert tally([already])["said"]["after_start"] == 0

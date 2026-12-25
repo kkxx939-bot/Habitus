@@ -13,12 +13,22 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, tzinfo
 from typing import Protocol
 
-from habitus.foundation.observability import NullObserver, ObservationEvent, ObservationStatus, Observer
-from habitus.memory.conversation import ConversationAddress, ConversationSummaryMatch, ConversationSummaryReader
+from habitus.foundation.observability import NullObserver, Observer
+from habitus.memory.conversation import (
+    ConversationAddress,
+    ConversationSummaryMatch,
+    ConversationSummaryReader,
+    summary_reader,
+)
 from habitus.memory.document import MemoryDocument
 from habitus.memory.model import MemoryAddress, MemoryKind
 from habitus.memory.recall import MemoryRecallLifecycle, MemoryRecallTarget, MemoryTemperature
-from habitus.memory.retrieval.acknowledgement import MemoryColdProbeExpander, account_use
+from habitus.memory.retrieval.acknowledgement import (
+    MemoryColdProbeExpander,
+    assemble_and_account,
+    search_observation_event,
+    skipped_accounting_event,
+)
 from habitus.memory.retrieval.assembler import MemoryContextAssembler
 from habitus.memory.retrieval.catalog import CatalogCard, MemoryCatalog, MemoryCatalogReader
 from habitus.memory.retrieval.context import ConversationSearchContext, ConversationSearchContextReader
@@ -110,19 +120,29 @@ class _Found:
                 if full:
                     self.full_records.add(key)
                 return key
-        key = f"r{len(self.records) + 1}"
-        self.records[key] = record
+        self.records[key := f"r{len(self.records) + 1}"] = record
         if full:
             self.full_records.add(key)
         return key
 
-    def summary_id(self, match: ConversationSummaryMatch) -> str:
+    def summary_id(self, match: ConversationSummaryMatch, *, prefer_new: bool = False) -> str:
         for key, value in self.summaries.items():
             if value.reference.identity == match.reference.identity:
+                if prefer_new and value.content != match.content:
+                    self.summaries[key] = match
                 return key
-        key = f"s{len(self.summaries) + 1}"
-        self.summaries[key] = match
+        self.summaries[key := f"s{len(self.summaries) + 1}"] = match
         return key
+
+    def collect_card(self, card: CatalogCard, cards: list[CatalogCard], skipped_cold: list[str]) -> None:
+        if card.temperature is MemoryTemperature.COLD_2:
+            if card in cards or card.uri in self.card_targets:
+                return
+            if self.cold_picked:
+                skipped_cold.append(card.path)
+                return
+            self.cold_picked = True
+        cards.append(card)
 
 
 class SearchService:
@@ -159,7 +179,9 @@ class SearchService:
         self.config = resolved
         self.steps = SearchSteps(client, config=resolved)
         self.assembler = MemoryContextAssembler(zone=zone, config=resolved)
-        self.relation_expander = RelationExpander(snapshot_reader=snapshot_reader, config=resolved)
+        self.relation_expander = RelationExpander(
+            snapshot_reader=snapshot_reader, config=resolved, recall_lifecycle=recall_lifecycle
+        )
         self.cold_probe_expander = cold_probe_expander
         self.summary_use_recorder = summary_use_recorder
         self.summary_expander = summary_expander
@@ -193,7 +215,7 @@ class SearchService:
             else self._selected(found, found.used, request.limit)
         )
         result = await self._hand_over(request.query, request.kinds, selected, found, now, deadline)
-        self.observer.record(_search_event(result, started))
+        self.observer.record(search_observation_event(result, started))
         return result
 
     async def _look(
@@ -251,12 +273,16 @@ class SearchService:
         now: datetime,
         deadline: float,
     ) -> MemorySearchResult:
-        """补一跳关系、在剩下的时间里记账，再拼成上下文。"""
+        """补一跳关系、先按预算裁切再在剩下的时间里记账，最后交出上下文。"""
 
         memories, records, summaries = selected
         memories = await self._relations(memories, deadline)
-        accounting = await account_use(
+        assembly, accounting = await assemble_and_account(
             memories,
+            records=records,
+            summaries=summaries,
+            notes=tuple(found.notes),
+            assembler=self.assembler,
             targets=found.card_targets,
             used_at=now,
             seconds=max(0.0, deadline - time.monotonic() - 0.05),
@@ -265,11 +291,8 @@ class SearchService:
         )
         if accounting.skipped:
             found.degrade(MemorySearchDegradationStage.RECALL_LIFECYCLE, accounting.error_type or "TimeoutError")
-            self.observer.record(_skipped_accounting(accounting.skipped, accounting.error_type))
-        await self._record_summary_use(summaries, now, deadline, found.degrade)
-        assembly = self.assembler.assemble(
-            accounting.memories, records=records, summaries=summaries, notes=tuple(found.notes)
-        )
+            self.observer.record(skipped_accounting_event(accounting.skipped, accounting.error_type))
+        await self._record_summary_use(assembly.summaries, now, deadline, found.degrade)
         return MemorySearchResult(
             query=query,
             kinds=kinds,
@@ -337,6 +360,7 @@ class SearchService:
         degrade: Callable[[MemorySearchDegradationStage, BaseException | str], None],
     ) -> None:
         cards: list[CatalogCard] = []
+        skipped_cold: list[str] = []
         for item in plan.read:
             if item in found.records:
                 found.full_records.add(item)
@@ -345,21 +369,15 @@ class SearchService:
             if card is None:
                 found.notes.append(f"清单里没有 {item}，没有读。")
                 continue
-            if card.temperature is MemoryTemperature.COLD_2:
-                if found.cold_picked:
-                    continue
-                found.cold_picked = True
-            cards.append(card)
+            found.collect_card(card, cards, skipped_cold)
         if plan.card_keywords and catalog.unlisted_count:
             matched = await asyncio.to_thread(
                 self.catalog.match_unlisted, catalog, plan.card_keywords, self.config.max_reads_per_round, now=found.now
             )
             for card in matched:
-                if card.temperature is MemoryTemperature.COLD_2:
-                    if found.cold_picked:
-                        continue
-                    found.cold_picked = True
-                cards.append(card)
+                found.collect_card(card, cards, skipped_cold)
+        if skipped_cold:
+            found.notes.append(f"最冷卡片每次检索最多展开 1 张，本次跳过：{'、'.join(dict.fromkeys(skipped_cold))}。")
         await self._read_cards(tuple(cards), found)
         if plan.records is not None:
             try:
@@ -421,21 +439,23 @@ class SearchService:
                 found.notes.append(f"关键词在记录里命中 {total} 条，只给了命中词最多的 {len(hits)} 条。")
 
     async def _find_summaries(self, query: SourceQuery, found: _Found) -> None:
-        matches = await asyncio.to_thread(self.summaries.walk)
+        matches = await asyncio.to_thread(
+            summary_reader.walk_summaries, self.summaries, date_from=query.date_from, date_to=query.date_to
+        )
         selected: list[tuple[int, ConversationSummaryMatch]] = []
         for match in matches:
             if not _overlaps(match, query.date_from, query.date_to, self.zone):
                 continue
-            hits = keyword_hits(match.content, query.keywords) if query.keywords else 1
+            hits = _summary_hits(match, query.keywords)
             if hits:
                 selected.append((hits, match))
         selected.sort(key=lambda item: (-item[0], -item[1].started_at.timestamp(), item[1].reference.identity))
+        max_chars = self.summaries.config.max_record_chars
         for _hits, match in selected[: self.config.max_summary_hits]:
+            match = summary_reader.focus_summary_match(match, query.keywords, max_chars=max_chars)
             if self.summary_expander is not None:
-                match = await asyncio.to_thread(
-                    self.summary_expander.expand, match, max_chars=self.summaries.config.max_record_chars
-                )
-            found.summary_id(match)
+                match = await asyncio.to_thread(self.summary_expander.expand, match, max_chars=max_chars)
+            found.summary_id(match, prefer_new=bool(query.keywords))
 
     def _materials(self, found: _Found) -> str:
         blocks: list[str] = []
@@ -543,46 +563,26 @@ class SearchService:
 
 
 def _overlaps(match: ConversationSummaryMatch, date_from: date | None, date_to: date | None, zone: tzinfo) -> bool:
-    start = match.started_at.astimezone(zone).date()
-    end = match.ended_at.astimezone(zone).date()
-    return (date_to is None or start <= date_to) and (date_from is None or end >= date_from)
-
-
-def _skipped_accounting(skipped: int, error_type: str | None) -> ObservationEvent:
-    return ObservationEvent(
-        category="retrieval",
-        operation="use_accounting",
-        status=ObservationStatus.DEGRADED,
-        duration_seconds=0.0,
-        attributes={"skipped": skipped, "error_type": error_type or "TimeoutError"},
+    return (date_to is None or match.started_at.astimezone(zone).date() <= date_to) and (
+        date_from is None or match.ended_at.astimezone(zone).date() >= date_from
     )
 
 
-def _search_event(result: MemorySearchResult, started: float) -> ObservationEvent:
-    return ObservationEvent(
-        category="retrieval",
-        operation="search",
-        status=ObservationStatus.DEGRADED if result.degradations else ObservationStatus.SUCCESS,
-        duration_seconds=max(0.0, time.monotonic() - started),
-        attributes={
-            "rounds": result.rounds,
-            "memories": len(result.memories),
-            "records": len(result.records),
-            "summaries": len(result.summaries),
-            "timed_out": result.timed_out,
-            "degradations": len(result.degradations),
-            "result_count": len(result.memories) + len(result.records) + len(result.summaries),
-        },
+def _summary_hits(match: ConversationSummaryMatch, keywords: tuple[str, ...]) -> int:
+    if not keywords:
+        return 1
+    return keyword_hits(summary_reader.summary_search_text(match.summary), keywords) or keyword_hits(
+        summary_reader.strip_summary_chrome(match.content), keywords
     )
 
 
 def _record_judge_failure(found: _Found, error: BaseException) -> None:
     found.degrade(MemorySearchDegradationStage.JUDGE, error)
     failure = model_failure(error)
-    keep = found.rounds > 1 or failure is None or failure.rule is ModelErrorRule.INPUT
-    if (found.cards or found.records or found.summaries) and keep:
-        kind = None if failure is None else failure.cause_kind
-        reason = f"未能完成：{BRIEFS[kind]}" if kind is not None else "出现异常，"
+    if (found.cards or found.records or found.summaries) and (
+        found.rounds > 1 or failure is None or failure.rule is ModelErrorRule.INPUT
+    ):
+        reason = f"未能完成：{BRIEFS[failure.cause_kind]}" if failure and failure.cause_kind else "出现异常，"
         found.notes.append(f"查资料的判断阶段{reason}交出的是已经找到的材料。")
         return
     found.model_down = True
@@ -591,9 +591,8 @@ def _record_judge_failure(found: _Found, error: BaseException) -> None:
 
 def _model_down_note(error: BaseException) -> str:
     failure = model_failure(error)
-    kind = None if failure is None else failure.cause_kind
-    if kind is not None:
-        return f"查资料用的模型这次没能用：{BRIEFS[kind]}所以只交出了档案。"
+    if failure is not None and failure.cause_kind is not None:
+        return f"查资料用的模型这次没能用：{BRIEFS[failure.cause_kind]}所以只交出了档案。"
     return "查资料用的模型这次没给出能用的答复，所以只交出了档案。"
 
 

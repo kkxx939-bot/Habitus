@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -40,6 +41,7 @@ def vocabulary_picker(
     domain: BehaviorDomainConfigs,
     *,
     ports: tuple[RecentRecords, TurnNotes, CrossSessionThreads | None] | None = None,
+    zone: tzinfo | None = None,
 ) -> WordPicker:
     """这一支的选词器：答复结构不合格时带着错误重问 ``pick_retries`` 次（另起一个结构化客户端，只换重问次数）；两支的选词器
     都拿这一支的词表状态（每一条现读、写新节点）；【最近的记录】的读口、写口与跨会话线程的存储只有会话一支给
@@ -58,6 +60,7 @@ def vocabulary_picker(
         notes=notes,
         threads=threads,
         verifier_caller=None if threads is None else KindModelCaller(_verifier_client(chat), config=kinds),
+        zone=zone,
     )
 
 

@@ -6,9 +6,10 @@
 2. 这一段里有一条仍在活跃租约内、还没问到、没过时限的领取：恰好一条就沿用它（身份、冻结的形成时刻和话、持有人都不动；
    同日旧格式的身份和迟到事件把段号切开的都这样接上）；不止一条（合并、重切以后归属说不清）这一段先不挂。租约过期仍未
    问到的不再锁死这一段，落入第 3 步按名额签发新身份，供当前在用的任意宿主领取。
-3. 没有活跃租约内的领取：清单里恰好有一条这一段的、没人领的就沿用它的身份（刷新形成时刻、时限和话），否则分一个新身份
-   ``<lane>.<YYYYMMDD>.<词>.r<序号>``。这两种都先看名额：已经说了的 + 租约还在、还没问到的别的领取 + 这一条不能超过一天
-   最多问几次；租约过期还没问到的不占名额。
+3. 没有活跃租约内的领取：清单里恰好有一条这一段的、没人领的就沿用它的身份与首次到线锚点（保住原形成时刻与冻结把握，
+   仅刷新时限和话；旧文件缺把握时补填），否则分一个新身份 ``<lane>.<YYYYMMDD>.<词>.r<序号>``（同段已有过期领取时沿用
+   其最早首次到线锚点）。这两种都先看名额：已经说了的 + 租约还在、还没问到的别的领取 + 这一条不能超过一天最多问几次；
+   租约过期还没问到的不占名额。
 
 序号存在 ``outlet/sequences.json``，取它与盘上（清单、领取、流水）已有的最大号再加一，重启、清扫以后也不复用；顺手清掉两天
 以前的键。
@@ -17,7 +18,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from habitus.foundation.observability import ObservationStatus
 from habitus.infrastructure.store.filesystem import DurablePathIntegrityError
@@ -89,6 +90,10 @@ def _feedback_ids(book: ClaimBook, lane: str, day: date, cache: dict[tuple[str, 
     return cache[bucket]
 
 
+def _utc(moment: datetime) -> datetime:
+    return moment.astimezone(UTC)
+
+
 def _resolve(
     opportunity: OpenOpportunity,
     claims: Mapping[str, ClaimRecord],
@@ -98,16 +103,16 @@ def _resolve(
     counters: dict[str, int],
     now: datetime,
 ) -> OpenRequest | None:
-    topic, opened = opportunity.topic, opportunity.segment_started_at
-    if any(line.word == opportunity.kind_token and line.reached_at >= opened for line in said):
+    topic, opened_utc, now_utc = opportunity.topic, _utc(opportunity.segment_started_at), _utc(now)
+    if any(line.word == opportunity.kind_token and _utc(line.reached_at) >= opened_utc for line in said):
         return None
-    mine = [claim for claim in claims.values() if claim.request.topic == topic and claim.request.formed_at >= opened]
+    mine = [c for c in claims.values() if c.request.topic == topic and _utc(c.request.formed_at) >= opened_utc]
     if any(claim.asked is not None for claim in mine):
         return None
     live = [
-        claim
-        for claim in mine
-        if claim.holder is not None and claim.holder.lease_until > now and claim.request.deadline > now
+        c
+        for c in mine
+        if c.holder is not None and _utc(c.holder.lease_until) > now_utc and _utc(c.request.deadline) > now_utc
     ]
     if len(live) == 1:
         return with_limit(live[0].request, opportunity.daily_limit)
@@ -116,27 +121,45 @@ def _resolve(
     if opportunity.daily_limit is not None and day_usage(claims, said, topic, now) + 1 > opportunity.daily_limit:
         return None
     unclaimed = [
-        row for row in previous if row.topic == topic and row.formed_at >= opened and row.request_id not in claims
+        r for r in previous if r.topic == topic and _utc(r.formed_at) >= opened_utc and r.request_id not in claims
     ]
     if len(unclaimed) == 1:
-        request_id = unclaimed[0].request_id
+        held = unclaimed[0]
+        request_id = held.request_id
+        formed_at = held.formed_at
+        confidence = opportunity.confidence if held.confidence is None else held.confidence
     else:
         request_id = _allocate(
             opportunity,
             counters,
             (*claims, *(row.request_id for row in previous), *_ids(said), *feedback_ids),
         )
+        formed_at, confidence = _first_anchor(mine, opportunity)
     return OpenRequest(
         request_id,
         opportunity.kind_token,
         opportunity.text,
         opportunity.deadline,
-        opportunity.formed_at,
+        formed_at,
         opportunity.level,
         opportunity.day,
         opportunity.lane,
         opportunity.daily_limit,
+        confidence,
     )
+
+
+def _first_anchor(mine: Sequence[ClaimRecord], opportunity: OpenOpportunity) -> tuple[datetime, float | None]:
+    """同段历史上已有过期领取时，沿用其最早首次到线的形成时刻与冻结把握；否则用本轮机会。"""
+
+    if not mine:
+        return opportunity.formed_at, opportunity.confidence
+    ordered = sorted(mine, key=lambda item: (item.request.formed_at.astimezone(UTC), item.request.request_id))
+    confidence = next(
+        (item.request.confidence for item in ordered if item.request.confidence is not None),
+        opportunity.confidence,
+    )
+    return ordered[0].request.formed_at, confidence
 
 
 def _ids(said: Iterable[SaidLine]) -> list[str]:

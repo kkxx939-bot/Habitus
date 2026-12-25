@@ -41,7 +41,9 @@ from tests.lock_store import ProcessLocalLockStore
 MAXIMUM = 4_000
 
 
-def _extract(text: object, *, tool_name: str | None = None, tool_status: str | None = None, maximum: int = MAXIMUM) -> str:
+def _extract(
+    text: object, *, tool_name: str | None = None, tool_status: str | None = None, maximum: int = MAXIMUM
+) -> str:
     output = ToolResultExtractor(maximum).extract(text, tool_name=tool_name, tool_status=tool_status)
     assert len(output) <= maximum
     return output
@@ -100,7 +102,10 @@ def test_lines_that_differ_only_in_numbers_fold_and_name_the_values_that_differ(
     output = _extract("\n".join(lines))
 
     assert output.count("WARN retry") == 1
-    assert "〔只差数字的行另有 299 处：第 52、53、54、55、56 行 等；与本行不同的值：51、52、53、54、55、56、57、58 等〕" in output
+    assert (
+        "〔只差数字的行另有 299 处：第 52、53、54、55、56 行 等；与本行不同的值：51、52、53、54、55、56、57、58 等〕"
+        in output
+    )
     assert "同样的行" not in output
 
 
@@ -153,8 +158,18 @@ def test_r7_a_mid_output_traceback_with_folded_frames_keeps_the_exception_line()
     pad = [f"ok line {number}" for number in range(3_000)]
     frames: list[str] = []
     for depth in range(40):
-        frames += [f'  File "/srv/app/handlers.py", line {100 + depth}, in handle', f"    return dispatch(req, depth={depth})"]
-    lines = [*pad[:1_500], "Traceback (most recent call last):", *frames, "    lookup(row)", "KeyError: 'user_id'", *pad[1_500:]]
+        frames += [
+            f'  File "/srv/app/handlers.py", line {100 + depth}, in handle',
+            f"    return dispatch(req, depth={depth})",
+        ]
+    lines = [
+        *pad[:1_500],
+        "Traceback (most recent call last):",
+        *frames,
+        "    lookup(row)",
+        "KeyError: 'user_id'",
+        *pad[1_500:],
+    ]
     output = _extract("\n".join(lines), tool_name="bash", tool_status="error", maximum=1_500)
 
     assert "Traceback (most recent call last):" in output
@@ -213,7 +228,15 @@ def test_plain_output_keeps_the_ending_then_the_beginning_and_names_the_omitted_
 
 
 def test_text_lists_its_section_headers() -> None:
-    lines = ["# Report", "", *_normal_lines(800), "## Details", *_normal_lines(800), "SHORT TEST SUMMARY INFO", "2026-10-26 12:00:00"]
+    lines = [
+        "# Report",
+        "",
+        *_normal_lines(800),
+        "## Details",
+        *_normal_lines(800),
+        "SHORT TEST SUMMARY INFO",
+        "2026-10-26 12:00:00",
+    ]
     output = _extract("\n".join(lines))
 
     assert "段标题：第 1 行 # Report | 第 803 行 ## Details | 第 1604 行 SHORT TEST SUMMARY INFO" in output
@@ -244,7 +267,9 @@ def test_tr05_exit_code_zero_is_not_a_non_zero_exit_code() -> None:
     lines[100] = "process finished with exit code 0"
     assert _diagnostic_summary(_extract("\n".join(lines))) is None
     lines[200] = "process finished with exit code 3"
-    assert _diagnostic_summary(_extract("\n".join(lines))) == "诊断行：非零退出码 1（行数，同一行可属多类）；去重后 1 处。"
+    assert (
+        _diagnostic_summary(_extract("\n".join(lines))) == "诊断行：非零退出码 1（行数，同一行可属多类）；去重后 1 处。"
+    )
 
 
 def test_tr06_an_encoded_run_of_600_characters_is_described() -> None:
@@ -277,12 +302,29 @@ def test_tr16_panic_abort_and_segfault_are_fatal() -> None:
 
 
 def test_the_content_kind_table_is_ordered_as_the_ruling_lists_it() -> None:
-    assert [rule.kind for rule in CONTENT_KINDS] == ["空", "类二进制", "JSON", "XML", "TSV", "CSV", "YAML", "代码", "纯文本"]
+    assert [rule.kind for rule in CONTENT_KINDS] == [
+        "空",
+        "类二进制",
+        "JSON",
+        "XML",
+        "TSV",
+        "CSV",
+        "YAML",
+        "代码",
+        "纯文本",
+    ]
     assert all(rule.criterion for rule in CONTENT_KINDS)
 
 
 def test_code_keeps_imports_symbols_and_both_ends_and_is_not_scanned_for_error_words() -> None:
-    source = ["import os", "from pathlib import Path", "", "class Loader:", "    def load(self):", "        raise ValueError('bad value')"]
+    source = [
+        "import os",
+        "from pathlib import Path",
+        "",
+        "class Loader:",
+        "    def load(self):",
+        "        raise ValueError('bad value')",
+    ]
     source += [f"    def step_{number}(self):\n        raise RuntimeError('error {number}')" for number in range(1_500)]
     text = "\n".join(f"{number}\t{line}" for number, line in enumerate("\n".join(source).split("\n"), 1))
     output = _extract(text, tool_name="Read")
@@ -358,14 +400,23 @@ def test_yaml_keeps_its_top_level_keys() -> None:
 
 
 def test_a_log_made_of_key_value_lines_is_not_yaml() -> None:
-    lines = ["Traceback (most recent call last):", '  File "a.py", line 1, in <module>', "KeyError: 'a'", *_normal_lines(3_000)]
+    lines = [
+        "Traceback (most recent call last):",
+        '  File "a.py", line 1, in <module>',
+        "KeyError: 'a'",
+        *_normal_lines(3_000),
+    ]
     output = _extract("\n".join(lines))
     assert _kind(output) == "纯文本"
     assert "KeyError: 'a'" in output
 
 
 def test_xml_keeps_root_and_child_counts() -> None:
-    text = "<feed version='2'>" + "".join(f"<entry id='{index}'><title>t{index}</title></entry>" for index in range(3_000)) + "</feed>"
+    text = (
+        "<feed version='2'>"
+        + "".join(f"<entry id='{index}'><title>t{index}</title></entry>" for index in range(3_000))
+        + "</feed>"
+    )
     output = _extract(text)
 
     assert _kind(output) == "XML"
@@ -413,7 +464,17 @@ def test_the_incrementally_tracked_length_is_the_rendered_length(monkeypatch: py
         return rendered
 
     monkeypatch.setattr(tool_result_extraction._Layout, "render", checked)
-    pool = ["ok", "", "ERROR boom 1", "WARN retry 2", "x" * 450, "KeyError: 'k'", "A" * 700, "y" * 199 + " error", "中文失败"]
+    pool = [
+        "ok",
+        "",
+        "ERROR boom 1",
+        "WARN retry 2",
+        "x" * 450,
+        "KeyError: 'k'",
+        "A" * 700,
+        "y" * 199 + " error",
+        "中文失败",
+    ]
     for maximum in (128, 333, 1_000, 4_000):
         for separator in ("\n", "\r\n"):
             lines = [pool[(index * 7 + maximum) % len(pool)] for index in range(400)]
@@ -454,7 +515,16 @@ def test_a_log_read_back_with_two_layers_of_line_numbers_keeps_its_diagnostics()
 def test_a_numbered_dump_with_gaps_in_the_numbers_is_still_code() -> None:
     """``cat -n | grep -v`` 去掉空行后行号有缺口：仍按行号前缀去掉再分类，不认成两列的 TSV。"""
 
-    source = ["import os", "", "from pathlib import Path", "", "class Foo:", "    def bar(self):", "        return 1", ""]
+    source = [
+        "import os",
+        "",
+        "from pathlib import Path",
+        "",
+        "class Foo:",
+        "    def bar(self):",
+        "        return 1",
+        "",
+    ]
     source += ["def main():", "    print(Path(os.getcwd()))", ""]
     dump = "\n".join(f"{number:6}\t{line}" for number, line in enumerate(source * 30, 1) if line.strip())
     output = _extract(dump, tool_name="Bash")
@@ -618,10 +688,18 @@ def _claude_code_turn(tool_content: object) -> list[dict[str, object]]:
             "type": "assistant",
             "message": {
                 "role": "assistant",
-                "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"file_path": "/tmp/shot.png"}}],
+                "content": [
+                    {"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"file_path": "/tmp/shot.png"}}
+                ],
             },
         },
-        {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": tool_content}]}},
+        {
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": tool_content}],
+            },
+        },
         {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "看到了"}]}},
     ]
 
@@ -642,7 +720,10 @@ def test_image_only_tool_results_are_stored_as_a_description(payload_chars: int)
     reduced = ConversationToolResultReducer().reduce(result)
 
     assert reduced.content_mode is ConversationToolResultContentMode.OMITTED
-    assert reduced.content == f"工具结果只有媒体、没有文字，原始载荷未保存：image（image/png，载荷 {payload_chars:,} 字节）。"
+    assert (
+        reduced.content
+        == f"工具结果只有媒体、没有文字，原始载荷未保存：image（image/png，载荷 {payload_chars:,} 字节）。"
+    )
     assert reduced.original_size_bytes == payload_chars
     assert reduced.original_sha256 == hashlib.sha256(payload.encode()).hexdigest()
 
@@ -719,3 +800,201 @@ def test_the_write_path_summarizes_a_read_result_by_its_content(tmp_path: Path) 
     assert _kind(stored.content) == "纯文本"
     assert "ERROR: replica 3 refused the write" in stored.content
     assert live.messages[1].content == {"file_path": "/repo/big.log"}  # 调用本身（含路径）全量在记忆里
+
+
+# ---------------------------------------------------------------- BUG-22：结构化 JSON 诊断与关键字段优先摘录
+
+
+@pytest.mark.parametrize("as_json_text", [False, True])
+@pytest.mark.parametrize("maximum", [1_000, MAXIMUM])
+def test_bug22_json_large_early_content_keeps_late_exit_code_status_and_stderr(
+    as_json_text: bool, maximum: int
+) -> None:
+    """BUG-22：字母序靠前的 50KB+ content 不能吃光预算把靠后的 exit_code / status / stderr 切丢。"""
+
+    payload = {
+        "content": "normal output record line\n" * 2_500,
+        "exit_code": 1,
+        "status": "error",
+        "stderr": 'Traceback (most recent call last):\n  File "/srv/app/run.py", line 42, in main\nPermissionError: denied',
+    }
+    raw: object = json.dumps(payload) if as_json_text else payload
+    output = _extract(raw, tool_name="Bash", tool_status="error", maximum=maximum)
+
+    assert _kind(output) == "JSON"
+    assert "关键字段：" in output
+    assert "exit_code" in output
+    assert "status" in output
+    assert "PermissionError: denied" in output
+    assert "normal output record line" in output  # 头部样例与尾部诊断并存
+    assert '"exit_code":' in output  # 尾部原文片段也留下来
+
+
+def test_bug22_pretty_printed_json_captures_buried_traceback_in_ordinary_output_field() -> None:
+    """多行缩进 JSON 的普通 output 字段中段埋有 Traceback / KeyError：诊断摘要与正文摘录均捕获且不被 content 挤掉。"""
+
+    payload = {
+        "content": "benign record line of prose " * 2_000,
+        "output": "\n".join(
+            [
+                *[f"step {index:04d} ok" for index in range(500)],
+                "Traceback (most recent call last):",
+                '  File "/srv/app/worker.py", line 88, in dispatch',
+                "    return table[key]",
+                "KeyError: 'foo'",
+                *[f"step {index:04d} ok" for index in range(500, 1_000)],
+            ]
+        ),
+        "status": "completed",
+    }
+    output = _extract(json.dumps(payload, indent=2), tool_name="RunJob", tool_status="completed")
+
+    assert _kind(output) == "JSON"
+    assert "字段诊断：" in output
+    assert "Traceback (most recent call last):" in output
+    assert "KeyError: 'foo'" in output
+    assert '"status": "completed"' in output
+
+
+def test_bug22_pretty_printed_json_string_array_captures_embedded_error() -> None:
+    """多行 JSON 中普通字符串数组（如 logs）中段的 Traceback / KeyError 同样被捕获。"""
+
+    payload = {
+        "content": "filler prose text " * 2_500,
+        "logs": [
+            *[f"log line {index} ok" for index in range(400)],
+            "Traceback (most recent call last):",
+            '  File "/srv/app/jobs.py", line 19, in run',
+            "KeyError: 'foo'",
+            *[f"log line {index} ok" for index in range(400, 800)],
+        ],
+    }
+    output = _extract(json.dumps(payload, indent=2), maximum=2_500)
+
+    assert _kind(output) == "JSON"
+    assert "字段诊断：" in output
+    assert "KeyError: 'foo'" in output
+
+
+def test_bug22_json_long_stderr_keeps_traceback_tail_and_normalized_late_keys() -> None:
+    """超长 stderr 保留尾行异常；超过 32 个前置键与大小写/连字符变体键名也能优先摘录。"""
+
+    payload: dict[str, object] = {f"a{index:02d}": f"filler {index} " * 120 for index in range(45)}
+    payload.update(
+        {
+            "EXIT-CODE": 2,
+            "Status": "FAILED",
+            "stderr": "\n".join(
+                [
+                    *[f"debug trace {index}" for index in range(1_500)],
+                    "Traceback (most recent call last):",
+                    '  File "/srv/app/db.py", line 99, in connect',
+                    "ConnectionRefusedError: port 5432 closed",
+                ]
+            ),
+            "result": {"error": {"details": [{"msg": "connection reset by peer"}]}},
+        }
+    )
+    output = _extract(payload, maximum=1_500)
+
+    assert _kind(output) == "JSON"
+    assert "EXIT-CODE = 2" in output
+    assert 'Status = "FAILED"' in output
+    assert "ConnectionRefusedError: port 5432 closed" in output
+    assert "connection reset by peer" in output
+
+
+def test_bug22_healthy_json_skips_empty_error_keys_and_avoids_false_diagnostics() -> None:
+    """健康的 JSON 含 error: null / errors: [] / failed: false / stderr: '' 时不报空错误噪声、不误触诊断。"""
+
+    payload = {
+        "content": "normal output record line\n" * 2_000,
+        "error": None,
+        "errors": [],
+        "exit_code": 0,
+        "failed": False,
+        "status": "ok",
+        "stderr": "",
+        "warnings": [],
+    }
+    output = _extract(payload)
+
+    assert _kind(output) == "JSON"
+    key_line = next(line for line in output.splitlines() if line.startswith("关键字段："))
+    assert "exit_code = 0" in key_line
+    assert 'status = "ok"' in key_line
+    assert "error =" not in key_line
+    assert "stderr =" not in key_line
+    assert "字段诊断：" not in output
+    assert "因上限未装下" not in output
+
+
+def test_bug22_json_boundary_safety_deep_nesting_large_array_and_trailing_garbage() -> None:
+    """深层嵌套、超大数组、共享引用 DAG 与非法尾随字符 JSON：不超遍历上限、确定性输出且严格 <= maximum。"""
+
+    deep: dict[str, object] = {"status": "failed", "stderr": "deep boom"}
+    for _ in range(200):
+        deep = {"nest": deep}
+    deep_first = _extract(deep, maximum=1_000)
+    assert deep_first == _extract(deep, maximum=1_000)
+
+    over_recursion_json = '{"a":' * 1_500 + "1" + "}" * 1_500
+    over_out = _extract(over_recursion_json, maximum=1_000)
+    assert len(over_out) <= 1_000
+
+    large_array: list[dict[str, object]] = [{"id": index, "status": "ok"} for index in range(20_000)]
+    large_array[-1] = {"id": 19_999, "status": "failed", "error": "TimeoutError: upstream"}
+    arr_out = _extract(large_array, maximum=2_000)
+    assert _kind(arr_out) == "JSON"
+    assert "TimeoutError: upstream" in arr_out
+    assert arr_out == _extract(large_array, maximum=2_000)
+
+    shared: dict[str, object] = {"status": "ok", "note": "leaf"}
+    for _ in range(10):
+        shared = {"left": shared, "right": shared}
+    dag = {"content": "pad " * 1_500, "tree": shared, "exit_code": 1, "stderr": "PermissionError: denied"}
+    dag_out = _extract(dag, maximum=2_000)
+    assert "exit_code = 1" in dag_out
+    assert "PermissionError: denied" in dag_out
+
+    trailing = (
+        json.dumps(
+            {
+                "content": "hello world " * 3_500,
+                "exit_code": 1,
+                "status": "error",
+                "stderr": "PermissionError: denied",
+            }
+        )
+        + "\n<<<INVALID TRAILING GARBAGE>>>\n"
+    )
+    trailing_out = _extract(trailing, maximum=2_000)
+    assert _kind(trailing_out) == "JSON"
+    assert "首个 JSON 值之后还有" in trailing_out
+    assert "exit_code = 1" in trailing_out
+    assert "PermissionError: denied" in trailing_out
+    assert trailing_out == _extract(trailing, maximum=2_000)
+
+
+def test_bug22_json_layout_incremental_length_matches_rendered_length(monkeypatch: pytest.MonkeyPatch) -> None:
+    """单行与多行 JSON 含诊断命中时，_Layout 增量维护长度仍与真实渲染逐字相等。"""
+
+    render = tool_result_extraction._Layout.render
+
+    def checked(layout: tool_result_extraction._Layout) -> str:
+        rendered = render(layout)
+        assert len(rendered) == layout.length
+        return rendered
+
+    monkeypatch.setattr(tool_result_extraction._Layout, "render", checked)
+    payload: dict[str, object] = {
+        "content": "hello world " * 2_000,
+        "output": "step ok\n" * 400 + "Traceback (most recent call last):\nKeyError: 'foo'\n" + "step ok\n" * 400,
+        "exit_code": 1,
+        "status": "error",
+        "stderr": "PermissionError: denied",
+    }
+    for raw in (payload, json.dumps(payload), json.dumps(payload, indent=2)):
+        for maximum in (128, 333, 1_000, 4_000):
+            output = ToolResultExtractor(maximum).extract(raw, tool_name="Bash", tool_status="error")
+            assert 0 < len(output) <= maximum

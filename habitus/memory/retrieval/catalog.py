@@ -161,10 +161,11 @@ class MemoryCatalogReader:
         *,
         now: datetime,
     ) -> tuple[CatalogCard, ...]:
-        """没列出的卡片里，名字或说明命中关键词的（命中词多的在前）；概览本身截掉的要读文件拿说明，读的张数有上限。
+        """没列出的卡片里，命中关键词的（命中词多的在前）；概览本身截掉的要读文件（同时搜完整正文），读的张数有上限。
         读出来的卡片照样算冷热：退休的剔掉，最冷的带上温度，由调用方算进"每次最多一张"。"""
 
         scanned: list[CatalogCard] = []
+        scanned_bodies: dict[MemoryURI, str] = {}
         listed = {card.uri for card in (*catalog.cards, *catalog.cold, *catalog.hidden)}
         budget = self.max_unlisted_scan
         for directory, _count in catalog.overview_omitted:
@@ -174,6 +175,7 @@ class MemoryCatalogReader:
                     continue
                 budget -= 1
                 document = self.tree.read(address)
+                scanned_bodies[uri] = document.markdown_body
                 scanned.append(
                     CatalogCard(
                         uri=uri,
@@ -187,7 +189,18 @@ class MemoryCatalogReader:
                 )
         normal, cold = self._temperatures(tuple(scanned), now=now, on_failure=lambda _error: None)
         candidates = (*catalog.hidden, *normal, *cold)
-        scored = [(keyword_hits(f"{card.name}\n{card.description}", keywords), card) for card in candidates]
+        scored = [
+            (
+                keyword_hits(
+                    f"{card.name}\n{card.description}\n{scanned_bodies[card.uri]}"
+                    if card.uri in scanned_bodies
+                    else f"{card.name}\n{card.description}",
+                    keywords,
+                ),
+                card,
+            )
+            for card in candidates
+        ]
         matched = sorted((item for item in scored if item[0]), key=lambda item: (-item[0], item[1].path))
         return tuple(card for _hits, card in matched[:limit])
 

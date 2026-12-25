@@ -139,3 +139,56 @@ def test_mutation_read_conflict_is_a_retryable_runtime_error_not_a_value_error(t
 
     assert isinstance(captured.value, RuntimeError)
     assert not isinstance(captured.value, ValueError)
+
+
+def test_mutation_planner_merges_cold2_card_against_expanded_baseline_without_losing_details() -> None:
+    """BUG-12b：COLD_2 卡片在 planner 合并时基于展开基线字段比较和 patch，保留压缩前细节，无变化判 NOOP。"""
+
+    full = document(
+        MemoryKind.ENTITY,
+        fields={
+            "category": "项目",
+            "name": "Habitus",
+            "summary": "个人长期记忆系统。",
+            "details": "## 架构\n- 采用 L0/L1/L2 三层目录树\n- 使用版本围栏保证写入一致性",
+        },
+        revision=1,
+    )
+    compacted = document(
+        MemoryKind.ENTITY,
+        fields={"category": "项目", "name": "Habitus", "summary": "个人长期记忆系统。"},
+        revision=2,
+        timestamp=full.metadata.created_at,
+    )
+    compacted_snap = memory_snapshot(compacted)
+    batch = target_batch(compacted_snap)
+    page_ids = page_ids_from(batch)
+    planner = MemoryMutationPlanner(cold_expander=lambda doc: full if doc == compacted else doc)
+
+    # 模型输出与压缩前基线完全一致 -> 判 NOOP，不乱写
+    same = MemoryCandidate(1, MemoryKind.ENTITY, full.fields)
+    noop = planner.plan(
+        MemoryCandidateBatch(entities=(same,)),
+        MemoryMutationReadSet(batch, batch),
+        page_ids,
+    )
+    assert noop.mutations[0].action is MemoryMutationAction.NOOP
+    assert noop.changed_mutations == ()
+
+    # 模型仅更新 summary 并省略 PATCH 可选字段 details -> 合并结果保留压缩前完整 details
+    updated = MemoryCandidate(
+        1,
+        MemoryKind.ENTITY,
+        {"category": "项目", "name": "Habitus", "summary": "支持多轮检索的个人长期记忆系统。"},
+    )
+    plan = planner.plan(
+        MemoryCandidateBatch(entities=(updated,)),
+        MemoryMutationReadSet(batch, batch),
+        page_ids,
+    )
+    assert plan.mutations[0].action is MemoryMutationAction.UPDATE
+    assert plan.mutations[0].changed_fields == ("summary",)
+    assert plan.mutations[0].fields["summary"] == "支持多轮检索的个人长期记忆系统。"
+    assert plan.mutations[0].fields["details"] == full.fields["details"]
+    # 读集快照本身保持盘上压缩快照（revision=2），不污染 CAS
+    assert plan.read_set.target_memories.get(compacted_snap.identity) == compacted_snap

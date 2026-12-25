@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from habitus.config import HabitusConfig
@@ -17,7 +19,7 @@ from habitus.memory.compaction import (
     MemoryLifecycleScanStore,
     MemoryRecoveryStore,
 )
-from habitus.memory.document import MemoryDocumentCodec
+from habitus.memory.document import MemoryDocument, MemoryDocumentCodec
 from habitus.memory.editor import (
     MemoryCommitWriter,
     MemoryEditor,
@@ -29,8 +31,9 @@ from habitus.memory.recall import MemoryRecallLifecycle, SQLiteMemoryRecallLifec
 from habitus.memory.retrieval import MemoryCatalogReader, NoBehaviorRecords, SearchService
 from habitus.memory.schema import MemorySchemaRegistry
 from habitus.memory.semantic import MemorySemanticRefresher
-from habitus.memory.snapshot import MemorySnapshotReader
+from habitus.memory.snapshot import MemorySnapshot, MemorySnapshotReader
 from habitus.memory.tree import MemoryTree
+from habitus.memory.uri import MemoryURI
 from habitus.model_client import StructuredChatClient
 from habitus.runtime.behavior import BehaviorBranches
 from habitus.runtime.behavior_records import BehaviorTreeRecords
@@ -69,34 +72,121 @@ def build_memory(config: HabitusConfig, path_lock: PathLock, structured_chat: St
         ),
         config=memory_config.recall_lifecycle,
     )
-    writer = MemoryCommitWriter(tree, snapshot_reader, path_lock, config=memory_config.commit)
-    semantic_refresher = MemorySemanticRefresher(tree, schema_registry, path_lock, config=memory_config.semantic)
-
-    async def refresh_lifecycle_derivatives(uris):
-        addresses = tuple(uri.to_address() for uri in uris)
-        await asyncio.to_thread(semantic_refresher.refresh_for_many, addresses)
-
-    lifecycle = MemoryLifecycleManager(
+    recovery_store = MemoryRecoveryStore(tree, config.workflow_root)
+    writer = MemoryCommitWriter(
         tree,
         snapshot_reader,
+        path_lock,
+        config=memory_config.commit,
+        on_relation_only_write=_relation_only_rebinder(recovery_store, recall_lifecycle),
+    )
+    semantic_refresher = MemorySemanticRefresher(tree, schema_registry, path_lock, config=memory_config.semantic)
+    lifecycle = _lifecycle(
+        config,
+        tree,
+        schema_registry,
+        snapshot_reader,
         recall_lifecycle,
-        MemoryFieldCompactor(structured_chat, registry=schema_registry, config=memory_config.field_compaction),
-        MemoryRecoveryStore(tree, config.workflow_root),
-        MemoryLifecycleCommitter(writer, snapshot_reader),
-        MemoryLifecycleOperationStore(tree, path_lock, config.workflow_root),
-        MemoryLifecycleScanStore(tree, path_lock, config.workflow_root),
-        config=memory_config.lifecycle_maintenance,
-        derived_refresh=refresh_lifecycle_derivatives,
+        recovery_store,
+        writer,
+        semantic_refresher,
+        path_lock,
+        structured_chat,
+    )
+    editor = _editor(
+        config,
+        schema_registry,
+        snapshot_reader,
+        recall_lifecycle,
+        writer,
+        structured_chat,
+        cold_expander=lifecycle.context_use.expand_for_probe,
     )
     return MemoryParts(
         schema_registry=schema_registry,
         tree=tree,
         snapshot_reader=snapshot_reader,
         recall_lifecycle=recall_lifecycle,
-        editor=_editor(config, schema_registry, snapshot_reader, recall_lifecycle, writer, structured_chat),
+        editor=editor,
         semantic_refresher=semantic_refresher,
         lifecycle=lifecycle,
     )
+
+
+def _lifecycle(
+    config: HabitusConfig,
+    tree: MemoryTree,
+    schema_registry: MemorySchemaRegistry,
+    snapshot_reader: MemorySnapshotReader,
+    recall_lifecycle: MemoryRecallLifecycle,
+    recovery_store: MemoryRecoveryStore,
+    writer: MemoryCommitWriter,
+    semantic_refresher: MemorySemanticRefresher,
+    path_lock: PathLock,
+    structured_chat: StructuredChatClient,
+) -> MemoryLifecycleManager:
+    memory_config = config.memory
+
+    async def refresh_lifecycle_derivatives(uris):
+        addresses = tuple(uri.to_address() for uri in uris)
+        await asyncio.to_thread(semantic_refresher.refresh_for_many, addresses)
+
+    return MemoryLifecycleManager(
+        tree,
+        snapshot_reader,
+        recall_lifecycle,
+        MemoryFieldCompactor(structured_chat, registry=schema_registry, config=memory_config.field_compaction),
+        recovery_store,
+        MemoryLifecycleCommitter(writer, snapshot_reader),
+        MemoryLifecycleOperationStore(tree, path_lock, config.workflow_root),
+        MemoryLifecycleScanStore(tree, path_lock, config.workflow_root),
+        config=memory_config.lifecycle_maintenance,
+        derived_refresh=refresh_lifecycle_derivatives,
+    )
+
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _relation_only_rebinder(
+    recovery_store: MemoryRecoveryStore,
+    recall_lifecycle: MemoryRecallLifecycle,
+) -> Callable[[MemorySnapshot, MemorySnapshot], None]:
+    """邻居只改关联时同步重绑活动恢复基线与冷热修订号，保留 COLD_2 压缩态与原稿。"""
+
+    def rebind(before: MemorySnapshot, written: MemorySnapshot) -> None:
+        if (
+            not before.exists
+            or before.value is None
+            or before.revision is None
+            or before.source_digest is None
+            or not written.exists
+            or written.value is None
+            or written.revision is None
+            or written.value.metadata.created_at != before.value.metadata.created_at
+        ):
+            return
+        uri = MemoryURI.parse(before.identity)
+        try:
+            recovery_store.rebind_compacted(
+                uri,
+                from_revision=before.revision,
+                from_digest=before.source_digest,
+                to_snapshot=written,
+            )
+        except Exception:
+            _LOGGER.warning("failed to rebind recovery baseline after relation-only write for %s", uri, exc_info=True)
+        try:
+            recall_lifecycle.rebind_relation_revision(
+                uri,
+                created_at=before.value.metadata.created_at,
+                from_revision=before.revision,
+                to_revision=written.revision,
+            )
+        except Exception:
+            _LOGGER.warning("failed to rebind recall revision after relation-only write for %s", uri, exc_info=True)
+
+    return rebind
 
 
 def _editor(
@@ -106,6 +196,8 @@ def _editor(
     recall_lifecycle: MemoryRecallLifecycle,
     writer: MemoryCommitWriter,
     structured_chat: StructuredChatClient,
+    *,
+    cold_expander: Callable[[MemoryDocument], MemoryDocument] | None = None,
 ) -> MemoryEditor:
     memory_config = config.memory
     retriever = MemoryRelatedRetriever(
@@ -119,6 +211,7 @@ def _editor(
         retriever=retriever,
         zone=config.locale.zone(),
         config=memory_config.extraction,
+        cold_expander=cold_expander,
     )
     return MemoryEditor(
         extraction_loop=extraction_loop,

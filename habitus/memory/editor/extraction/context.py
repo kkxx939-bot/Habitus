@@ -25,8 +25,10 @@ from habitus.memory.editor.retrieval import (
     memory_content_search,
     memory_directory_listing,
 )
+from habitus.memory.editor.retrieval.retriever import memory_directories_round_robin
 from habitus.memory.model import MemoryDirectory
 from habitus.memory.snapshot import MemorySnapshotBatch, MemorySnapshotReader
+from habitus.memory.tree import MemoryTree
 from habitus.memory.uri import MemoryURI, MemoryURINodeType
 from habitus.model_client import estimate_text_tokens, estimate_utf8_bytes_tokens
 
@@ -62,6 +64,7 @@ class MemoryExtractionContext:
         self._page_ids = MemoryPageIdMap()
         self._allowed_read_uris: set[str] = set()
         self._listed: dict[str, tuple[MemoryNameEntry, ...]] = {}
+        self._listed_results: dict[str, tuple[str, ...]] = {}
         self._searched: dict[str, tuple[MemorySearchHit, ...]] = {}
         self._searcher = searcher or _tree_searcher(snapshot_reader)
         self._relation_neighbor_uris: set[str] = set()
@@ -70,7 +73,9 @@ class MemoryExtractionContext:
 
         self.ingest(initial.snapshots)
         self._allowed_read_uris.update(self._snapshots)
-        self.shown_listing, self.omitted_listing = _fit_listing(initial, config.max_listing_tokens)
+        self.shown_listing, self.omitted_listing, self.omitted_by_directory = _fit_listing(
+            initial, config.max_listing_tokens
+        )
         self._allowed_read_uris.update(str(entry.uri) for entry in self.shown_listing)
         self._expand_relation_seeds(
             tuple(snapshot.identity for snapshot in initial.snapshots.snapshots if snapshot.exists)
@@ -138,17 +143,15 @@ class MemoryExtractionContext:
 
     def _list(self, directory: str, *, iteration: int) -> MemoryRetrievalObservation:
         target = _directory(directory, "memory_list")
-        parsed = MemoryURI.from_directory(target)
-        identity = str(parsed)
+        identity = str(MemoryURI.from_directory(target))
         if identity in self._listed:
-            entries = self._listed[identity]
-            return _seen(iteration, MemoryRetrievalAction.LIST, (identity,), tuple(str(e.uri) for e in entries), True)
-        tree = self.snapshot_reader.tree
-        entries = memory_directory_listing(tree, target)
-        children = tree.child_directories(target) if tree.directory_exists(target) else ()
+            return _seen(iteration, MemoryRetrievalAction.LIST, (identity,), self._listed_results[identity], True)
+        entries, results = _list_directory(
+            self.snapshot_reader.tree, target, identity, iteration, self.config.max_observation_chars
+        )
         self._listed[identity] = entries
+        self._listed_results[identity] = results
         self._allowed_read_uris.update(str(entry.uri) for entry in entries)
-        results = (*(str(entry.uri) for entry in entries), *(str(MemoryURI.from_directory(c)) for c in children))
         return _seen(iteration, MemoryRetrievalAction.LIST, (identity,), results)
 
     def _read(self, uris: tuple[str, ...], *, iteration: int) -> MemoryRetrievalObservation:
@@ -172,7 +175,7 @@ class MemoryExtractionContext:
         batch = self.snapshot_reader.read_many(unread)
         added = self.ingest(batch)
         for identity in unread:
-            self._validate_relationship_neighbor(identity)
+            _validate_relationship_neighbor(self._snapshots, self._relationship_expectations, identity)
         relation_uris = self._expand_relation_seeds(
             tuple(identity for identity in unread if identity in self._snapshots)
         )
@@ -235,19 +238,8 @@ class MemoryExtractionContext:
             batch = self.snapshot_reader.read_many(unread)
             self.ingest(batch)
         for neighbor_uri in sorted(selected_neighbors):
-            self._validate_relationship_neighbor(neighbor_uri)
+            _validate_relationship_neighbor(self._snapshots, self._relationship_expectations, neighbor_uri)
         return tuple(sorted(selected_neighbors))
-
-    def _validate_relationship_neighbor(self, identity: str) -> None:
-        """关联指向不存在的文件、或另一边没有记这条关联：不算错，记一条日志跳过（裁定 111，两边分开写）。"""
-
-        snapshot = self._snapshots.get(identity)
-        document = None if snapshot is None else snapshot.value
-        for seed_uri, link, expect_backlink in self._relationship_expectations.get(identity, []):
-            if document is None or link not in (document.backlinks if expect_backlink else document.links):
-                _LOGGER.warning(
-                    "one-hop relation between %s and %s is missing or one-sided, skipped", seed_uri, identity
-                )
 
     def ingest(self, batch: MemorySnapshotBatch) -> tuple[str, ...]:
         pending: list[VersionedSnapshot[MemoryDocument]] = []
@@ -334,18 +326,83 @@ def _directory(value: str, action: str) -> MemoryDirectory:
     return target
 
 
-def _fit_listing(initial: MemoryRelatedContext, max_tokens: int) -> tuple[tuple[MemoryNameEntry, ...], int]:
-    """名字清单在 ``max_listing_tokens`` 之内放得下的前缀，以及没给模型看到的张数。
+def _validate_relationship_neighbor(
+    snapshots: dict[str, VersionedSnapshot[MemoryDocument]],
+    expectations: dict[str, list[tuple[str, MemoryStoredLink, bool]]],
+    identity: str,
+) -> None:
+    """关联指向不存在的文件、或另一边没有记这条关联：不算错，记一条日志跳过（裁定 111，两边分开写）。"""
+
+    snapshot = snapshots.get(identity)
+    document = None if snapshot is None else snapshot.value
+    for seed_uri, link, expect_backlink in expectations.get(identity, []):
+        if document is None or link not in (document.backlinks if expect_backlink else document.links):
+            _LOGGER.warning("one-hop relation between %s and %s is missing or one-sided, skipped", seed_uri, identity)
+
+
+def _list_directory(
+    tree: MemoryTree,
+    target: MemoryDirectory,
+    identity: str,
+    iteration: int,
+    max_observation_chars: int,
+) -> tuple[tuple[MemoryNameEntry, ...], tuple[str, ...]]:
+    entries = memory_directory_listing(tree, target)
+    children = tree.child_directories(target) if tree.directory_exists(target) else ()
+    child_uris = tuple(str(MemoryURI.from_directory(child)) for child in children)
+    if not entries and children:
+        candidates = memory_directories_round_robin(tree, children)
+        entries = _fit_child_listing(identity, iteration, child_uris, candidates, max_observation_chars)
+    results = (*(str(entry.uri) for entry in entries), *child_uris)
+    return entries, results
+
+
+def _fit_child_listing(
+    identity: str,
+    iteration: int,
+    child_uris: tuple[str, ...],
+    candidates: tuple[MemoryNameEntry, ...],
+    max_observation_chars: int,
+) -> tuple[MemoryNameEntry, ...]:
+    """父目录只有子目录时按观测字符上限有界展开子目录卡片，避免大树撑爆观测上限。"""
+
+    base_obs = _seen(iteration, MemoryRetrievalAction.LIST, (identity,), child_uris)
+    used = len(canonical_json(base_obs.to_dict()))
+    if used >= max_observation_chars:
+        return ()
+    kept: list[MemoryNameEntry] = []
+    for entry in candidates:
+        extra = len(canonical_json(str(entry.uri))) + (1 if child_uris or kept else 0)
+        if used + extra > max_observation_chars:
+            break
+        used += extra
+        kept.append(entry)
+    return tuple(kept)
+
+
+def _fit_listing(
+    initial: MemoryRelatedContext, max_tokens: int
+) -> tuple[tuple[MemoryNameEntry, ...], int, tuple[tuple[str, int], ...]]:
+    """名字清单在 ``max_listing_tokens`` 之内放得下的前缀、没给模型看到的张数，以及按目录聚合的省略明细。
 
     只有给模型看到的名字算暴露过；按输入预算截掉的那部分要先列目录才能读。
     """
 
     entries, used = initial.listing, 0
+    cutoff = len(entries)
     for index, entry in enumerate(entries):
         used += estimate_text_tokens(entry.line()) + 1
         if used > max_tokens:
-            return entries[:index], len(entries) - index + initial.omitted_listing_entries
-    return entries, initial.omitted_listing_entries
+            cutoff = index
+            break
+    shown = entries[:cutoff]
+    truncated = entries[cutoff:]
+    counts: dict[str, int] = dict(initial.omitted_by_directory)
+    for entry in truncated:
+        directory = str(entry.uri.parent) if entry.uri.parent is not None else str(MemoryURI.root())
+        counts[directory] = counts.get(directory, 0) + 1
+    omitted_by_directory = tuple(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+    return shown, len(truncated) + initial.omitted_listing_entries, omitted_by_directory
 
 
 __all__ = ["MemoryExtractionContext"]

@@ -14,7 +14,7 @@ from datetime import date
 
 from habitus.conditions import DayTypeCalendar
 from habitus.scene.weights.model import DayCalendar, Event, LaneHistory, Unseen
-from habitus.scene.weights.reminded import SaidByDay, mark_reminded
+from habitus.scene.weights.reminded import FeedbackByDay, SaidByDay, already_done_segments, mark_reminded
 from habitus.series.model import EventSeries, SeriesGap, SeriesRecord
 
 
@@ -53,18 +53,25 @@ def lane_history(
     calendar: DayTypeCalendar,
     said: SaidByDay,
     window_seconds: int,
+    feedback: FeedbackByDay | None = None,
 ) -> LaneHistory:
     """一份序列里一条 lane 的历史；有事的日子各取一份日历。``said`` 是这一支每天每件事"说了"的（到线, 取走），按它标哪一次
-    是被提醒才做的（``mark_reminded``，并成一次的窗口 ``window_seconds``）。"""
+    是被提醒才做的（``mark_reminded``，并成一次的窗口 ``window_seconds``）；``feedback`` 可选，与 ``said`` 对齐的显式反馈。"""
 
     raw = events_of([record for record in series.records if record.lane == lane], parents=parents)
-    events = mark_reminded(raw, said, window_seconds=window_seconds)
+    events = mark_reminded(raw, said, window_seconds=window_seconds, feedback=feedback)
+    excluded = (
+        already_done_segments(events, said, feedback, window_seconds=window_seconds)
+        if feedback is not None
+        else frozenset()
+    )
     days = sorted({event.day for event in events})
     return LaneHistory(
         lane=lane,
         events=events,
         unseen=unseen_of(series.gaps, lane=lane),
         calendars={day: day_calendar(day, calendar) for day in days},
+        excluded_segments=excluded,
     )
 
 

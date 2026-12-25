@@ -34,9 +34,9 @@ from habitus.scene.weights import (
     train_table,
 )
 from habitus.scene.weights.gate_facts import gate_facts_of_day
-from habitus.scene.weights.gate_model import SaidMoment
+from habitus.scene.weights.gate_model import SaidFeedback, SaidMoment
 from habitus.scene.weights.moments import day_occurrences, finish_moments, merge_events
-from habitus.scene.weights.reminded import mark_reminded, word_segments
+from habitus.scene.weights.reminded import already_done_segments, mark_reminded, word_segments
 from habitus.series.model import EventSeries, SeriesRecord
 
 CST = timezone(timedelta(hours=8))
@@ -459,3 +459,57 @@ def test_lane_history_marks_by_the_said_moments_it_is_given() -> None:
     said = {DAY: {"W": [(T("8:00"), T("8:30"))]}}
     history = lane_history(_series(records), lane=LANE, parents={}, calendar=calendar, said=said, window_seconds=WINDOW)
     assert [(item.word, item.reminded) for item in history.events] == [("O", False), ("W", True)]
+
+
+# ── P7a 显式反馈对 reminded 与「已做」段的影响 ────────────────────────
+
+
+def test_p7a_explicit_reject_and_already_done_return_occurrence_to_natural_count() -> None:
+    """CE1 / CE2：收到有效「负」或「已做」反馈后行为再发生，不标 ``reminded=True``（还给自然率）；
+    收到「正」或非终结「中」或晚于行为开始的回应仍照旧标 ``reminded=True``。"""
+
+    events = [ev("O", T("7:00")), ev("W", T("18:00"))]
+    said = {DAY: {"W": [(T("9:00"), T("9:00"))]}}
+
+    for polarity in ("负", "已做"):
+        fb = {DAY: {"W": [(SaidFeedback(polarity, "option", T("9:05")),)]}}
+        tagged = mark_reminded(events, said, window_seconds=WINDOW, feedback=fb)
+        assert [item.reminded for item in tagged] == [False, False]
+
+    # option 覆盖 model：model=正(9:05) + option=负(9:06) -> 不标；model=负(9:05) + option=正(9:06) -> 标
+    fb_opt_neg = {DAY: {"W": [(SaidFeedback("正", "model", T("9:05")), SaidFeedback("负", "option", T("9:06")))]}}
+    assert [item.reminded for item in mark_reminded(events, said, window_seconds=WINDOW, feedback=fb_opt_neg)] == [
+        False,
+        False,
+    ]
+    fb_opt_pos = {DAY: {"W": [(SaidFeedback("负", "model", T("9:05")), SaidFeedback("正", "option", T("9:06")))]}}
+    assert [item.reminded for item in mark_reminded(events, said, window_seconds=WINDOW, feedback=fb_opt_pos)] == [
+        False,
+        True,
+    ]
+
+    # CE5：晚于行为开始（>= 18:00）的「负」/「已做」被忽略，保持 reminded=True
+    for late_at in (T("18:00"), T("18:30")):
+        fb_late = {DAY: {"W": [(SaidFeedback("负", "option", late_at),)]}}
+        assert [item.reminded for item in mark_reminded(events, said, window_seconds=WINDOW, feedback=fb_late)] == [
+            False,
+            True,
+        ]
+
+
+def test_already_done_segments_identifies_offline_done_segments_without_collisions_or_late_replies() -> None:
+    """``already_done_segments`` 精准产出需将权重答案置为 UNKNOWN 的 ``(day, word, segment_number)``。"""
+
+    # 未做段（第 1 段未发生）收到「已做」 -> 命中 (DAY, "W", 1)
+    unfinished = [ev("O", T("7:00")), ev("O", T("20:00"))]
+    said_u = {DAY: {"W": [(T("9:00"), T("9:00"))]}}
+    fb_u = {DAY: {"W": [(SaidFeedback("已做", "option", T("9:05")),)]}}
+    assert already_done_segments(unfinished, said_u, fb_u, window_seconds=WINDOW) == frozenset({(DAY, "W", 1)})
+
+    # 后来又做了，但「已做」在开始前 -> 命中；晚于开始 -> 不命中；撞车 -> 不命中
+    done_ev = [ev("O", T("7:00")), ev("W", T("18:00"))]
+    assert already_done_segments(done_ev, said_u, fb_u, window_seconds=WINDOW) == frozenset({(DAY, "W", 1)})
+    fb_late = {DAY: {"W": [(SaidFeedback("已做", "option", T("18:00")),)]}}
+    assert already_done_segments(done_ev, said_u, fb_late, window_seconds=WINDOW) == frozenset()
+    said_coll = {DAY: {"W": [(T("9:00"), T("18:00"))]}}
+    assert already_done_segments(done_ev, said_coll, fb_u, window_seconds=WINDOW) == frozenset()

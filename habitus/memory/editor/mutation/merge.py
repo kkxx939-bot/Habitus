@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
+from habitus.memory.document import MemoryDocument
 from habitus.memory.editor.mutation.model import (
     MemoryFieldMergeResult,
     MemoryNodeMatch,
@@ -25,8 +27,14 @@ class MemoryFieldMergeError(ValueError):
 class MemoryFieldMerger:
     """执行字段级策略，不解释自然语言，也不产生存储副作用。"""
 
-    def __init__(self, registry: MemorySchemaRegistry | None = None) -> None:
+    def __init__(
+        self,
+        registry: MemorySchemaRegistry | None = None,
+        *,
+        cold_expander: Callable[[MemoryDocument], MemoryDocument] | None = None,
+    ) -> None:
         self.registry = registry or MemorySchemaRegistry.load_default()
+        self.cold_expander = cold_expander
 
     def merge(self, match: MemoryNodeMatch) -> MemoryFieldMergeResult:
         """为新节点保留候选字段，为旧节点计算完整最终字段。"""
@@ -45,6 +53,10 @@ class MemoryFieldMerger:
         document = match.snapshot.value
         if document is None:  # pragma: no cover - 匹配模型已保证。
             raise MemoryFieldMergeError("existing node match has no memory document")
+        if self.cold_expander is not None:
+            expanded = self.cold_expander(document)
+            if expanded.kind is document.kind and expanded.address == document.address:
+                document = expanded
         try:
             current = schema.validate_payload(document.fields)
         except (TypeError, ValueError) as exc:

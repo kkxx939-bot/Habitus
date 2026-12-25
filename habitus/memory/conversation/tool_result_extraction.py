@@ -22,6 +22,7 @@ from typing import Any
 import yaml
 
 from habitus.foundation.integrity import canonical_json
+from habitus.memory.conversation.tool_result_json import json_diagnostic_hits, json_facts, shape_facts
 
 #: 行号前缀最多去几层：读到的文件本身又是带行号的转储时有两层。
 _MAX_GUTTER_LEVELS = 2
@@ -129,6 +130,8 @@ _CONTEXT_BEFORE = 1
 _CONTEXT_AFTER = 2
 _DIAGNOSTIC_SHARE = 0.5
 _TAIL_SHARE = 0.6
+_STRUCTURED_DIAGNOSTIC_SHARE = 0.5
+_STRUCTURED_TAIL_SHARE = 0.5
 _CODE_HEAD_SHARE = 2 / 3
 _MAX_LISTED_REPEATS = 5
 _MAX_LISTED_VALUES = 8
@@ -137,8 +140,6 @@ _MAX_SECTION_HEADERS = 18
 _MAX_IMPORTS = 12
 _MAX_SYMBOLS = 40
 _MAX_LISTED_KEYS = 32
-_MAX_SCALAR_SAMPLES = 5
-_MAX_SAMPLE_NODES = 200
 _FACT_CHARS = 160
 _FACT_LIST_CHARS = 600
 _BINARY_SAMPLE_CHARS = 60
@@ -194,7 +195,7 @@ def _recognize_binary(content: _Content) -> tuple[str, ...] | None:
 
 def _recognize_json(content: _Content) -> tuple[str, ...] | None:
     if isinstance(content.value, Mapping | list | tuple):
-        return _shape_facts("JSON", content.value)
+        return json_facts(content.value, DIAGNOSTIC_RULES)
     if content.full is None:
         return None
     stripped = content.full.lstrip()
@@ -205,7 +206,7 @@ def _recognize_json(content: _Content) -> tuple[str, ...] | None:
     except (ValueError, RecursionError):
         return None
     trailing = len(stripped[end:].strip())
-    facts = _shape_facts("JSON", value)
+    facts = json_facts(value, DIAGNOSTIC_RULES)
     return (*facts, f"首个 JSON 值之后还有 {trailing:,} 个字符。") if trailing > 0 else facts
 
 
@@ -273,7 +274,7 @@ def _recognize_yaml(content: _Content) -> tuple[str, ...] | None:
         value = yaml.load(content.full, Loader=loader)
     except (yaml.YAMLError, ValueError, RecursionError):
         return None
-    return _shape_facts("YAML", value) if isinstance(value, Mapping | list) else None
+    return shape_facts("YAML", value) if isinstance(value, Mapping | list) else None
 
 
 def _recognize_code(content: _Content) -> tuple[str, ...] | None:
@@ -389,79 +390,6 @@ def _lines_with_ends(text: str) -> Iterator[str]:
         end = len(text) if end < 0 else end + 1
         yield text[start:end]
         start = end
-
-
-def _shape_facts(label: str, value: Any) -> tuple[str, ...]:
-    facts: list[str] = []
-    if isinstance(value, Mapping):
-        listed = "；".join(
-            f"{_clip(str(key), 60)}（{_type_label(child)}）" for key, child in islice(value.items(), _MAX_LISTED_KEYS)
-        )
-        more = " 等" if len(value) > _MAX_LISTED_KEYS else ""
-        facts.append(f"{label}：顶层是对象，{len(value):,} 个字段。")
-        facts.append(f"字段：{listed}{more}。")
-    elif isinstance(value, list | tuple):
-        facts.append(f"{label}：顶层是数组，{len(value):,} 项。")
-        if value:
-            types = Counter(_type_name(item) for item in islice(value, 100))
-            facts.append(
-                f"前 {min(len(value), 100):,} 项的类型：{'、'.join(f'{name} {count:,}' for name, count in types.items())}。"
-            )
-            if isinstance(value[0], Mapping):
-                keys = "、".join(_clip(str(key), 60) for key in islice(value[0], _MAX_LISTED_KEYS))
-                facts.append(f"第 1 项的字段：{keys}。")
-    else:
-        facts.append(f"{label}：顶层是{_type_name(value)}。")
-    samples = _scalar_samples(value)
-    if samples:
-        facts.append(f"标量样例：{'；'.join(samples)}。")
-    return tuple(facts)
-
-
-def _scalar_samples(value: Any) -> list[str]:
-    """按先序取前几个标量（数组只看第 1 项）；访问的节点数有上限，共享引用的深层结构也不会展开。"""
-
-    samples: list[str] = []
-    stack: list[tuple[str, Any]] = [("", value)]
-    visited = 0
-    while stack and len(samples) < _MAX_SCALAR_SAMPLES and visited < _MAX_SAMPLE_NODES:
-        path, node = stack.pop()
-        visited += 1
-        if isinstance(node, Mapping):
-            children = [
-                (f"{path}.{key}" if path else str(key), child) for key, child in islice(node.items(), _MAX_LISTED_KEYS)
-            ]
-            stack.extend(reversed(children))
-        elif isinstance(node, list | tuple):
-            if node:
-                stack.append((f"{path}[0]", node[0]))
-        else:
-            samples.append(
-                f"{_clip(path or '值', 60)} = {_clip(json.dumps(node, ensure_ascii=False, default=str), 80)}"
-            )
-    return samples
-
-
-def _type_name(value: Any) -> str:
-    if isinstance(value, Mapping):
-        return "对象"
-    if isinstance(value, list | tuple):
-        return "数组"
-    if isinstance(value, bool):
-        return "布尔"
-    if value is None:
-        return "null"
-    if isinstance(value, int | float):
-        return "数"
-    return "字符串"
-
-
-def _type_label(value: Any) -> str:
-    if isinstance(value, Mapping):
-        return f"对象，{len(value):,} 个字段"
-    if isinstance(value, list | tuple):
-        return f"数组，{len(value):,} 项"
-    return _type_name(value)
 
 
 def _clip(value: str, limit: int = _FACT_CHARS) -> str:
@@ -722,9 +650,35 @@ def _scan_diagnostics(document: _Document) -> _DiagnosticScan:
     return _DiagnosticScan(ordered, counts, overflow, folded)
 
 
+def _scan_json_diagnostics(document: _Document) -> _DiagnosticScan:
+    groups: dict[str, _Diagnostic] = {}
+    counts: Counter[str] = Counter()
+    overflow = 0
+    for hit in json_diagnostic_hits(document.text):
+        counts.update(hit.kinds)
+        group = groups.get(hit.signature)
+        if group is not None:
+            _fold(group, hit.line, hit.numbers)
+        elif len(groups) < _MAX_DIAGNOSTIC_GROUPS:
+            groups[hit.signature] = _Diagnostic(
+                hit.line,
+                hit.line_start,
+                hit.line_end,
+                hit.match_start,
+                hit.match_end,
+                hit.kinds,
+                hit.numbers,
+            )
+        else:
+            overflow += 1
+    ordered = tuple(sorted(groups.values(), key=lambda group: group.match_start))
+    folded = frozenset(signature for signature, group in groups.items() if group.repeats)
+    return _DiagnosticScan(ordered, counts, overflow, folded)
+
+
 def _fold(group: _Diagnostic, line: int, numbers: tuple[str, ...]) -> None:
     group.repeats += 1
-    if len(group.repeat_lines) < _MAX_LISTED_REPEATS:
+    if line not in group.repeat_lines and len(group.repeat_lines) < _MAX_LISTED_REPEATS:
         group.repeat_lines = (*group.repeat_lines, line)
     for first, value in zip(group.numbers, numbers, strict=False):
         if value == first or value in group.values:
@@ -909,7 +863,8 @@ class ToolResultExtractor:
 
     先按 ``CONTENT_KINDS`` 认内容类别，说明行写明认成哪一类；再按类别装入：
     纯文本 → 段标题、诊断行（各带上下文，只差数字的行折叠并列出不同的值）、结尾、开头；
-    代码 → 不扫报错词，留行数、导入、定义的符号，再装开头与结尾；JSON / XML / 表格 / YAML → 形状与头部样例；
+    代码 → 不扫报错词，留行数、导入、定义的符号，再装开头与结尾；
+    JSON → 形状、关键状态/错误字段与内嵌诊断摘要，再留诊断片段、结尾与开头；XML / 表格 / YAML → 形状、结尾与开头；
     类二进制与空 → 只有描述。被省略的部分写明行号与原文字数。
     """
 
@@ -932,7 +887,13 @@ class ToolResultExtractor:
         text = value if isinstance(value, str) else canonical_json(value)
         rule, facts, gutter = _classify(value, text)
         document = _Document(text)
-        scan = _scan_diagnostics(document) if rule.plan == "text" else None
+        scan = (
+            _scan_diagnostics(document)
+            if rule.plan == "text"
+            else _scan_json_diagnostics(document)
+            if rule.kind == "JSON"
+            else None
+        )
         lines = [
             self._header(text, document.lines, rule.kind, tool_name, tool_status, size_bytes, call_argument),
         ]
@@ -941,7 +902,7 @@ class ToolResultExtractor:
         lines.extend(facts)
         if rule.plan == "code":
             lines.extend(_code_facts(document))
-        elif scan is not None:
+        elif rule.plan == "text" and scan is not None:
             lines.extend(_text_facts(document, scan))
         layout = _Layout(self.maximum, "\n".join(lines)[: self.maximum // 2], document)
         if rule.plan == "text":
@@ -952,6 +913,9 @@ class ToolResultExtractor:
         elif rule.plan == "code":
             layout.add_head(layout.share(_CODE_HEAD_SHARE))
         elif rule.plan == "structured":
+            if scan is not None and scan.groups:
+                self._add_diagnostics(layout, scan, layout.share(_STRUCTURED_DIAGNOSTIC_SHARE))
+            layout.add_tail(layout.share(_STRUCTURED_TAIL_SHARE))
             layout.add_head(self.maximum)
         # 前面各段停在装不下的段上时，剩下的位置留给结尾。
         if rule.plan != "description":
@@ -1013,8 +977,9 @@ class ToolResultExtractor:
                 skipped.append(group.line)
         total = len(skipped) + scan.overflow
         if total:
-            listed = "、".join(str(line) for line in skipped[:_MAX_LISTED_REPEATS])
-            more = " 等" if total > min(len(skipped), _MAX_LISTED_REPEATS) else ""
+            unique_lines = list(dict.fromkeys(skipped))
+            listed = "、".join(str(line) for line in unique_lines[:_MAX_LISTED_REPEATS])
+            more = " 等" if len(unique_lines) > _MAX_LISTED_REPEATS or scan.overflow else ""
             layout.set_trailer(
                 f"〔另有 {total:,} 处诊断行因上限未装下：第 {listed} 行{more}〕"
                 if listed

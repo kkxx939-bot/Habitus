@@ -112,10 +112,21 @@ def reminder_sentence(word: Word) -> str:
     return f"该{word.name}了"
 
 
+def _merge_last_exited(last_exited: Mapping[ClassId, date], exited: Mapping[ClassId, date]) -> dict[ClassId, date]:
+    """合并持久退出水位与当前 ``exited``：取更晚的那一天作为下界，兼容只传 ``exited`` 的旧构造与重入保底。"""
+
+    merged = dict(last_exited)
+    for word_id, on in exited.items():
+        if word_id not in merged or on > merged[word_id]:
+            merged[word_id] = on
+    return merged
+
+
 @dataclass(frozen=True)
 class Vocabulary:
     """一条 lane 的词表：活着的词（初始词按源文件顺序，后面是自己长的、按编号）、"已删"的记号、在用状态
-    （哪些词在用、从哪天起）与它的修订号，以及退出过在用的词哪天退出的（之后只数退出那天之后的日子）。
+    （哪些词在用、从哪天起）与它的修订号，以及退出过在用的词哪天退出的（``exited`` 仅记此刻不在用的退出日、重入后清掉；
+    ``last_exited`` 持久保留最近一次退出日作为下界，不因重入清空，节点删除时同步清掉）。
 
     修订号是在用状态的版本：在用集合每变一次加一；下游记的"词表版本"就是它。长节点、删候选不动它。
     """
@@ -126,6 +137,7 @@ class Vocabulary:
     revision: int = 0
     deleted: Sequence[DeletedWord] = ()
     exited: Mapping[ClassId, date] = field(default_factory=dict)
+    last_exited: Mapping[ClassId, date] = field(default_factory=dict)
     _by_id: Mapping[ClassId, Word] = field(init=False, repr=False, compare=False, default_factory=dict)
     _by_name: Mapping[str, Word] = field(init=False, repr=False, compare=False, default_factory=dict)
     _gone: Mapping[ClassId, DeletedWord] = field(init=False, repr=False, compare=False, default_factory=dict)
@@ -171,17 +183,19 @@ class Vocabulary:
                     raise BehaviorKindError(f"deleted word {mark.id} has a parent loop")
                 seen.add(upward)
                 upward = gone[upward].parent
-        for label, marks in (("active", self.active), ("exited", self.exited)):
+        for label, marks in (("active", self.active), ("exited", self.exited), ("last_exited", self.last_exited)):
             for word_id in marks:
                 if word_id not in by_id:
                     raise BehaviorKindError(f"{label} word is not a live word of the vocabulary: {word_id}")
         both = set(self.active) & set(self.exited)
         if both:
             raise BehaviorKindError(f"a word is both active and exited: {min(both)}")
+        merged_last = _merge_last_exited(self.last_exited, self.exited)
         object.__setattr__(self, "words", tuple(self.words))
         object.__setattr__(self, "deleted", tuple(sorted(gone.values(), key=lambda mark: mark.id)))
         object.__setattr__(self, "active", MappingProxyType(dict(sorted(self.active.items()))))
         object.__setattr__(self, "exited", MappingProxyType(dict(sorted(self.exited.items()))))
+        object.__setattr__(self, "last_exited", MappingProxyType(dict(sorted(merged_last.items()))))
         object.__setattr__(self, "_by_id", MappingProxyType(by_id))
         object.__setattr__(self, "_by_name", MappingProxyType(by_name))
         object.__setattr__(self, "_gone", MappingProxyType(gone))
@@ -285,14 +299,24 @@ class Vocabulary:
 
     # ── 改（都返回新的一份）─────────────────────────────────────────────────────
 
-    def with_active(self, active: Mapping[ClassId, date], exited: Mapping[ClassId, date] | None = None) -> Vocabulary:
+    def with_active(
+        self,
+        active: Mapping[ClassId, date],
+        exited: Mapping[ClassId, date] | None = None,
+        last_exited: Mapping[ClassId, date] | None = None,
+    ) -> Vocabulary:
         """换一份在用集合（与退出记录）；在用集合变了修订号加一，都没变原样返回。"""
 
         exited = self.exited if exited is None else exited
-        if dict(active) == dict(self.active) and dict(exited) == dict(self.exited):
+        merged_last = _merge_last_exited(self.last_exited if last_exited is None else last_exited, exited)
+        if (
+            dict(active) == dict(self.active)
+            and dict(exited) == dict(self.exited)
+            and merged_last == dict(self.last_exited)
+        ):
             return self
         revision = self.revision + (dict(active) != dict(self.active))
-        return Vocabulary(self.lane, self.words, active, revision, self.deleted, exited)
+        return Vocabulary(self.lane, self.words, active, revision, self.deleted, exited, merged_last)
 
     def with_word(self, word: Word) -> Vocabulary:
         """加一个自己长的节点，或换掉同编号的那个（记被选中的时刻）。在用状态不变。"""
@@ -301,7 +325,9 @@ class Vocabulary:
         words.append(word)
         initial = [item for item in words if not item.grown]
         grown = sorted((item for item in words if item.grown), key=lambda item: item.id)
-        return Vocabulary(self.lane, (*initial, *grown), self.active, self.revision, self.deleted, self.exited)
+        return Vocabulary(
+            self.lane, (*initial, *grown), self.active, self.revision, self.deleted, self.exited, self.last_exited
+        )
 
     def without(self, word_id: ClassId, *, on: date) -> Vocabulary:
         """删掉一个自己长的、下面没有活着的下级的节点，留"已删"的记号。它在用的话在用集合变了，修订号加一。"""
@@ -313,6 +339,7 @@ class Vocabulary:
             raise BehaviorKindError(f"word {word_id} still has live children")
         active = {key: value for key, value in self.active.items() if key != word_id}
         exited = {key: value for key, value in self.exited.items() if key != word_id}
+        last_exited = {key: value for key, value in self.last_exited.items() if key != word_id}
         return Vocabulary(
             self.lane,
             tuple(item for item in self.words if item.id != word_id),
@@ -320,6 +347,7 @@ class Vocabulary:
             self.revision + (word_id in self.active),
             (*self.deleted, DeletedWord(word_id, word.parent, on)),
             exited,
+            last_exited,
         )
 
 

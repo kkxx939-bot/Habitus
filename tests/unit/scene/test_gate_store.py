@@ -75,6 +75,7 @@ def test_a_written_day_reads_back_the_same_after_reopening(tmp_path: Path) -> No
         "reached_at",
         "confidence",
         "before",
+        "said_after_start",
     }
     assert set(body["table"]) == {"target", "line", "words"}
     assert body["table"]["words"]["x"] == {"mode": "提醒", "misses": 0, "hits": 0}
@@ -147,6 +148,8 @@ SPOILED = [
     ("说了不是布尔", D1, _edited(_first_segment("said", 0))),
     ("进线不是布尔", D1, _edited(_first_segment("counted", "true"))),
     ("在前不是布尔", D1, _edited(_reached(lambda item: item.update(before=1)))),
+    ("撞车不是布尔", D1, _edited(_first_segment("said_after_start", 1))),
+    ("只在一部分段写撞车", D1, _edited(lambda body: body["segments"][0].pop("said_after_start"))),
     ("段号是小数", D1, _edited(_first_segment("number", 1.0))),
     ("段号是字符串", D1, _edited(_first_segment("number", "1"))),
     ("把握是字符串", D1, _edited(_reached(lambda item: item.update(confidence="0.7")))),
@@ -247,3 +250,65 @@ def test_prune_with_nothing_readable_drops_by_day_only(tmp_path: Path) -> None:
     _plant(tmp_path, D1, "{not json")
     assert lanes.prune(D1, kept_days=0) == 1
     assert lanes.days() == (D1,)
+
+
+def test_explicit_said_after_start_round_trips_and_legacy_records_fall_back(tmp_path: Path) -> None:
+    """新文件显式保留 ``said_after_start``（区分「已做」+DONE 与真撞车）；旧盘文件缺此栏时兼容解码并按旧口径回退。"""
+
+    from habitus.scene.weights.gate_day import GateEntry
+    from habitus.scene.weights.gate_model import Bucket, Result
+    from habitus.scene.weights.model import Answer
+
+    both = GateDay(
+        lane=LANE,
+        day=D1,
+        table_through=D0,
+        previous=None,
+        line=0.6,
+        segments=(
+            GateEntry(
+                "a",
+                1,
+                T("8:00"),
+                T("10:00"),
+                Answer.DONE,
+                True,
+                Bucket.SAID,
+                False,
+                Result.UNCOUNTED,
+                T("9:00"),
+                0.7,
+                True,
+                said_after_start=False,
+            ),
+            GateEntry(
+                "b",
+                1,
+                T("8:00"),
+                T("10:00"),
+                Answer.DONE,
+                True,
+                Bucket.SAID,
+                False,
+                Result.UNCOUNTED,
+                T("9:00"),
+                0.7,
+                True,
+                said_after_start=True,
+            ),
+        ),
+        table=GateTable(target=0.2, line=0.6),
+    )
+    lanes = store(tmp_path)
+    lanes.write(both)
+    reloaded = lanes.read(D1)
+    assert reloaded == both
+    assert [item.said_after_start for item in reloaded.segments] == [False, True]
+
+    # 旧盘文件：所有段均缺 said_after_start → 解码成功且 SAID+DONE+UNCOUNTED 回退为 True
+    raw = json.loads(encode_day(both))
+    for seg_body in raw["segments"]:
+        seg_body.pop("said_after_start")
+    legacy_text = json.dumps(raw, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    decoded_legacy = decode_day(legacy_text, lane=LANE, day=D1)
+    assert [item.said_after_start for item in decoded_legacy.segments] == [True, True]

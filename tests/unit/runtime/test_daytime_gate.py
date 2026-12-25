@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import os
@@ -192,6 +193,7 @@ def test_a_say_puts_one_request_with_every_field_into_the_outlet(site: DaytimeSi
             "day": DAY.isoformat(),
             "lane": "session",
             "daily_limit": 1,
+            "confidence": pytest.approx(HIGH),
         }
     ]
     assert site.claimed() == {} and site.said() == []  # 写进出口不是说了
@@ -203,8 +205,8 @@ def test_until_it_is_claimed_each_turn_rewrites_the_same_request(site: DaytimeSi
 
     site.record(at("9:00"), at("9:05"), B)
 
-    # 同一条（身份、话、时限不变），形成时刻跟着这一段最后一个时刻走
-    assert site.rows() == [{**before[0], "formed_at": at("9:05").isoformat()}]
+    # 同一条（身份、话、时限、首次到线形成时刻与冻结把握均不变，L4 Score_Init 零漂移）
+    assert site.rows() == before
     assert len(site.lines()) == 1  # 这一段只在第一次被看到此刻在线上那一轮记一行
 
 
@@ -308,9 +310,7 @@ def test_with_two_a_day_a_said_segment_is_not_rewritten_and_the_next_one_gets_th
         site.record(at("11:00"), at("11:10"), A)
 
         assert [(line["segment"], line["verdict"]) for line in site.of(W)] == [(1, "说"), (2, "说")]
-        assert [(row["request_id"], row["formed_at"]) for row in site.rows()] == [
-            (ID2, at("11:10").isoformat())
-        ]
+        assert [(row["request_id"], row["formed_at"]) for row in site.rows()] == [(ID2, at("11:10").isoformat())]
     finally:
         site.close()
 
@@ -466,11 +466,11 @@ def test_a_first_turn_without_a_word_still_starts_the_day(site: DaytimeSite) -> 
     assert (line["reached_at"], line["key"]) == (at("7:50").isoformat(), first_turn.key)
     assert [(row["kind_token"], row["formed_at"]) for row in site.rows()] == [(W, at("7:50").isoformat())]
 
-    # 下一轮真词进来：第 1 段已经记过不重记，清单形成时刻跟着更新
+    # 下一轮真词进来：第 1 段已经记过不重记，清单保住首次到线锚点（形成时刻与冻结把握不漂移）
     site.record(at("8:00"), at("8:05"), A)
 
     assert len(site.lines()) == 1
-    assert [(row["kind_token"], row["formed_at"]) for row in site.rows()] == [(W, at("8:05").isoformat())]
+    assert [(row["kind_token"], row["formed_at"]) for row in site.rows()] == [(W, at("7:50").isoformat())]
 
 
 def test_a_late_turn_that_started_earlier_does_not_record_the_segment_again(site: DaytimeSite) -> None:
@@ -1097,17 +1097,22 @@ def test_a_late_older_span_of_the_same_word_does_not_replace_the_newer_one(site:
 def test_a_continued_child_without_its_own_concept_still_holds_back_its_parent(site: DaytimeSite) -> None:
     site.table(entry(W, bias=1.0))
     site.hook.concepts.write(concept(W, (W, A), "写报告"))  # A 只被 W 管着，没有自己的概念
+    # BUG-17 ①：9:00–9:05 记录下级 A 时，parents_of 已将 A 归到 W，doing_now 窗口内立刻压住 W
     site.record(at("9:00"), at("9:05"), A, said="写周报第一段")
-    assert [row["kind_token"] for row in site.rows()] == [W]  # 事件里 A 没有上级，照挂
+    assert site.rows() == []
 
-    # 10:05 时 A 的事已过窗口；续话指向 A，按管着它的 W 压住 W
+    # 9:30–9:35 过了 15 分钟 doing_now 窗口后，来一轮非事件，W 正常挂出
+    site.record(at("9:30"), at("9:35"), NONE)
+    assert [row["kind_token"] for row in site.rows()] == [W]
+
+    # 10:00–10:05 续话指向 A：仍经 ActiveSpan 压住 W，且事件与 material.parents 一致归到 W
     site.record(at("10:00"), at("10:05"), Continue(said="写周报第一段"))
 
     assert site.rows() == []
     material = site.hook._material
-    assert A not in material.parents and material.active_parents[A] == (W,)
+    assert material.parents[A] == (W,)
     events = site.hook._events(DAY, material.parents, resolve=None)
-    assert [event.parents for event in events if event.word == A] == [()]  # 事件的上下级不变
+    assert [event.parents for event in events if event.word == A] == [(W,)]
 
 
 def test_a_pick_ending_pending_after_asking_again_takes_back_a_claimed_request(site: DaytimeSite) -> None:
@@ -1346,3 +1351,281 @@ def test_appends_from_many_threads_stay_whole_lines(site: DaytimeSite) -> None:
 
     read = log.read(DAY)
     assert read.unreadable == 0 and sorted(line.segment for line in read.lines) == list(range(40))
+
+
+# ── BUG-25④：续话活跃区间重启持久化、过期清理、坏文件/写失败降级与 60s 时钟抖动容差 ───────
+
+
+def test_active_span_survives_restart_and_expires_after_doing_now_window(tmp_path: Path) -> None:
+    """续话活跃区间原子落盘到 ``DaytimeLog`` 目录下的 ``_active_spans.json``：进程重启后仍在 ``doing_now`` 窗口内
+    继续抑制误提醒；超出窗口后自动失效并清理落盘文件，再次重启不会复活。"""
+
+    first = DaytimeSite(tmp_path)
+    first.table(entry(W, bias=1.0))
+    first.record(at("10:00"), at("10:05"), W, said="起草第一版报告")
+    first.record(at("10:12"), at("10:15"), Continue(said="起草第一版报告"))
+    active_file = first.hook.log.directory / "_active_spans.json"
+    assert active_file.is_file()
+    first.close()
+
+    # 重启后：原始 W(10:00-10:05) 已过 15 分钟窗口，但续话(10:12-10:15) 距 10:25:30 仅 10.5 分钟 → 仍挡住 W
+    again = DaytimeSite(tmp_path)
+    try:
+        assert [item.word for item in again.hook._active] == [W]
+        again.record(at("10:22"), at("10:25"), B, conversation="conv-after-restart")
+        assert again.rows() == [] and again.of(W) == []
+
+        # 10:35:30 距续话结束 10:15 已超过 15 分钟 → 自动失效、清理落盘文件并挂出 W
+        again.record(at("10:32"), at("10:35"), NONE, conversation="conv-expired")
+        assert [row["kind_token"] for row in again.rows()] == [W]
+        assert again.hook._active == [] and not active_file.exists()
+    finally:
+        again.close()
+
+    third = DaytimeSite(tmp_path)
+    try:
+        assert third.hook._active == []
+    finally:
+        third.close()
+
+
+def test_corrupt_active_spans_file_degrades_safely_on_restart(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """``_active_spans.json`` 损坏或混有非法条目时写 warning 并安全降级，合法条目保留、坏条目跳过且不阻塞主流程。"""
+
+    # 1. 完全损坏的 JSON
+    dir_broken = tmp_path / "broken"
+    first = DaytimeSite(dir_broken)
+    first.table(entry(W, bias=1.0))
+    active_file = first.hook.log.directory / "_active_spans.json"
+    first.close()
+    active_file.parent.mkdir(parents=True, exist_ok=True)
+    active_file.write_text("{broken json", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="habitus.daytime_gate"):
+        again = DaytimeSite(dir_broken)
+    try:
+        assert again.hook._active == []
+        assert any("unreadable active spans" in rec.getMessage() for rec in caplog.records)
+        again.record(at("10:00"), at("10:05"), B)
+        assert [row["kind_token"] for row in again.rows()] == [W]
+    finally:
+        again.close()
+
+    # 2. 混有合法条目与非法条目（非字典、外支词、无时区、倒挂区间）
+    caplog.clear()
+    dir_partial = tmp_path / "partial"
+    second = DaytimeSite(dir_partial)
+    second.table(entry(W, bias=1.0))
+    partial_file = second.hook.log.directory / "_active_spans.json"
+    second.close()
+    partial_file.parent.mkdir(parents=True, exist_ok=True)
+    partial_file.write_text(
+        json.dumps(
+            {
+                "spans": [
+                    "not-a-dict",
+                    {"word": "p-k0001", "started_at": at("10:12").isoformat(), "last_seen": at("10:15").isoformat()},
+                    {"word": W, "started_at": "2026-03-02T10:12:00", "last_seen": at("10:15").isoformat()},
+                    {"word": W, "started_at": at("10:16").isoformat(), "last_seen": at("10:15").isoformat()},
+                    {"word": W, "started_at": at("10:12").isoformat(), "last_seen": at("10:15").isoformat()},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with caplog.at_level(logging.WARNING, logger="habitus.daytime_gate"):
+        restarted = DaytimeSite(dir_partial)
+    try:
+        assert [item.word for item in restarted.hook._active] == [W]
+        assert len([rec for rec in caplog.records if "malformed active span entry" in rec.getMessage()]) == 4
+        restarted.record(at("10:20"), at("10:25"), B)
+        assert restarted.rows() == []  # 保留下来的合法活跃区间仍正常挡住 W
+    finally:
+        restarted.close()
+
+
+def test_active_span_save_failure_and_memory_only_log_do_not_block_gate(
+    site: DaytimeSite, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """写盘失败时只写 warning、内存活跃态照常生效；``log`` 无磁盘路径时安全降级纯内存。"""
+
+    # 纯内存 log 替身（无 root / directory）安全回退不报错
+    mem_log = SimpleNamespace()
+    assert daytime_gate._load_active(mem_log, lane="session") == []
+    daytime_gate._save_active(mem_log, [daytime_gate._ActiveRecord(W, at("10:00"), at("10:05"))])
+
+    # 真实门禁写盘失败时只记 warning，绝不阻塞主流程（先让 W 挂出，再续话验证内存活跃态确实撤回 W）
+    site.table(entry(W, bias=1.0))
+    site.record(at("8:00"), at("8:05"), B)
+    assert [row["kind_token"] for row in site.rows()] == [W]
+
+    def broken_replace(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("read-only filesystem")
+
+    monkeypatch.setattr(daytime_gate, "atomic_replace_bytes", broken_replace)
+    site.hook.clock = lambda: at("10:15")
+    with caplog.at_level(logging.WARNING, logger="habitus.daytime_gate"):
+        asyncio.run(
+            site.hook.recorded(
+                key="conv-ro#1",
+                conversation="conv-ro",
+                kind_token=continued_token(Lane.SESSION),
+                instructed_at=at("10:12"),
+                completed_at=at("10:15"),
+                judgement_id="r" * 64,
+                continued_token=W,
+            )
+        )
+    assert [item.word for item in site.hook._active] == [W]
+    assert site.rows() == []
+    assert any("were not saved" in rec.getMessage() for rec in caplog.records)
+
+
+def test_slight_future_clock_skew_within_60s_is_accepted_and_clamped_while_over_60s_is_rejected(
+    site: DaytimeSite, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``_continued_record`` 容忍 ``<= 60s`` 的轻微未来时钟抖动并安全夹回 ``seen_utc``；超过 ``60s`` 或 ``end < start`` 仍拒绝。"""
+
+    site.table(entry(W, bias=1.0))
+    site.record(at("8:00"), at("8:05"), B)
+    assert [row["kind_token"] for row in site.rows()] == [W]
+    seen = at("9:05")
+    seen_utc = seen.astimezone(UTC)
+    site.hook.clock = lambda: seen
+
+    # 1. 仅 completed_at 超前 30s（<= 60s）：无 warning，夹回 seen_utc 并压住原本挂着的 W
+    with caplog.at_level(logging.WARNING, logger="habitus.daytime_gate"):
+        asyncio.run(
+            site.hook.recorded(
+                key="skew-end#1",
+                conversation="conv-skew",
+                kind_token=continued_token(Lane.SESSION),
+                instructed_at=at("9:04"),
+                completed_at=seen + timedelta(seconds=30),
+                judgement_id="a" * 64,
+                continued_token=W,
+            )
+        )
+    assert caplog.records == []
+    assert [(item.word, item.started_at, item.last_seen) for item in site.hook._active] == [(W, at("9:04"), seen_utc)]
+    assert site.rows() == []
+
+    # 2. 起止同时超前且恰好踩在 +60s 容差边界：先清活跃态确认 W 重新挂出，再验证起止均夹回 seen_utc 并压住 W
+    site.hook._active.clear()
+    asyncio.run(
+        site.hook.recorded(
+            key="skew-reset#1",
+            conversation="conv-skew",
+            kind_token=not_event_token(Lane.SESSION),
+            instructed_at=at("9:04"),
+            completed_at=at("9:04"),
+            judgement_id="e" * 64,
+        )
+    )
+    assert [row["kind_token"] for row in site.rows()] == [W]
+    with caplog.at_level(logging.WARNING, logger="habitus.daytime_gate"):
+        asyncio.run(
+            site.hook.recorded(
+                key="skew-both#2",
+                conversation="conv-skew",
+                kind_token=continued_token(Lane.SESSION),
+                instructed_at=seen + timedelta(seconds=20),
+                completed_at=seen + timedelta(seconds=60),
+                judgement_id="b" * 64,
+                continued_token=W,
+            )
+        )
+    assert caplog.records == []
+    assert [(item.word, item.started_at, item.last_seen) for item in site.hook._active] == [(W, seen_utc, seen_utc)]
+    assert site.rows() == []
+
+    # 3. 超过 60s（+61s）或容差内倒挂（end < start）：全部拒绝并记录 warning，W 重新正常挂出
+    site.hook._active.clear()
+    rejected = [
+        (at("9:04"), seen + timedelta(seconds=61)),
+        (seen + timedelta(seconds=61), seen + timedelta(seconds=62)),
+        (seen + timedelta(seconds=20), seen + timedelta(seconds=10)),
+    ]
+    with caplog.at_level(logging.WARNING, logger="habitus.daytime_gate"):
+        for index, (start, end) in enumerate(rejected):
+            asyncio.run(
+                site.hook.recorded(
+                    key=f"skew-bad#{index}",
+                    conversation="conv-skew",
+                    kind_token=continued_token(Lane.SESSION),
+                    instructed_at=start,
+                    completed_at=end,
+                    judgement_id=f"{index}" * 64,
+                    continued_token=W,
+                )
+            )
+    assert site.hook._active == []
+    assert len([rec for rec in caplog.records if rec.name == "habitus.daytime_gate"]) == 3
+    assert [row["kind_token"] for row in site.rows()] == [W]
+
+
+# ── P6 (L4 Score_Init)：按首次到线冻结把握排队，消除词号饥饿与 0% 队首翻转 ─────
+
+
+def test_p6_higher_frozen_confidence_outranks_lexicographically_smaller_word_id(site: DaytimeSite) -> None:
+    """同 deadline 多个词过线时按冻结把握降序排队，高分大词号（s-k0005）优先于低分小词号（s-k0002），消除词号饥饿。"""
+
+    low_a = entry(A, bias=0.3)  # sigmoid(0.3) ≈ 0.574
+    high_w = entry(W, bias=2.0)  # sigmoid(2.0) ≈ 0.881
+    site.table(low_a, high_w)
+
+    site.record(at("8:00"), at("8:05"), C)
+
+    rows = site.rows()
+    assert [row["kind_token"] for row in rows] == [W, A]
+    assert rows[0]["confidence"] == pytest.approx(1 / (1 + math.exp(-2.0)))
+    assert rows[1]["confidence"] == pytest.approx(1 / (1 + math.exp(-0.3)))
+    site.outlet.clock = lambda: at("8:10")
+    (first,) = site.outlet.claim(HOST, "c1", at("8:10"), 1)
+    assert first.request_id == ID1
+
+
+def test_p6_score_fluctuation_across_turns_causes_zero_head_flips(site: DaytimeSite) -> None:
+    """首次到线后冻结 confidence 与 formed_at：后续轮次 live score 倒挂时队首 0% 翻转，且重启后仍保锚。"""
+
+    # Turn 1 (8:05, C)：W z=2.0 (~0.881) > V z=0.5 (~0.622)；
+    # Turn 2 (9:05, B)：W live 降到 z=0.4 (~0.599)，V live 升到 z=3.0 (~0.953)，两者均仍过线 0.55。
+    w_init = 1 / (1 + math.exp(-2.0))
+    v_init = 1 / (1 + math.exp(-0.5))
+    site.table(
+        entry(W, bias=2.0, weights={(TODAY_DID, B): -1.6}),
+        entry(V, bias=0.5, weights={(TODAY_DID, B): 2.5}),
+    )
+
+    site.record(at("8:00"), at("8:05"), C)
+    before = site.rows()
+    assert [row["kind_token"] for row in before] == [W, V]
+    assert [row["formed_at"] for row in before] == [at("8:05").isoformat(), at("8:05").isoformat()]
+    assert before[0]["confidence"] == pytest.approx(w_init)
+    assert before[1]["confidence"] == pytest.approx(v_init)
+
+    # 后续轮次 live score 反转：队首严格保持 W 在前，且 formed_at 与 confidence 均不漂移
+    site.record(at("9:00"), at("9:05"), B)
+    after = site.rows()
+    assert [row["kind_token"] for row in after] == [W, V]
+    assert after == before
+
+
+def test_p6_frozen_anchor_survives_restart_while_unclaimed(tmp_path: Path) -> None:
+    """进程重启后未领请求从 open.json 恢复冻结的 formed_at 与 confidence，后续刷新不漂移。"""
+
+    w_init = 1 / (1 + math.exp(-2.0))
+    first = DaytimeSite(tmp_path)
+    first.table(entry(W, bias=2.0, weights={(TODAY_DID, B): -1.6}))
+    first.record(at("8:00"), at("8:05"), C)
+    before = first.rows()
+    assert before[0]["confidence"] == pytest.approx(w_init)
+    first.close()
+
+    again = DaytimeSite(tmp_path)
+    try:
+        again.record(at("9:00"), at("9:05"), B, conversation="conv-after")
+        assert again.rows() == before
+    finally:
+        again.close()

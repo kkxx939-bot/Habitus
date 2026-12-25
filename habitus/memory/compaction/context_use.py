@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from habitus.memory.compaction.lifecycle_fences import (
@@ -30,6 +31,8 @@ from habitus.memory.document import MemoryDocument
 from habitus.memory.recall import MemoryRecallLifecycle, MemoryRecallState, MemoryRecallTarget
 from habitus.memory.snapshot import MemorySnapshot, MemorySnapshotReader
 from habitus.memory.uri import MemoryURI
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -102,13 +105,12 @@ class MemoryContextUseAcknowledger:
         if detailed is None:
             assert isinstance(snapshot.value, MemoryDocument)
             return snapshot.value
-        assert state is not None
         operation = await asyncio.to_thread(
             self.operation_store.prepare,
             MemoryLifecycleOperationKind.RESTORE,
             snapshot,
             planned_fields=detailed.fields,
-            expected_state_version=state.version,
+            expected_state_version=0 if state is None else state.version,
             prepared_at=timestamp,
         )
         await self.operation_runner.resume(operation, finish_derived=False)
@@ -150,10 +152,18 @@ class MemoryContextUseAcknowledger:
                 and state.document_revision == target.document_revision
                 and state.document_created_at == target.document_created_at
             )
-            if state is not None and same_state_document and state.retired_at is not None:
+            active_recovery = self.recovery_store.for_compacted(snapshot)
+            if (
+                state is not None
+                and state.document_created_at == target.document_created_at
+                and state.retired_at is not None
+                and (same_state_document or active_recovery is not None)
+            ):
                 raise RuntimeError("final Context target entered retirement")
-            if state is not None and same_state_document and state.compacted_at is not None:
-                if self.recovery_store.for_compacted(snapshot) is None:
+            if (state is not None and same_state_document and state.compacted_at is not None) or (
+                active_recovery is not None
+            ):
+                if active_recovery is None:
                     raise RuntimeError("COLD_2 recovery baseline is missing or stale")
                 detailed = self.recovery_store.restore(
                     target.uri,
@@ -194,27 +204,32 @@ class MemoryContextUseAcknowledger:
             raise RuntimeError("final Context use acknowledgement lost its revision fence")
 
     def expand_for_probe(self, document: MemoryDocument) -> MemoryDocument:
-        """只为最终 Context 预算临时展开活动基线，不修改 L2 或热度。"""
+        """只为最终 Context 预算或编辑器读取临时展开活动基线，不修改 L2 或热度，保留当前盘上关联与元数据。"""
 
         uri = MemoryURI.from_address(document.address)
-        snapshot = self.snapshot_reader.read(uri)
-        if not snapshot.exists or snapshot.value != document:
+        try:
+            snapshot = self.snapshot_reader.read(uri)
+            if not snapshot.exists or snapshot.value != document:
+                return document
+            active = self.recovery_store.for_compacted(snapshot)
+            if active is None:
+                return document
+            state = self._state_for(uri)
+            if (
+                state is not None
+                and state.document_created_at == document.metadata.created_at
+                and state.retired_at is not None
+            ):
+                return document
+            restored = self.recovery_store.restore(
+                uri,
+                created_at=document.metadata.created_at,
+                compacted_snapshot=snapshot,
+            )
+            return replace(document, fields=restored.fields, markdown_body=restored.markdown_body)
+        except Exception:
+            _LOGGER.warning("failed to expand COLD_2 probe baseline for %s, falling back to L2", uri, exc_info=True)
             return document
-        state = self._state_for(uri)
-        if (
-            state is None
-            or state.document_created_at != document.metadata.created_at
-            or state.document_revision != document.metadata.revision
-            or state.compacted_at is None
-            or state.retired_at is not None
-            or self.recovery_store.for_compacted(snapshot) is None
-        ):
-            return document
-        return self.recovery_store.restore(
-            uri,
-            created_at=document.metadata.created_at,
-            compacted_snapshot=snapshot,
-        )
 
     def _state_for(self, uri: MemoryURI) -> MemoryRecallState | None:
         return lifecycle_state(self.recall_lifecycle, uri)

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from habitus.foundation.integrity import canonical_json
 from habitus.memory.conversation import (
@@ -88,8 +89,8 @@ class ConversationSearchContextReader:
             if remaining <= 0:
                 break
             if len(rendered) > remaining:
-                if not selected:
-                    selected.append(_truncate(rendered, remaining))
+                if not selected and (compacted := _compact_summary_json(summary, remaining)):
+                    selected.append(compacted)
                 break
             selected.append(rendered)
             used += len(rendered) + separator
@@ -123,6 +124,178 @@ def _truncate(value: str, maximum: int) -> str:
     if maximum <= 3:
         return value[:maximum]
     return value[: maximum - 3].rstrip() + "..."
+
+
+def _compact_summary_json(summary: SummarySource, maximum: int) -> str:
+    """超预算时优先保住核心语义字段、按条收缩 chronology，并尽量产出合法 JSON。"""
+
+    payload = summary.to_dict()
+    metadata: dict[str, Any] = {
+        "conversation_id": payload["conversation_id"],
+        "started_at": payload["started_at"],
+        "ended_at": payload["ended_at"],
+    }
+    if "segment_id" in payload:
+        metadata["segment_id"] = payload["segment_id"]
+    else:
+        metadata["range_id"] = payload["range_id"]
+        metadata["stage"] = payload["stage"]
+    core: dict[str, Any] = {
+        **metadata,
+        "overview": payload["overview"],
+        "ending_state": payload["ending_state"],
+        "corrections": list(payload["corrections"]),
+        "open_threads": list(payload["open_threads"]),
+    }
+    chronology = list(payload["chronology"])
+    fitted = _fit_chronology_json(core, chronology, maximum)
+    if fitted is not None:
+        return fitted
+    return _fit_core_json(metadata, core, len(chronology), maximum)
+
+
+def _fit_chronology_json(core: dict[str, Any], chronology: list[str], maximum: int) -> str | None:
+    base: dict[str, Any] = {**core, "chronology": []}
+    if chronology:
+        base["chronology_omitted"] = len(chronology)
+    empty_rendered = canonical_json(base)
+    if len(empty_rendered) > maximum:
+        return None
+    full_rendered = canonical_json({**core, "chronology": chronology})
+    if len(full_rendered) <= maximum:
+        return full_rendered
+    kept: set[int] = set()
+    best = empty_rendered
+    for index in _head_tail_order(len(chronology)):
+        trial = kept | {index}
+        candidate: dict[str, Any] = {**core, "chronology": [chronology[i] for i in sorted(trial)]}
+        omitted = len(chronology) - len(trial)
+        if omitted:
+            candidate["chronology_omitted"] = omitted
+        rendered = canonical_json(candidate)
+        if len(rendered) <= maximum:
+            kept = trial
+            best = rendered
+    return best
+
+
+def _fit_core_json(metadata: dict[str, Any], core: dict[str, Any], chronology_count: int, maximum: int) -> str:
+    shell: dict[str, Any] = {
+        **metadata,
+        "chronology": [],
+        "overview": "",
+        "ending_state": "",
+        "corrections": [],
+        "open_threads": [],
+    }
+    if chronology_count:
+        shell["chronology_omitted"] = chronology_count
+    if len(canonical_json(shell)) <= maximum:
+        return _fill_core_shell(shell, core, maximum)
+    minimal: dict[str, Any] = {"overview": "", "ending_state": ""}
+    if len(canonical_json(minimal)) <= maximum:
+        return _fill_core_shell(minimal, core, maximum)
+    tiny: dict[str, Any] = {"overview": ""}
+    if len(canonical_json(tiny)) <= maximum:
+        spare = maximum - len(canonical_json(tiny))
+        return canonical_json({"overview": _fit_json_string(str(core["overview"]), spare)})
+    return "{}" if maximum >= 2 else ""
+
+
+def _fill_core_shell(shell: dict[str, Any], core: dict[str, Any], maximum: int) -> str:
+    content_keys: tuple[str, ...] = tuple(
+        key for key in ("overview", "ending_state", "corrections", "open_threads") if key in shell
+    )
+    spare = maximum - len(canonical_json(shell))
+    costs = {key: len(canonical_json(core[key])) - 2 for key in content_keys}
+    budgets = _waterfill_budgets(costs, spare)
+    result = dict(shell)
+    for key in content_keys:
+        value = core[key]
+        if isinstance(value, str):
+            result[key] = _fit_json_string(value, budgets[key])
+        else:
+            result[key] = _fit_json_list(list(value), budgets[key])
+    return canonical_json(result)
+
+
+def _waterfill_budgets(costs: Mapping[str, int], total: int) -> dict[str, int]:
+    budgets = {key: 0 for key in costs}
+    remaining_keys = [key for key, cost in costs.items() if cost > 0]
+    spare = max(0, total)
+    while remaining_keys and spare > 0:
+        share = spare // len(remaining_keys)
+        if share == 0:
+            for key in remaining_keys:
+                if spare <= 0:
+                    break
+                budgets[key] += 1
+                spare -= 1
+            break
+        progressed = False
+        next_keys: list[str] = []
+        for key in remaining_keys:
+            need = costs[key] - budgets[key]
+            if need <= share:
+                budgets[key] += need
+                spare -= need
+                progressed = True
+            else:
+                next_keys.append(key)
+        if not progressed:
+            extra = spare % len(next_keys)
+            for index, key in enumerate(next_keys):
+                budgets[key] += share + (1 if index < extra else 0)
+            break
+        remaining_keys = next_keys
+    return budgets
+
+
+def _fit_json_string(text: str, budget: int) -> str:
+    if len(canonical_json(text)) - 2 <= budget:
+        return text
+    if budget <= 0:
+        return ""
+    low, high = 0, len(text)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if len(canonical_json(_truncate(text, mid))) - 2 <= budget:
+            low = mid
+        else:
+            high = mid - 1
+    return _truncate(text, low)
+
+
+def _fit_json_list(items: list[str], budget: int) -> list[str]:
+    if not items or budget <= 0:
+        return []
+    if len(canonical_json(items)) - 2 <= budget:
+        return items
+    kept: list[str] = []
+    for item in items:
+        candidate = [*kept, item]
+        if len(canonical_json(candidate)) - 2 <= budget:
+            kept = candidate
+        else:
+            break
+    if kept:
+        return kept
+    if budget <= 2:
+        return []
+    fitted = _fit_json_string(items[0], budget - 2)
+    return [fitted] if fitted else []
+
+
+def _head_tail_order(count: int) -> tuple[int, ...]:
+    order: list[int] = []
+    left, right = 0, count - 1
+    while left <= right:
+        order.append(left)
+        if right != left:
+            order.append(right)
+        left += 1
+        right -= 1
+    return tuple(order)
 
 
 __all__ = [

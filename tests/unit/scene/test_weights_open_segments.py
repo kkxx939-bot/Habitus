@@ -1,5 +1,5 @@
 """白天读的"每个词还开着的那一段"（片 4b，``open_segments``）：并成一次只做一遍、各词共用；交回的那一段和直接调
-``cut_word_day(..., closed=False)`` 取最后一段逐项相同，它最后一个时刻的把握和 ``read_moment`` 的相同。"""
+``cut_word_day(..., closed=False, advance_progress=True)`` 取最后一段逐项相同，它最后一个时刻的把握和 ``read_moment`` 的相同。"""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def test_the_open_segment_equals_cutting_each_word_and_reads_like_read_moment(pr
     _expected, tables = _cut_days(prefix)
     compared = 0
     largest = 0.0
-    for day, table in tables.items():
+    for day, (table, _oracle) in tables.items():
         calendar = history.calendars[day]
         known_days = [event for event in history.events if event.day in (day, day - timedelta(days=1))]
         for arriving in sorted((event for event in known_days if event.day == day), key=lambda e: e.started_at):
@@ -42,7 +42,9 @@ def test_the_open_segment_equals_cutting_each_word_and_reads_like_read_moment(pr
             for word, entry in table.words.items():
                 prior = WordPrior.of(entry)
                 bounds = table.day_progress_bounds
-                segments = cut_word_day(word, ordered, prior, calendar, (), config, closed=False, bounds=bounds)
+                segments = cut_word_day(
+                    word, ordered, prior, calendar, (), config, closed=False, bounds=bounds, advance_progress=True
+                )
                 reading = read_moment(table, events, calendar, config, word)
                 if not segments:
                     assert word not in found and reading is None

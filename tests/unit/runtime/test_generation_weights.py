@@ -14,6 +14,7 @@ import pytest
 from habitus.behavior.kinds.ids import ClassId, Lane
 from habitus.behavior.kinds.model import Vocabulary, Word
 from habitus.conditions import LocalCalendar
+from habitus.runtime.foresight_feedback import FEEDBACK_SCHEMA, FeedbackLog
 from habitus.runtime.foresight_said import SaidLine, SaidLog
 from habitus.runtime.generation_result import (
     DEGRADED,
@@ -27,9 +28,10 @@ from habitus.runtime.generation_result import (
     SKIPPED,
     WEIGHTS,
 )
-from habitus.runtime.generation_weights import LaneWeights
+from habitus.runtime.generation_weights import LaneWeights, parents_of
 from habitus.runtime.relation_cards import RelationCards
-from habitus.scene.concepts.model import ConceptSet
+from habitus.runtime.said_days import read_feedback, read_said
+from habitus.scene.concepts.model import ConceptDefinition, ConceptOrigin, ConceptRole, ConceptSet, ConceptSource
 from habitus.scene.weights import WeightsConfig
 from habitus.scene.weights.store import WeightStore
 from habitus.series import EventSeries
@@ -65,7 +67,8 @@ def parts(tmp_path: Path) -> dict[str, object]:
 
 def vocabulary() -> Vocabulary:
     words = tuple(
-        Word(ClassId.parse(word_id), 1, name, None, definition, "测试") for word_id, (name, definition) in CLASSES.items()
+        Word(ClassId.parse(word_id), 1, name, None, definition, "测试")
+        for word_id, (name, definition) in CLASSES.items()
     )
     return Vocabulary(Lane.SESSION, words, {word.id: YESTERDAY for word in words}, revision=1, exited={})
 
@@ -291,3 +294,192 @@ def test_only_the_days_the_series_has_are_read(tmp_path: Path) -> None:
     log.path(_day(5)).mkdir()
     run = _refresh(_lane_weights(tmp_path, log))
     assert run.report() == {"reminded": 1, "said": {"unreadable": 0, "failed_days": 0}}
+
+
+# ── BUG-17 ①：parents_of 覆盖未在用/候选下级 ──────────────────────────
+
+
+def _concept(name: str, classes: tuple[str, ...], title: str, *, retired: bool = False) -> ConceptDefinition:
+    return ConceptDefinition(
+        name=name,
+        definition=title,
+        role=ConceptRole.BEHAVIOR,
+        source=ConceptSource(ConceptOrigin.VOCABULARY),
+        created_at=NOW,
+        classes=classes,
+        lane="session",
+        title=title,
+        retired=retired,
+    )
+
+
+def test_parents_of_includes_inactive_and_candidate_children_without_own_concepts() -> None:
+    """BUG-17 ①：``parents_of`` 遍历每个概念的全部 ``classes``，含还没有自己概念的未在用/候选下级，
+    且过滤停用上级、结果去重且顺序确定（与裁定 105 及 ``daytime_gate._governed_parents`` 同口径）。"""
+
+    concepts = ConceptSet(
+        (
+            _concept("s-k0001", ("s-k0001", "s-k0002", "s-k0003", "s-k0099", "s-k0100"), "写作"),
+            _concept("s-k0002", ("s-k0002", "s-k0099"), "写周报"),
+            _concept("s-k0003", ("s-k0003", "s-k0100"), "已停用中间上级", retired=True),
+            _concept("s-k0004", ("s-k0004", "s-k0101"), "已停用根上级", retired=True),
+        )
+    )
+    found = parents_of(concepts)
+    assert found["s-k0002"] == ("s-k0001",)
+    assert found["s-k0003"] == ("s-k0001",)
+    assert found["s-k0099"] == ("s-k0001", "s-k0002")  # 无自身概念的候选下级，归入两层在用上级
+    assert found["s-k0100"] == ("s-k0001",)  # 停用上级 s-k0003 不计入，在用祖父 s-k0001 保留
+    assert "s-k0101" not in found  # 仅挂在停用概念下：无在用上级
+    assert "s-k0001" not in found and "s-k0004" not in found
+
+
+# ── P7a：FeedbackLog 只读关联与 LaneWeights 自然率保护 ────────────────
+
+
+def _feedback_row(
+    request_id: str,
+    day: date,
+    *,
+    polarity: str,
+    source: str,
+    occurred: tuple[int, int],
+    event_id: str | None = None,
+    event: str = "responded",
+    lane: str = "session",
+) -> dict[str, object]:
+    stamp = at(day, *occurred).isoformat()
+    return {
+        "schema": FEEDBACK_SCHEMA,
+        "event_id": event_id or f"{request_id}:{source}:{polarity}:{occurred[0]:02d}{occurred[1]:02d}",
+        "event": event,
+        "request_id": request_id,
+        "lane": lane,
+        "day": day.isoformat(),
+        "word": "weekly",
+        "occurred_at": stamp,
+        "observed_at": stamp,
+        "host": "h1",
+        "session": "s1",
+        "polarity": polarity,
+        "source": source,
+        "turn_key": None,
+        "call_id": None,
+        "question_index": None,
+    }
+
+
+def test_lane_weights_returns_rejected_or_already_done_occurrence_to_natural_count(tmp_path: Path) -> None:
+    """P7a 经 ``FeedbackLog``：第 3 天「负」、第 2 天「已做」均不标 ``reminded``（保留 natural_count=3）；
+    第 1 天「正」照旧标 ``reminded=True``。"""
+
+    said = _said_log(tmp_path)
+    fb = FeedbackLog(said.root, lane="session")
+    for num in (1, 2, 3):
+        _said(said, num, (9, 0), (9, 10))
+    fb.append_missing(
+        [
+            _feedback_row(
+                f"session.{_day(1):%Y%m%d}.weekly.1", _day(1), polarity="正", source="option", occurred=(9, 15)
+            ),
+            _feedback_row(
+                f"session.{_day(2):%Y%m%d}.weekly.1", _day(2), polarity="已做", source="option", occurred=(9, 15)
+            ),
+            _feedback_row(
+                f"session.{_day(3):%Y%m%d}.weekly.1", _day(3), polarity="负", source="option", occurred=(9, 15)
+            ),
+        ]
+    )
+    store = WeightStore(tmp_path / "scene" / "session", lane="session", fallback_generations=2)
+    run = _refresh(LaneWeights(store, CONFIG, said=said, feedback=fb))
+    assert run.table.words["weekly"].natural_count == 2  # 仅第 1 天算被提醒，第 2/3 天还给自然率
+    assert run.report() == {"reminded": 1, "said": {"unreadable": 0, "failed_days": 0}}
+
+
+def test_read_feedback_safely_degrades_on_corrupt_lines_and_io_errors(tmp_path: Path) -> None:
+    """坏行、非 ``responded`` 事件、无时区时间戳、重复 ``event_id`` 与目录/读盘错误均安全降级。"""
+
+    said = _said_log(tmp_path)
+    fb = FeedbackLog(said.root, lane="session")
+    _said(said, 2, (9, 0), (9, 10))
+    _said(said, 3, (9, 0), (9, 10))
+    rid2 = f"session.{_day(2):%Y%m%d}.weekly.1"
+    fb.append_missing(
+        [
+            _feedback_row(rid2, _day(2), polarity="负", source="option", occurred=(9, 15), event_id="ev-1"),
+            _feedback_row(
+                rid2, _day(2), polarity="正", source="option", occurred=(9, 12), event="asked", event_id="ev-ask"
+            ),
+        ]
+    )
+    # 注入坏 JSON、重复 event_id、无时区 occurred_at、非法 polarity
+    with fb.path(_day(2)).open("a", encoding="utf-8") as handle:
+        handle.write("{坏行\n")
+        handle.write(
+            '{"schema":"habitus.reminder_event/v1","event_id":"ev-1","event":"responded","request_id":"'
+            + rid2
+            + '","lane":"session","day":"'
+            + _day(2).isoformat()
+            + '","occurred_at":"2026-03-03T09:15:00+08:00","polarity":"负","source":"option"}\n'
+        )
+        handle.write(
+            '{"schema":"habitus.reminder_event/v1","event_id":"ev-naive","event":"responded","request_id":"'
+            + rid2
+            + '","lane":"session","day":"'
+            + _day(2).isoformat()
+            + '","occurred_at":"2026-03-03T09:15:00","polarity":"正","source":"option"}\n'
+        )
+    fb.path(_day(3)).mkdir(parents=True, exist_ok=True)  # 第 3 天目录代替文件：读盘失败安全降级
+
+    loaded = read_feedback(fb, [_day(2), _day(3)])
+    assert list(loaded) == [_day(2)]
+    assert len(loaded[_day(2)][rid2]) == 1 and loaded[_day(2)][rid2][0].polarity == "负"
+
+    days = read_said(said, [_day(2), _day(3)], feedback=fb)
+    assert len(days.feedback_of(_day(2))["weekly"][0]) == 1
+    assert days.feedback_of(_day(3))["weekly"] == [()]
+
+
+def test_lane_weights_masks_already_done_segment_weight_answer_to_unknown(tmp_path: Path) -> None:
+    """P7a 训练侧闭环：第 2 天用户点「已做」且全天未线上做 ``weekly``，该段 ``weight_answer`` 屏蔽为 ``UNKNOWN``
+    （不作为假负例拉低权重、不计入 ``presence``），且不影响第 1 天自然发生的计数。"""
+
+    said = _said_log(tmp_path)
+    fb = FeedbackLog(said.root, lane="session")
+    # 构造两天序列：第 1 天 09:00 做 weekly（建立第一次自然发生），第 2 天只做 other（weekly 第 1 段未发生）
+    event_series = series(
+        [
+            record(at(_day(1), 9, 0), "weekly"),
+            record(at(_day(2), 8, 30), "other"),
+        ],
+        cutoff=_day(3),
+    )
+    _said(said, 2, (8, 35), (8, 40))
+    rid = f"session.{_day(2):%Y%m%d}.weekly.1"
+    fb.append_missing([_feedback_row(rid, _day(2), polarity="已做", source="option", occurred=(8, 45))])
+
+    store_day1 = WeightStore(tmp_path / "scene_day1" / "session", lane="session", fallback_generations=2)
+    run_day1 = LaneWeights(store_day1, CONFIG).refresh(
+        series([record(at(_day(1), 9, 0), "weekly")], cutoff=_day(2)),
+        ConceptSet(()),
+        LocalCalendar(),
+        through=_day(1),
+    )
+    store_no_fb = WeightStore(tmp_path / "scene_no_fb" / "session", lane="session", fallback_generations=2)
+    run_no_fb = LaneWeights(store_no_fb, CONFIG, said=said).refresh(
+        event_series, ConceptSet(()), LocalCalendar(), through=_day(2)
+    )
+    store_with_fb = WeightStore(tmp_path / "scene_with_fb" / "session", lane="session", fallback_generations=2)
+    run_with_fb = LaneWeights(store_with_fb, CONFIG, said=said, feedback=fb).refresh(
+        event_series, ConceptSet(()), LocalCalendar(), through=_day(2)
+    )
+
+    # 无反馈时：第 2 天段 1 以 NOT_DONE 参与训练，bias 更低且 presence 含 ("今天做过", "other")
+    assert run_no_fb.table.words["weekly"].bias < run_day1.table.words["weekly"].bias
+    assert ("今天做过", "other") in run_no_fb.table.words["weekly"].presence
+    # 有「已做」反馈时：第 2 天段 1 屏蔽为 UNKNOWN，权重与 presence 均与仅训第 1 天完全一致
+    assert run_with_fb.table.words["weekly"].natural_count == 1
+    assert run_with_fb.table.words["weekly"].bias == run_day1.table.words["weekly"].bias
+    assert dict(run_with_fb.table.words["weekly"].presence) == dict(run_day1.table.words["weekly"].presence)
+    assert ("今天做过", "other") not in run_with_fb.table.words["weekly"].presence
+

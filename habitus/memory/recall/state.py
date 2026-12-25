@@ -281,6 +281,10 @@ class MemoryRecallStateStore(Protocol):
         expected_version: int,
     ) -> MemoryRecallState: ...
 
+    def rebind_relation_revision(
+        self, uri: MemoryURI, *, created_at: datetime, from_revision: int, to_revision: int
+    ) -> MemoryRecallState | None: ...
+
     def delete_many(self, uris: tuple[MemoryURI, ...]) -> int: ...
 
 
@@ -474,6 +478,16 @@ class MemoryRecallLifecycle:
             target,
             marked_at=_utc_timestamp(marked_at, "marked_at"),
             expected_version=expected_version,
+        )
+
+    def rebind_relation_revision(
+        self, uri: MemoryURI | str, *, created_at: datetime, from_revision: int, to_revision: int
+    ) -> MemoryRecallState | None:
+        parsed, created = _document_uri(uri), _utc_timestamp(created_at, "created_at")
+        if not self.config.enabled:
+            return None
+        return self.store.rebind_relation_revision(
+            parsed, created_at=created, from_revision=from_revision, to_revision=to_revision
         )
 
     def retirement_eligible(

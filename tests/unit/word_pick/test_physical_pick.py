@@ -113,3 +113,16 @@ def test_d1_the_physical_vocabulary_block_is_the_initial_223_word_table(site: Si
     for token, name in PHYSICAL_WORDS.items():
         number = token if token in names else str(int(token.removeprefix("p-k")))
         assert names[number] == name
+
+
+def test_bug25_2_physical_prompt_uses_configured_max_level_and_max_name_chars(tmp_path: Path) -> None:
+    custom = Site(tmp_path, behavior={"kinds_max_level": 4, "kinds_max_name_chars": 9})
+    try:
+        custom.router.picks.append(Word("p-k0005"))
+        asyncio.run(custom.runtime.deliver_physical(delivery("换衣服")))
+        custom.reduce(custom.physical)
+        (text,) = custom.router.texts("pick")
+        assert "词表一共最多 4 层" in text and "不超过 9 个字" in text
+        assert "最多 3 层" not in text and "不超过 6 个字" not in text
+    finally:
+        custom.close()

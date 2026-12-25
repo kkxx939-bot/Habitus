@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
+from habitus.memory.document import MemoryDocument
 from habitus.memory.editor.candidate import (
     MemoryCandidateBatch,
 )
@@ -25,10 +28,15 @@ class MemoryMutationPlanningError(ValueError):
 class MemoryMutationPlanner:
     """只计算节点内容计划，不读取存储、不加锁也不推进 revision。"""
 
-    def __init__(self, registry: MemorySchemaRegistry | None = None) -> None:
+    def __init__(
+        self,
+        registry: MemorySchemaRegistry | None = None,
+        *,
+        cold_expander: Callable[[MemoryDocument], MemoryDocument] | None = None,
+    ) -> None:
         resolved_registry = registry or MemorySchemaRegistry.load_default()
         self.matcher = MemoryNodeMatcher()
-        self.merger = MemoryFieldMerger(resolved_registry)
+        self.merger = MemoryFieldMerger(resolved_registry, cold_expander=cold_expander)
 
     def plan(
         self,

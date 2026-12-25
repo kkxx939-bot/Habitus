@@ -6,6 +6,7 @@ import logging
 from dataclasses import replace
 
 from habitus.memory.document import MemoryDocument, MemoryStoredLink
+from habitus.memory.recall import MemoryRecallLifecycle
 from habitus.memory.retrieval.model import (
     MemoryMatchedMemory,
     MemoryRelatedMemory,
@@ -26,9 +27,11 @@ class RelationExpander:
         *,
         snapshot_reader: MemorySnapshotReader,
         config: MemorySearchServiceConfig,
+        recall_lifecycle: MemoryRecallLifecycle | None = None,
     ) -> None:
         self.snapshot_reader = snapshot_reader
         self.config = config
+        self.recall_lifecycle = recall_lifecycle
 
     def expand(
         self,
@@ -61,19 +64,23 @@ class RelationExpander:
 
         selected_relations: dict[MemoryURI, list[MemoryStoredLink]] = {memory.uri: [] for memory in memories}
         assigned_relations: set[tuple[str, str, str]] = set()
+        retired_neighbors: set[MemoryURI] = set()
         for memory in memories:
             relations = tuple(
                 sorted((*memory.document.links, *memory.document.backlinks), key=lambda link: link.identity)
             )
             for relation in relations:
                 neighbor = relation.to_uri if relation.from_uri == memory.uri else relation.from_uri
-                if relation.identity in assigned_relations:
+                if relation.identity in assigned_relations or neighbor in retired_neighbors:
                     continue
                 document = direct_documents.get(neighbor) or neighbor_documents.get(neighbor)
                 if document is None:
                     document = self._read_neighbor(neighbor)
                     if document is None:
                         _LOGGER.warning("memory relation points to a missing L2 document, skipped: %s", neighbor)
+                        continue
+                    if self._is_retired(neighbor, document):
+                        retired_neighbors.add(neighbor)
                         continue
                     neighbor_documents[neighbor] = document
                 if not self._reciprocal(memory.document, document, relation):
@@ -97,6 +104,26 @@ class RelationExpander:
         if not snapshot.exists or snapshot.value is None:
             return None
         return snapshot.value
+
+    def _is_retired(self, neighbor: MemoryURI, document: MemoryDocument) -> bool:
+        if self.recall_lifecycle is None or not self.recall_lifecycle.config.enabled:
+            return False
+        try:
+            states = self.recall_lifecycle.store.read_many((neighbor,))
+        except Exception as exc:
+            _LOGGER.warning(
+                "failed to read recall lifecycle state for related memory %s (%s), allowing neighbor",
+                neighbor,
+                type(exc).__name__,
+            )
+            return False
+        return any(
+            state.uri == neighbor
+            and state.document_revision == document.metadata.revision
+            and state.document_created_at == document.metadata.created_at
+            and state.retired_at is not None
+            for state in states
+        )
 
     def _attach(
         self,

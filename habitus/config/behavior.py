@@ -92,6 +92,8 @@ class BehaviorConfig:
     kinds_max_name_chars: int | None = None
     kinds_candidate_slots: int | None = None
     kinds_retire_days: int | None = None
+    kinds_active_retire_days: int | None = None
+    kinds_active_min_span_days: int | None = None
     kinds_max_level: int | None = None
     kinds_cross_session_mode: str | None = None
     kinds_cross_session_window_minutes: int | None = None
