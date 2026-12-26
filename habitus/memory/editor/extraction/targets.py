@@ -16,10 +16,11 @@ from habitus.memory.uri import MemoryURI
 
 def read_unread_targets(
     context: MemoryExtractionContext, candidates: MemoryCandidateBatch
-) -> tuple[tuple[MemoryCandidate, str], ...]:
-    """新候选（page_id 100 起）写到的地址上已有旧卡片、这次没读过：把旧卡片完整读进上下文（拿到 page_id）。
+) -> tuple[tuple[tuple[MemoryCandidate, str], ...], tuple[tuple[MemoryCandidate, str], ...]]:
+    """新候选（page_id 100 起）写到的地址上已有旧卡片、这次没读过：
 
-    返回这些候选和它们的地址。旧记忆预算装不下时不读，留给修补后的检查剔除。
+    - 对当前工作区可见的旧卡片读进上下文（拿到 page_id）用于修补复用；
+    - 归属其他工作区的旧卡片绝不喂给模型，作为 ``blocked_collisions`` 返回脱敏改名提示。
     """
 
     read = {snapshot.identity for snapshot in context.snapshots.snapshots}
@@ -29,28 +30,48 @@ def read_unread_targets(
         if candidate.page_id > EXISTING_PAGE_ID_MAX and str(MemoryURI.from_address(candidate.address)) not in read
     }
     if not wanted:
-        return ()
+        return (), ()
     existing = tuple(
         snapshot for snapshot in context.snapshot_reader.read_many(tuple(sorted(wanted))).snapshots if snapshot.exists
     )
     if not existing:
-        return ()
-    try:
-        context.ingest(SnapshotBatch(snapshots=existing, total_bytes=sum(item.size_bytes for item in existing)))
-    except MemoryExtractionCapacityError:
-        return ()
-    return tuple((wanted[snapshot.identity], snapshot.identity) for snapshot in existing)
+        return (), ()
+    visible = tuple(
+        snap
+        for snap in existing
+        if context.document_filter is None or (snap.value is not None and context.document_filter(snap.value))
+    )
+    blocked = tuple(snap for snap in existing if snap not in visible)
+    ingested: tuple[tuple[MemoryCandidate, str], ...] = ()
+    if visible:
+        try:
+            context.ingest(SnapshotBatch(snapshots=visible, total_bytes=sum(item.size_bytes for item in visible)))
+            ingested = tuple((wanted[snapshot.identity], snapshot.identity) for snapshot in visible)
+        except MemoryExtractionCapacityError:
+            ingested = ()
+    collisions = tuple((wanted[snapshot.identity], snapshot.identity) for snapshot in blocked)
+    return ingested, collisions
 
 
-def repair_notes(context: MemoryExtractionContext, unread: tuple[tuple[MemoryCandidate, str], ...]) -> tuple[str, ...]:
-    """修补轮里每条一行：哪条候选、写到哪个地址、那里旧卡片的 page_id。"""
+def repair_notes(
+    context: MemoryExtractionContext,
+    unread: tuple[tuple[MemoryCandidate, str], ...],
+    blocked_collisions: tuple[tuple[MemoryCandidate, str], ...] = (),
+) -> tuple[str, ...]:
+    """修补轮里每条一行：可见旧卡片给 page_id 复用；他仓碰撞只给脱敏改名提示，绝不泄他仓内容。"""
 
     page_ids = context.page_ids
-    return tuple(
+    visible_notes = tuple(
         f"page_id={candidate.page_id} 写到 {uri}，这个地址已有旧卡片（已放进 old_memory_snapshots，page_id="
         f"{page_ids.page_id_for(uri)}）：请基于旧卡片重写这一条并复用旧 page_id"
         for candidate, uri in unread
     )
+    collision_notes = tuple(
+        f"page_id={candidate.page_id} 写到 {uri}，该名称已被其他工作区卡片占用：请改用包含当前仓库标识的具体主题名或名称，"
+        "严禁复用或覆盖他仓卡片"
+        for candidate, uri in blocked_collisions
+    )
+    return (*visible_notes, *collision_notes)
 
 
 def stale_new_targets(

@@ -12,6 +12,7 @@ from typing import Protocol
 from habitus.foundation.integrity import canonical_digest
 from habitus.foundation.redaction import redact_secrets
 from habitus.foundation.timestamps import TimestampError, TimestampZoneError, utc_timestamp
+from habitus.pre.conversation import pi_strip
 from habitus.pre.conversation.media import describe_media_only
 from habitus.pre.conversation.messages import (
     ConversationBatch,
@@ -25,6 +26,12 @@ from habitus.pre.conversation.questions import QuestionTool
 
 class ConversationProtocolError(ValueError):
     """外部协议无法无损转换为 Conversation 角色事实。"""
+
+
+class PiAllStrippedBatchError(ConversationProtocolError):
+    def __init__(self, ignored_items: int) -> None:
+        super().__init__("pi payload contained only stripped habitus_recall_workspace items")
+        self.ignored_items = ignored_items
 
 
 @dataclass(frozen=True)
@@ -534,48 +541,30 @@ class PiConversationAdapter:
     question_tools = (QuestionTool("pi", "ask_user", "question"),)
 
     def adapt(self, payload: object, context: ConversationAdapterContext) -> ConversationAdaptation:
-        builder, ignored, in_turn = _Builder(self.protocol, context), 0, False
+        builder = _Builder(self.protocol, context)
         records = tuple(_mapping(raw, f"records[{idx}]") for idx, raw in enumerate(_records(payload, "pi records")))
-        retried = {
-            r["targetId"]
-            for r in records
-            if r.get("type") == "context_edit" and r.get("replacement") is None and isinstance(r.get("targetId"), str)
-        }
-        for record in records:
-            if record.get("type") != "message":
-                ignored += 1
-                continue
-            message = _mapping(record.get("message"), "pi message")
-            role = message.get("role")
-            at = _epoch_ms(message.get("timestamp"), _timestamp(record.get("timestamp"), context.occurred_at))
-            if role == "user":
-                before = len(builder.messages)
-                ignored += _add_pi_text(
-                    builder, ConversationMessageRole.PROMPT, message.get("content"), at, mid_turn=in_turn
-                )
-                in_turn = in_turn or len(builder.messages) > before
-            elif role == "assistant":
-                before = len(builder.messages)
-                ignored += _add_block_assistant(builder, message.get("content"), at, tool_type="toolCall", label="pi")
-                is_retried = isinstance(record.get("id"), str) and record["id"] in retried
-                if not is_retried and (err := _assistant_host_error(message, emitted=len(builder.messages) > before)):
-                    builder.add(ConversationMessageRole.COMPLETION, err, occurred_at=at)
-                if message.get("stopReason") in {"toolUse", "pending"} or is_retried:
-                    in_turn = True
-                elif len(builder.messages) > before:
-                    in_turn = builder.messages[-1].role is not ConversationMessageRole.COMPLETION
-            elif role == "toolResult":
-                builder.add(
-                    ConversationMessageRole.TOOL_RESULT,
-                    _blocks_tool_result(message.get("content"), "pi message content"),
-                    tool_call_id=_clean_text(message.get("toolCallId"), "pi toolResult toolCallId"),
-                    tool_name=_clean_text(message.get("toolName"), "pi toolResult toolName"),
-                    tool_status=_tool_result_status_from_error_flag(message.get("isError") is True),
-                    occurred_at=at,
-                )
-                in_turn = True
-            else:
-                ignored += 1
+        ignored, stripped_recall = pi_strip.adapt_pi_records(
+            records,
+            pi_strip.PiAdaptHooks(
+                sink=builder,
+                fallback_at=context.occurred_at,
+                parse_timestamp=_timestamp,
+                parse_epoch_ms=_epoch_ms,
+                require_mapping=_mapping,
+                clean_text=_clean_text,
+                tool_status_from_error=_tool_result_status_from_error_flag,
+                blocks_tool_result=_blocks_tool_result,
+                add_user_text=lambda content, at, mid: _add_pi_text(
+                    builder, ConversationMessageRole.PROMPT, content, at, mid_turn=mid
+                ),
+                add_assistant_blocks=lambda content, at: _add_block_assistant(
+                    builder, content, at, tool_type="toolCall", label="pi"
+                ),
+                host_error=_assistant_host_error,
+            ),
+        )
+        if not builder.messages and stripped_recall > 0:
+            raise PiAllStrippedBatchError(ignored)
         return builder.finish(ignored_items=ignored)
 
 

@@ -230,6 +230,8 @@ memory:
     max_relation_neighbors_per_match: 5
     max_relation_neighbors_total: 32
     max_context_chars: 120000
+    hot_direct_max_cards: 8
+    hot_direct_record_days: 14
 
   recall_lifecycle:
     enabled: true

@@ -38,6 +38,7 @@ from habitus.memory.conversation import (
     ConversationSummaryRetirementStore,
     ConversationSummaryService,
     ConversationSummaryStore,
+    ConversationWorkspaceStore,
     SQLiteConversationSummaryUseStore,
 )
 from habitus.memory.retrieval import ConversationSearchContextReader
@@ -77,6 +78,7 @@ class ConversationParts:
     summary_expander: ConversationSummaryExpander
     summary_reader: ConversationSummaryReader
     search_context_reader: ConversationSearchContextReader
+    workspace_store: ConversationWorkspaceStore
 
 
 @dataclass(frozen=True)
@@ -134,6 +136,7 @@ def build_conversation(
         config=conversation_config.lifecycle.summary_compaction,
     )
     summary_retirements = ConversationSummaryRetirementStore(config.workflow_root)
+    workspace_store = ConversationWorkspaceStore(journal.layout, path_lock)
     return ConversationParts(
         journal=journal,
         retention=ConversationRetentionPlanner(conversation_config.segmentation),
@@ -155,7 +158,9 @@ def build_conversation(
             summary_compactor,
             config=config.memory.search_service,
             retirement_filter=summary_retirements,
+            workspace_store=workspace_store,
         ),
+        workspace_store=workspace_store,
     )
 
 
@@ -404,6 +409,7 @@ def runtime_conversation(
         summary_reader=conversation.summary_reader,
         summary_use=conversation.summary_use,
         summary_expander=conversation.summary_expander,
+        workspace_store=conversation.workspace_store,
     )
 
 

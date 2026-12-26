@@ -21,12 +21,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
-from pathlib import Path
 
 from habitus.behavior.fusion.errors import BehaviorFusionRefusedError
 from habitus.behavior.fusion.lanes.session import (
@@ -36,6 +34,7 @@ from habitus.behavior.fusion.lanes.session import (
     PendingReminder,
     ReminderFeedback,
     ReminderResponse,
+    ScopedReminderFeedback,
     SessionLane,
     SessionLaneConfig,
     SessionMessage,
@@ -63,15 +62,9 @@ from habitus.conversation.source import (
     ConversationSourceConsumer,
     ConversationSourceEnvelope,
 )
-from habitus.foundation.decoding import text_field
+from habitus.foundation.ids import canonical_path_identity
 from habitus.foundation.integrity import canonical_digest, canonical_json
 from habitus.foundation.observability import NullObserver, ObservationStatus, Observer, record_observation
-from habitus.infrastructure.store.filesystem import (
-    DurablePathIntegrityError,
-    atomic_replace_bytes,
-    ensure_real_directory,
-    read_regular_bytes,
-)
 from habitus.pre.conversation import parse_question_replies
 from habitus.pre.conversation.adapters import ConversationAdapterRegistry
 from habitus.pre.conversation.messages import (
@@ -82,6 +75,7 @@ from habitus.pre.conversation.messages import (
 from habitus.runtime.foresight_outlet import ReminderOutlet
 from habitus.runtime.pick_workspaces import WorkspaceLog
 from habitus.runtime.session_order import SessionSequenceGate
+from habitus.runtime.unwatched_mark import MARK_FILENAME, UnwatchedMark, UnwatchedMarkError
 
 _FINGERPRINT_SCHEMA = "conversation_behavior_session_processor_fingerprint_v1"
 # 子代理的会话不是这个人说的话。
@@ -115,52 +109,10 @@ _BUILTIN_QUESTION_TOOLS = answered_question_tools(_BUILTIN_REGISTRY)
 _BUILTIN_ASYNC_QUESTION_TOOLS = async_question_tools(_BUILTIN_REGISTRY)
 
 
-#: 会话一支「确知在看到哪一刻」的记号文件（在这一支树外的根下，和这一支别的存储同一个根）。
-MARK_FILENAME = "unwatched_mark.json"
-_MARK_MAX_BYTES = 4 * 1024
-_MARK_FIELD = "watched_until"
 #: 记号里的时刻比此刻晚这么多以上，当成读不出来（钟被往回拨过、或文件被改坏）。
 _MARK_FUTURE_SLACK = timedelta(seconds=60)
 
 logger = logging.getLogger("habitus.behavior.unwatched")
-
-
-class UnwatchedMarkError(ValueError):
-    """记号文件读不出来：截断、不是 JSON、缺栏、多栏、时刻不带时区。"""
-
-
-class UnwatchedMark:
-    """记号文件 ``<这一支的根>/unwatched_mark.json``：只有一栏 ``watched_until``（确知在看到哪一刻），原子替换。"""
-
-    def __init__(self, root: str | Path) -> None:
-        self.root = Path(root).expanduser().resolve(strict=False)
-        self.path = self.root / MARK_FILENAME
-
-    def read(self) -> datetime | None:
-        """盘上的时刻；还没有文件是 None，读不出来抛 ``UnwatchedMarkError``。"""
-
-        try:
-            raw = read_regular_bytes(self.path, artifact_root=self.root, max_bytes=_MARK_MAX_BYTES)
-        except FileNotFoundError:
-            return None
-        except (OSError, DurablePathIntegrityError) as exc:
-            raise UnwatchedMarkError(f"{self.path} is unreadable: {type(exc).__name__}") from exc
-        try:
-            data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys)
-            text = text_field(data[_MARK_FIELD], f"{_MARK_FIELD} must be a timestamp")
-            if set(data) != {_MARK_FIELD}:
-                raise ValueError(f"only {_MARK_FIELD} is expected")
-            value = datetime.fromisoformat(text)
-        except (UnicodeDecodeError, ValueError, TypeError, KeyError) as exc:
-            raise UnwatchedMarkError(f"{self.path} is corrupt: {exc}") from exc
-        if value.utcoffset() is None:
-            raise UnwatchedMarkError(f"{self.path} holds a time without an offset")
-        return value
-
-    def write(self, moment: datetime) -> None:
-        payload = json.dumps({_MARK_FIELD: moment.isoformat()}).encode("utf-8")
-        ensure_real_directory(self.root, artifact_root=self.root)
-        atomic_replace_bytes(self.path, payload, artifact_root=self.root)
 
 
 class UnwatchedGauge:
@@ -250,20 +202,12 @@ def unwatched_gauge(lane: SessionLane, *, tolerance_seconds: float, observer: Ob
     )
 
 
-def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    found: dict[str, object] = {}
-    for key, value in pairs:
-        if key in found:
-            raise ValueError(f"the key {key!r} is repeated")
-        found[key] = value
-    return found
-
-
 def session_turns(
     envelope: ConversationSourceEnvelope,
     *,
     question_tools: tuple[str, ...] | None = None,
     async_tools: frozenset[str] | None = None,
+    accepted_questions: frozenset[AnsweredQuestion] = frozenset(),
 ) -> tuple[SessionTurn, ...]:
     """把一份会话源信封拆成一轮一轮。子代理的会话一轮也不出。
 
@@ -277,7 +221,29 @@ def session_turns(
         envelope.conversation_id,
         tuple(_message(item, later) for item in envelope.batch.messages),
         question_tools=_BUILTIN_QUESTION_TOOLS(envelope.protocol) if question_tools is None else question_tools,
+        accepted_questions=accepted_questions,
     )
+
+
+def _accepted_in_envelope(
+    lane: SessionLane, envelope: ConversationSourceEnvelope, sync_tools: tuple[str, ...]
+) -> frozenset[AnsweredQuestion]:
+    if not isinstance(lane.reminders, ScopedReminderFeedback) or not sync_tools or not envelope.batch.messages:
+        return frozenset()
+    asking = frozenset(sync_tools)
+    calls = frozenset(
+        item.tool_call_id
+        for item in envelope.batch.messages
+        if item.role is ConversationMessageRole.TOOL_RESULT
+        and item.tool_call_id
+        and (item.tool_name in asking or (envelope.protocol == "dsh" and item.tool_name in (None, "unknown")))
+        and item.tool_status not in (ConversationToolResultStatus.ERROR, ConversationToolResultStatus.CANCELLED)
+    )
+    if not calls:
+        return frozenset()
+    at = max(item.occurred_at for item in envelope.batch.messages)
+    identity = canonical_path_identity(envelope.conversation_id, "conversation_id")
+    return lane.reminders.accepted_questions(calls, at, identity)
 
 
 def _message(message: ConversationMessage, async_tools: frozenset[str]) -> SessionMessage:
@@ -328,6 +294,16 @@ class _OutletReminderFeedback:
         return frozenset(
             AnsweredQuestion(call_id, index, question, question_id)
             for call_id, index, question, question_id in self.outlet.answered_questions(
+                calls, at, conversation_id=conversation_id
+            )
+        )
+
+    def accepted_questions(
+        self, calls: frozenset[str], at: datetime, conversation_id: str
+    ) -> frozenset[AnsweredQuestion]:
+        return frozenset(
+            AnsweredQuestion(call_id, index, question, question_id, asked_at)
+            for call_id, index, question, question_id, asked_at in self.outlet.accepted_questions(
                 calls, at, conversation_id=conversation_id
             )
         )
@@ -388,6 +364,7 @@ class BehaviorSessionConsumer:
                 "fusion_version": SESSION_FUSION_VERSION,
                 "config": asdict(config),
                 "enabled": lane is not None,
+                "accepted_reminder_split": 1,
             }
         )
 
@@ -445,10 +422,13 @@ class BehaviorSessionConsumer:
             return _skipped(SKIP_SUBAGENT)
         if self.observe_envelope is not None:
             await asyncio.to_thread(self.observe_envelope, envelope)
+        sync_tools = self.question_tools(envelope.protocol)
+        accepted = await asyncio.to_thread(_accepted_in_envelope, self.lane, envelope, sync_tools)
         turns = session_turns(
             envelope,
-            question_tools=self.question_tools(envelope.protocol),
+            question_tools=sync_tools,
             async_tools=self.async_tools(envelope.protocol),
+            accepted_questions=accepted,
         )
         return await asyncio.to_thread(with_workspaces, turns, self.workspaces) if turns else _skipped(SKIP_NO_TURNS)
 
@@ -502,8 +482,13 @@ def session_salvager(
             return
         if observe_envelope is not None:
             observe_envelope(envelope)
+        sync_tools = question_tools(envelope.protocol)
+        accepted = _accepted_in_envelope(session, envelope, sync_tools)
         turns = session_turns(
-            envelope, question_tools=question_tools(envelope.protocol), async_tools=async_tools(envelope.protocol)
+            envelope,
+            question_tools=sync_tools,
+            async_tools=async_tools(envelope.protocol),
+            accepted_questions=accepted,
         )
         session.salvage(with_workspaces(turns, workspaces))
 

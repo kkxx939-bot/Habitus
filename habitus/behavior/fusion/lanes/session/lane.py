@@ -59,6 +59,7 @@ from habitus.behavior.fusion.lanes.session.picking import (
 )
 from habitus.behavior.fusion.lanes.session.recorder import SessionTurnRecorder
 from habitus.behavior.fusion.lanes.session.reminders import (
+    ACCEPTED_ANSWERED_LABEL,
     AnsweredQuestion,
     NoReminders,
     PendingReminder,
@@ -278,8 +279,9 @@ class SessionLane:
         except DESCRIBE_INVALID:
             return await self._error(turn, RetryCause.INVALID, sources)
         # 在 try 外面：口漏出的错不会被当成描述失败、把刚记下的判断撤成「错误」；影子判同放在白天判之后
-        await _announce(self.turn_recorded, outcome)
-        await _run_shadow(self.picker, turn.key)
+        if outcome.disposition is TurnDisposition.RECORDED:
+            await _announce(self.turn_recorded, outcome)
+            await _run_shadow(self.picker, turn.key)
         return outcome
 
     async def retry(self, turn: SessionTurn, *, commit: bool = True) -> TurnOutcome:
@@ -324,12 +326,9 @@ class SessionLane:
         self.recorder.withdraw(turn)
 
     async def _describe(self, turn: SessionTurn, sources: tuple[str, ...], *, commit: bool = True) -> TurnOutcome:
-        # 先按固定选项逐题剔除出口已经记过回话的那几题，再按剩下真正人话的最后时刻取这场会话还开着的提醒（裁定 133）：
-        # 问出口之前说的话不会被当成回应后来才问的提醒；模型判出的回应在落判断之前按轮整组替换暂存，落盘后幂等提交防崩盘漏记
-        answered = await asyncio.to_thread(
-            _answered_in, self.reminders, question_calls(turn), turn.last_said_at, turn.identity
-        )
-        shown = without_answered(turn, answered)
+        shown = await asyncio.to_thread(_strip_answered, self.reminders, turn)
+        if not shown.answered and not turn.notice_only:
+            return TurnOutcome(turn, TurnDisposition.UNANSWERED)
         open_at = _spoken_at(shown)
         pending = (
             () if open_at is None else await asyncio.to_thread(_open_reminders, self.reminders, open_at, turn.identity)
@@ -348,8 +347,6 @@ class SessionLane:
         )
 
     async def _notice(self, turn: SessionTurn, sources: tuple[str, ...]) -> TurnOutcome:
-        """后台通知轮：不调模型，写一条代码给的「非事件」判断（后台任务回来不算一件事）。"""
-
         judgement_id = await asyncio.to_thread(
             self.recorder.record, turn, NOTICE_DESCRIPTION, kind_token=not_event_token(Lane.SESSION),
             validation_attempts=1, sources=sources,
@@ -357,8 +354,6 @@ class SessionLane:
         return TurnOutcome(turn, TurnDisposition.RECORDED, judgement_id)
 
     async def _error(self, turn: SessionTurn, cause: RetryCause, sources: tuple[str, ...]) -> TurnOutcome:
-        """先丢掉可能残留的暂存反馈与线程变更，再落「错误」（下游不等它），把这一轮放进重试堆；堆满了就只是「错误」。"""
-
         await asyncio.to_thread(_discard_turn, self, turn.key)
         failed = await asyncio.to_thread(self.recorder.record_error, turn, sources=sources)
         await asyncio.to_thread(self._keep, turn, cause)
@@ -376,7 +371,7 @@ class SessionLane:
         covered = self.recorder.covered()
         outcomes: list[TurnOutcome] = []
         for turn in turns:
-            if not turn.answered:
+            if not turn.answered or (not turn.notice_only and not _strip_answered(self.reminders, turn).answered):
                 outcomes.append(TurnOutcome(turn, TurnDisposition.UNANSWERED))
                 continue
             if self.recorder.is_recorded(turn, covered) or self._landed(turn):
@@ -425,7 +420,7 @@ def _spoken_at(turn: SessionTurn) -> datetime | None:
         item.occurred_at
         for idx, item in enumerate(turn.messages)
         if item.role is SessionMessageRole.PROMPT
-        and not (idx == 0 and (turn.woken or item.content.strip() == ANSWERED_LABEL))
+        and not (idx == 0 and (turn.woken or item.content.strip() in (ANSWERED_LABEL, ACCEPTED_ANSWERED_LABEL)))
     ]
     return max(prompts) if prompts else None
 
@@ -434,6 +429,10 @@ def _open_reminders(reminders: ReminderFeedback, at: datetime, conversation_id: 
     if isinstance(reminders, ScopedReminderFeedback):
         return reminders.open_for(at, conversation_id)
     return reminders.open(at)
+
+
+def _strip_answered(reminders: ReminderFeedback, turn: SessionTurn) -> SessionTurn:
+    return without_answered(turn, _answered_in(reminders, question_calls(turn), turn.last_said_at, turn.identity))
 
 
 def _answered_in(

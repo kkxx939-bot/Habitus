@@ -49,6 +49,8 @@ class MemoryExtractionContext:
         snapshot_reader: MemorySnapshotReader,
         config: MemoryExtractionConfig,
         searcher: MemorySearcher | None = None,
+        document_filter: Callable[[MemoryDocument], bool] | None = None,
+        uri_filter: Callable[[MemoryURI], bool] | None = None,
     ) -> None:
         if config.max_old_memory_items > snapshot_reader.config.max_items:
             raise ValueError("extraction item limit cannot exceed the snapshot reader item limit")
@@ -58,6 +60,8 @@ class MemoryExtractionContext:
         self.initial = initial
         self.snapshot_reader = snapshot_reader
         self.config = config
+        self.document_filter = document_filter
+        self.uri_filter = uri_filter
         self._snapshots: dict[str, VersionedSnapshot[MemoryDocument]] = {}
         self._total_bytes = 0
         self._total_tokens = 0
@@ -147,7 +151,12 @@ class MemoryExtractionContext:
         if identity in self._listed:
             return _seen(iteration, MemoryRetrievalAction.LIST, (identity,), self._listed_results[identity], True)
         entries, results = _list_directory(
-            self.snapshot_reader.tree, target, identity, iteration, self.config.max_observation_chars
+            self.snapshot_reader.tree,
+            target,
+            identity,
+            iteration,
+            self.config.max_observation_chars,
+            uri_filter=self.uri_filter,
         )
         self._listed[identity] = entries
         self._listed_results[identity] = results
@@ -172,7 +181,7 @@ class MemoryExtractionContext:
         unread = tuple(identity for identity in dict.fromkeys(identities) if identity not in self._snapshots)
         if not unread:
             return _seen(iteration, MemoryRetrievalAction.READ, tuple(identities), tuple(identities), True)
-        batch = self.snapshot_reader.read_many(unread)
+        batch, _ = _filter_visible_batch(self.snapshot_reader.read_many(unread), self.document_filter)
         added = self.ingest(batch)
         for identity in unread:
             _validate_relationship_neighbor(self._snapshots, self._relationship_expectations, identity)
@@ -189,54 +198,24 @@ class MemoryExtractionContext:
         )
 
     def _expand_relation_seeds(self, seed_uris: tuple[str, ...]) -> tuple[str, ...]:
-        selected_neighbors: set[str] = set()
-        unread_selected: set[str] = set()
-        remaining_item_slots = self.config.max_old_memory_items - len(self._snapshots)
-        for seed_uri in sorted(set(seed_uris)):
-            if seed_uri in self._expanded_relation_seeds:
-                continue
-            self._expanded_relation_seeds.add(seed_uri)
-            snapshot = self._snapshots.get(seed_uri)
-            if snapshot is None or not snapshot.exists:
-                continue
-            assert isinstance(snapshot.value, MemoryDocument)
-            grouped: dict[str, list[tuple[MemoryStoredLink, bool]]] = {}
-            for link in snapshot.value.links:
-                grouped.setdefault(str(link.to_uri), []).append((link, True))
-            for backlink in snapshot.value.backlinks:
-                grouped.setdefault(str(backlink.from_uri), []).append((backlink, False))
-
-            selected_for_seed = 0
-            for neighbor_uri in sorted(grouped):
-                if selected_for_seed >= self.config.max_relation_neighbors_per_seed:
-                    break
-                if (
-                    neighbor_uri not in self._relation_neighbor_uris
-                    and len(self._relation_neighbor_uris) >= self.config.max_relation_neighbors_total
-                ):
-                    continue
-                if (
-                    neighbor_uri not in self._snapshots
-                    and neighbor_uri not in unread_selected
-                    and len(unread_selected) >= remaining_item_slots
-                ):
-                    continue
-                selected_for_seed += 1
-                selected_neighbors.add(neighbor_uri)
-                if neighbor_uri not in self._snapshots:
-                    unread_selected.add(neighbor_uri)
-                self._relation_neighbor_uris.add(neighbor_uri)
-                self._allowed_read_uris.add(neighbor_uri)
-                expectations = self._relationship_expectations.setdefault(neighbor_uri, [])
-                for link, expect_backlink in grouped[neighbor_uri]:
-                    expectation = (seed_uri, link, expect_backlink)
-                    if expectation not in expectations:
-                        expectations.append(expectation)
-
+        selected_neighbors = _select_relation_neighbors(
+            seed_uris,
+            snapshots=self._snapshots,
+            expanded_seeds=self._expanded_relation_seeds,
+            relation_neighbors=self._relation_neighbor_uris,
+            allowed_read_uris=self._allowed_read_uris,
+            expectations=self._relationship_expectations,
+            config=self.config,
+            uri_filter=self.uri_filter,
+        )
         unread = tuple(sorted(uri for uri in selected_neighbors if uri not in self._snapshots))
         if unread:
-            batch = self.snapshot_reader.read_many(unread)
-            self.ingest(batch)
+            batch, hidden = _filter_visible_batch(self.snapshot_reader.read_many(unread), self.document_filter)
+            selected_neighbors -= hidden
+            self._allowed_read_uris -= hidden
+            self._relation_neighbor_uris -= hidden
+            if batch.snapshots:
+                self.ingest(batch)
         for neighbor_uri in sorted(selected_neighbors):
             _validate_relationship_neighbor(self._snapshots, self._relationship_expectations, neighbor_uri)
         return tuple(sorted(selected_neighbors))
@@ -280,6 +259,78 @@ class MemoryExtractionContext:
             if snapshot.exists:
                 self._page_ids.register_existing(snapshot.identity)
         return tuple(snapshot.identity for snapshot in pending)
+
+
+def _filter_visible_batch(
+    batch: MemorySnapshotBatch,
+    document_filter: Callable[[MemoryDocument], bool] | None,
+) -> tuple[MemorySnapshotBatch, set[str]]:
+    if document_filter is None:
+        return batch, set()
+    kept = tuple(
+        snap for snap in batch.snapshots if not snap.exists or (snap.value is not None and document_filter(snap.value))
+    )
+    hidden = {snap.identity for snap in batch.snapshots} - {snap.identity for snap in kept}
+    return SnapshotBatch(snapshots=kept, total_bytes=sum(item.size_bytes for item in kept)), hidden
+
+
+def _select_relation_neighbors(
+    seed_uris: tuple[str, ...],
+    *,
+    snapshots: dict[str, VersionedSnapshot[MemoryDocument]],
+    expanded_seeds: set[str],
+    relation_neighbors: set[str],
+    allowed_read_uris: set[str],
+    expectations: dict[str, list[tuple[str, MemoryStoredLink, bool]]],
+    config: MemoryExtractionConfig,
+    uri_filter: Callable[[MemoryURI], bool] | None = None,
+) -> set[str]:
+    selected_neighbors: set[str] = set()
+    unread_selected: set[str] = set()
+    remaining_item_slots = config.max_old_memory_items - len(snapshots)
+    for seed_uri in sorted(set(seed_uris)):
+        if seed_uri in expanded_seeds:
+            continue
+        expanded_seeds.add(seed_uri)
+        snapshot = snapshots.get(seed_uri)
+        if snapshot is None or not snapshot.exists:
+            continue
+        assert isinstance(snapshot.value, MemoryDocument)
+        grouped: dict[str, list[tuple[MemoryStoredLink, bool]]] = {}
+        for link in snapshot.value.links:
+            if uri_filter is None or uri_filter(link.to_uri):
+                grouped.setdefault(str(link.to_uri), []).append((link, True))
+        for backlink in snapshot.value.backlinks:
+            if uri_filter is None or uri_filter(backlink.from_uri):
+                grouped.setdefault(str(backlink.from_uri), []).append((backlink, False))
+
+        selected_for_seed = 0
+        for neighbor_uri in sorted(grouped):
+            if selected_for_seed >= config.max_relation_neighbors_per_seed:
+                break
+            if (
+                neighbor_uri not in relation_neighbors
+                and len(relation_neighbors) >= config.max_relation_neighbors_total
+            ):
+                continue
+            if (
+                neighbor_uri not in snapshots
+                and neighbor_uri not in unread_selected
+                and len(unread_selected) >= remaining_item_slots
+            ):
+                continue
+            selected_for_seed += 1
+            selected_neighbors.add(neighbor_uri)
+            if neighbor_uri not in snapshots:
+                unread_selected.add(neighbor_uri)
+            relation_neighbors.add(neighbor_uri)
+            allowed_read_uris.add(neighbor_uri)
+            target_expectations = expectations.setdefault(neighbor_uri, [])
+            for link, expect_backlink in grouped[neighbor_uri]:
+                expectation = (seed_uri, link, expect_backlink)
+                if expectation not in target_expectations:
+                    target_expectations.append(expectation)
+    return selected_neighbors
 
 
 def _seen(
@@ -346,12 +397,18 @@ def _list_directory(
     identity: str,
     iteration: int,
     max_observation_chars: int,
+    *,
+    uri_filter: Callable[[MemoryURI], bool] | None = None,
 ) -> tuple[tuple[MemoryNameEntry, ...], tuple[str, ...]]:
     entries = memory_directory_listing(tree, target)
+    if uri_filter is not None:
+        entries = tuple(entry for entry in entries if uri_filter(entry.uri))
     children = tree.child_directories(target) if tree.directory_exists(target) else ()
     child_uris = tuple(str(MemoryURI.from_directory(child)) for child in children)
     if not entries and children:
         candidates = memory_directories_round_robin(tree, children)
+        if uri_filter is not None:
+            candidates = tuple(entry for entry in candidates if uri_filter(entry.uri))
         entries = _fit_child_listing(identity, iteration, child_uris, candidates, max_observation_chars)
     results = (*(str(entry.uri) for entry in entries), *child_uris)
     return entries, results

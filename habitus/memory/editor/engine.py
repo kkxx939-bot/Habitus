@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from habitus.infrastructure.editor.snapshot import SnapshotBatch, VersionedSnapshot
+from habitus.memory.conversation import ConversationAddress
 from habitus.memory.document import MemoryDocument
 from habitus.memory.editor.commit import (
     MemoryCommitPlan,
@@ -98,10 +99,11 @@ class MemoryEditor:
         segment: ConversationSegment,
         *,
         turn_context: MemoryTurnContext | None = None,
+        address: ConversationAddress | None = None,
     ) -> MemoryEditorPlan:
         """对不可变完整 Segment 形成不含落盘副作用的统一计划；一轮按段分开抽取时带上同轮上下文。"""
 
-        extraction = await self.extraction_loop.extract(segment, turn_context=turn_context)
+        extraction = await self.extraction_loop.extract(segment, turn_context=turn_context, address=address)
         mutations = extraction.mutations
         identities = self.identity_planner.plan(extraction)
         snapshots = self._merge_snapshots(

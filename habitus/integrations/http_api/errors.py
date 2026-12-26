@@ -14,7 +14,11 @@ from fastapi.exceptions import RequestValidationError, ResponseValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from habitus.conversation import ConversationOrderedPredecessorPendingError, ConversationSourceCapacityError
+from habitus.conversation import (
+    ConversationOrderedPredecessorPendingError,
+    ConversationSourceCapacityError,
+    ConversationSourceConflictError,
+)
 from habitus.infrastructure.store.contracts.lock import LockLostError
 from habitus.integrations.http_api.body_limit import RequestBodyLimitExceeded
 from habitus.integrations.http_api.handlers import HTTPMemoryJobConflictError, HTTPMemoryJobNotFoundError
@@ -295,6 +299,15 @@ _EXCEPTION_SPECS: tuple[tuple[type[BaseException], Callable[[Any], HTTPErrorSpec
             True,
             details={"conflict_type": "conversation_predecessor_pending"},
             retry_after_seconds=1,
+        ),
+    ),
+    (
+        ConversationSourceConflictError,
+        lambda _exc: HTTPErrorSpec(
+            HTTPErrorCode.CONFLICT,
+            "Conversation source conflicts with an earlier delivery",
+            False,
+            details={"conflict_type": "conversation_source_conflict"},
         ),
     ),
     (ValueError, _message_spec(HTTPErrorCode.INVALID_ARGUMENT)),

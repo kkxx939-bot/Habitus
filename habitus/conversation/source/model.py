@@ -10,6 +10,7 @@ from typing import Any
 from habitus.foundation.ids import canonical_path_identity
 from habitus.foundation.integrity import canonical_digest, canonical_json, canonicalize, is_sha256_hex
 from habitus.foundation.timestamps import TimestampError, TimestampZoneError, utc_timestamp
+from habitus.foundation.workspace import BatchWorkspaceRecord, decode_batch_workspace_record
 from habitus.pre.conversation import ConversationBatch
 
 SOURCE_SCHEMA_VERSION = "conversation_source_envelope_v2"
@@ -18,6 +19,10 @@ _IDENTITY_SCHEMA = "conversation_source_identity_v1"
 
 class ConversationSourceError(ValueError):
     """Conversation Source 身份、内容或耐久文件不满足契约。"""
+
+
+class ConversationSourceConflictError(ConversationSourceError):
+    """同一 source_id / delivery_id 携带了不同载荷或工作区归属。"""
 
 
 def conversation_identity(conversation_id: str) -> str:
@@ -131,24 +136,26 @@ def conversation_source_request_digest(
     batch: ConversationBatch,
     after_turn: bool,
     omit_tool_call_ids: frozenset[str],
+    batch_workspaces: BatchWorkspaceRecord | None = None,
 ) -> str:
-    """保持 Journal Ingress 已有公式不变的规范请求摘要。"""
+    """保持 Journal Ingress 已有公式不变的规范请求摘要；携带显式工作区事实时纳入规范摘要防同 delivery_id 串仓。"""
 
     if batch.conversation_id != conversation_id:
         raise ConversationSourceError("batch belongs to another conversation")
     resolved_date = _started_on(started_on)
     resolved_protocol = _protocol(protocol)
     omitted = _omit_tool_call_ids(omit_tool_call_ids)
-    return canonical_digest(
-        {
-            "conversation_id": conversation_id,
-            "started_on": resolved_date.isoformat(),
-            "protocol": resolved_protocol,
-            "batch": batch.to_dict(),
-            "after_turn": after_turn,
-            "omit_tool_call_ids": sorted(omitted),
-        }
-    )
+    payload: dict[str, Any] = {
+        "conversation_id": conversation_id,
+        "started_on": resolved_date.isoformat(),
+        "protocol": resolved_protocol,
+        "batch": batch.to_dict(),
+        "after_turn": after_turn,
+        "omit_tool_call_ids": sorted(omitted),
+    }
+    if batch_workspaces is not None:
+        payload["batch_workspaces"] = batch_workspaces.to_dict()
+    return canonical_digest(payload)
 
 
 def _source_payload(
@@ -162,21 +169,35 @@ def _source_payload(
     omit_tool_call_ids: frozenset[str],
     delivery_id: str,
     request_digest: str,
+    batch_workspaces: BatchWorkspaceRecord | None = None,
 ) -> dict[str, Any]:
-    return canonicalize(
-        {
-            "schema_version": SOURCE_SCHEMA_VERSION,
-            "source_id": source_id,
-            "conversation_id": conversation_id,
-            "started_on": started_on.isoformat(),
-            "protocol": protocol,
-            "batch": batch.to_dict(),
-            "after_turn": after_turn,
-            "omit_tool_call_ids": sorted(omit_tool_call_ids),
-            "delivery_id": delivery_id,
-            "request_digest": request_digest,
-        }
-    )
+    raw: dict[str, Any] = {
+        "schema_version": SOURCE_SCHEMA_VERSION,
+        "source_id": source_id,
+        "conversation_id": conversation_id,
+        "started_on": started_on.isoformat(),
+        "protocol": protocol,
+        "batch": batch.to_dict(),
+        "after_turn": after_turn,
+        "omit_tool_call_ids": sorted(omit_tool_call_ids),
+        "delivery_id": delivery_id,
+        "request_digest": request_digest,
+    }
+    if batch_workspaces is not None:
+        raw["batch_workspaces"] = batch_workspaces.to_dict()
+    return canonicalize(raw)
+
+
+def _decode_envelope_workspaces(record: Mapping[str, Any]) -> BatchWorkspaceRecord | None:
+    if "batch_workspaces" not in record:
+        return None
+    raw = record["batch_workspaces"]
+    if not isinstance(raw, Mapping):
+        raise ConversationSourceError("source envelope batch_workspaces must be an object")
+    decoded = decode_batch_workspace_record(raw)
+    if decoded is None:
+        raise ConversationSourceError("source envelope batch_workspaces is invalid")
+    return decoded
 
 
 @dataclass(frozen=True)
@@ -195,6 +216,7 @@ class ConversationSourceEnvelope:
     source_payload_digest: str
     recorded_at: datetime
     source_record_digest: str
+    batch_workspaces: BatchWorkspaceRecord | None = None
 
     def __post_init__(self) -> None:
         require_sha256(self.source_id, "source_id")
@@ -214,6 +236,7 @@ class ConversationSourceEnvelope:
             batch=self.batch,
             after_turn=self.after_turn,
             omit_tool_call_ids=self.omit_tool_call_ids,
+            batch_workspaces=self.batch_workspaces,
         )
         if self.request_digest != expected_request_digest:
             raise ConversationSourceError("request_digest does not match the canonical source request")
@@ -240,6 +263,7 @@ class ConversationSourceEnvelope:
         delivery_id: str,
         request_digest: str,
         recorded_at: datetime,
+        batch_workspaces: BatchWorkspaceRecord | None = None,
     ) -> ConversationSourceEnvelope:
         resolved_date = _started_on(started_on)
         resolved_protocol = _protocol(protocol)
@@ -258,6 +282,7 @@ class ConversationSourceEnvelope:
             omit_tool_call_ids=resolved_omitted,
             delivery_id=resolved_delivery,
             request_digest=resolved_request,
+            batch_workspaces=batch_workspaces,
         )
         payload_digest = canonical_digest(payload)
         record = canonicalize({**payload, "source_payload_digest": payload_digest, "recorded_at": resolved_recorded_at})
@@ -274,6 +299,7 @@ class ConversationSourceEnvelope:
             source_payload_digest=payload_digest,
             recorded_at=resolved_recorded_at,
             source_record_digest=canonical_digest(record),
+            batch_workspaces=batch_workspaces,
         )
 
     @staticmethod
@@ -300,6 +326,7 @@ class ConversationSourceEnvelope:
             omit_tool_call_ids=self.omit_tool_call_ids,
             delivery_id=self.delivery_id,
             request_digest=self.request_digest,
+            batch_workspaces=self.batch_workspaces,
         )
 
     def _record_without_digest(self) -> dict[str, Any]:
@@ -316,23 +343,29 @@ class ConversationSourceEnvelope:
 
     @classmethod
     def from_dict(cls, value: object) -> ConversationSourceEnvelope:
+        base_keys = {
+            "schema_version",
+            "source_id",
+            "conversation_id",
+            "started_on",
+            "protocol",
+            "batch",
+            "after_turn",
+            "omit_tool_call_ids",
+            "delivery_id",
+            "request_digest",
+            "source_payload_digest",
+            "recorded_at",
+            "source_record_digest",
+        }
+        expected = (
+            base_keys | {"batch_workspaces"}
+            if isinstance(value, Mapping) and "batch_workspaces" in value
+            else base_keys
+        )
         record = require_record(
             value,
-            expected={
-                "schema_version",
-                "source_id",
-                "conversation_id",
-                "started_on",
-                "protocol",
-                "batch",
-                "after_turn",
-                "omit_tool_call_ids",
-                "delivery_id",
-                "request_digest",
-                "source_payload_digest",
-                "recorded_at",
-                "source_record_digest",
-            },
+            expected=expected,
             label="source envelope",
             schema_version=SOURCE_SCHEMA_VERSION,
         )
@@ -358,10 +391,12 @@ class ConversationSourceEnvelope:
             source_payload_digest=require_sha256(record["source_payload_digest"], "source_payload_digest"),
             recorded_at=source_timestamp(record["recorded_at"], "recorded_at"),
             source_record_digest=require_sha256(record["source_record_digest"], "source_record_digest"),
+            batch_workspaces=_decode_envelope_workspaces(record),
         )
 
 
 __all__ = [
+    "ConversationSourceConflictError",
     "ConversationSourceEnvelope",
     "ConversationSourceError",
     "SOURCE_SCHEMA_VERSION",

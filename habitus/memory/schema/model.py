@@ -11,6 +11,7 @@ from string import Formatter
 from typing import Any
 
 from habitus.foundation.text import clean_line
+from habitus.foundation.workspace import is_valid_card_scope
 from habitus.memory.model import MemoryAddress, MemoryKind, require_new_memory_name
 
 _FIELD_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -36,6 +37,7 @@ class MemoryFieldType(str, Enum):
 class MemoryFieldRole(str, Enum):
     ADDRESS = "address"
     CONTENT = "content"
+    METADATA = "metadata"
 
 
 class MemoryMergeStrategy(str, Enum):
@@ -119,6 +121,7 @@ class MemoryTypeSchema:
 
         declared = frozenset(names)
         address_fields = frozenset(field.name for field in self.fields if field.role is MemoryFieldRole.ADDRESS)
+        metadata_fields = frozenset(field.name for field in self.fields if field.role is MemoryFieldRole.METADATA)
         path_fields = _template_fields(self.path_template, "memory path template")
         markdown_fields = _template_fields(self.markdown_template, "memory markdown template")
         content_fields = frozenset(field.name for field in self.fields if field.role is MemoryFieldRole.CONTENT)
@@ -126,6 +129,8 @@ class MemoryTypeSchema:
             raise MemorySchemaError("memory min_non_empty_content_fields exceeds the declared content fields")
         if path_fields != address_fields:
             raise MemorySchemaError("memory path placeholders must exactly match address fields")
+        if metadata_fields & path_fields or metadata_fields & markdown_fields:
+            raise MemorySchemaError("memory metadata fields cannot appear in path or Markdown templates")
         if not markdown_fields <= declared:
             raise MemorySchemaError("memory markdown template references undeclared fields")
         if not content_fields <= markdown_fields:
@@ -151,6 +156,10 @@ class MemoryTypeSchema:
     @property
     def content_fields(self) -> tuple[MemoryFieldSchema, ...]:
         return tuple(field for field in self.fields if field.role is MemoryFieldRole.CONTENT)
+
+    @property
+    def metadata_fields(self) -> tuple[MemoryFieldSchema, ...]:
+        return tuple(field for field in self.fields if field.role is MemoryFieldRole.METADATA)
 
     def overview_line(self, fields: Mapping[str, Any]) -> str:
         """目录概览里这张卡片的一小段说明：按声明顺序取第一个非空字段，压成一行后截到 ``overview_max_chars``。"""
@@ -268,6 +277,8 @@ class MemoryTypeSchema:
                 raise MemorySchemaError(f"memory field {field.name} must be a string")
             if field.required and not value.strip():
                 raise MemorySchemaError(f"memory field {field.name} must be non-empty")
+            if field.name == "scope" and not is_valid_card_scope(value):
+                raise MemorySchemaError("memory field scope must be 'global' or canonical 'workspace:<abs_path>'")
             return value
         if field.field_type is MemoryFieldType.INTEGER:
             if isinstance(value, bool) or not isinstance(value, int):

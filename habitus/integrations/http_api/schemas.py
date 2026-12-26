@@ -61,6 +61,14 @@ class StrictSchema(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def _validate_optional_cwd(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not value.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError("cwd must be non-empty printable path text")
+    return value
+
+
 class RememberRequest(StrictSchema):
     delivery_id: DeliveryId | None = None
     conversation_id: ConversationIdText
@@ -71,6 +79,12 @@ class RememberRequest(StrictSchema):
     occurred_at: datetime
     after_turn: StrictBool | None = None
     wait_timeout_seconds: PositiveTimeout | None = None
+    cwd: Annotated[str, Field(min_length=1, max_length=4_096)] | None = None
+
+    @field_validator("cwd")
+    @classmethod
+    def validate_cwd(cls, value: str | None) -> str | None:
+        return _validate_optional_cwd(value)
 
     @field_validator("conversation_id", "protocol")
     @classmethod
@@ -110,6 +124,15 @@ class RecallRequest(StrictSchema):
     started_on: date | None = None
     limit: PositiveLimit | None = None
     kinds: tuple[MemoryKind, ...] = ()
+    cwd: Annotated[str, Field(min_length=1, max_length=4_096)] | None = None
+    scope_mode: Literal["unscoped", "strict_workspace", "global_only"] | None = None
+    fail_closed: StrictBool = False
+    include_profile: StrictBool = True
+
+    @field_validator("cwd")
+    @classmethod
+    def validate_cwd(cls, value: str | None) -> str | None:
+        return _validate_optional_cwd(value)
 
     @field_validator("query")
     @classmethod
@@ -292,6 +315,8 @@ class RecallResult(StrictSchema):
     degradations: list[RecallDegradationResult]
     budget_exhausted: bool
     timed_out: bool
+    outcome: Literal["grounded", "empty", "degraded"] = "degraded"
+    safe_to_use: StrictBool = False
 
 
 class JobFailureResult(StrictSchema):

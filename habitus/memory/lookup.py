@@ -56,6 +56,7 @@ def retired_uris(
     documents: tuple[MemoryDocument, ...],
     *,
     now: datetime | None = None,
+    on_error: Callable[[BaseException], None] | None = None,
 ) -> frozenset[str]:
     """返回 ``documents`` 中已退休的卡片 URI 集合；冷热库未开启或读失败时不剔除。"""
 
@@ -79,7 +80,9 @@ def retired_uris(
             for start in range(0, len(candidates), batch)
             for ranking in recall_lifecycle.rank(candidates[start : start + batch], now=current)
         ]
-    except Exception:
+    except Exception as exc:
+        if on_error is not None:
+            on_error(exc)
         return frozenset()
     return frozenset(str(ranking.candidate.uri) for ranking in rankings if ranking.state.retired_at is not None)
 
@@ -122,6 +125,8 @@ def search_l2_cards(
     limit: int,
     max_scan: int | None = None,
     now: datetime | None = None,
+    document_filter: Callable[[MemoryDocument], bool] | None = None,
+    on_recall_error: Callable[[BaseException], None] | None = None,
 ) -> tuple[L2CardHit, ...]:
     """在 L2 卡片字段文字与正文里做大小写无关的字面查找。
 
@@ -139,12 +144,14 @@ def search_l2_cards(
             break
         scanned += 1
         document = tree.read(address)
+        if document_filter is not None and not document_filter(document):
+            continue
         field_text = _field_text(document)
         searchable = f"{field_text}\n{document.markdown_body}".casefold()
         hits = sum(1 for keyword in folded if keyword in searchable)
         if hits:
             scored.append((hits, document.metadata.updated_at, document, field_text))
-    retired = retired_uris(recall_lifecycle, tuple(item[2] for item in scored), now=now)
+    retired = retired_uris(recall_lifecycle, tuple(item[2] for item in scored), now=now, on_error=on_recall_error)
     scored = [item for item in scored if str(MemoryURI.from_address(item[2].address)) not in retired]
     scored.sort(key=lambda item: (-item[0], -item[1].timestamp(), str(MemoryURI.from_address(item[2].address))))
     return tuple(

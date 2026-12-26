@@ -68,7 +68,7 @@ def test_field_schema_normalizes_declared_roles(role: object) -> None:
     assert isinstance(_field(**overrides).role, MemoryFieldRole)
 
 
-@pytest.mark.parametrize("role", ["identity", "metadata", "", None, 1])
+@pytest.mark.parametrize("role", ["identity", "", None, 1])
 def test_field_schema_rejects_unknown_role(role: object) -> None:
     with pytest.raises((ValueError, TypeError)):
         _field(role=role)
@@ -209,11 +209,32 @@ def test_required_string_fields_reject_whitespace_but_optional_string_fields_may
         and content_field.name in payload
         and schema._is_non_empty(payload[content_field.name])
     )
-    if required or remaining_non_empty < schema.min_non_empty_content_fields:
+    if (
+        required
+        or schema.field_map[field].role is MemoryFieldRole.METADATA
+        or remaining_non_empty < schema.min_non_empty_content_fields
+    ):
         with pytest.raises(MemorySchemaError):
             REGISTRY.validate(kind, payload)
     else:
         assert REGISTRY.validate(kind, payload)[field] == " "
+
+
+@pytest.mark.parametrize("kind", (MemoryKind.PREFERENCE, MemoryKind.ENTITY))
+@pytest.mark.parametrize("valid_scope", ("global", "workspace:/Users/alice/code/repo"))
+def test_scope_metadata_accepts_global_and_canonical_workspace(kind: MemoryKind, valid_scope: str) -> None:
+    payload = {**memory_fields(kind), "scope": valid_scope}
+    assert REGISTRY.validate(kind, payload)["scope"] == valid_scope
+
+
+@pytest.mark.parametrize("kind", (MemoryKind.PREFERENCE, MemoryKind.ENTITY))
+@pytest.mark.parametrize(
+    "invalid_scope", ("", " ", "workspace:", "workspace:relative/path", "workspace:/a\tb", "other")
+)
+def test_scope_metadata_rejects_malformed_scope_values(kind: MemoryKind, invalid_scope: str) -> None:
+    payload = {**memory_fields(kind), "scope": invalid_scope}
+    with pytest.raises(MemorySchemaError, match="scope"):
+        REGISTRY.validate(kind, payload)
 
 
 @pytest.mark.parametrize(
@@ -607,7 +628,9 @@ def test_schema_field_maps_and_role_views_are_complete(kind: MemoryKind) -> None
     schema = REGISTRY.get(kind)
     assert set(schema.field_map) == {field.name for field in schema.fields}
     assert set(schema.address_fields).isdisjoint(schema.content_fields)
-    assert len(schema.address_fields) + len(schema.content_fields) == len(schema.fields)
+    assert set(schema.metadata_fields).isdisjoint(schema.address_fields)
+    assert set(schema.metadata_fields).isdisjoint(schema.content_fields)
+    assert len(schema.address_fields) + len(schema.content_fields) + len(schema.metadata_fields) == len(schema.fields)
 
 
 @pytest.mark.parametrize(

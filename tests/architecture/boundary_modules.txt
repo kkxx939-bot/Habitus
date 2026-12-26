@@ -88,6 +88,8 @@ memory/conversation/compaction.py
 memory/conversation/messages.py
 memory/conversation/retirement.py
 memory/conversation/summary.py
+memory/conversation/workspace_ledger.py
+memory/conversation/workspaces.py
 memory/document/codec.py
 memory/document/link.py
 memory/editor/mutation/reader.py

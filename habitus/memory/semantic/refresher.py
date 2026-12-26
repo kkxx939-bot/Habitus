@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from habitus.foundation.workspace import is_valid_card_scope
 from habitus.infrastructure.store.contracts.path_lock import PathLock
 from habitus.infrastructure.tree.lock_key import root_lock_prefix
 from habitus.infrastructure.tree.overview import Overview, OverviewCard, OverviewChild
@@ -101,6 +102,8 @@ class MemorySemanticRefresher:
         for address in self.tree.direct_addresses(directory, limit=self._enumeration_limit):
             document = self.tree.read(address)
             schema = self.schema_registry.get(document.kind)
+            raw_scope = document.fields.get("scope")
+            scope = raw_scope if type(raw_scope) is str and is_valid_card_scope(raw_scope) else None
             cards.append(
                 OverviewCard(
                     filename=self.tree.path_for(address).name,
@@ -108,6 +111,7 @@ class MemorySemanticRefresher:
                     created_at=document.metadata.created_at,
                     updated_at=document.metadata.updated_at,
                     revision=document.metadata.revision,
+                    scope=scope,
                 )
             )
         children = tuple(

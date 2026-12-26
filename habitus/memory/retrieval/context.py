@@ -7,10 +7,12 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from habitus.foundation.integrity import canonical_json
+from habitus.foundation.workspace import ScopePolicy, WorkspaceScopeMode
 from habitus.memory.conversation import (
     ConversationAddress,
     ConversationMessageJournal,
     ConversationSummaryCompactor,
+    ConversationWorkspaceStore,
 )
 from habitus.memory.conversation.compaction import SummarySource
 from habitus.memory.conversation.interruption import is_interruption_message
@@ -50,6 +52,7 @@ class ConversationSearchContextReader:
         *,
         config: MemorySearchServiceConfig | None = None,
         retirement_filter: ConversationSummaryServingFilter | None = None,
+        workspace_store: ConversationWorkspaceStore | None = None,
     ) -> None:
         if compactor.journal is not journal:
             raise ValueError("search context reader must share the Conversation journal")
@@ -57,10 +60,21 @@ class ConversationSearchContextReader:
         self.compactor = compactor
         self.config = config or MemorySearchServiceConfig()
         self.retirement_filter = retirement_filter
+        self.workspace_store = workspace_store
 
-    def read(self, address: ConversationAddress) -> ConversationSearchContext:
+    def read(
+        self,
+        address: ConversationAddress,
+        *,
+        scope_policy: ScopePolicy | None = None,
+    ) -> ConversationSearchContext:
         """读取当前活跃摘要和 live 尾部；损坏数据不得伪装成空上下文。"""
 
+        policy = scope_policy or ScopePolicy.unscoped()
+        if policy.mode is WorkspaceScopeMode.GLOBAL_ONLY:
+            return ConversationSearchContext(
+                conversation_id=address.conversation_id, summary_context="", recent_messages=()
+            )
         try:
             frontier = self.compactor.frontier(address)
             live = self.journal.read_live(address)
@@ -71,10 +85,11 @@ class ConversationSearchContextReader:
             for summary in frontier.active
             if self.retirement_filter is None or not self.retirement_filter.hidden(summary_reference(address, summary))
         )
+        live_msgs = () if live is None else live.messages
+        if policy.is_scoped:
+            active, live_msgs = _filter_scoped_context(address, active, live_msgs, self.workspace_store, policy)
         summary_context = self._summary_context(active)
-        recent_messages = (
-            () if live is None else select_recent_messages(live.messages, max_recent=self.config.max_recent_messages)
-        )
+        recent_messages = select_recent_messages(live_msgs, max_recent=self.config.max_recent_messages)
         return ConversationSearchContext(
             conversation_id=address.conversation_id,
             summary_context=summary_context,
@@ -153,6 +168,42 @@ def render_recent_messages(
             header += f"[status={message.tool_status.value}]"
         rendered.append(f"{header}: {_truncate(content, max_message_chars)}")
     return "\n".join(rendered)
+
+
+def _filter_scoped_context(
+    address: ConversationAddress,
+    active: tuple[SummarySource, ...],
+    live_messages: tuple[ConversationMessage, ...],
+    workspace_store: ConversationWorkspaceStore | None,
+    policy: ScopePolicy,
+) -> tuple[tuple[SummarySource, ...], tuple[ConversationMessage, ...]]:
+    if workspace_store is None:
+        raise MemorySearchError("workspace store is required for scoped Conversation context verification")
+    kept_summaries: list[SummarySource] = []
+    for summary in active:
+        verdict = workspace_store.verify_range(address, summary.start_sequence, summary.end_sequence, policy)
+        if verdict.degraded:
+            raise MemorySearchError("workspace ledger verification degraded for Conversation summary context")
+        if verdict.allowed:
+            kept_summaries.append(summary)
+    kept_messages: list[ConversationMessage] = []
+    if live_messages:
+        # 先按整段校验，若包含混合消息则逐条过滤，保证不把异仓 live 消息带入当前上下文
+        span_verdict = workspace_store.verify_range(
+            address, live_messages[0].sequence, live_messages[-1].sequence, policy
+        )
+        if span_verdict.degraded:
+            raise MemorySearchError("workspace ledger verification degraded for Conversation live messages")
+        if span_verdict.allowed:
+            kept_messages = list(live_messages)
+        else:
+            for msg in live_messages:
+                item_verdict = workspace_store.verify_range(address, msg.sequence, msg.sequence, policy)
+                if item_verdict.degraded:
+                    raise MemorySearchError("workspace ledger verification degraded for Conversation live message")
+                if item_verdict.allowed:
+                    kept_messages.append(msg)
+    return tuple(kept_summaries), tuple(kept_messages)
 
 
 def _truncate(value: str, maximum: int) -> str:

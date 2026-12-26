@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
+from habitus.memory.document import MemoryDocument
 from habitus.memory.lookup import search_l2_cards
 from habitus.memory.model import MemoryDirectory
 from habitus.memory.recall import MemoryRecallLifecycle
@@ -34,6 +36,7 @@ def memory_content_search(
     keywords: tuple[str, ...],
     directory: MemoryDirectory | None,
     limit: int,
+    document_filter: Callable[[MemoryDocument], bool] | None = None,
 ) -> tuple[MemorySearchHit, ...]:
     """在档案和三类集合目录（或只在 ``directory`` 及其子目录）的卡片字段里找这些词，返回至多 ``limit`` 条。"""
 
@@ -43,6 +46,7 @@ def memory_content_search(
         keywords=keywords,
         directory=directory,
         limit=limit,
+        document_filter=document_filter,
     )
     return tuple(MemorySearchHit(uri=hit.uri, name=hit.name, snippet=hit.snippet) for hit in hits)
 

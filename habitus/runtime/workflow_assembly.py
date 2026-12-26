@@ -64,8 +64,14 @@ def build_memory_workflow(
             conversation.summary_retirements,
             summary_config=config.conversation.lifecycle.summary_compaction,
             workflow_config=workflow_config.lifecycle,
+            workspace_store=conversation.workspace_store,
         ),
-        enqueuer=ConversationMemoryEnqueuer(conversation.journal, jobs, retention_planner=conversation.retention),
+        enqueuer=ConversationMemoryEnqueuer(
+            conversation.journal,
+            jobs,
+            retention_planner=conversation.retention,
+            workspace_store=conversation.workspace_store,
+        ),
         runner=runner,
         worker=MemoryWorker(
             runner,

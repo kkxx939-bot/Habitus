@@ -15,7 +15,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import stat
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
@@ -26,16 +25,12 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from habitus.foundation.ids import canonical_path_identity
+from habitus.foundation.workspace import _walk_real_case as _walk_real_case
+from habitus.foundation.workspace import canonicalize_workspace
 from habitus.infrastructure.store.filesystem import ensure_real_directory, require_safe_artifact_path
 from habitus.pre.conversation import ConversationBatch
 from habitus.pre.conversation.workspaces import BatchWorkspaces, extract_batch_workspaces
 from habitus.runtime.dated_files import prune_dated
-
-_fcntl: Any
-try:
-    import fcntl as _fcntl
-except ImportError:  # pragma: no cover
-    _fcntl = None
 
 logger = logging.getLogger("habitus.pick_workspaces")
 
@@ -47,146 +42,6 @@ _MIN_KEPT_DAYS = 7
 _MAX_STAGED = 1024
 _KEYS = frozenset({"schema", "source_id", "conversation", "at", "session_workspace", "session_explicit", "prompts"})
 _REVOKE_KEYS = frozenset({"schema", "source_id"})
-_F_GETPATH: int | None = getattr(_fcntl, "F_GETPATH", None)
-_GENERIC_NAMES = frozenset(
-    {"unknown", "none", "null", "default", "home", "tmp", "temp", "desktop", "downloads", "documents", "root", "users"}
-)
-_HOME_GENERIC = frozenset({"desktop", "downloads", "documents", "tmp", "temp"})
-_SYSTEM_TEMP = ("/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp")
-_DRIVE_RELATIVE = re.compile(r"^[A-Za-z]:(?![\\/])")
-
-
-def canonicalize_workspace(
-    raw_cwd: str | None, *, home: Path | None = None, resolve_git_root: bool = True
-) -> str | None:
-    """规范工作区键；不算工作区的给 None。"""
-
-    if raw_cwd is None:
-        return None
-    raw = raw_cwd.strip()
-    if not raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw) or raw.casefold() in _GENERIC_NAMES:
-        return None
-    if _DRIVE_RELATIVE.match(raw):
-        return None
-    try:
-        path = Path(raw).expanduser()
-        if not path.is_absolute():
-            return None
-        home_dir = _real_case_path((home if home is not None else Path.home()).expanduser().resolve(strict=False))
-        resolved = _real_case_path(path.resolve(strict=False))
-    except (OSError, RuntimeError, ValueError):
-        return None
-    if _is_generic(resolved, home_dir):
-        return None
-    if resolve_git_root:
-        root = _repo_root(resolved, home_dir)
-        if root is not None and not _is_generic(root, home_dir):
-            return _key(root)
-    return _key(resolved)
-
-
-def _key(path: Path) -> str:
-    return str(path) if os.name == "nt" else path.as_posix()
-
-
-def _real_case_path(path: Path) -> Path:
-    """对真实存在的最长前缀按文件系统实际大小写归一，保留不存在尾段；大小写敏感卷原样返回。"""
-
-    existing = path
-    tail: list[str] = []
-    while not existing.exists():
-        if existing.parent == existing:
-            return path
-        tail.append(existing.name)
-        existing = existing.parent
-    canonical = _canonical_existing(existing)
-    for part in reversed(tail):
-        canonical = canonical / part
-    return canonical
-
-
-def _canonical_existing(existing: Path) -> Path:
-    if _fcntl is not None and _F_GETPATH is not None:
-        try:
-            flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NONBLOCK", 0)
-            fd = os.open(existing, flags)
-            try:
-                raw = _fcntl.fcntl(fd, _F_GETPATH, bytes(1024))
-            finally:
-                os.close(fd)
-            text = os.fsdecode(raw.split(b"\x00", 1)[0])
-            if text:
-                return Path(text)
-        except (OSError, ValueError):
-            pass
-    return _walk_real_case(existing)
-
-
-def _walk_real_case(existing: Path) -> Path:
-    if not existing.anchor:
-        return existing
-    current = Path(existing.anchor)
-    for part in existing.parts[1:]:
-        target = current / part
-        matched = part
-        try:
-            with os.scandir(current) as entries:
-                found: str | None = None
-                for entry in entries:
-                    if entry.name == part:
-                        found = entry.name
-                        break
-                    try:
-                        if found is None and os.path.samefile(entry.path, target):
-                            found = entry.name
-                    except OSError:
-                        continue
-                if found is not None:
-                    matched = found
-        except OSError:
-            matched = part
-        current = current / matched
-    return current
-
-
-def _system_temp() -> frozenset[Path]:
-    found: set[Path] = set()
-    for name in _SYSTEM_TEMP:
-        found.add(Path(name))
-        try:
-            found.add(_real_case_path(Path(name).resolve(strict=False)))
-        except (OSError, RuntimeError):
-            continue
-    return frozenset(found)
-
-
-def _is_generic(candidate: Path, home_dir: Path) -> bool:
-    """文件系统根、系统临时目录、家目录本身与它的祖先、家目录下的桌面 / 下载 / 文稿 / tmp。"""
-
-    if len(candidate.parts) <= 1 or str(candidate) == candidate.anchor:
-        return True
-    if candidate in _system_temp() or home_dir.is_relative_to(candidate):
-        return True
-    return candidate.parent == home_dir and candidate.name.casefold() in _HOME_GENERIC
-
-
-def _repo_root(resolved: Path, home_dir: Path) -> Path | None:
-    """从最近一个真实存在的目录往上找 ``.git``（目录或文件）；只到家目录之下、文件系统根之下。"""
-
-    try:
-        probe = resolved
-        while not probe.exists():
-            if probe.parent == probe:
-                return None
-            probe = probe.parent
-        for candidate in (probe, *probe.parents):
-            if candidate == home_dir or candidate.parent == candidate:
-                return None
-            if (candidate / ".git").exists():
-                return candidate
-    except OSError:
-        return None
-    return None
 
 
 class _Envelope(Protocol):
@@ -434,10 +289,15 @@ class _ConversationParts(Protocol):
 
 @contextmanager
 def staged_workspaces(
-    conversation: _ConversationParts, protocol: str, payload: object, batch: ConversationBatch
+    conversation: _ConversationParts,
+    protocol: str,
+    payload: object,
+    batch: ConversationBatch,
+    *,
+    contradicted: bool = False,
 ) -> Iterator[None]:
     """Runtime 接下一批协议转写时：取出这批里的目录暂存；若交付后续抛错（如 409 序号冲突）则撤销刚写出的工作区行，
-    走完都清掉暂存。"""
+    走完都清掉暂存。会话头与显式 HTTP cwd 矛盾时暂存明确无仓态，确保行为层与记忆层同口径。"""
 
     log = conversation.behavior_session_consumer.workspaces
     key: tuple[str, str] | None = None
@@ -445,7 +305,10 @@ def staged_workspaces(
     if log is not None:
         try:
             key = staging_key(batch.conversation_id, batch)
-            log.stage(key, extract_batch_workspaces(protocol, payload, batch), on_commit=committed.append)
+            extracted = (
+                BatchWorkspaces(None, (), True) if contradicted else extract_batch_workspaces(protocol, payload, batch)
+            )
+            log.stage(key, extracted, on_commit=committed.append)
         except Exception:
             logger.warning("pick workspaces of a %s batch were not staged", protocol, exc_info=True)
     try:

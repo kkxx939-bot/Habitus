@@ -330,7 +330,20 @@ class ClaimBook:
     ) -> set[tuple[str, int, str, str | None]]:
         """``calls`` 里已按固定选项记过回应的那几题：（调用身份, 题号, 题文原样, 题目身份）。"""
 
-        found: set[tuple[str, int, str, str | None]] = set()
+        return {(c, i, t, qid) for c, i, t, qid, _ in self._responses_in(calls, at, conversation)}
+
+    def accepted_in(
+        self, calls: frozenset[str], at: datetime, conversation: str
+    ) -> set[tuple[str, int, str, str | None, datetime | None]]:
+        """``calls`` 里已按固定选项答「正」（现在就做）的那几题（含真实提问时刻 ``asked_at``，裁定 69 修订）。"""
+
+        return self._responses_in(calls, at, conversation, polarity="正")
+
+    def _responses_in(
+        self, calls: frozenset[str], at: datetime, conversation: str, *, polarity: str | None = None
+    ) -> set[tuple[str, int, str, str | None, datetime | None]]:
+        found: set[tuple[str, int, str, str | None, datetime | None]] = set()
+        seen_keys: set[tuple[str, int]] = set()
         for claim in self.load().values():
             asked = claim.asked
             if asked is None or (conversation and not same_session(asked.session, conversation)):
@@ -341,9 +354,14 @@ class ClaimBook:
             for response in claim.responses:
                 if response.source != "option" or response.call_id not in calls or response.at > at:
                     continue
+                if polarity is not None and response.polarity != polarity:
+                    continue
                 index = response.question_index if response.question_index is not None else asked.question_index
                 text, question_id = by_key.get((response.call_id, index), (asked.question_text, None))
-                found.add((response.call_id, index, text, question_id))
+                found.add((response.call_id, index, text, question_id, asked.asked_at))
+                seen_keys.add((response.call_id, index))
+        if calls - {call_id for call_id, _ in seen_keys}:
+            found.update(_audit_responses_in(self.feedback, calls, at, conversation, polarity=polarity, seen=seen_keys))
         return found
 
     def respond(self, request_id: str, polarity: str, *, turn_key: str, at: datetime, now: datetime) -> bool:
@@ -414,6 +432,66 @@ class ClaimBook:
                 cache[bucket] = None
                 failed.add(bucket)
         return cache[bucket]
+
+
+def _audit_responses_in(
+    feedback: Mapping[str, FeedbackLog],
+    calls: frozenset[str],
+    at: datetime,
+    conversation: str,
+    *,
+    polarity: str | None,
+    seen: set[tuple[str, int]],
+) -> set[tuple[str, int, str, str | None, datetime | None]]:
+    """``claims/`` 超过 24h 被 ``sweep`` 清理后，从永不清扫的 ``FeedbackLog`` 恢复固定选项作答（保重放幂等）。"""
+
+    base_day = at.date()
+    days = (base_day - timedelta(days=1), base_day, base_day + timedelta(days=1))
+    asked_at_by_req: dict[str, datetime] = {}
+    rows: list[dict[str, Any]] = []
+    for log in feedback.values():
+        for day in days:
+            try:
+                text = log.path(day).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for raw in text.splitlines():
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                ev, req_id = row.get("event"), row.get("request_id")
+                if ev == "asked" and isinstance(req_id, str) and isinstance(row.get("occurred_at"), str):
+                    try:
+                        asked_at_by_req[req_id] = datetime.fromisoformat(row["occurred_at"])
+                    except ValueError:
+                        pass
+                elif ev == "responded" and row.get("source") == "option" and row.get("call_id") in calls:
+                    rows.append(row)
+    recovered: set[tuple[str, int, str, str | None, datetime | None]] = set()
+    for row in rows:
+        if polarity is not None and row.get("polarity") != polarity:
+            continue
+        sess = row.get("session")
+        if conversation and (not isinstance(sess, str) or not same_session(sess, conversation)):
+            continue
+        call_id, q_idx, occ_raw = row.get("call_id"), row.get("question_index"), row.get("occurred_at")
+        if not isinstance(call_id, str) or not isinstance(q_idx, int) or isinstance(q_idx, bool):
+            continue
+        if not isinstance(occ_raw, str):
+            continue
+        try:
+            occ = datetime.fromisoformat(occ_raw)
+        except ValueError:
+            continue
+        if occ > at or (call_id, q_idx) in seen:
+            continue
+        req_id = row.get("request_id")
+        asked_at = asked_at_by_req.get(req_id) if isinstance(req_id, str) else None
+        recovered.add((call_id, q_idx, "", req_id if isinstance(req_id, str) else None, asked_at))
+    return recovered
 
 
 def day_usage(

@@ -12,6 +12,11 @@ from dataclasses import dataclass
 from datetime import date, datetime
 
 from habitus.foundation.redaction import redact_sensitive_text
+from habitus.integrations.http_api.recall_scope import (
+    build_recall_result,
+    resolve_recall_scope,
+    zero_advance_remember,
+)
 from habitus.integrations.http_api.schemas import (
     AuditEventResult,
     AuditListResult,
@@ -28,11 +33,7 @@ from habitus.integrations.http_api.schemas import (
     MemoryLinkResult,
     MemoryListResult,
     MemoryReadResult,
-    RecallDegradationResult,
-    RecallMemoryResult,
-    RecallRecordResult,
     RecallResult,
-    RecallSummaryResult,
     RememberJobResult,
     RememberResult,
     ReminderClaimResult,
@@ -44,6 +45,7 @@ from habitus.memory.conversation import ConversationAddress
 from habitus.memory.model import MemoryKind, MemoryLevel
 from habitus.memory.uri import MemoryURI
 from habitus.memory.workflow import MemoryJob, MemoryJobBlockedError, MemoryJobStatus
+from habitus.pre.conversation.adapters import PiAllStrippedBatchError
 from habitus.runtime import MemoryConsistencySnapshot, Runtime, RuntimeHealthReport, RuntimeStateError
 
 _PUBLIC_JOB_ERROR_MAX_CHARS = 500
@@ -57,6 +59,7 @@ _SERVICE_FEATURES = (
     "remember",
     "remember_idempotency_v1",
     "remember_parts_v1",
+    "workspace_scope_v1",
 )
 #: 提醒出口的取口：只在预测层开着时公布（没开时取口恒为空，插件与 ``habitus doctor`` 按它判提醒开没开）。
 _REMINDERS_FEATURE = "reminders_v1"
@@ -110,18 +113,19 @@ class RuntimeHTTPHandlers:
         after_turn: bool | None = None,
         wait_timeout_seconds: float | None = None,
         delivery_id: str | None = None,
+        cwd: str | None = None,
     ) -> RememberOutcome:
-        """供 HTTP 路由层调用的协议写入 handler；URL、认证和 owner 由上层决定。"""
-
-        ingest = await self.runtime.append_protocol_conversation(
-            ConversationAddress(conversation_id, started_on),
-            protocol=protocol,
-            payload=payload,
-            start_sequence=start_sequence,
-            occurred_at=occurred_at,
-            after_turn=after_turn,
-            delivery_id=delivery_id,
-        )
+        address = ConversationAddress(conversation_id, started_on)
+        try:
+            ingest = await self.runtime.append_protocol_conversation(
+                address, protocol=protocol, payload=payload, start_sequence=start_sequence,
+                occurred_at=occurred_at, after_turn=after_turn, delivery_id=delivery_id, cwd=cwd,
+            )  # fmt: skip
+        except PiAllStrippedBatchError as exc:
+            res = await zero_advance_remember(
+                self.runtime, address, after_turn=after_turn, ignored_items=exc.ignored_items
+            )
+            return RememberOutcome(result=res, accepted_jobs=())
         jobs = ingest.ingest.jobs
         settled = await self._wait(jobs, wait_timeout_seconds)
         return RememberOutcome(
@@ -170,34 +174,26 @@ class RuntimeHTTPHandlers:
         started_on: date | None = None,
         limit: int | None = None,
         kinds: tuple[MemoryKind, ...] = (),
+        cwd: str | None = None,
+        scope_mode: str | None = None,
+        fail_closed: bool = False,
+        include_profile: bool = True,
     ) -> RecallResult:
-        """返回 Agent 可用上下文和可溯源命中，不暴露记忆树内部文件布局。"""
-
         if (conversation_id is None) != (started_on is None):
             raise ValueError("conversation_id and started_on must be provided together")
         conversation = (
             None if conversation_id is None or started_on is None else ConversationAddress(conversation_id, started_on)
         )
+        policy = resolve_recall_scope(cwd, scope_mode=scope_mode, include_profile=include_profile)
         result = await self.runtime.search_memory(
             query,
             conversation=conversation,
             limit=limit,
             kinds=kinds,
+            scope_policy=policy,
+            fail_closed=fail_closed,
         )
-        return RecallResult(
-            query=result.query,
-            context=result.context,
-            memories=[RecallMemoryResult(uri=str(memory.uri)) for memory in result.memories],
-            records=[RecallRecordResult(address=record.address) for record in result.records],
-            summaries=[RecallSummaryResult(reference=match.reference.identity) for match in result.summaries],
-            notes=list(result.notes),
-            degradations=[
-                RecallDegradationResult(stage=item.stage.value, error_type=item.error_type)
-                for item in result.degradations
-            ],
-            budget_exhausted=result.budget_exhausted,
-            timed_out=result.timed_out,
-        )
+        return build_recall_result(result)
 
     async def job_status(
         self,

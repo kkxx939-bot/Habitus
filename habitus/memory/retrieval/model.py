@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import Literal
 
 from habitus.memory.conversation.summary_reference import ConversationSummaryMatch
 from habitus.memory.document import MemoryDocument, MemoryStoredLink
@@ -45,6 +46,8 @@ class MemorySearchServiceConfig:
     max_relation_neighbors_per_match: int = 5
     max_relation_neighbors_total: int = 32
     max_context_chars: int = 120_000
+    hot_direct_max_cards: int = 8
+    hot_direct_record_days: int = 14
 
     def __post_init__(self) -> None:
         for name, value, minimum, maximum in (
@@ -70,6 +73,8 @@ class MemorySearchServiceConfig:
             ("max_relation_neighbors_per_match", self.max_relation_neighbors_per_match, 0, 1_000),
             ("max_relation_neighbors_total", self.max_relation_neighbors_total, 0, 10_000),
             ("max_context_chars", self.max_context_chars, 1_024, 4_000_000),
+            ("hot_direct_max_cards", self.hot_direct_max_cards, 1, 100),
+            ("hot_direct_record_days", self.hot_direct_record_days, 1, 3_660),
         ):
             if not minimum <= value <= maximum:
                 raise ValueError(f"{name} must be between {minimum} and {maximum}")
@@ -96,6 +101,8 @@ class MemorySearchDegradationStage(str, Enum):
     JUDGE = "judge"
     RECORDS = "records"
     SUMMARIES = "summaries"
+    RELATIONS = "relations"
+    VERIFICATION = "verification"
     RECALL_LIFECYCLE = "recall_lifecycle"
     TIME_LIMIT = "time_limit"
 
@@ -144,6 +151,9 @@ class MemoryMatchedMemory:
         return MemoryURI.from_address(self.document.address)
 
 
+MemorySearchOutcome = Literal["grounded", "empty", "degraded"]
+
+
 @dataclass(frozen=True)
 class MemorySearchResult:
     """可直接交给 Agent 的上下文与它的出处：卡片、每一轮的记录、会话摘要三个区。"""
@@ -159,6 +169,8 @@ class MemorySearchResult:
     timed_out: bool
     notes: tuple[str, ...] = ()
     degradations: tuple[MemorySearchDegradation, ...] = ()
+    outcome: MemorySearchOutcome = "degraded"
+    safe_to_use: bool = False
 
     def __post_init__(self) -> None:
         if not self.query.strip():
@@ -174,7 +186,19 @@ class MemorySearchResult:
             raise ValueError("search result memories must be unique")
         if any(item.uri.node_type is not MemoryURINodeType.DOCUMENT for item in self.memories):
             raise ValueError("search result memories must be L2 documents")
-        if bool(self.memories or self.records or self.summaries or self.notes) != bool(self.context):
+        if self.outcome not in {"grounded", "empty", "degraded"}:
+            raise ValueError("search result outcome must be grounded, empty or degraded")
+        if self.outcome == "degraded" and self.safe_to_use:
+            raise ValueError("degraded search result cannot be marked safe_to_use")
+        has_evidence = bool(self.memories or self.records or self.summaries)
+        if self.outcome == "grounded" and not has_evidence:
+            raise ValueError("grounded search result must contain at least one memory, record or summary")
+        if self.outcome == "empty" and has_evidence:
+            raise ValueError("empty search result cannot contain memories, records or summaries")
+        if self.outcome in {"degraded", "empty"} and not self.context:
+            if has_evidence:
+                raise ValueError("fail-closed degraded or empty search result must have empty evidence")
+        elif bool(has_evidence or self.notes) != bool(self.context):
             raise ValueError("search result context presence must match its content")
 
     @property
@@ -188,6 +212,7 @@ __all__ = [
     "MemorySearchDegradation",
     "MemorySearchDegradationStage",
     "MemorySearchError",
+    "MemorySearchOutcome",
     "MemorySearchResult",
     "MemorySearchServiceConfig",
 ]

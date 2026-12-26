@@ -15,6 +15,7 @@ import {
   DEFAULT_MAX_REQUEST_BYTES,
   REMEMBER_PARTS_FEATURE,
   REMINDERS_FEATURE,
+  WORKSPACE_SCOPE_FEATURE,
   hasFeature,
   maxRequestBytes,
   requireCompatibleService,
@@ -132,9 +133,18 @@ function groupTurns(turns, envelopeBytes, limit) {
   return groups;
 }
 
-// 送一批时要的本地服务口径：请求体上限，以及单独一轮超限时能不能分块上传
+// 送一批时要的本地服务口径：请求体上限、分块上传能力与 workspace_scope_v1 能力
 function deliveryLimits(capabilities) {
-  return { limit: maxRequestBytes(capabilities), parts: hasFeature(capabilities, REMEMBER_PARTS_FEATURE) };
+  return {
+    limit: maxRequestBytes(capabilities),
+    parts: hasFeature(capabilities, REMEMBER_PARTS_FEATURE),
+    workspaceScope: hasFeature(capabilities, WORKSPACE_SCOPE_FEATURE),
+  };
+}
+
+function resolveInputCwd(adapter, input) {
+  const raw = typeof adapter.cwd === "function" ? adapter.cwd(input) : input?.cwd;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
 }
 
 function receiptKey(item) {
@@ -385,6 +395,7 @@ export class PluginCore {
 
   async #enqueueTurns(adapter, state, input, delta, turns, limit) {
     const at = occurredAt(input);
+    const cwd = resolveInputCwd(adapter, input);
     const draft = {
       host: adapter.host,
       nativeSessionId: state.nativeSessionId,
@@ -392,6 +403,7 @@ export class PluginCore {
       startedOn: state.startedOn,
       protocol: adapter.protocol,
       occurredAt: at,
+      ...(cwd ? { cwd } : {}),
     };
     // 请求体除去 records 的部分按最长的写法量（序号取最大、after_turn 取 false），拼出来的每批都不会少算
     const envelopeBytes = Buffer.byteLength(rememberBody({
@@ -433,8 +445,14 @@ export class PluginCore {
     const adapter = requireHostAdapter(adapterValue);
     const prompt = adapter.prompt(input);
     if (!prompt || !prompt.trim()) return "";
+    const strictScope = adapter.requireWorkspaceScope === true;
+    const cwd = resolveInputCwd(adapter, input);
+    if (strictScope && !cwd) return "";
     const compatibility = await this.#compatible(adapter, turn);
     if (!compatibility.ok) return failed(turn, "recall", compatibility.reason, compatibility.error, "");
+    if (strictScope && !hasFeature(compatibility.capabilities, WORKSPACE_SCOPE_FEATURE)) {
+      return failed(turn, "recall", "workspace_scope_unsupported", `service lacks ${WORKSPACE_SCOPE_FEATURE}`, "");
+    }
     const readyTimeout = this.#remaining(turn?.recallEnd, this.config.timeoutMs);
     if (readyTimeout === 0) return failed(turn, "recall", "prompt_budget_exhausted", "no time left for ready", "");
     const ready = await this.service.ready(readyTimeout);
@@ -444,9 +462,50 @@ export class PluginCore {
     const state = await this.#locked(adapter, input, (value) => value);
     const recallTimeout = this.#remaining(turn?.recallEnd, this.config.timeoutMs);
     if (recallTimeout === 0) return failed(turn, "recall", "prompt_budget_exhausted", "no time left for recall", "");
-    const response = await this.service.recall(condenseRecallQuery(prompt), state, recallTimeout);
+    const recallOpts = strictScope ? { cwd, failClosed: true, includeProfile: true } : {};
+    const response = await this.service.recall(condenseRecallQuery(prompt), state, recallTimeout, recallOpts);
     if (!response.ok) return failed(turn, "recall", requestFailure(response), failureDetail(response), "", response.retryable !== false);
+    if (strictScope && response.result?.safe_to_use !== true) {
+      return failed(turn, "recall", "recall_unsafe", `outcome ${response.result?.outcome || "degraded"}`, "");
+    }
+    if (strictScope && response.result?.outcome && response.result.outcome !== "grounded") {
+      return "";
+    }
     return typeof response.result?.context === "string" ? response.result.context : "";
+  }
+
+  // 严格分仓按需召回（供 Pi 的 habitus_recall_workspace 工具调用）：缺 cwd / 缺能力 / 非 safe_to_use 均显式返回 degraded
+  async recallWorkspace(adapterValue, input, { query, includeProfile = false, timeoutMs } = {}) {
+    const adapter = requireHostAdapter(adapterValue);
+    const normalizedQuery = condenseRecallQuery(typeof query === "string" ? query : "");
+    if (!normalizedQuery) return { ok: false, outcome: "degraded", safeToUse: false, context: "", notes: [], reason: "empty_query" };
+    const cwd = resolveInputCwd(adapter, input);
+    if (!cwd) return { ok: false, outcome: "degraded", safeToUse: false, context: "", notes: [], reason: "missing_cwd" };
+    const compatibility = await this.#compatible(adapter);
+    if (!compatibility.ok) {
+      return { ok: false, outcome: "degraded", safeToUse: false, context: "", notes: [], reason: compatibility.reason || "service_unavailable", detail: errorText(compatibility.error) };
+    }
+    if (!hasFeature(compatibility.capabilities, WORKSPACE_SCOPE_FEATURE)) {
+      return { ok: false, outcome: "degraded", safeToUse: false, context: "", notes: [], reason: "workspace_scope_unsupported" };
+    }
+    const resolvedTimeout = timeoutMs || this.config.timeoutMs;
+    const ready = await this.service.ready(resolvedTimeout);
+    if (!ready.ok || ready.result?.recall_ready !== true) {
+      return { ok: false, outcome: "degraded", safeToUse: false, context: "", notes: [], reason: ready.ok ? "service_not_ready" : requestFailure(ready) };
+    }
+    const state = await this.#locked(adapter, input, (value) => value);
+    const response = await this.service.recall(normalizedQuery, state, resolvedTimeout, { cwd, failClosed: true, includeProfile });
+    if (!response.ok) {
+      return { ok: false, outcome: "degraded", safeToUse: false, context: "", notes: [], reason: requestFailure(response), detail: failureDetail(response) };
+    }
+    const result = response.result || {};
+    const safeToUse = result.safe_to_use === true;
+    const outcome = typeof result.outcome === "string" ? result.outcome : (safeToUse ? (result.context ? "grounded" : "empty") : "degraded");
+    const notes = Array.isArray(result.notes) ? result.notes : [];
+    if (!safeToUse) {
+      return { ok: false, outcome: "degraded", safeToUse: false, workspace: cwd, context: "", notes, reason: "recall_degraded" };
+    }
+    return { ok: true, outcome, safeToUse: true, workspace: cwd, context: typeof result.context === "string" ? result.context : "", notes };
   }
 
   // 领取提醒并拼成注入块（没有就是空串）：拉取之后，去重、拼块、记下去重键与回执在同一次加锁里一次写盘（commitClaimedReminders）。
@@ -478,6 +537,9 @@ export class PluginCore {
       const remindersClaimed = appendClaimed(current, fresh);
       const receipts = appendReceiptState(current, receipt);
       await writeState(this.config.stateRoot, adapter.host, current.nativeSessionId, { ...current, remindersClaimed, ...receipts });
+      if (typeof adapter.onRemindersClaimed === "function") {
+        try { await adapter.onRemindersClaimed(current.nativeSessionId, fresh, input); } catch {}
+      }
       return { fresh, injection: block.injection, receipt };
     });
   }
@@ -650,7 +712,7 @@ export class PluginCore {
     });
   }
 
-  async #drainSession(adapter, nativeSessionId, { limit, parts: partsSupported }) {
+  async #drainSession(adapter, nativeSessionId, { limit, parts: partsSupported, workspaceScope = false }) {
     let drained = 0;
     while (true) {
       const decision = await this.#lockedSession(
@@ -665,8 +727,10 @@ export class PluginCore {
           if (item.status === "queued") return { kind: "cursor", state, item };
           if (item.status === "inflight" && claimIsActive(item)) return { kind: "busy", state, item };
           // 单独一轮仍超过本地服务的请求体上限：本地服务有 remember_parts_v1 就把这一批的请求体分块上传；
-          // 没有就不送（送了也是不可重试的 413），标 blocked 并写明这一批多大、超了多少
-          const body = rememberBody(item);
+          // 没有就不送（送了也是不可重试的 413），标 blocked 并写明这一批多大、超了多少；
+          // 首次认领即冻结 wireIncludeCwd，避免重试期服务能力切换导致同 deliveryId 请求体漂移 409
+          const includeCwd = typeof item.wireIncludeCwd === "boolean" ? item.wireIncludeCwd : workspaceScope;
+          const body = rememberBody(item, { includeCwd });
           const bytes = Buffer.byteLength(body);
           let parts = null;
           if (bytes > limit) {
@@ -684,8 +748,8 @@ export class PluginCore {
           // 分块上传要送几次请求：租约按次数放长，免得送到一半被另一个进程认领走
           const timeoutMs = this.config.timeoutMs || 15_000;
           const leaseMs = Math.max(30_000, timeoutMs * 3) + timeoutMs * Math.max(0, (parts?.length ?? 1) - 1);
-          const claimed = await claimOutboxItem(this.config.stateRoot, item, claimToken, leaseMs);
-          return { kind: "deliver", state, item: claimed, claimToken, parts };
+          const claimed = await claimOutboxItem(this.config.stateRoot, item, claimToken, leaseMs, { includeCwd });
+          return { kind: "deliver", state, item: claimed, claimToken, parts, includeCwd };
         },
       );
       if (decision.kind === "done") return { state: decision.state, drained };
@@ -714,7 +778,7 @@ export class PluginCore {
         continue;
       }
       const response = decision.parts == null
-        ? await this.service.remember(decision.item)
+        ? await this.service.remember(decision.item, { includeCwd: decision.includeCwd })
         : await sendRememberParts(this.service, decision.parts);
       const result = await this.#lockedSession(adapter, nativeSessionId, () => "", async (state) => {
         const current = (await listOutbox(this.config.stateRoot, adapter.host, nativeSessionId))[0];
@@ -730,7 +794,8 @@ export class PluginCore {
           return { kind: "retry", state };
         }
         const nextSequence = response.result?.next_sequence;
-        if (!Number.isSafeInteger(nextSequence) || nextSequence <= current.startSequence) {
+        const zeroAdvanceIgnored = nextSequence === current.startSequence && Number(response.result?.ignored_items) > 0;
+        if (!Number.isSafeInteger(nextSequence) || (nextSequence <= current.startSequence && !zeroAdvanceIgnored)) {
           await blockOutboxItem(
             this.config.stateRoot,
             current,

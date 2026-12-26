@@ -306,7 +306,10 @@ def _candidate_field_schema(field: MemoryFieldSchema) -> dict[str, object]:
     }
     if field_type == "string":
         result["minLength"] = 1
-        result["pattern"] = r"\S"
+        if field.name == "scope":
+            result["pattern"] = r"^(global|workspace:(/|([A-Za-z]:[/\\]))[^\t\r\n]+)$"
+        else:
+            result["pattern"] = r"\S"
     return result
 
 

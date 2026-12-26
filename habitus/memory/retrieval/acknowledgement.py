@@ -7,10 +7,11 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from habitus.foundation.observability import ObservationEvent, ObservationStatus
 from habitus.memory.conversation.summary_reference import ConversationSummaryMatch
@@ -49,11 +50,12 @@ class MemoryColdProbeExpander(Protocol):
 
 @dataclass(frozen=True)
 class UseAccounting:
-    """记账之后要交出的卡片，以及这一次没记上账的张数（拿不到锁、到点或出错）。"""
+    """记账之后要交出的卡片，以及这一次没记上账的张数（拿不到锁、到点或出错）与围栏拒收张数。"""
 
     memories: tuple[MemoryMatchedMemory, ...]
     skipped: int
     error_type: str | None = None
+    rejected: int = 0
 
 
 async def account_use(
@@ -64,6 +66,7 @@ async def account_use(
     seconds: float,
     recall_lifecycle: MemoryRecallLifecycle,
     expander: MemoryColdProbeExpander | None,
+    atomic: bool = False,
 ) -> UseAccounting:
     """在 ``seconds`` 之内给交出的卡片记账；超时或出错时原样交出并报告没记上的张数。"""
 
@@ -76,10 +79,11 @@ async def account_use(
                 asyncio.to_thread(recall_lifecycle.record_use, owned, used_at=used_at), timeout=seconds
             )
             return UseAccounting(memories, 0)
-        receipt = await asyncio.wait_for(
-            expander.record_context_use(owned, used_at=used_at, lock_wait_seconds=max(0.0, seconds * 0.8)),
-            timeout=seconds,
-        )
+        record_fn: Any = expander.record_context_use
+        kwargs: dict[str, Any] = {"used_at": used_at, "lock_wait_seconds": max(0.0, seconds * 0.8)}
+        if atomic and "atomic" in inspect.signature(record_fn).parameters:
+            kwargs["atomic"] = True
+        receipt = await asyncio.wait_for(record_fn(owned, **kwargs), timeout=seconds)
     except Exception as exc:
         return UseAccounting(memories, len(owned), type(exc).__name__)
     rejected = set(receipt.rejected_uris)
@@ -93,7 +97,12 @@ async def account_use(
         for memory in memories
         if memory.uri not in rejected
     )
-    return UseAccounting(kept, len(receipt.skipped_uris), "TimeoutError" if receipt.skipped_uris else None)
+    return UseAccounting(
+        kept,
+        len(receipt.skipped_uris),
+        "TimeoutError" if receipt.skipped_uris else None,
+        rejected=len(rejected),
+    )
 
 
 def _reconcile_related(
@@ -126,6 +135,7 @@ async def assemble_and_account(
     seconds: float,
     recall_lifecycle: MemoryRecallLifecycle,
     expander: MemoryColdProbeExpander | None,
+    atomic: bool = False,
 ) -> tuple[MemoryContextAssembly, UseAccounting]:
     """先按上下文预算试装配，再只对实际留下的卡片记账；若记账拒收或更新了卡片则按结果重装。"""
 
@@ -137,6 +147,7 @@ async def assemble_and_account(
         seconds=seconds,
         recall_lifecycle=recall_lifecycle,
         expander=expander,
+        atomic=atomic,
     )
     if accounting.memories != assembly.memories:
         rebuilt = assembler.assemble(

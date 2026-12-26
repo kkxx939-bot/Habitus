@@ -16,6 +16,7 @@ from datetime import datetime
 
 from habitus.foundation.text import clean_line
 from habitus.foundation.timestamps import format_utc_z, parse_utc_z
+from habitus.foundation.workspace import is_valid_card_scope
 
 _HEADER_PREFIX = "# "
 _OMITTED_PREFIX = "（还有 "
@@ -36,6 +37,7 @@ class OverviewCard:
     created_at: datetime
     updated_at: datetime
     revision: int
+    scope: str | None = None
 
     def __post_init__(self) -> None:
         if not self.filename.endswith(".md") or any(not ch.isprintable() for ch in self.filename):
@@ -45,6 +47,8 @@ class OverviewCard:
             object.__setattr__(self, "description", cleaned)
         if self.revision <= 0:
             raise ValueError("overview card revision must be positive")
+        if self.scope is not None and not is_valid_card_scope(self.scope):
+            raise ValueError("overview card scope must be valid")
 
     @property
     def name(self) -> str:
@@ -86,7 +90,7 @@ class Overview:
         lines = [_HEADER_PREFIX + self.label, _FORMAT_NOTE, ""]
         lines.extend(
             f"- {card.filename}\t{format_utc_z(card.created_at)}\t{format_utc_z(card.updated_at)}"
-            f"\tr{card.revision}\t{card.description}"
+            f"\tr{card.revision}\t{card.description}" + (f"\t{card.scope}" if card.scope is not None else "")
             for card in self.cards
         )
         lines.extend(f"- {child.name}/\t{child.items} 项" for child in self.children)
@@ -123,8 +127,11 @@ class Overview:
                 if len(parts) == 2 and parts[0].endswith("/") and parts[1].endswith(" 项"):
                     children.append(OverviewChild(parts[0][:-1], int(parts[1][: -len(" 项")])))
                     continue
-                if len(parts) != 5 or not parts[3].startswith("r"):
+                if len(parts) not in {5, 6} or not parts[3].startswith("r"):
                     raise ValueError("unknown card line")
+                scope = parts[5] if len(parts) == 6 else None
+                if scope is not None and not is_valid_card_scope(scope):
+                    raise ValueError("invalid card scope column")
                 cards.append(
                     OverviewCard(
                         filename=parts[0],
@@ -132,6 +139,7 @@ class Overview:
                         created_at=_time(parts[1]),
                         updated_at=_time(parts[2]),
                         revision=int(parts[3][1:]),
+                        scope=scope,
                     )
                 )
             except ValueError as exc:

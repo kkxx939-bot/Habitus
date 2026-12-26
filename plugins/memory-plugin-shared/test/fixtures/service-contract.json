@@ -9,7 +9,8 @@
     "remember",
     "remember_idempotency_v1",
     "remember_parts_v1",
-    "reminders_v1"
+    "reminders_v1",
+    "workspace_scope_v1"
   ],
   "protocols": {
     "anthropic_messages": {"host": null, "question_tools": []},

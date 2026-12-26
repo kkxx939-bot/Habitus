@@ -11,9 +11,9 @@ export function errorText(error) {
   try { return JSON.stringify(error); } catch { return String(error); }
 }
 
-// remember 的请求体：送的与按服务上限量大小的是同一份字节
-export function rememberBody(item) {
-  return JSON.stringify({
+// remember 的请求体：送的与按服务上限量大小的是同一份字节；老服务不支持 workspace_scope_v1 时不发 cwd
+export function rememberBody(item, { includeCwd = true } = {}) {
+  const body = {
     delivery_id: item.deliveryId,
     conversation_id: item.conversationId,
     started_on: item.startedOn,
@@ -22,7 +22,9 @@ export function rememberBody(item) {
     start_sequence: item.startSequence,
     occurred_at: item.occurredAt,
     after_turn: item.afterTurn,
-  });
+  };
+  if (includeCwd && typeof item.cwd === "string" && item.cwd) body.cwd = item.cwd;
+  return JSON.stringify(body);
 }
 
 function retryableStatus(status) {
@@ -80,8 +82,8 @@ export class HabitusServiceClient {
     return this.request(`/api/v1/memory/conversations/cursor?${query}`);
   }
 
-  remember(item) {
-    return this.request("/api/v1/memory/remember", { method: "POST", body: rememberBody(item) });
+  remember(item, options = {}) {
+    return this.request("/api/v1/memory/remember", { method: "POST", body: rememberBody(item, options) });
   }
 
   // 单独一轮超过请求体上限时分块上传的一块（remember-parts.mjs）
@@ -89,14 +91,18 @@ export class HabitusServiceClient {
     return this.request("/api/v1/memory/remember/parts", { method: "POST", body: rememberPartBody(part) });
   }
 
-  recall(query, state, timeoutMs) {
+  recall(query, state, timeoutMs, options = {}) {
+    const body = {
+      query,
+      conversation_id: state.conversationId,
+      started_on: state.startedOn,
+    };
+    if (typeof options.cwd === "string" && options.cwd) body.cwd = options.cwd;
+    if (typeof options.failClosed === "boolean") body.fail_closed = options.failClosed;
+    if (typeof options.includeProfile === "boolean") body.include_profile = options.includeProfile;
     return this.request("/api/v1/memory/recall", {
       method: "POST",
-      body: JSON.stringify({
-        query,
-        conversation_id: state.conversationId,
-        started_on: state.startedOn,
-      }),
+      body: JSON.stringify(body),
     }, timeoutMs);
   }
 

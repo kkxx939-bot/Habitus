@@ -7,14 +7,21 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Protocol, runtime_checkable
 
 from habitus.behavior.fusion.errors import BehaviorFusionError
+from habitus.behavior.fusion.lanes.session.model import SessionMessage, SessionMessageRole
 
 #: 回应的方向：模型只判这四种（裁定 61；「已做」= 他说这一次已经做过了，裁定 91）。
 POLARITIES = ("正", "中", "负", "已做")
+#: 同轮采纳提醒拆出 Task B 时的内部作答开头，供 without_answered 识别并换成独立语义标签（裁定 69 修订）。
+ACCEPTED_ANSWER_PREFIX = "（采纳系统提醒「现在就做」）"
+#: 剥离已采纳提醒作答后给 Task B 的开头标签：明确标示这是独立开始办理的提醒事项，避免选词器误判「续话」。
+ACCEPTED_ANSWERED_LABEL = "（他采纳了系统提醒「现在就做」，独立开始办下面这件事）"
 
 
 @dataclass(frozen=True)
@@ -51,12 +58,13 @@ class ReminderResponse:
 
 @dataclass(frozen=True)
 class AnsweredQuestion:
-    """出口已按固定选项记过回话的一道提问：哪次调用、第几题（``None`` 表示整次调用）、题文原样与可选的题目身份（裁定 133）。"""
+    """出口已按固定选项记过回话的一道提问：哪次调用、第几题（``None`` 表示整次调用）、题文原样、可选题目身份与提问时刻（裁定 133）。"""
 
     call_id: str
     index: int | None = None
     question: str = ""
     question_id: str | None = None
+    asked_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if not self.call_id:
@@ -96,6 +104,12 @@ class ScopedReminderFeedback(ReminderFeedback, Protocol):
         """``calls`` 里这场会话已按固定选项记过回话的那几道题。"""
         ...
 
+    def accepted_questions(
+        self, calls: frozenset[str], at: datetime, conversation_id: str
+    ) -> frozenset[AnsweredQuestion]:
+        """``calls`` 里这场会话已按固定选项答「正」（现在就做）的那几道题（裁定 69 修订）。"""
+        ...
+
     def stage(self, turn: str, responses: tuple[ReminderResponse, ...], *, at: datetime) -> None:
         """在落判断之前暂存这一轮模型判出的回应。"""
         ...
@@ -129,6 +143,11 @@ class NoReminders:
     ) -> frozenset[AnsweredQuestion]:
         return frozenset()
 
+    def accepted_questions(
+        self, calls: frozenset[str], at: datetime, conversation_id: str
+    ) -> frozenset[AnsweredQuestion]:
+        return frozenset()
+
     def stage(self, turn: str, responses: tuple[ReminderResponse, ...], *, at: datetime) -> None:
         return None
 
@@ -139,7 +158,132 @@ class NoReminders:
         return None
 
 
+def accepted_split_opener(
+    messages: Sequence[SessionMessage],
+    index: int,
+    message: SessionMessage,
+    current: Sequence[SessionMessage],
+    accepted: frozenset[AnsweredQuestion],
+    *,
+    wakes: Callable[[str], bool],
+) -> SessionMessage | None:
+    """同轮/跨批采纳提醒拆分（裁定 69 部分修订）：仅当同步提问作答命中 ``accepted``（「正」）且同一宿主轮内
+    随后存在执行证据（后续 ``TOOL_CALL`` 或非空 ``COMPLETION``）时，构造 Task B 的合成开头消息（确保 ``occurred_at > asked_at``）。"""
+
+    if not accepted or not message.tool_call_id:
+        return None
+    if current and message.sequence <= current[0].sequence:
+        return None
+    matches = sorted(
+        (item for item in accepted if item.call_id == message.tool_call_id),
+        key=lambda item: (-1 if item.index is None else item.index, item.question),
+    )
+    if not matches or not _has_post_answer_work(messages, index + 1, wakes):
+        return None
+    floors = [item.occurred_at for item in current]
+    for item in matches:
+        if item.asked_at is not None:
+            floors.append(item.asked_at)
+    floor = max(floors) if floors else None
+    opener_at = (
+        message.occurred_at if floor is None or message.occurred_at > floor else floor + timedelta(microseconds=1)
+    )
+    labels = [" ".join(item.question.split()) for item in matches if item.question.strip()]
+    label = "；".join(dict.fromkeys(labels)) if labels else "已接受提醒"
+    return SessionMessage(
+        sequence=message.sequence,
+        occurred_at=opener_at,
+        role=SessionMessageRole.PROMPT,
+        content=f"{ACCEPTED_ANSWER_PREFIX}{label}",
+        tool_call_id=message.tool_call_id,
+        question_index=matches[0].index if len(matches) == 1 else None,
+    )
+
+
+def _has_post_answer_work(messages: Sequence[SessionMessage], start: int, wakes: Callable[[str], bool]) -> bool:
+    prev_completion = False
+    for future in messages[start:]:
+        if future.role is SessionMessageRole.PROMPT:
+            text = future.content.strip()
+            if (future.mid_turn and wakes(text)) or not text:
+                continue
+            if future.mid_turn:
+                prev_completion = False
+                continue
+            if wakes(text) and not prev_completion:
+                continue
+            return False
+        if future.role is SessionMessageRole.TOOL_CALL:
+            return True
+        if future.role is SessionMessageRole.COMPLETION and future.content.strip():
+            return True
+        prev_completion = future.role is SessionMessageRole.COMPLETION
+    return False
+
+
+def pi_not_shown_indices(messages: Sequence[SessionMessage], answer_prefix: str) -> dict[str, set[int]]:
+    """收集 ``pi_ask_user_v1`` 结构化结果中标记为 ``not_shown`` 的题号，供从提问调用与作答里一并剥离。"""
+
+    found: dict[str, set[int]] = {}
+    for item in messages:
+        if not item.tool_call_id:
+            continue
+        if item.role is SessionMessageRole.TOOL_RESULT:
+            body = item.content
+        elif item.role is SessionMessageRole.PROMPT and item.content.startswith(answer_prefix):
+            body = item.content[len(answer_prefix) :]
+        else:
+            continue
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            continue
+        if not isinstance(parsed, dict) or parsed.get("format") != "pi_ask_user_v1":
+            continue
+        rows = parsed.get("rows")
+        if not isinstance(rows, list):
+            continue
+        hidden = {
+            row["index"]
+            for row in rows
+            if isinstance(row, dict)
+            and row.get("status") == "not_shown"
+            and isinstance(row.get("index"), int)
+            and not isinstance(row.get("index"), bool)
+        }
+        if hidden:
+            found.setdefault(item.tool_call_id, set()).update(hidden)
+    return found
+
+
+def strip_pi_structured_rows(
+    rows: list[object], entries: Sequence[AnsweredQuestion], dropped_ids: set[str]
+) -> str | None:
+    """从 ``pi_ask_user_v1`` 的 ``rows`` 里剔除已按固定选项处理的提醒与从未展示的题，留下其余已展示业务题。"""
+
+    drop_indices = {entry.index for entry in entries if entry.index is not None}
+    lines: list[str] = []
+    removed = False
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        idx, row_id, status = row.get("index"), row.get("id"), row.get("status")
+        if status == "not_shown" or idx in drop_indices or (isinstance(row_id, str) and row_id in dropped_ids):
+            removed = True
+            continue
+        q = row.get("question")
+        if not isinstance(q, str) or not q.strip():
+            continue
+        if status == "answered" and isinstance(row.get("answer"), str):
+            lines.append(f'"{q}"="{row["answer"]}"')
+        elif status == "dismissed":
+            lines.append(f'"{q}"="[已跳过]"')
+    return None if not removed else "\n".join(lines)
+
+
 __all__ = [
+    "ACCEPTED_ANSWERED_LABEL",
+    "ACCEPTED_ANSWER_PREFIX",
     "POLARITIES",
     "AnsweredQuestion",
     "NoReminders",
@@ -147,4 +291,7 @@ __all__ = [
     "ReminderFeedback",
     "ReminderResponse",
     "ScopedReminderFeedback",
+    "accepted_split_opener",
+    "pi_not_shown_indices",
+    "strip_pi_structured_rows",
 ]

@@ -25,7 +25,15 @@ from habitus.behavior.fusion.lanes.session.redaction import (
     redact,
     shrink_call_line,
 )
-from habitus.behavior.fusion.lanes.session.reminders import AnsweredQuestion, PendingReminder
+from habitus.behavior.fusion.lanes.session.reminders import (
+    ACCEPTED_ANSWER_PREFIX,
+    ACCEPTED_ANSWERED_LABEL,
+    AnsweredQuestion,
+    PendingReminder,
+    accepted_split_opener,
+    pi_not_shown_indices,
+    strip_pi_structured_rows,
+)
 
 # 宿主注入、不是人说的话（压缩摘要、斜杠命令记录、环境上下文等）由各协议适配器按宿主自己的标记去掉，到这里的
 # 人话里只剩两类要 lane 自己认的：叫醒通知（下面）与同秒重放（``REPLAY_BURST``）。
@@ -51,26 +59,16 @@ def split_turns(
     messages: Sequence[SessionMessage],
     *,
     question_tools: Sequence[str] = (),
+    accepted_questions: frozenset[AnsweredQuestion] = frozenset(),
 ) -> tuple[SessionTurn, ...]:
-    """把一个会话的消息拆成一轮一轮：一轮 = 宿主的一轮（``SessionTurn``）；同秒重放不开轮。
+    """把会话消息拆成一轮一轮（裁定 69）：同秒重放不开轮，叫醒通知在助手停下后自成一轮；
+    仅当同步提问作答命中已采纳（「正」）提醒且同轮随后存在执行证据时拆出独立子轮（裁定 69 部分修订）。"""
 
-    人说的话开一轮，除非它插在宿主这一轮的中间（``mid_turn``，协议适配器按宿主自己的轮次标）——那是他在助手干活时作答、
-    补一句、叫停，留在这一轮里。同步提问工具的作答（``question_tools`` 的工具结果；是哪几个工具由会话协议决定，组合根按协议
-    适配器的声明传进来）本来就在宿主的一轮中间，翻成一句"（回答助手的提问）…"留在这一轮里；Codex Desktop 的异步作答是一条
-    用户消息，插在一轮中间的同样留下，在一轮结束之后才到的自己开一轮。提问没成（参数不合法）或被他拒绝的不算作答。
-
-    助手说完话停下之后，被后台任务通知或别的会话的消息叫醒又做的那一段，不算进上一轮，自己算一轮；
-    助手还在干活（上一条不是它的答复）时到的通知不算叫醒，这一轮照常继续。被叫醒之后什么也没做的，和别的
-    没答复的轮一样不出记录。
-    """
-
-    asking = frozenset(question_tools)
-
-    replayed = _replayed_indices(messages)
-
+    asking, replayed = frozenset(question_tools), _replayed_indices(messages)
+    accepted_calls = frozenset(item.call_id for item in accepted_questions)
     turns: list[SessionTurn] = []
     current: list[SessionMessage] = []
-    woken = [False]  # 当前这一轮是不是叫醒通知打头
+    woken = [False]
 
     def close() -> None:
         if not current:
@@ -86,37 +84,38 @@ def split_turns(
                 instruction=head.content.strip(),
                 messages=tuple(current),
                 woken=woken[0],
-            )
+            )  # fmt: skip
         )
 
     for index, message in enumerate(messages):
         if message.role is SessionMessageRole.PROMPT:
             text = message.content.strip()
-            if message.mid_turn and not current:
-                continue  # 这一批从一轮中间切起（开头在更早一批里）：不属于这一批的任何一轮
-            if message.mid_turn and _wakes(text):
-                continue  # 宿主说它插在一轮中间：助手还在这一轮里，通知不算叫醒（与记忆按同一个"一轮"）
-            if _wakes(text) and (not current or current[-1].role is SessionMessageRole.COMPLETION):
-                close()
-                current, woken[0] = [_wake_as_prompt(message)], True  # 上一轮到助手停下为止；被叫醒的自己算一轮
+            if (message.mid_turn and (not current or _wakes(text))) or not text:
                 continue
             if _wakes(text):
-                continue  # 助手还在干活时到的通知：不是他说的话，也不结束这一轮
-            if not text:
-                continue  # 空的：不是他说的，也不结束当前这一轮
+                if not current or current[-1].role is SessionMessageRole.COMPLETION:
+                    close()
+                    current, woken[0] = [_wake_as_prompt(message)], True
+                continue
             if index in replayed:
                 close()
                 current, woken[0] = [], False
-                continue  # 连续同秒重放：先收口上一轮再丢掉，不把重放后的残留粘进上一轮
+                continue
             spoken = _replies_as_prompts(message) if message.answers else (message,)
             if message.mid_turn:
-                current.extend(spoken)  # 他在助手干活时说的：这一轮的一部分
+                current.extend(spoken)
                 continue
             close()
             current, woken[0] = list(spoken), False
-        elif _is_answer(message, asking):
-            if current:  # 批首作答属于更早一批里的那一轮，丢掉（记忆也不从它开轮）
+        elif _is_answer(message, asking, accepted_calls):
+            opener = accepted_split_opener(messages, index, message, current, accepted_questions, wakes=_wakes)
+            if current:
                 current.append(_answer_as_prompt(message))
+                if opener is not None:
+                    close()
+                    current, woken[0] = [opener], False
+            elif opener is not None:
+                current, woken[0] = [opener], False
         elif current:
             current.append(message)
     close()
@@ -162,10 +161,12 @@ def _wake_as_prompt(message: SessionMessage) -> SessionMessage:
     return SessionMessage(message.sequence, message.occurred_at, SessionMessageRole.PROMPT, f"{WAKE_LABEL}{notice}")
 
 
-def _is_answer(message: SessionMessage, asking: frozenset[str]) -> bool:
+def _is_answer(message: SessionMessage, asking: frozenset[str], accepted_calls: frozenset[str] = frozenset()) -> bool:
     return (
         message.role is SessionMessageRole.TOOL_RESULT
-        and message.tool_name in asking
+        and (
+            message.tool_name in asking or (message.tool_call_id is not None and message.tool_call_id in accepted_calls)
+        )
         and not message.failed
         and bool(message.content.strip())
     )
@@ -207,33 +208,29 @@ def question_calls(turn: SessionTurn) -> frozenset[str]:
 
 
 def without_answered(turn: SessionTurn, answered: frozenset[str] | frozenset[AnsweredQuestion]) -> SessionTurn:
-    """出口已按固定选项记过回话的那几道提问不进材料（裁定 64、133）。"""
+    """出口已按固定选项记过回话的那几道提问（及部分 Esc 未展示题）不进材料（裁定 64、133）。"""
 
-    if not answered:
+    hidden = pi_not_shown_indices(turn.messages, ANSWER_PREFIX)
+    if not answered and not hidden:
         return turn
     whole, partial = _split_answered(answered)
     dropped_ids = _dropped_question_ids(turn.messages, partial)
-    filtered = [
-        updated for item in turn.messages if (updated := _strip_message(item, whole, partial, dropped_ids)) is not None
-    ]
+    filtered = [u for item in turn.messages if (u := _strip_message(item, whole, partial, dropped_ids, hidden)) is not None]  # fmt: skip
     if tuple(filtered) == turn.messages:
         return turn
     head_original = turn.messages[0]
-    if _strip_message(head_original, whole, partial, dropped_ids) is not None:
+    if _strip_message(head_original, whole, partial, dropped_ids, hidden) is not None:
         head, rest = filtered[0], tuple(filtered[1:])
     elif filtered and filtered[0].role is SessionMessageRole.PROMPT and filtered[0].sequence == head_original.sequence:
         head, rest = filtered[0], tuple(filtered[1:])
     else:
-        head = SessionMessage(
-            head_original.sequence, head_original.occurred_at, SessionMessageRole.PROMPT, ANSWERED_LABEL
-        )
+        label = ACCEPTED_ANSWERED_LABEL if head_original.content.startswith(ACCEPTED_ANSWER_PREFIX) else ANSWERED_LABEL
+        head = SessionMessage(head_original.sequence, head_original.occurred_at, SessionMessageRole.PROMPT, label)
         rest = tuple(filtered)
     return replace(turn, instruction=head.content.strip(), messages=(head, *rest))
 
 
-def _split_answered(
-    answered: frozenset[str] | frozenset[AnsweredQuestion],
-) -> tuple[set[str], dict[str, list[AnsweredQuestion]]]:
+def _split_answered(answered: frozenset[str] | frozenset[AnsweredQuestion]) -> tuple[set[str], dict[str, list[AnsweredQuestion]]]:  # fmt: skip
     whole: set[str] = set()
     partial: dict[str, list[AnsweredQuestion]] = {}
     for entry in answered:
@@ -253,9 +250,7 @@ def _parse_questions(content: str) -> tuple[dict[str, object], list[object]] | N
     return (parsed, questions) if isinstance(questions, list) else None
 
 
-def _dropped_question_ids(
-    messages: Sequence[SessionMessage], partial: Mapping[str, list[AnsweredQuestion]]
-) -> dict[str, set[str]]:
+def _dropped_question_ids(messages: Sequence[SessionMessage], partial: Mapping[str, list[AnsweredQuestion]]) -> dict[str, set[str]]:  # fmt: skip
     found: dict[str, set[str]] = {}
     for item in messages:
         entries = partial.get(item.tool_call_id or "") if item.role is SessionMessageRole.TOOL_CALL else None
@@ -263,11 +258,7 @@ def _dropped_question_ids(
         if not parsed or not entries or not item.tool_call_id:
             continue
         drop = {entry.index for entry in entries if entry.index is not None}
-        ids = {
-            q["id"]
-            for idx, q in enumerate(parsed[1])
-            if idx in drop and isinstance(q, dict) and isinstance(q.get("id"), str) and q["id"]
-        }
+        ids = {q["id"] for idx, q in enumerate(parsed[1]) if idx in drop and isinstance(q, dict) and isinstance(q.get("id"), str) and q["id"]}  # fmt: skip
         if ids:
             found[item.tool_call_id] = ids
     return found
@@ -278,15 +269,16 @@ def _strip_message(
     whole: set[str],
     partial: Mapping[str, list[AnsweredQuestion]],
     dropped_ids: Mapping[str, set[str]],
+    hidden: Mapping[str, set[int]],
 ) -> SessionMessage | None:
     call_id = item.tool_call_id
-    if not call_id or (call_id not in whole and call_id not in partial):
+    if not call_id or (call_id not in whole and call_id not in partial and call_id not in hidden):
         return item
     if call_id in whole:
         return None
-    entries = partial[call_id]
+    entries = partial.get(call_id, ())
     if item.role is SessionMessageRole.TOOL_CALL:
-        return _strip_tool_call(item, entries)
+        return _strip_tool_call(item, entries, hidden.get(call_id, set()))
     if item.role is SessionMessageRole.PROMPT and item.question_index is not None:
         return None if item.question_index in {e.index for e in entries if e.index is not None} else item
     if item.role is SessionMessageRole.TOOL_RESULT or (
@@ -297,11 +289,13 @@ def _strip_message(
     return item
 
 
-def _strip_tool_call(item: SessionMessage, entries: Sequence[AnsweredQuestion]) -> SessionMessage | None:
+def _strip_tool_call(
+    item: SessionMessage, entries: Sequence[AnsweredQuestion], extra_drop: set[int]
+) -> SessionMessage | None:
     parsed = _parse_questions(item.content)
     if not parsed:
         return item
-    drop = {entry.index for entry in entries if entry.index is not None}
+    drop = {entry.index for entry in entries if entry.index is not None} | extra_drop
     kept = [question for idx, question in enumerate(parsed[1]) if idx not in drop]
     if not kept:
         return None
@@ -332,6 +326,8 @@ def _remove_json_answers(text: str, entries: Sequence[AnsweredQuestion], dropped
         parsed = json.loads(text)
     except ValueError:
         return None
+    if isinstance(parsed, dict) and parsed.get("format") == "pi_ask_user_v1" and isinstance(parsed.get("rows"), list):
+        return strip_pi_structured_rows(parsed["rows"], entries, dropped_ids)
     answers = parsed.get("answers") if isinstance(parsed, dict) else None
     if isinstance(answers, dict):
         texts = {" ".join(entry.question.split()) for entry in entries if entry.question}

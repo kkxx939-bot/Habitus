@@ -37,6 +37,7 @@ OPTION_POLARITY = {"现在就做": "正", "这次不用": "负", "知道了": "�
 #: 宿主把同步提问的作答包起来的开头与结尾（Claude Code、ZCode、OpenCode 的原输出）。
 _ANSWER_HEADS = ("Your questions have been answered:", "User has answered your questions:")
 _ANSWER_TAIL = ". You can now continue"
+_PI_STRUCTURED_FORMAT = "pi_ask_user_v1"
 _QUOTE_PAIRS = (("『", "』"), ("「", "」"), ('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"), ("《", "》"))
 _TRAILING_PUNCTUATION = "？?。！!.~～…"
 
@@ -235,12 +236,15 @@ def extract_question_answers(
     报错或被取消的结果不算问到；作答晚到的提问工具结果只说\"收到了\"，算问到、没有作答；同步提问的结果完成了、或状态不明但
     有内容（宿主没写状态）算问到，作答按结构化 JSON 或 ``\"<题目>\"=\"<作答>\"`` 逐题认。"""
 
-    del protocol
     if tool_status in (ConversationToolResultStatus.ERROR, ConversationToolResultStatus.CANCELLED):
         return {item.index: QuestionAnswerOutcome(False) for item in call_questions}
     if replies_later:
         displayed = _displayed(result_content, tool_status, replies_later=True)
         return {item.index: QuestionAnswerOutcome(displayed) for item in call_questions}
+    if protocol == "pi":
+        pi_structured = _pi_structured_outcomes(call_questions, result_content)
+        if pi_structured is not None:
+            return pi_structured
     structured = _structured_answers(call_questions, result_content)
     answers = _text_answers(call_questions, result_content) if structured is None else structured
     displayed = tool_status is ConversationToolResultStatus.COMPLETED or (
@@ -252,6 +256,42 @@ def extract_question_answers(
         item.index: QuestionAnswerOutcome(True, _polarity(answers.get(item.index), item.options))
         for item in call_questions
     }
+
+
+def _pi_structured_outcomes(
+    call_questions: Sequence[BoundQuestion], content: object
+) -> dict[int, QuestionAnswerOutcome] | None:
+    """解析 Pi 部分 Esc 发射的 ``pi_ask_user_v1`` 结构化结果：按每行显式状态判定展示与极性，零文本分隔歧义。"""
+
+    parsed = _json_object(content)
+    if parsed is None or parsed.get("format") != _PI_STRUCTURED_FORMAT:
+        return None
+    rows = parsed.get("rows")
+    if not isinstance(rows, list | tuple):
+        return None
+    by_index: dict[int, Mapping[str, object]] = {}
+    for row in rows:
+        if isinstance(row, Mapping) and isinstance(row.get("index"), int) and not isinstance(row.get("index"), bool):
+            by_index[row["index"]] = row
+    outcomes: dict[int, QuestionAnswerOutcome] = {}
+    for item in call_questions:
+        row = by_index.get(item.index)
+        if row is None or (item.question_id is not None and row.get("id") != item.question_id):
+            outcomes[item.index] = QuestionAnswerOutcome(False)
+            continue
+        status = row.get("status")
+        if status == "not_shown":
+            outcomes[item.index] = QuestionAnswerOutcome(False)
+        elif status == "dismissed":
+            outcomes[item.index] = QuestionAnswerOutcome(True, None)
+        elif status == "answered":
+            answer = row.get("answer")
+            is_custom = row.get("custom") is True
+            pol = None if is_custom or not isinstance(answer, str) else _polarity((answer.strip(),), item.options)
+            outcomes[item.index] = QuestionAnswerOutcome(True, pol)
+        else:
+            outcomes[item.index] = QuestionAnswerOutcome(False)
+    return outcomes
 
 
 def answer_polarity(answer: str, options: Sequence[str] = ()) -> str | None:

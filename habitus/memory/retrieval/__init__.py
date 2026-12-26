@@ -13,6 +13,7 @@ from habitus.memory.retrieval.model import (
     MemorySearchDegradation,
     MemorySearchDegradationStage,
     MemorySearchError,
+    MemorySearchOutcome,
     MemorySearchResult,
     MemorySearchServiceConfig,
 )
@@ -42,6 +43,7 @@ __all__ = [
     "MemorySearchDegradation",
     "MemorySearchDegradationStage",
     "MemorySearchError",
+    "MemorySearchOutcome",
     "MemorySearchResult",
     "MemorySearchServiceConfig",
     "NoBehaviorRecords",

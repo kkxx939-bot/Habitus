@@ -120,7 +120,7 @@ def _match_question(
 ) -> list[ClaimRecord]:
     if question_id:
         by_id = [claim for claim in eligible if claim.request.request_id == question_id]
-        if by_id:
+        if by_id or host == "pi":
             return by_id
     wanted = normalize_question_text(question_text)
     if not wanted:

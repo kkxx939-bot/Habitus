@@ -83,6 +83,7 @@ class MemoryConversationConsumer:
                 envelope.batch,
                 omit_tool_call_ids=envelope.omit_tool_call_ids,
                 ingress=ingress,
+                batch_workspaces=envelope.batch_workspaces,
             )
         except ConversationWriteConflictError as exc:
             raise _named_conflict(envelope, exc) from exc

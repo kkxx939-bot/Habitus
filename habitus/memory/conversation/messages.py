@@ -307,22 +307,27 @@ class ConversationMessageJournal:
         addresses.sort(key=lambda item: (item.started_on, item.conversation_id))
         return tuple(addresses)
 
+    def _acquire(self, address: ConversationAddress) -> Any:
+        return self.path_lock.acquire(
+            self.layout.lock_key(address),
+            ttl_seconds=self.config.lock_ttl_seconds,
+            wait_timeout_seconds=self.config.lock_wait_timeout_seconds,
+            retry_delay_seconds=self.config.lock_retry_delay_seconds,
+        )
+
     def append(
         self,
         address: ConversationAddress,
         batch: ConversationBatch,
         *,
         ingress: ConversationIngressRequest | None = None,
+        before_live_write: Callable[[], object] | None = None,
+        after_live_write: Callable[[], object] | None = None,
     ) -> ConversationAppendResult:
         """幂等追加一个连续消息批次到 live.jsonl。"""
 
         self._require_batch(address, batch)
-        with self.path_lock.acquire(
-            self.layout.lock_key(address),
-            ttl_seconds=self.config.lock_ttl_seconds,
-            wait_timeout_seconds=self.config.lock_wait_timeout_seconds,
-            retry_delay_seconds=self.config.lock_retry_delay_seconds,
-        ) as guard:
+        with self._acquire(address) as guard:
             with guard.fenced():
                 live_messages = list(self._read_live_messages(address))
                 references = self._history_references(address)
@@ -334,34 +339,26 @@ class ConversationMessageJournal:
                 prepared_receipt: ConversationIngressReceipt | None = None
                 if ingress is not None:
                     existing_receipt = self._read_ingress(address, ingress.delivery_id)
-                    if existing_receipt is not None and existing_receipt.state is ConversationIngressState.PREPARED:
-                        existing_receipt = self._recover_ingress_receipt(
-                            address,
-                            existing_receipt,
-                            references=references,
-                            live_messages=live_messages,
-                            state=state,
-                        )
                     if existing_receipt is not None:
                         self._require_matching_ingress(existing_receipt, ingress, batch)
-                        if existing_receipt.state is ConversationIngressState.COMMITTED:
-                            assert existing_receipt.next_sequence is not None
-                            return ConversationAppendResult(
-                                status=ConversationAppendStatus.UNCHANGED,
-                                appended_count=0,
-                                live=self._batch_or_none(state.conversation_id, live_messages),
-                                next_sequence=existing_receipt.next_sequence,
-                            )
-                    prepared_receipt = self._prepare_ingress(address, ingress, batch)
+                        if existing_receipt.state is ConversationIngressState.PREPARED:
+                            existing_receipt = self._recover_ingress_receipt(
+                                address, existing_receipt, references=references, live_messages=live_messages,
+                                state=state, before_commit=after_live_write,
+                            )  # fmt: skip
+                        if existing_receipt is not None:
+                            if before_live_write is not None:
+                                before_live_write()
+                            if existing_receipt.state is ConversationIngressState.COMMITTED:
+                                if after_live_write is not None:
+                                    after_live_write()
+                                assert existing_receipt.next_sequence is not None
+                                return ConversationAppendResult(
+                                    ConversationAppendStatus.UNCHANGED, 0, self._batch_or_none(state.conversation_id, live_messages), existing_receipt.next_sequence,
+                                )  # fmt: skip
                 known = self._known_for_append(
-                    address,
-                    batch,
-                    references,
-                    latest,
-                    live_messages,
-                    expected_next=expected_next,
+                    address, batch, references, latest, live_messages, expected_next=expected_next
                 )
-
                 known_by_sequence = {message.sequence: message for message in known}
                 known_ids = {message.message_id: message.sequence for message in known}
                 known_tool_calls = {
@@ -397,59 +394,68 @@ class ConversationMessageJournal:
                         existing_call = known_tool_calls.get(message.tool_call_id)
                         if existing_call is not None and existing_call[0] != message.sequence:
                             raise ConversationWriteConflictError("tool_call_id is already bound to another sequence")
-                        known_tool_calls[message.tool_call_id] = (
-                            message.sequence,
-                            message.tool_name,
-                        )
+                        known_tool_calls[message.tool_call_id] = (message.sequence, message.tool_name)
                     elif message.role is ConversationMessageRole.TOOL_RESULT:
                         call = known_tool_calls.get(message.tool_call_id)
                         if call is None:
                             raise ConversationWriteConflictError("tool_result does not follow a known tool_call")
                         if call[1] != message.tool_name:
                             raise ConversationWriteConflictError("tool_result tool_name differs from its tool_call")
-                        existing_result_sequence = known_tool_results.get(message.tool_call_id)
-                        if existing_result_sequence is not None:
+                        if known_tool_results.get(message.tool_call_id) is not None:
                             raise ConversationWriteConflictError("tool_call already has a terminal tool_result")
                         known_tool_results[message.tool_call_id] = message.sequence
                     unseen.append(message)
-
+                if before_live_write is not None:
+                    before_live_write()
+                if ingress is not None:
+                    prepared_receipt = self._prepare_ingress(address, ingress, batch)
                 if not unseen:
+                    if after_live_write is not None:
+                        after_live_write()
                     if prepared_receipt is not None:
                         self._commit_ingress(address, prepared_receipt)
                     return ConversationAppendResult(
-                        status=ConversationAppendStatus.UNCHANGED,
-                        appended_count=0,
-                        live=self._batch_or_none(state.conversation_id, live_messages),
-                        next_sequence=expected_next,
-                    )
-
+                        ConversationAppendStatus.UNCHANGED, 0, self._batch_or_none(state.conversation_id, live_messages), expected_next,
+                    )  # fmt: skip
                 updated_live = tuple([*live_messages, *unseen])
                 encoded = self._encode_messages(updated_live)
                 self._require_write_bound(encoded)
-                atomic_replace_bytes(
-                    self.layout.live_path(address),
-                    encoded,
-                    artifact_root=self.layout.root,
-                )
+                atomic_replace_bytes(self.layout.live_path(address), encoded, artifact_root=self.layout.root)
+                if after_live_write is not None:
+                    after_live_write()
                 if prepared_receipt is not None:
                     self._commit_ingress(address, prepared_receipt)
                 status = ConversationAppendStatus.CREATED if not known else ConversationAppendStatus.EXTENDED
                 return ConversationAppendResult(
-                    status=status,
-                    appended_count=len(unseen),
-                    live=ConversationBatch(state.conversation_id, updated_live),
-                    next_sequence=expected_next + len(unseen),
-                )
+                    status, len(unseen), ConversationBatch(state.conversation_id, updated_live), expected_next + len(unseen),
+                )  # fmt: skip
+
+    def with_locked_min_alive(
+        self,
+        address: ConversationAddress,
+        extra_starts: Callable[[], list[int]],
+        callback: Callable[[int | None], None],
+    ) -> None:
+        """在会话锁内原子计算最小仍存活序号（含 live / history / 摘要）并执行回调（避免退休竞态）。"""
+
+        with self._acquire(address) as guard:
+            with guard.fenced():
+                live_messages = list(self._read_live_messages(address))
+                references = self._history_references(address)
+                state = self._load_state(address, references)
+                latest = self._latest_retained_segment(address, state, references)
+                live_messages = self._recover_archived_prefix(address, latest, live_messages)
+                starts = [ref.start_sequence for ref in references]
+                if live_messages:
+                    starts.append(live_messages[0].sequence)
+                starts.extend(extra_starts())
+                min_alive = min(starts) if starts else (state.next_sequence if state.next_sequence > 0 else None)
+                callback(min_alive)
 
     def read_live(self, address: ConversationAddress) -> ConversationBatch | None:
         """读取一致的 live 快照，并完成可证明安全的中断封存恢复。"""
 
-        with self.path_lock.acquire(
-            self.layout.lock_key(address),
-            ttl_seconds=self.config.lock_ttl_seconds,
-            wait_timeout_seconds=self.config.lock_wait_timeout_seconds,
-            retry_delay_seconds=self.config.lock_retry_delay_seconds,
-        ) as guard:
+        with self._acquire(address) as guard:
             with guard.fenced():
                 live_messages = list(self._read_live_messages(address))
                 references = self._history_references(address)
@@ -462,12 +468,7 @@ class ConversationMessageJournal:
     def next_sequence(self, address: ConversationAddress) -> int:
         """在 Conversation 租约内返回下一条消息的全局序号。"""
 
-        with self.path_lock.acquire(
-            self.layout.lock_key(address),
-            ttl_seconds=self.config.lock_ttl_seconds,
-            wait_timeout_seconds=self.config.lock_wait_timeout_seconds,
-            retry_delay_seconds=self.config.lock_retry_delay_seconds,
-        ) as guard:
+        with self._acquire(address) as guard:
             with guard.fenced():
                 live_messages = list(self._read_live_messages(address))
                 references = self._history_references(address)
@@ -488,12 +489,7 @@ class ConversationMessageJournal:
 
         if through_sequence < 0:
             raise ValueError("through_sequence must be non-negative")
-        with self.path_lock.acquire(
-            self.layout.lock_key(address),
-            ttl_seconds=self.config.lock_ttl_seconds,
-            wait_timeout_seconds=self.config.lock_wait_timeout_seconds,
-            retry_delay_seconds=self.config.lock_retry_delay_seconds,
-        ) as guard:
+        with self._acquire(address) as guard:
             with guard.fenced():
                 prepared = self._prepare_seal(address, through_sequence)
                 if isinstance(prepared, ConversationSealResult):
@@ -630,12 +626,7 @@ class ConversationMessageJournal:
     def read_state(self, address: ConversationAddress) -> ConversationJournalState:
         """读取并在必要时从耐久 History 修复 Conversation 高水位。"""
 
-        with self.path_lock.acquire(
-            self.layout.lock_key(address),
-            ttl_seconds=self.config.lock_ttl_seconds,
-            wait_timeout_seconds=self.config.lock_wait_timeout_seconds,
-            retry_delay_seconds=self.config.lock_retry_delay_seconds,
-        ) as guard:
+        with self._acquire(address) as guard:
             with guard.fenced():
                 return self._load_state(address, self._history_references(address))
 
@@ -650,12 +641,7 @@ class ConversationMessageJournal:
     ) -> tuple[tuple[ConversationSegment, ...], tuple[ConversationMessage, ...]]:
         """在同一次加锁里读出仍保留的 History Segment 与 live 消息。"""
 
-        with self.path_lock.acquire(
-            self.layout.lock_key(address),
-            ttl_seconds=self.config.lock_ttl_seconds,
-            wait_timeout_seconds=self.config.lock_wait_timeout_seconds,
-            retry_delay_seconds=self.config.lock_retry_delay_seconds,
-        ) as guard:
+        with self._acquire(address) as guard:
             with guard.fenced():
                 references = self._history_references(address)
                 state = self._load_state(address, references)
@@ -716,12 +702,7 @@ class ConversationMessageJournal:
         """删除一段已经到期的 History 原文；文件已经不在返回 False。原文按段各算各的，不要求从最旧的开始连续。"""
 
         start_sequence, end_sequence = self.layout.segment_range(segment_id)
-        with self.path_lock.acquire(
-            self.layout.lock_key(address),
-            ttl_seconds=self.config.lock_ttl_seconds,
-            wait_timeout_seconds=self.config.lock_wait_timeout_seconds,
-            retry_delay_seconds=self.config.lock_retry_delay_seconds,
-        ) as guard:
+        with self._acquire(address) as guard:
             with guard.fenced():
                 references = self._history_references(address)
                 state = self._load_state(address, references)
@@ -813,13 +794,7 @@ class ConversationMessageJournal:
             raise ConversationJournalError(str(exc)) from exc
         for receipt in receipts:
             if receipt.state is ConversationIngressState.PREPARED:
-                self._recover_ingress_receipt(
-                    address,
-                    receipt,
-                    references=references,
-                    live_messages=live_messages,
-                    state=state,
-                )
+                self._recover_ingress_receipt(address, receipt, references=references, live_messages=live_messages, state=state)  # fmt: skip
 
     def _recover_ingress_receipt(
         self,
@@ -829,6 +804,7 @@ class ConversationMessageJournal:
         references: tuple[_HistoryReference, ...],
         live_messages: list[ConversationMessage],
         state: ConversationJournalState,
+        before_commit: Callable[[], object] | None = None,
     ) -> ConversationIngressReceipt | None:
         if receipt.state is ConversationIngressState.COMMITTED:
             return receipt
@@ -855,6 +831,8 @@ class ConversationMessageJournal:
         recovered = ConversationBatch(state.conversation_id, selected)
         if recovered.digest != receipt.batch_digest:
             raise ConversationWriteConflictError("prepared ingress receipt conflicts with retained conversation bytes")
+        if before_commit is not None:
+            before_commit()
         return self._commit_ingress(address, receipt)
 
     def _read_live_messages(self, address: ConversationAddress) -> tuple[ConversationMessage, ...]:

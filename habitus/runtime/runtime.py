@@ -6,25 +6,20 @@ import asyncio
 import time
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 from habitus.config import HabitusConfig
 from habitus.conversation import (
     ConversationSourceConsumer,
-    ConversationSourceEnvelope,
     ConversationSourceOutputRepair,
     ConversationSourcePendingDelivery,
     ConversationSourceRecoveryResult,
     ConversationSourceRepairError,
     ConversationSourceRepairResult,
-    conversation_source_request_digest,
 )
-from habitus.foundation.observability import (
-    ObservationEvent,
-    ObservationStatus,
-    record_observation,
-)
+from habitus.foundation.observability import ObservationEvent, ObservationStatus, record_observation
+from habitus.foundation.workspace import BatchWorkspaceRecord, ScopePolicy
 from habitus.infrastructure.observability import AuditRecord, ObservabilitySnapshot
 from habitus.infrastructure.store.contracts import LockStoreSnapshot
 from habitus.infrastructure.store.filesystem import is_path_alias, restrict_directory_to_owner
@@ -47,11 +42,11 @@ from habitus.memory.workflow import (
 )
 from habitus.pre.conversation import (
     ConversationAdaptation,
-    ConversationAdapterContext,
     ConversationAdapterRegistry,
     ConversationBatch,
     ConversationSegment,
 )
+from habitus.runtime import workspace_ingress
 from habitus.runtime.behavior import BehaviorBranches, UnitOutcome
 from habitus.runtime.behavior import deliver_physical as _deliver_physical
 from habitus.runtime.components import RuntimeComponents
@@ -383,32 +378,19 @@ class Runtime:
         omit_tool_call_ids: frozenset[str] = frozenset(),
         ingress: ConversationIngressRequest | None = None,
         protocol: str = "normalized",
+        batch_workspaces: BatchWorkspaceRecord | None = None,
     ) -> ConversationMemoryIngestResult:
         """先保存规范 Source，再并行分发 Memory 与 Behavior Projection。"""
 
         self._require_initialized("conversation append")
-        request_digest = conversation_source_request_digest(
-            conversation_id=address.conversation_id,
-            started_on=address.started_on,
+        envelope = workspace_ingress.build_source_envelope(
+            address,
+            batch,
             protocol=protocol,
-            batch=batch,
             after_turn=after_turn,
             omit_tool_call_ids=omit_tool_call_ids,
-        )
-        delivery_id = request_digest
-        if ingress is not None:
-            request_digest = ingress.request_digest
-            delivery_id = ingress.delivery_id
-        envelope = ConversationSourceEnvelope.create(
-            conversation_id=address.conversation_id,
-            started_on=address.started_on,
-            protocol=protocol,
-            batch=batch,
-            after_turn=after_turn,
-            omit_tool_call_ids=omit_tool_call_ids,
-            delivery_id=delivery_id,
-            request_digest=request_digest,
-            recorded_at=datetime.now(UTC),
+            ingress=ingress,
+            batch_workspaces=batch_workspaces,
         )
         handle = self.components.conversation.source_coordinator.start(envelope)
         # 每个 Consumer 的成败由 ConversationConsumerDelivery 统一观察，覆盖前台、
@@ -431,27 +413,24 @@ class Runtime:
         after_turn: bool | None = None,
         omit_tool_call_ids: frozenset[str] = frozenset(),
         delivery_id: str | None = None,
+        cwd: str | None = None,
     ) -> RuntimeConversationProtocolIngestResult:
         """适配 OpenAI/Anthropic 协议后进入唯一 Conversation 写入主链。"""
-
         self._require_initialized("protocol conversation append")
-        context = ConversationAdapterContext(
-            conversation_id=address.conversation_id,
+        adaptation, resolved_after_turn, ingress, batch_ws = workspace_ingress.build_protocol_ingress(
+            self._conversation_adapters,
+            address,
+            protocol=protocol,
+            payload=payload,
             start_sequence=start_sequence,
             occurred_at=occurred_at,
-        )
-        adaptation = self._conversation_adapters.adapt(protocol, payload, context)
-        resolved_after_turn = adaptation.after_turn if after_turn is None else after_turn
-        request_digest = conversation_source_request_digest(
-            conversation_id=address.conversation_id,
-            started_on=address.started_on,
-            protocol=protocol,
-            batch=adaptation.batch,
-            after_turn=resolved_after_turn,
+            after_turn=after_turn,
             omit_tool_call_ids=omit_tool_call_ids,
+            delivery_id=delivery_id,
+            cwd=cwd,
         )
-        ingress = None if delivery_id is None else ConversationIngressRequest(delivery_id, request_digest)
-        with staged_workspaces(self.components.conversation, protocol, payload, adaptation.batch):
+        contradicted = workspace_ingress.has_session_workspace_contradiction(protocol, payload, adaptation.batch, explicit_cwd=cwd)  # fmt: skip
+        with staged_workspaces(self.components.conversation, protocol, payload, adaptation.batch, contradicted=contradicted):  # fmt: skip
             ingest = await self.append_conversation(
                 address,
                 adaptation.batch,
@@ -459,6 +438,7 @@ class Runtime:
                 omit_tool_call_ids=omit_tool_call_ids,
                 ingress=ingress,
                 protocol=protocol,
+                batch_workspaces=batch_ws,
             )
         return RuntimeConversationProtocolIngestResult(adaptation, ingest, resolved_after_turn)
 
@@ -617,11 +597,20 @@ class Runtime:
         conversation: ConversationAddress | None = None,
         limit: int | None = None,
         kinds: tuple[MemoryKind, ...] = (),
+        scope_policy: ScopePolicy | None = None,
+        fail_closed: bool = False,
     ) -> MemorySearchResult:
         """查记忆：模型看清单挑、系统找卡片 / 每一轮的记录 / 会话摘要、模型判断够不够；有总时间上限。"""
 
         self._require_initialized("memory search")
-        return await self.components.memory.search.search(query, conversation=conversation, limit=limit, kinds=kinds)
+        return await self.components.memory.search.search(
+            query,
+            conversation=conversation,
+            limit=limit,
+            kinds=kinds,
+            scope_policy=scope_policy,
+            fail_closed=fail_closed,
+        )
 
     async def maintain_conversation(
         self,

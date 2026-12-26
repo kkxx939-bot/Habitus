@@ -165,6 +165,8 @@ def _sample_search_result(*, native_context: str, notes: tuple[str, ...] = ()) -
         rounds=1,
         timed_out=False,
         notes=notes,
+        outcome="grounded",
+        safe_to_use=True,
     )
 
 

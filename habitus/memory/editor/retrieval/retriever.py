@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
+from habitus.memory.document import MemoryDocument
 from habitus.memory.editor.retrieval.model import (
     MemoryNameEntry,
     MemoryRelatedContext,
@@ -51,12 +52,21 @@ class MemoryRelatedRetriever:
     def tree(self) -> MemoryTree:
         return self.snapshot_reader.tree
 
-    async def retrieve(self, segment: ConversationSegment) -> MemoryRelatedContext:
+    async def retrieve(
+        self,
+        segment: ConversationSegment,
+        *,
+        uri_filter: Callable[[MemoryURI], bool] | None = None,
+    ) -> MemoryRelatedContext:
         """读档案与本段工具卡片的完整快照，并列出偏好主题与实体名字；读盘放到线程里，不堵事件循环。"""
 
-        return await asyncio.to_thread(self._retrieve, segment)
+        return await asyncio.to_thread(self._retrieve, segment, uri_filter)
 
-    def _retrieve(self, segment: ConversationSegment) -> MemoryRelatedContext:
+    def _retrieve(
+        self,
+        segment: ConversationSegment,
+        uri_filter: Callable[[MemoryURI], bool] | None = None,
+    ) -> MemoryRelatedContext:
         fixed = (MemoryURI.from_address(MemoryAddress.profile()), *self._tool_uris(segment))
         snapshots = self.snapshot_reader.read_many(tuple(sorted({str(uri) for uri in fixed})))
         directories: list[MemoryDirectory] = []
@@ -66,6 +76,8 @@ class MemoryRelatedRetriever:
             directories.append(directory)
             directories.extend(self.tree.child_directories(directory))
         entries = memory_directories_round_robin(self.tree, directories)
+        if uri_filter is not None:
+            entries = tuple(entry for entry in entries if uri_filter(entry.uri))
         kept = entries[: self.config.max_listing_entries]
         dropped = entries[self.config.max_listing_entries :]
         return MemoryRelatedContext(
@@ -79,12 +91,22 @@ class MemoryRelatedRetriever:
         )
 
     def search(
-        self, keywords: tuple[str, ...], directory: MemoryDirectory | None, *, limit: int
+        self,
+        keywords: tuple[str, ...],
+        directory: MemoryDirectory | None,
+        *,
+        limit: int,
+        document_filter: Callable[[MemoryDocument], bool] | None = None,
     ) -> tuple[MemorySearchHit, ...]:
         """按关键词在卡片字段文字里字面查找（同步读盘，调用方放进线程）。"""
 
         return memory_content_search(
-            self.tree, self.recall_lifecycle, keywords=keywords, directory=directory, limit=limit
+            self.tree,
+            self.recall_lifecycle,
+            keywords=keywords,
+            directory=directory,
+            limit=limit,
+            document_filter=document_filter,
         )
 
     def _tool_uris(self, segment: ConversationSegment) -> tuple[MemoryURI, ...]:

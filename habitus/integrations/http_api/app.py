@@ -119,6 +119,7 @@ async def _remember_request(handlers: RuntimeHTTPHandlers, observer: Observer, b
         after_turn=body.after_turn,
         wait_timeout_seconds=body.wait_timeout_seconds,
         delivery_id=body.delivery_id,
+        cwd=body.cwd,
     )
     for job in outcome.accepted_jobs:
         with bind_observation_context(memory_sequence=job.memory_sequence):
@@ -224,6 +225,10 @@ def _register_memory_read_routes(router: APIRouter, handlers: RuntimeHTTPHandler
             started_on=body.started_on,
             limit=body.limit,
             kinds=body.kinds,
+            cwd=body.cwd,
+            scope_mode=body.scope_mode,
+            fail_closed=body.fail_closed,
+            include_profile=body.include_profile,
         )
         return _success(request, result)
 

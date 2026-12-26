@@ -31,6 +31,7 @@ from habitus.memory.conversation import (
     ConversationSummaryExpander,
     ConversationSummaryReader,
     ConversationSummaryService,
+    ConversationWorkspaceStore,
     SQLiteConversationSummaryUseStore,
 )
 from habitus.memory.editor import MemoryEditor
@@ -129,6 +130,7 @@ class RuntimeConversation:
     summary_reader: ConversationSummaryReader
     summary_use: SQLiteConversationSummaryUseStore
     summary_expander: ConversationSummaryExpander
+    workspace_store: ConversationWorkspaceStore | None = None
 
     def __post_init__(self) -> None:
         if (

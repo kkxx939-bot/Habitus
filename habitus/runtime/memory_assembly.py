@@ -19,6 +19,7 @@ from habitus.memory.compaction import (
     MemoryLifecycleScanStore,
     MemoryRecoveryStore,
 )
+from habitus.memory.conversation import ConversationWorkspaceStore
 from habitus.memory.document import MemoryDocument, MemoryDocumentCodec
 from habitus.memory.editor import (
     MemoryCommitWriter,
@@ -54,7 +55,25 @@ class MemoryParts:
     lifecycle: MemoryLifecycleManager
 
 
-def build_memory(config: HabitusConfig, path_lock: PathLock, structured_chat: StructuredChatClient) -> MemoryParts:
+def _recall_lifecycle(config: HabitusConfig) -> MemoryRecallLifecycle:
+    memory_config = config.memory
+    return MemoryRecallLifecycle(  # 提取时搜内容要剔退休卡片，所以在检索器之前建
+        SQLiteMemoryRecallLifecycleStore(
+            config.workflow_root / "memory_recall_lifecycle.sqlite3",
+            config=memory_config.recall_lifecycle,
+            initialize=False,
+        ),
+        config=memory_config.recall_lifecycle,
+    )
+
+
+def build_memory(
+    config: HabitusConfig,
+    path_lock: PathLock,
+    structured_chat: StructuredChatClient,
+    *,
+    workspace_store: ConversationWorkspaceStore | None = None,
+) -> MemoryParts:
     memory_config = config.memory
     schema_registry = MemorySchemaRegistry.load_default()
     tree = MemoryTree(
@@ -64,14 +83,7 @@ def build_memory(config: HabitusConfig, path_lock: PathLock, structured_chat: St
         tree_config=memory_config.tree,
     )
     snapshot_reader = MemorySnapshotReader(tree, config=memory_config.snapshot)
-    recall_lifecycle = MemoryRecallLifecycle(  # 提取时搜内容要剔退休卡片，所以在检索器之前建
-        SQLiteMemoryRecallLifecycleStore(
-            config.workflow_root / "memory_recall_lifecycle.sqlite3",
-            config=memory_config.recall_lifecycle,
-            initialize=False,
-        ),
-        config=memory_config.recall_lifecycle,
-    )
+    recall_lifecycle = _recall_lifecycle(config)
     recovery_store = MemoryRecoveryStore(tree, config.workflow_root)
     writer = MemoryCommitWriter(
         tree,
@@ -101,6 +113,7 @@ def build_memory(config: HabitusConfig, path_lock: PathLock, structured_chat: St
         writer,
         structured_chat,
         cold_expander=lifecycle.context_use.expand_for_probe,
+        workspace_store=workspace_store,
     )
     return MemoryParts(
         schema_registry=schema_registry,
@@ -198,6 +211,7 @@ def _editor(
     structured_chat: StructuredChatClient,
     *,
     cold_expander: Callable[[MemoryDocument], MemoryDocument] | None = None,
+    workspace_store: ConversationWorkspaceStore | None = None,
 ) -> MemoryEditor:
     memory_config = config.memory
     retriever = MemoryRelatedRetriever(
@@ -212,6 +226,7 @@ def _editor(
         zone=config.locale.zone(),
         config=memory_config.extraction,
         cold_expander=cold_expander,
+        workspace_store=workspace_store,
     )
     return MemoryEditor(
         extraction_loop=extraction_loop,
@@ -253,6 +268,7 @@ def build_memory_search(
         cold_probe_expander=memory.lifecycle,
         summary_use_recorder=conversation.summary_use,
         summary_expander=conversation.summary_expander,
+        workspace_store=conversation.workspace_store,
         observer=observer,
     )
     return RuntimeMemory(

@@ -15,6 +15,7 @@ from habitus.memory.conversation import (
     ConversationSummaryCompactor,
     ConversationSummaryRetirementStore,
     ConversationSummaryStore,
+    ConversationWorkspaceStore,
     summary_reference,
 )
 from habitus.memory.workflow.archive_retirement import ArchiveRetirementOutcome, ConversationArchiveRetirementRunner
@@ -88,6 +89,7 @@ class ConversationLifecycleManager:
         *,
         summary_config: ConversationSummaryCompactionConfig | None = None,
         workflow_config: MemoryWorkflowLifecycleConfig | None = None,
+        workspace_store: ConversationWorkspaceStore | None = None,
     ) -> None:
         if not (
             compactor.journal is journal
@@ -113,6 +115,7 @@ class ConversationLifecycleManager:
             segment_store,
             range_store,
             retirement_store,
+            workspace_store=workspace_store,
         )
 
     async def maintain_once(

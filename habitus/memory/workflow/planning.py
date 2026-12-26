@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import inspect
 from asyncio import gather
+from collections.abc import Awaitable
 from dataclasses import dataclass
+from typing import Any
 
 from habitus.memory.conversation import ConversationAddress
 from habitus.memory.conversation.summary import ConversationSummaryService
@@ -57,9 +60,15 @@ class MemorySegmentProductBuilder:
                 summary=summary,
                 editor_plan=MemoryEditorPlan.deferred_until_turn_boundary(),
             )
+        plan_fn: Any = self.editor.plan
+        plan_coro: Awaitable[MemoryEditorPlan] = (
+            plan_fn(resolved_editor_segment, turn_context=turn_context, address=address)
+            if "address" in inspect.signature(self.editor.plan).parameters
+            else plan_fn(resolved_editor_segment, turn_context=turn_context)
+        )
         summary_result, plan_result = await gather(
             self.summary_service.get_or_create(address, segment),
-            self.editor.plan(resolved_editor_segment, turn_context=turn_context),
+            plan_coro,
             return_exceptions=True,
         )
         if isinstance(summary_result, BaseException):

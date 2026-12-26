@@ -8,9 +8,15 @@ import { promptInjection, writeDebugStack } from "./scripts/shared/hook-runner.m
 import { writeOperationLog } from "./scripts/shared/operation-log.mjs";
 import { PluginCore } from "./scripts/shared/plugin-core.mjs";
 import { hostAdapter } from "./scripts/host-adapter.mjs";
-import { questionTool } from "./scripts/question-tool.mjs";
+import { createPendingReminderStore, questionTool } from "./scripts/question-tool.mjs";
+import { recallWorkspaceTool } from "./scripts/recall-tool.mjs";
 
 const CUSTOM_TYPE = "habitus-memory";
+
+function resolveCwd(ctx) {
+  const raw = ctx?.cwd || ctx?.sessionManager?.getCwd?.();
+  return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+}
 
 export default function HabitusMemoryExtension(pi, { config: given, core } = {}) {
   let config;
@@ -22,15 +28,32 @@ export default function HabitusMemoryExtension(pi, { config: given, core } = {})
   }
   if (!config.enabled) return;
   const pluginCore = core || new PluginCore(config);
-  pi.registerTool(questionTool());
+  const pendingReminders = createPendingReminderStore();
+  const sessionAdapter = Object.freeze({
+    ...hostAdapter,
+    onPromptTurnStart(sessionId) {
+      pendingReminders.replace(sessionId, []);
+    },
+    onRemindersClaimed(sessionId, fresh) {
+      pendingReminders.replace(sessionId, fresh);
+    },
+  });
 
-  // 这一刻的会话：没有会话文件就是不落盘的进程，给 null
+  // 这一刻的会话：没有会话文件就是不落盘的进程，给 null；cwd 绝不兜底 process.cwd()
   function input(ctx, extra = {}) {
     const transcript = ctx?.sessionManager?.getSessionFile?.();
     const sessionId = ctx?.sessionManager?.getSessionId?.();
     if (!transcript || !sessionId) return null;
-    return { session_id: sessionId, transcript_path: transcript, ...extra };
+    const cwd = resolveCwd(ctx);
+    return { session_id: sessionId, transcript_path: transcript, ...(cwd ? { cwd } : {}), ...extra };
   }
+
+  const resolveSessionId = (ctx) => {
+    const raw = ctx?.sessionManager?.getSessionId?.();
+    return raw ? hostAdapter.nativeSessionId({ session_id: raw }) : "";
+  };
+  pi.registerTool(questionTool({ pendingReminders, resolveSessionId }));
+  pi.registerTool(recallWorkspaceTool({ pluginCore, hostAdapter: sessionAdapter, resolveInput: (ctx) => input(ctx) }));
 
   async function guarded(stage, value, work) {
     try { return await work(); }
@@ -60,7 +83,7 @@ export default function HabitusMemoryExtension(pi, { config: given, core } = {})
     const value = input(ctx, { prompt });
     if (!value || !prompt) return undefined;
     const injection = await guarded("before_agent_start", value, () => (
-      promptInjection(pluginCore, hostAdapter, value, { config, hook: "before_agent_start" })
+      promptInjection(pluginCore, sessionAdapter, value, { config, hook: "before_agent_start" })
     ));
     return injection ? { message: { customType: CUSTOM_TYPE, content: injection, display: false } } : undefined;
   });

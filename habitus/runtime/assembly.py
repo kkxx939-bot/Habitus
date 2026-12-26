@@ -66,8 +66,10 @@ def build_runtime(
 
     validate_domain_configs(config)
     infrastructure, models, shared = _foundation(config, providers, conversation_adapters, path_lock, observer)
-    memory = build_memory(config, shared.path_lock, shared.structured_chat)
     conversation = build_conversation(config, shared.path_lock, shared.structured_chat)
+    memory = build_memory(
+        config, shared.path_lock, shared.structured_chat, workspace_store=conversation.workspace_store
+    )
     workflow = build_memory_workflow(config, memory, conversation, shared)
     stores = build_sources(config, conversation.journal, workflow.enqueuer)
     calendar, outlet, behavior = _behavior_and_outlet(config, shared, stores)

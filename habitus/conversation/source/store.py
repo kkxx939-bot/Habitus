@@ -7,6 +7,7 @@ from pathlib import Path
 
 from habitus.conversation.source.ledger import ConversationSourceLedger
 from habitus.conversation.source.model import (
+    ConversationSourceConflictError,
     ConversationSourceEnvelope,
     ConversationSourceError,
     encode_durable_record,
@@ -51,7 +52,7 @@ class ConversationSourceStore:
             except Exception:
                 raise ConversationSourceError("source identity collides with an unreadable artifact") from exc
             if current is None or current.source_payload_digest != envelope.source_payload_digest:
-                raise ConversationSourceError("source_id conflicts with different source payload") from exc
+                raise ConversationSourceConflictError("source_id conflicts with different source payload") from exc
             return current
         stored = self.read(envelope.source_id)
         if stored is None or stored.source_record_digest != envelope.source_record_digest:

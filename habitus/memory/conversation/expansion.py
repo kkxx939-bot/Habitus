@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 
 from habitus.memory.conversation.compaction import ConversationRangeSummaryStore
@@ -46,6 +46,7 @@ class ConversationSummaryExpander:
         keywords: tuple[str, ...],
         *,
         max_reads: int,
+        allowed_source: Callable[[ConversationAddress, int, int], bool] | None = None,
     ) -> tuple[int, int]:
         """在 ``max_reads`` 读盘预算内沿来源链下钻匹配子摘要关键词，返回 ``(最高命中词数, 已读数)``。
 
@@ -60,6 +61,12 @@ class ConversationSummaryExpander:
         seen: set[tuple[str, str]] = set()
         budget = min(max_reads, self.max_source_reads)
         for source in self._walk(match.reference.address, match.summary, seen, reads):
+            if allowed_source is not None and not allowed_source(
+                match.reference.address, source.start_sequence, source.end_sequence
+            ):
+                if reads[0] >= budget:
+                    break
+                continue
             hits = _keyword_hits(summary_search_text(source), folded)
             if hits > best:
                 best = hits
@@ -75,6 +82,7 @@ class ConversationSummaryExpander:
         *,
         max_chars: int,
         keywords: tuple[str, ...] = (),
+        allowed_source: Callable[[ConversationAddress, int, int], bool] | None = None,
     ) -> ConversationSummaryMatch:
         if max_chars <= 0:
             raise ValueError("Summary expansion max_chars must be positive")
@@ -82,12 +90,18 @@ class ConversationSummaryExpander:
             return match
         folded = tuple(kw.casefold() for kw in keywords if kw)
         if folded:
-            return self._expand_focused(match, max_chars=max_chars, folded_keywords=folded)
+            return self._expand_focused(
+                match, max_chars=max_chars, folded_keywords=folded, allowed_source=allowed_source
+            )
         blocks = [match.content.strip()]
         used = len(blocks[0])
         seen: set[tuple[str, str]] = set()
         reads = [0]
         for source in self._walk(match.reference.address, match.summary, seen, reads):
+            if allowed_source is not None and not allowed_source(
+                match.reference.address, source.start_sequence, source.end_sequence
+            ):
+                continue
             block = self._block(source)
             required = len(block) + 1
             if used + required > max_chars:
@@ -104,9 +118,12 @@ class ConversationSummaryExpander:
         *,
         max_chars: int,
         folded_keywords: tuple[str, ...],
+        allowed_source: Callable[[ConversationAddress, int, int], bool] | None = None,
     ) -> ConversationSummaryMatch:
         assert isinstance(match.summary, ConversationRangeSummary)
-        leaves, intermediates = self._collect_descendants(match.reference.address, match.summary)
+        leaves, intermediates = self._collect_descendants(
+            match.reference.address, match.summary, allowed_source=allowed_source
+        )
         candidates = _select_focused_candidates(leaves, intermediates, folded_keywords)
         ordered = _rank_for_keywords(candidates, folded_keywords)
         has_match = any(hits > 0 for hits, _idx, _item in ordered)
@@ -137,12 +154,16 @@ class ConversationSummaryExpander:
         self,
         address: ConversationAddress,
         parent: ConversationRangeSummary,
+        *,
+        allowed_source: Callable[[ConversationAddress, int, int], bool] | None = None,
     ) -> tuple[list[ConversationSegmentSummary], list[ConversationRangeSummary]]:
         seen: set[tuple[str, str]] = set()
         reads = [0]
         leaves: list[ConversationSegmentSummary] = []
         intermediates: list[ConversationRangeSummary] = []
         for source in self._walk(address, parent, seen, reads):
+            if allowed_source is not None and not allowed_source(address, source.start_sequence, source.end_sequence):
+                continue
             if isinstance(source, ConversationSegmentSummary):
                 leaves.append(source)
             else:

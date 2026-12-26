@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from habitus.memory.conversation import (
+    ConversationAddress,
     ConversationMessageJournal,
     ConversationRangeSummaryStore,
     ConversationSummaryCompactor,
@@ -16,6 +17,7 @@ from habitus.memory.conversation import (
     ConversationSummaryRetirementPhase,
     ConversationSummaryRetirementStore,
     ConversationSummaryStore,
+    ConversationWorkspaceStore,
 )
 from habitus.memory.conversation.compaction import ConversationSummaryUseReader
 from habitus.memory.workflow.lifecycle_errors import ConversationLifecycleError
@@ -41,12 +43,15 @@ class ConversationArchiveRetirementRunner:
         segment_store: ConversationSummaryStore,
         range_store: ConversationRangeSummaryStore,
         retirement_store: ConversationSummaryRetirementStore,
+        *,
+        workspace_store: ConversationWorkspaceStore | None = None,
     ) -> None:
         self.compactor = compactor
         self.journal = journal
         self.segment_store = segment_store
         self.range_store = range_store
         self.retirement_store = retirement_store
+        self.workspace_store = workspace_store
 
     async def resume(
         self,
@@ -72,8 +77,30 @@ class ConversationArchiveRetirementRunner:
         if current.phase is ConversationSummaryRetirementPhase.HISTORY_RELEASED:
             current, (segments, ranges, archives) = self._delete_sources(current, use_store, now)
         if current.phase is ConversationSummaryRetirementPhase.SOURCES_DELETED:
+            self._prune_workspaces(current.address)
             self.retirement_store.complete(current)
         return segments, ranges, archives
+
+    def _prune_workspaces(self, address: ConversationAddress) -> None:
+        store = self.workspace_store
+        if store is None:
+            return
+
+        def summary_starts() -> list[int]:
+            starts = [item.start_sequence for item in self.segment_store.list(address)]
+            starts.extend(
+                item.start_sequence for item in self.range_store.list(address, ConversationRangeSummaryStage.RANGE)
+            )
+            starts.extend(
+                item.start_sequence for item in self.range_store.list(address, ConversationRangeSummaryStage.ARCHIVE)
+            )
+            return starts
+
+        def prune_locked(min_alive: int | None) -> None:
+            if min_alive is not None:
+                store.prune_retired_unlocked(address, min_alive)
+
+        self.journal.with_locked_min_alive(address, summary_starts, prune_locked)
 
     def _claim(
         self,

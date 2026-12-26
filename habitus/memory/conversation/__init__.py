@@ -84,6 +84,14 @@ from habitus.memory.conversation.summary_reference import (
     summary_reference,
 )
 from habitus.memory.conversation.tool_result_reduction import ConversationToolResultReducer
+from habitus.memory.conversation.workspaces import (
+    ConversationWorkspaceConflictError,
+    ConversationWorkspaceError,
+    ConversationWorkspaceLedger,
+    ConversationWorkspaceStore,
+    RangeScopeVerdict,
+    WorkspaceInterval,
+)
 
 __all__ = [
     "ConversationAddress",
@@ -142,6 +150,12 @@ __all__ = [
     "ConversationSummaryFrontier",
     "ConversationTokenEstimator",
     "ConversationToolResultReducer",
+    "ConversationWorkspaceConflictError",
+    "ConversationWorkspaceError",
+    "ConversationWorkspaceLedger",
+    "ConversationWorkspaceStore",
+    "RangeScopeVerdict",
+    "WorkspaceInterval",
     "ConversationTurn",
     "ConversationWriteConflictError",
     "SEMANTIC_CHUNKER_VERSION",

@@ -19,7 +19,7 @@ function directory(root, host, nativeSessionId) {
 }
 
 function semanticDraft(draft) {
-  return {
+  const base = {
     host: draft.host,
     nativeSessionId: draft.nativeSessionId,
     conversationId: draft.conversationId,
@@ -31,6 +31,9 @@ function semanticDraft(draft) {
     transcriptStartCursor: draft.transcriptStartCursor,
     transcriptEndCursor: draft.transcriptEndCursor,
   };
+  const cwd = typeof draft.cwd === "string" ? draft.cwd.trim() : "";
+  if (cwd) base.cwd = cwd;
+  return base;
 }
 
 function cursorOrder(cursor) {
@@ -52,8 +55,12 @@ function withoutFilename(item) {
 export async function enqueueDelta(root, draft) {
   const dir = directory(root, draft.host, draft.nativeSessionId);
   await mkdir(dir, { recursive: true, mode: DIR_MODE });
-  const deliveryId = createHash("sha256").update(stable(semanticDraft(draft))).digest("hex");
-  const filename = `${cursorOrder(draft.transcriptStartCursor)}-${cursorOrder(draft.transcriptEndCursor)}-${deliveryId}.json`;
+  const normalizedDraft = { ...draft };
+  const trimmedCwd = typeof normalizedDraft.cwd === "string" ? normalizedDraft.cwd.trim() : "";
+  if (trimmedCwd) normalizedDraft.cwd = trimmedCwd;
+  else delete normalizedDraft.cwd;
+  const deliveryId = createHash("sha256").update(stable(semanticDraft(normalizedDraft))).digest("hex");
+  const filename = `${cursorOrder(normalizedDraft.transcriptStartCursor)}-${cursorOrder(normalizedDraft.transcriptEndCursor)}-${deliveryId}.json`;
   const path = join(dir, filename);
   const item = {
     schemaVersion: ITEM_SCHEMA,
@@ -64,7 +71,7 @@ export async function enqueueDelta(root, draft) {
     claimToken: null,
     claimExpiresAt: null,
     blockedReason: null,
-    ...draft,
+    ...normalizedDraft,
   };
   const created = await createJsonDurably(path, item);
   return created ? { ...item, filename } : { ...JSON.parse(await readFile(path, "utf8")), filename };
@@ -155,16 +162,20 @@ export async function bindOutboxItem(root, item, startSequence) {
   return { ...updated, filename: item.filename };
 }
 
-export async function claimOutboxItem(root, item, claimToken, leaseMs) {
+export async function claimOutboxItem(root, item, claimToken, leaseMs, { includeCwd } = {}) {
   if (typeof claimToken !== "string" || !claimToken) throw new Error("claim token is invalid");
   if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0) throw new Error("claim lease is invalid");
   if (!["bound", "inflight"].includes(item.status)) throw new Error("only a bound item can be claimed");
+  const wireIncludeCwd = typeof item.wireIncludeCwd === "boolean"
+    ? item.wireIncludeCwd
+    : (typeof includeCwd === "boolean" ? includeCwd : undefined);
   const updated = {
     ...withoutFilename(item),
     status: "inflight",
     claimToken,
     claimExpiresAt: new Date(Date.now() + leaseMs).toISOString(),
     blockedReason: null,
+    ...(wireIncludeCwd !== undefined ? { wireIncludeCwd } : {}),
   };
   await replaceJsonDurably(itemPath(root, item), updated);
   return { ...updated, filename: item.filename };

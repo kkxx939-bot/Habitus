@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import tzinfo
+from pathlib import Path
 from typing import TypeVar
 
 from habitus.infrastructure.editor.snapshot import SnapshotBatch, VersionedSnapshot
+from habitus.memory.conversation import ConversationAddress, ConversationWorkspaceStore
 from habitus.memory.document import MemoryDocument
 from habitus.memory.editor.candidate import MemoryCandidateBatch, MemoryCandidateError, MemoryCandidateViolation
 from habitus.memory.editor.extraction.config import MemoryExtractionConfig
@@ -34,6 +37,12 @@ from habitus.memory.editor.mutation import (
     MemoryNodeMatchError,
 )
 from habitus.memory.editor.retrieval import MemoryRelatedContext, MemoryRelatedRetriever
+from habitus.memory.editor.scope_guard import (
+    document_visible_for_workspace,
+    resolve_extraction_workspace,
+    scope_candidate_violations,
+    uri_visible_for_workspace,
+)
 from habitus.memory.model import MemoryAddress
 from habitus.memory.uri import MemoryURI
 from habitus.model_client import (
@@ -66,11 +75,13 @@ class MemoryExtractionLoop:
         mutation_reader: MemoryMutationReadSetLoader | None = None,
         mutation_planner: MemoryMutationPlanner | None = None,
         cold_expander: Callable[[MemoryDocument], MemoryDocument] | None = None,
+        workspace_store: ConversationWorkspaceStore | None = None,
     ) -> None:
         self.client = client
         self.retriever = retriever
         self.config = config or MemoryExtractionConfig()
         self.cold_expander = cold_expander
+        self.workspace_store = workspace_store
         self.mutation_reader = mutation_reader or MemoryMutationReadSetLoader(retriever.snapshot_reader)
         self.mutation_planner = mutation_planner or MemoryMutationPlanner(
             retriever.schema_registry, cold_expander=cold_expander
@@ -93,59 +104,53 @@ class MemoryExtractionLoop:
         segment: ConversationSegment,
         *,
         turn_context: MemoryTurnContext | None = None,
+        address: ConversationAddress | None = None,
     ) -> MemoryExtractionResult:
-        """解析完整片段；检索、规划失败明确终止，候选通不过来源校验时修补一轮、仍不过只剔除那几条。
-
-        ``turn_context`` 只在一轮太长、按段分开抽取时给：带上这一轮开头的人话和前面各段的段摘要，段摘要放不下时
-        从最早的一份起舍掉。
-        """
+        """解析完整片段；检索、规划失败明确终止，候选通不过来源校验时修补一轮、仍不过只剔除那几条。"""
 
         if turn_context is not None:
             while turn_context.earlier_summaries and not self._material_fits(segment, turn_context):
                 turn_context = turn_context.without_oldest_summary()
-        initial = _fit_initial_context(self.config, segment, await self.retriever.retrieve(segment))
-        context = MemoryExtractionContext(
-            initial,
-            snapshot_reader=self.retriever.snapshot_reader,
-            config=self.config,
-            searcher=lambda keywords, directory, limit: self.retriever.search(keywords, directory, limit=limit),
-        )
+        context, active_ws = await _prepare_extraction_context(self, segment, address, turn_context)
         decisions: list[MemoryRetrievalDecision] = []
         observations: list[MemoryRetrievalObservation] = []
         ended_at_limit = False
-
         for iteration in range(1, self.config.max_retrieval_iterations):
-            response = await self._complete_model(
-                self._retrieval_request(
-                    segment, context, decisions, observations, allow_action=True, turn_context=turn_context
-                ),
-                model_class=MemoryRetrievalDecision,
-                name="memory_retrieval_decision",
-                prompt_version=_RETRIEVAL_PROMPT_VERSION,
+            req = self._retrieval_request(
+                segment,
+                context,
+                decisions,
+                observations,
+                allow_action=True,
+                turn_context=turn_context,
+                active_workspace=active_ws,
             )
-            decision = response.value
+            decision = (
+                await self._complete_model(
+                    req,
+                    model_class=MemoryRetrievalDecision,
+                    name="memory_retrieval_decision",
+                    prompt_version=_RETRIEVAL_PROMPT_VERSION,
+                )
+            ).value
             decisions.append(decision)
             if decision.action is MemoryRetrievalAction.FINISH:
                 break
             observations.append(await context.execute(decision, iteration=iteration))
         else:
             ended_at_limit = await self._final_retrieval_round(
-                segment, context, decisions, observations, turn_context=turn_context
+                segment, context, decisions, observations, turn_context=turn_context, active_workspace=active_ws
             )
 
-        candidates, rejections = await _candidate_batch(self, segment, context, turn_context)
+        candidates, rejections = await _candidate_batch(
+            self, segment, context, turn_context, active_workspace=active_ws
+        )
         old_memories, page_ids = context.snapshots, context.page_ids
-
         try:
             mutation_read_set = self.mutation_reader.load(candidates, old_memories)
             mutations = self.mutation_planner.plan(candidates, mutation_read_set, page_ids)
-        except (
-            MemoryFieldMergeError,
-            MemoryMutationPlanningError,
-            MemoryNodeMatchError,
-        ) as exc:
+        except (MemoryFieldMergeError, MemoryMutationPlanningError, MemoryNodeMatchError) as exc:
             raise MemoryExtractionPermanentError("memory candidate batch failed preliminary mutation planning") from exc
-
         return MemoryExtractionResult(
             conversation_id=segment.conversation_id,
             segment_id=segment.segment_id,
@@ -209,6 +214,7 @@ class MemoryExtractionLoop:
         observations: list[MemoryRetrievalObservation],
         *,
         turn_context: MemoryTurnContext | None,
+        active_workspace: str | None = None,
     ) -> bool:
         """轮次用完后只问一次结束决策，返回检索是否在轮次上限处结束。
 
@@ -220,7 +226,13 @@ class MemoryExtractionLoop:
         try:
             response = await self._complete_model(
                 self._retrieval_request(
-                    segment, context, decisions, observations, allow_action=False, turn_context=turn_context
+                    segment,
+                    context,
+                    decisions,
+                    observations,
+                    allow_action=False,
+                    turn_context=turn_context,
+                    active_workspace=active_workspace,
                 ),
                 model_class=MemoryRetrievalFinalDecision,
                 name="memory_retrieval_decision",
@@ -241,6 +253,7 @@ class MemoryExtractionLoop:
         *,
         allow_action: bool,
         turn_context: MemoryTurnContext | None,
+        active_workspace: str | None = None,
     ) -> ChatRequest:
         return self.prompt_builder.retrieval_request(
             segment,
@@ -249,6 +262,7 @@ class MemoryExtractionLoop:
             observations=tuple(observations),
             allow_action=allow_action,
             turn_context=turn_context,
+            active_workspace=active_workspace,
         )
 
     def _material_fits(self, segment: ConversationSegment, turn_context: MemoryTurnContext | None) -> bool:
@@ -295,6 +309,39 @@ class MemoryExtractionLoop:
             raise MemoryExtractionCapacityError(
                 "model-visible extraction request exceeds its configured token limit"
             ) from exc
+
+
+async def _prepare_extraction_context(
+    loop: MemoryExtractionLoop,
+    segment: ConversationSegment,
+    address: ConversationAddress | None,
+    turn_context: MemoryTurnContext | None,
+) -> tuple[MemoryExtractionContext, str | None]:
+    active_workspace = await asyncio.to_thread(
+        resolve_extraction_workspace, loop.workspace_store, address, segment, turn_context
+    )
+    doc_filter = (
+        None
+        if loop.workspace_store is None
+        else (lambda doc, ws=active_workspace: document_visible_for_workspace(doc, ws))
+    )
+    uri_filter = (
+        None
+        if loop.workspace_store is None
+        else (lambda uri, ws=active_workspace: uri_visible_for_workspace(loop.retriever.tree, uri, ws))
+    )
+    initial = _fit_initial_context(loop.config, segment, await loop.retriever.retrieve(segment, uri_filter=uri_filter))
+    context = MemoryExtractionContext(
+        initial,
+        snapshot_reader=loop.retriever.snapshot_reader,
+        config=loop.config,
+        searcher=lambda keywords, directory, limit: loop.retriever.search(
+            keywords, directory, limit=limit, document_filter=doc_filter
+        ),
+        document_filter=doc_filter,
+        uri_filter=uri_filter,
+    )
+    return context, active_workspace
 
 
 def _fit_initial_context(
@@ -360,34 +407,76 @@ async def _candidate_batch(
     segment: ConversationSegment,
     context: MemoryExtractionContext,
     turn_context: MemoryTurnContext | None,
+    *,
+    active_workspace: str | None = None,
 ) -> tuple[MemoryCandidateBatch, tuple[MemoryCandidateViolation, ...]]:
-    """生成候选；来源校验不过的、写到已有旧卡片却没读过的地址的，一起交回修补轮改一次，仍不合格的只剔掉那几条。"""
+    """生成候选；来源校验不过的、工作区越界的、写到已有旧卡片却没读过的地址的，一起交回修补轮改一次，仍不合格的只剔掉那几条。"""
 
-    request = loop.prompt_builder.candidate_request(segment, context, turn_context=turn_context)
+    request = loop.prompt_builder.candidate_request(
+        segment, context, turn_context=turn_context, active_workspace=active_workspace
+    )
     response = await loop._complete_model(
         request,
         model_class=MemoryCandidateBatch,
         name="memory_candidate_batch",
         prompt_version=_CANDIDATE_PROMPT_VERSION,
     )
+    known_workspaces = await asyncio.to_thread(_collect_known_workspaces, loop.workspace_store, active_workspace)
     try:
         candidates = response.value
-        unread = await asyncio.to_thread(read_unread_targets, context, candidates)
+        unread, blocked_collisions = await asyncio.to_thread(read_unread_targets, context, candidates)
         old_memories, page_ids = context.snapshots, context.page_ids
         violations = candidates.context_violations(segment, old_memories, page_ids, cold_expander=loop.cold_expander)
-        if violations or unread:
+        scope_violations = scope_candidate_violations(
+            candidates, context, active_workspace=active_workspace, known_workspaces=known_workspaces
+        )
+        if violations or scope_violations or unread or blocked_collisions:
             if unread:  # 补读进来的旧卡片要出现在修补请求里
-                request = loop.prompt_builder.candidate_request(segment, context, turn_context=turn_context)
-            notes = (*(violation.describe() for violation in violations), *repair_notes(context, unread))
+                request = loop.prompt_builder.candidate_request(
+                    segment, context, turn_context=turn_context, active_workspace=active_workspace
+                )
+            notes = (
+                *(violation.describe() for violation in violations),
+                *(violation.describe() for violation in scope_violations),
+                *repair_notes(context, unread, blocked_collisions),
+            )
             candidates = await loop._repaired_candidates(request, response, notes)
         candidates, rejections = candidates.without_context_violations(
             segment, old_memories, page_ids, cold_expander=loop.cold_expander
+        )
+        candidates, scope_rejections = candidates.without(
+            scope_candidate_violations(
+                candidates, context, active_workspace=active_workspace, known_workspaces=known_workspaces
+            )
         )
         candidates, stale = candidates.without(await asyncio.to_thread(stale_new_targets, context, candidates))
         candidates.validate_context(segment, old_memories, page_ids, cold_expander=loop.cold_expander)
     except MemoryCandidateError as exc:
         raise MemoryExtractionPermanentError("memory candidate batch failed source-context validation") from exc
-    return candidates, (*rejections, *stale)
+    return candidates, (*rejections, *scope_rejections, *stale)
+
+
+def _collect_known_workspaces(
+    workspace_store: ConversationWorkspaceStore | None, active_workspace: str | None
+) -> frozenset[str]:
+    found = set(workspace_store.known_workspaces()) if workspace_store is not None else set()
+    if active_workspace is None:
+        return frozenset(found)
+    parent = Path(active_workspace).parent
+    if parent == Path(active_workspace):
+        return frozenset(found)
+    try:
+        with os.scandir(parent) as entries:
+            for idx, entry in enumerate(entries):
+                if idx >= 128:
+                    break
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                if os.path.exists(os.path.join(entry.path, ".git")):
+                    found.add(Path(entry.path).as_posix() if os.name != "nt" else entry.path)
+    except OSError:
+        pass
+    return frozenset(found)
 
 
 __all__ = ["MemoryExtractionLoop"]

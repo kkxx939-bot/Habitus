@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
+from habitus.foundation.workspace import ScopePolicy
 from habitus.infrastructure.tree.address import PREFIX
 from habitus.infrastructure.tree.overview import Overview, OverviewCard
 from habitus.memory.lookup import search_l2_cards
@@ -22,6 +23,7 @@ from habitus.memory.recall import (
     MemoryTemperature,
 )
 from habitus.memory.retrieval.records import keyword_hits
+from habitus.memory.retrieval.scoping import document_matches_policy, kinds_for_policy
 from habitus.memory.schema import MemorySchemaRegistry
 from habitus.memory.tree import MemoryTree
 from habitus.memory.uri import MemoryURI
@@ -47,6 +49,7 @@ class CatalogCard:
     updated_at: datetime
     hotness: float | None = None
     temperature: MemoryTemperature | None = None
+    scope: str | None = None
 
     def line(self) -> str:
         return f"- {self.path} — {self.description}" if self.description else f"- {self.path}"
@@ -121,24 +124,37 @@ class MemoryCatalogReader:
         kinds: tuple[MemoryKind, ...],
         now: datetime,
         on_recall_failure: Callable[[BaseException], None],
+        scope_policy: ScopePolicy | None = None,
+        on_verification_failure: Callable[[BaseException], None] | None = None,
     ) -> MemoryCatalog:
         """读全部目录概览。"""
 
+        policy = scope_policy or ScopePolicy.unscoped()
+        effective_kinds = kinds_for_policy(kinds, policy)
+        if kinds and not effective_kinds:
+            return MemoryCatalog((), ())
         cards: list[CatalogCard] = []
         omitted: list[tuple[MemoryDirectory, int]] = []
         notes: list[str] = []
         pending = [MemoryDirectory.root()]
         while pending:
             directory = pending.pop(0)
+            if policy.is_scoped and directory.parts == ("tools",) and policy.exclude_tools:
+                continue
             if not self.tree.layer_exists(directory, MemoryLevel.OVERVIEW):
                 if self.tree.direct_addresses(directory) or self.tree.child_directories(directory):
                     notes.append(f"{directory.label} 还没有概览，这次没有列出它的卡片")
+                    if policy.is_scoped and on_verification_failure is not None:
+                        on_verification_failure(FileNotFoundError(directory.label))
                 continue
             overview = Overview.parse(
                 directory.label,
                 self.tree.read_layer_bounded(directory, MemoryLevel.OVERVIEW, max_bytes=self.overview_max_bytes),
             )
-            cards.extend(self._card(directory, row) for row in overview.cards)
+            for row in overview.cards:
+                card = _scoped_catalog_card(self.tree, directory, row, policy, on_verification_failure)
+                if card is not None:
+                    cards.append(card)
             if overview.omitted_cards:
                 omitted.append((directory, overview.omitted_cards))
             # 只往卡片的目录里走：树根下还有事件与空白的目录，它们不归清单（裁定 112），不靠根概览刚好没列出它们
@@ -147,9 +163,11 @@ class MemoryCatalogReader:
                 for child in overview.children
                 if directory.parts or child.name in MEMORY_DIRECTORIES
             )
-        if kinds:
-            cards = [card for card in cards if card.kind in kinds]
-            omitted = [(directory, count) for directory, count in omitted if _directory_kind(directory) in kinds]
+        if effective_kinds:
+            cards = [card for card in cards if card.kind in effective_kinds]
+            omitted = [
+                (directory, count) for directory, count in omitted if _directory_kind(directory) in effective_kinds
+            ]
         normal, cold = self._temperatures(tuple(cards), now=now, on_failure=on_recall_failure)
         shown, shown_cold, hidden = self._fit(normal, cold)
         return MemoryCatalog(tuple(shown), tuple(shown_cold), tuple(hidden), tuple(omitted), tuple(notes))
@@ -161,34 +179,19 @@ class MemoryCatalogReader:
         limit: int,
         *,
         now: datetime,
+        scope_policy: ScopePolicy | None = None,
+        on_recall_failure: Callable[[BaseException], None] | None = None,
     ) -> tuple[CatalogCard, ...]:
         """没列出的卡片里，命中关键词的（命中词多的在前）；概览本身截掉的要读文件（同时搜完整正文），读的张数有上限。
         读出来的卡片照样算冷热：退休的剔掉，最冷的带上温度，由调用方算进"每次最多一张"。"""
 
-        scanned: list[CatalogCard] = []
-        scanned_bodies: dict[MemoryURI, str] = {}
-        listed = {card.uri for card in (*catalog.cards, *catalog.cold, *catalog.hidden)}
-        budget = self.max_unlisted_scan
-        for directory, _count in catalog.overview_omitted:
-            for address in self.tree.direct_addresses(directory):
-                uri = MemoryURI.from_address(address)
-                if uri in listed or budget <= 0:
-                    continue
-                budget -= 1
-                document = self.tree.read(address)
-                scanned_bodies[uri] = document.markdown_body
-                scanned.append(
-                    CatalogCard(
-                        uri=uri,
-                        path=uri.full_path,
-                        name=self.tree.path_for(address).name.removesuffix(".md"),
-                        description=self.schema_registry.get(document.kind).overview_line(document.fields),
-                        kind=document.kind,
-                        target=MemoryRecallTarget(uri, document.metadata.revision, document.metadata.created_at),
-                        updated_at=document.metadata.updated_at,
-                    )
-                )
-        normal, cold = self._temperatures(tuple(scanned), now=now, on_failure=lambda _error: None)
+        policy = scope_policy or ScopePolicy.unscoped()
+        scanned, scanned_bodies = _scan_omitted_cards(
+            self.tree, self.schema_registry, catalog, max_scan=self.max_unlisted_scan, policy=policy
+        )
+        normal, cold = self._temperatures(
+            tuple(scanned), now=now, on_failure=on_recall_failure or (lambda _error: None)
+        )
         candidates = (*catalog.hidden, *normal, *cold)
         scored = [
             (
@@ -214,51 +217,48 @@ class MemoryCatalogReader:
         kinds: tuple[MemoryKind, ...] = (),
         exclude: frozenset[MemoryURI] = frozenset(),
         now: datetime,
+        scope_policy: ScopePolicy | None = None,
+        on_recall_failure: Callable[[BaseException], None] | None = None,
     ) -> tuple[CatalogCard, ...]:
         """复用共享 L2 字面查找在所有未退休卡片字段与正文里搜词；支持 ``max_unlisted_scan=0`` 内存兜底，
         且优先保留活跃卡片避免多张 COLD_2 挤掉热门命中。"""
 
         if not keywords or limit <= 0:
             return ()
+        policy = scope_policy or ScopePolicy.unscoped()
+        effective_kinds = kinds_for_policy(kinds, policy)
+        if kinds and not effective_kinds:
+            return ()
+        doc_filter = (
+            None
+            if (not policy.is_scoped and policy.include_profile)
+            else (lambda doc: document_matches_policy(doc, policy))
+        )
         known = {card.uri: card for card in (*catalog.cards, *catalog.cold, *catalog.hidden)}
         hits = (
             search_l2_cards(
                 self.tree,
                 self.recall_lifecycle,
                 keywords=keywords,
-                kinds=kinds,
+                kinds=effective_kinds,
                 limit=limit + len(exclude) + 8,
                 max_scan=self.max_unlisted_scan,
                 now=now,
+                document_filter=doc_filter,
+                on_recall_error=on_recall_failure,
             )
             if self.max_unlisted_scan > 0
             else ()
         )
-        unseen_cards: list[CatalogCard] = []
-        ordered_uris: list[MemoryURI] = []
-        for hit in hits:
-            if hit.uri in exclude:
-                continue
-            ordered_uris.append(hit.uri)
-            if hit.uri not in known:
-                doc = hit.document
-                unseen_cards.append(
-                    CatalogCard(
-                        uri=hit.uri,
-                        path=hit.uri.full_path,
-                        name=hit.name,
-                        description=self.schema_registry.get(doc.kind).overview_line(doc.fields),
-                        kind=doc.kind,
-                        target=MemoryRecallTarget(hit.uri, doc.metadata.revision, doc.metadata.created_at),
-                        updated_at=doc.metadata.updated_at,
-                    )
-                )
+        unseen_cards, ordered_uris = _collect_unseen_hits(hits, known, exclude, self.schema_registry)
         if unseen_cards:
-            normal, cold = self._temperatures(tuple(unseen_cards), now=now, on_failure=lambda _error: None)
+            normal, cold = self._temperatures(
+                tuple(unseen_cards), now=now, on_failure=on_recall_failure or (lambda _error: None)
+            )
             known.update({card.uri: card for card in (*normal, *cold)})
         disk_cards = [known[uri] for uri in ordered_uris if uri in known]
         seen_uris = {card.uri for card in disk_cards} | set(exclude)
-        mem_cards = _match_catalog_in_memory(catalog, keywords, kinds=kinds, exclude=seen_uris)
+        mem_cards = _match_catalog_in_memory(catalog, keywords, kinds=effective_kinds, exclude=seen_uris, policy=policy)
         return _prioritize_non_cold((*disk_cards, *mem_cards), limit=limit)
 
     def _card(self, directory: MemoryDirectory, row: OverviewCard) -> CatalogCard:
@@ -344,18 +344,129 @@ class MemoryCatalogReader:
         return shown, shown_cold, hidden
 
 
+def _scoped_catalog_card(
+    tree: MemoryTree,
+    directory: MemoryDirectory,
+    row: OverviewCard,
+    policy: ScopePolicy,
+    on_verification_failure: Callable[[BaseException], None] | None,
+) -> CatalogCard | None:
+    address = _address(directory, row.name)
+    scope = row.scope
+    if policy.is_scoped:
+        if address.kind is MemoryKind.TOOL and policy.exclude_tools:
+            return None
+        if address.kind is MemoryKind.PROFILE and not policy.include_profile:
+            return None
+        if address.kind in {MemoryKind.PREFERENCE, MemoryKind.ENTITY}:
+            if scope is None:
+                try:
+                    doc = tree.read(address)
+                except Exception as exc:
+                    if on_verification_failure is not None:
+                        on_verification_failure(exc)
+                    return None
+                raw_scope = doc.fields.get("scope")
+                scope = raw_scope if type(raw_scope) is str else None
+            if not policy.allows_card(address.kind.value, scope):
+                return None
+    uri = MemoryURI.from_address(address)
+    return CatalogCard(
+        uri=uri,
+        path=uri.full_path,
+        name=row.name,
+        description=row.description,
+        kind=address.kind,
+        target=MemoryRecallTarget(uri, row.revision, row.created_at),
+        updated_at=row.updated_at,
+        scope=scope,
+    )
+
+
+def _scan_omitted_cards(
+    tree: MemoryTree,
+    schema_registry: MemorySchemaRegistry,
+    catalog: MemoryCatalog,
+    *,
+    max_scan: int,
+    policy: ScopePolicy,
+) -> tuple[list[CatalogCard], dict[MemoryURI, str]]:
+    scanned: list[CatalogCard] = []
+    scanned_bodies: dict[MemoryURI, str] = {}
+    listed = {card.uri for card in (*catalog.cards, *catalog.cold, *catalog.hidden)}
+    budget = max_scan
+    for directory, _count in catalog.overview_omitted:
+        for address in tree.direct_addresses(directory):
+            uri = MemoryURI.from_address(address)
+            if uri in listed or budget <= 0:
+                continue
+            budget -= 1
+            document = tree.read(address)
+            if policy.is_scoped and not document_matches_policy(document, policy):
+                continue
+            raw_scope = document.fields.get("scope")
+            scanned_bodies[uri] = document.markdown_body
+            scanned.append(
+                CatalogCard(
+                    uri=uri,
+                    path=uri.full_path,
+                    name=tree.path_for(address).name.removesuffix(".md"),
+                    description=schema_registry.get(document.kind).overview_line(document.fields),
+                    kind=document.kind,
+                    target=MemoryRecallTarget(uri, document.metadata.revision, document.metadata.created_at),
+                    updated_at=document.metadata.updated_at,
+                    scope=raw_scope if type(raw_scope) is str else None,
+                )
+            )
+    return scanned, scanned_bodies
+
+
+def _collect_unseen_hits(
+    hits,
+    known: dict[MemoryURI, CatalogCard],
+    exclude: frozenset[MemoryURI],
+    schema_registry: MemorySchemaRegistry,
+) -> tuple[list[CatalogCard], list[MemoryURI]]:
+    unseen_cards: list[CatalogCard] = []
+    ordered_uris: list[MemoryURI] = []
+    for hit in hits:
+        if hit.uri in exclude:
+            continue
+        ordered_uris.append(hit.uri)
+        if hit.uri not in known:
+            doc = hit.document
+            raw_scope = doc.fields.get("scope")
+            unseen_cards.append(
+                CatalogCard(
+                    uri=hit.uri,
+                    path=hit.uri.full_path,
+                    name=hit.name,
+                    description=schema_registry.get(doc.kind).overview_line(doc.fields),
+                    kind=doc.kind,
+                    target=MemoryRecallTarget(hit.uri, doc.metadata.revision, doc.metadata.created_at),
+                    updated_at=doc.metadata.updated_at,
+                    scope=raw_scope if type(raw_scope) is str else None,
+                )
+            )
+    return unseen_cards, ordered_uris
+
+
 def _match_catalog_in_memory(
     catalog: MemoryCatalog,
     keywords: tuple[str, ...],
     *,
     kinds: tuple[MemoryKind, ...],
     exclude: set[MemoryURI],
+    policy: ScopePolicy | None = None,
 ) -> tuple[CatalogCard, ...]:
     kind_filter = frozenset(kinds)
+    scoped = policy if policy is not None and policy.is_scoped else None
     candidates = [
         card
         for card in (*catalog.cards, *catalog.hidden, *catalog.cold)
-        if card.uri not in exclude and (not kind_filter or card.kind in kind_filter)
+        if card.uri not in exclude
+        and (not kind_filter or card.kind in kind_filter)
+        and (scoped is None or scoped.allows_card(card.kind.value, card.scope))
     ]
     scored = [(keyword_hits(f"{card.name}\n{card.description}", keywords), card) for card in candidates]
     matched = sorted(

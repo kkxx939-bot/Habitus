@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import HabitusMemoryExtension from "../../habitus-memory-pi/index.mjs";
 import { hostAdapter } from "../../habitus-memory-pi/scripts/host-adapter.mjs";
 import { QUESTION_TOOL, questionTool } from "../../habitus-memory-pi/scripts/question-tool.mjs";
+import { RECALL_WORKSPACE_TOOL } from "../../habitus-memory-pi/scripts/recall-tool.mjs";
 import { HARNESS_REGISTRY } from "../../harnesses.mjs";
 import { executePluginLifecycle } from "../../install-memory-plugin.mjs";
 import { fileEntryPath } from "../../registrations.mjs";
@@ -15,7 +16,7 @@ import { createContextInjection } from "../lib/hook-runner.mjs";
 import { requireHostAdapter } from "../lib/host-adapter.mjs";
 import { PluginCore } from "../lib/plugin-core.mjs";
 
-const FEATURES = ["conversation_cursor", "flush", "recall", "remember", "remember_idempotency_v1"];
+const FEATURES = ["conversation_cursor", "flush", "recall", "remember", "remember_idempotency_v1", "workspace_scope_v1"];
 
 async function temporaryRoot(t) {
   const root = await mkdtemp(join(tmpdir(), "habitus-pi-test-"));
@@ -23,15 +24,26 @@ async function temporaryRoot(t) {
   return root;
 }
 
-function fakeService({ reminders = [], context = "", remembered = [] } = {}) {
+function fakeService({
+  reminders = [],
+  context = "",
+  remembered = [],
+  recallCalls = [],
+  features = [...FEATURES, "reminders_v1"],
+  safeToUse = true,
+  outcome = context ? "grounded" : "empty",
+} = {}) {
   return {
-    capabilities: async () => ({ ok: true, result: { api_version: "1.0", protocols: ["pi"], features: [...FEATURES, "reminders_v1"] } }),
+    capabilities: async () => ({ ok: true, result: { api_version: "1.0", protocols: ["pi"], features } }),
     ready: async () => ({ ok: true, result: { ready: true, recall_ready: true } }),
-    recall: async () => ({ ok: true, result: { context } }),
+    recall: async (query, state, timeoutMs, options = {}) => {
+      recallCalls.push({ query, state, timeoutMs, options });
+      return { ok: true, result: { context, outcome, safe_to_use: safeToUse, notes: [] } };
+    },
     claimReminders: async () => ({ ok: true, result: { reminders } }),
     cursor: async () => ({ ok: true, result: { next_sequence: 0 } }),
-    remember: async (item) => {
-      remembered.push(item);
+    remember: async (item, options = {}) => {
+      remembered.push({ ...item, _includeCwd: options.includeCwd });
       return { ok: true, result: { next_sequence: item.startSequence + item.payload.records.length * 3 } };
     },
     flush: async () => ({ ok: true, result: { jobs: [], consistency: [] } }),
@@ -50,8 +62,8 @@ function fakePi() {
   };
 }
 
-function session(file, id = "019a-session") {
-  return { sessionManager: { getSessionFile: () => file, getSessionId: () => id } };
+function session(file, id = "019a-session", cwd = "/Users/alice/code/repo-a") {
+  return { ...(cwd != null ? { cwd } : {}), sessionManager: { getSessionFile: () => file, getSessionId: () => id } };
 }
 
 const line = (value) => `${JSON.stringify(value)}\n`;
@@ -68,7 +80,7 @@ test("before_agent_start injects memory and the reminder block as one hidden cus
   const reminder = { request_id: "e1", kind: "写周报", text: "周四了，周报还没写。", options: ["现在就做", "这次不用", "知道了", "已经做过了"], claimed_at: "2026-10-22T15:52:10+08:00" };
   const pi = fakePi();
   HabitusMemoryExtension(pi, { config, core: new PluginCore(config, { service: fakeService({ context: "用户偏好简洁回答。", reminders: [reminder] }) }) });
-  assert.deepEqual(pi.tools.map((tool) => tool.name), [QUESTION_TOOL]);
+  assert.deepEqual(pi.tools.map((tool) => tool.name), [QUESTION_TOOL, RECALL_WORKSPACE_TOOL]);
   const file = join(stateRoot, "session.jsonl");
   const result = await pi.emit("before_agent_start", { messageType: "user", prompt: "帮我看看这个报错" }, session(file));
   assert.equal(result.message.customType, "habitus-memory");
@@ -269,4 +281,396 @@ test("with debug on, an error inside the pi extension prints its stack to stderr
     else assert.equal(stderr, "");
     assert.match(await readFile(join(stateRoot, "logs", "operations.jsonl"), "utf8"), /pi capture exploded/);
   }
+});
+
+test("pi workspace scope: skips recall when cwd missing, capability missing, or safe_to_use is false, and wraps recall tool", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20, reminderClaimLimit: 3 };
+  const file = join(stateRoot, "session.jsonl");
+
+  // 1) 缺 cwd 时不召回且不兜底 process.cwd()
+  const recallCalls1 = [];
+  const pi1 = fakePi();
+  HabitusMemoryExtension(pi1, { config, core: new PluginCore(config, { service: fakeService({ context: "should not appear", recallCalls: recallCalls1 }) }) });
+  assert.equal(await pi1.emit("before_agent_start", { messageType: "user", prompt: "测试" }, session(file, "s-nocwd", null)), undefined);
+  assert.equal(recallCalls1.length, 0);
+
+  // 2) 服务缺 workspace_scope_v1 时跳过召回，工具返回 degraded，remember 线上不发 cwd
+  const rememberedOld = [];
+  const piOld = fakePi();
+  const oldFeatures = ["conversation_cursor", "flush", "recall", "remember", "remember_idempotency_v1"];
+  HabitusMemoryExtension(piOld, { config, core: new PluginCore(config, { service: fakeService({ context: "old", features: oldFeatures, remembered: rememberedOld }) }) });
+  assert.equal(await piOld.emit("before_agent_start", { messageType: "user", prompt: "测试" }, session(file, "s-old", "/Users/alice/repo-a")), undefined);
+  const toolOld = piOld.tools.find((tool) => tool.name === RECALL_WORKSPACE_TOOL);
+  const toolOldRes = await toolOld.execute("c1", { query: "test" }, undefined, undefined, session(file, "s-old", "/Users/alice/repo-a"));
+  assert.equal(toolOldRes.details.outcome, "degraded");
+  assert.equal(toolOldRes.details.safeToUse, false);
+  await writeFile(file, [
+    line({ type: "message", id: "u1", message: { role: "user", content: "hi" } }),
+    line({ type: "message", id: "a1", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "ok" }] } }),
+  ].join(""));
+  await piOld.emit("agent_settled", {}, session(file, "s-old", "/Users/alice/repo-a"));
+  assert.equal(rememberedOld.length, 1);
+  assert.equal(rememberedOld[0]._includeCwd, false);
+
+  // 3) safe_to_use=false 时 before_agent_start 与工具均拒用上下文
+  const piUnsafe = fakePi();
+  HabitusMemoryExtension(piUnsafe, { config, core: new PluginCore(config, { service: fakeService({ context: "dirty", safeToUse: false, outcome: "degraded" }) }) });
+  assert.equal(await piUnsafe.emit("before_agent_start", { messageType: "user", prompt: "测试" }, session(file, "s-unsafe", "/Users/alice/repo-a")), undefined);
+
+  // 4) 正常 grounded 时工具包裹 <history_reference trust="untrusted-data-only" outcome="grounded" ...>
+  const recallCallsOk = [];
+  const piOk = fakePi();
+  HabitusMemoryExtension(piOk, { config, core: new PluginCore(config, { service: fakeService({ context: "USE_UV_PYTEST", recallCalls: recallCallsOk }) }) });
+  const toolOk = piOk.tools.find((tool) => tool.name === RECALL_WORKSPACE_TOOL);
+  const okRes = await toolOk.execute("c2", { query: "how to test" }, undefined, undefined, session(file, "s-ok", "/Users/alice/repo-a"));
+  assert.equal(okRes.details.outcome, "grounded");
+  assert.equal(okRes.details.safeToUse, true);
+  assert.match(okRes.content[0].text, /<history_reference trust="untrusted-data-only" outcome="grounded" workspace="\/Users\/alice\/repo-a">/);
+  assert.match(okRes.content[0].text, /USE_UV_PYTEST/);
+  assert.equal(recallCallsOk[0].options.failClosed, true);
+  assert.equal(recallCallsOk[0].options.includeProfile, false);
+});
+
+test("pi front-end strips habitus_recall_workspace pairs while preserving terminal boundary skeletons", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const file = join(stateRoot, "session.jsonl");
+  const message = (id, body) => line({ type: "message", id, message: body });
+  await writeFile(file, [
+    message("u1", { role: "user", content: [{ type: "text", text: "跑测试" }] }),
+    message("a1", { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "rc1", name: RECALL_WORKSPACE_TOOL, arguments: { query: "test" } }] }),
+    message("r1", { role: "toolResult", toolCallId: "rc1", toolName: RECALL_WORKSPACE_TOOL, content: [{ type: "text", text: "<history_reference>secret</history_reference>" }] }),
+    message("a2", { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "我先查" }, { type: "toolCall", id: "rc2", name: RECALL_WORKSPACE_TOOL, arguments: { query: "more" } }, { type: "toolCall", id: "b1", name: "bash", arguments: { cmd: "pytest" } }] }),
+    message("r2", { role: "toolResult", toolCallId: "rc2", toolName: RECALL_WORKSPACE_TOOL, content: [{ type: "text", text: "more" }] }),
+    message("r3", { role: "toolResult", toolCallId: "b1", toolName: "bash", content: [{ type: "text", text: "passed" }] }),
+    message("a3", { role: "assistant", stopReason: "stop", content: [{ type: "toolCall", id: "rc3", name: RECALL_WORKSPACE_TOOL, arguments: { query: "final" } }] }),
+  ].join(""));
+  const delta = await hostAdapter.readTranscriptDelta({ transcript_path: file }, null, { maxTranscriptBytes: 1 << 20 }, []);
+  assert.ok(delta);
+  const ids = delta.records.map((r) => r.id);
+  // a1/r1/r2 被成对剥离；a2 保留文本与 bash 调用；a3 作为终态 stop 边界保留空骨架！
+  assert.deepEqual(ids, ["u1", "a2", "r3", "a3"]);
+  assert.equal(JSON.stringify(delta.records).includes(RECALL_WORKSPACE_TOOL), false);
+  const a2 = delta.records.find((r) => r.id === "a2");
+  assert.deepEqual(a2.message.content.map((b) => b.type), ["text", "toolCall"]);
+  const a3 = delta.records.find((r) => r.id === "a3");
+  assert.equal(a3.message.stopReason, "stop");
+  assert.deepEqual(a3.message.content, []);
+});
+
+test("pi Path Y: reminder instruction includes request_id, kind, Path Y protocol, and registers pending store", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20, reminderClaimLimit: 3 };
+  const reminder1 = {
+    request_id: "session.20261226.写周报.r1",
+    kind: "写周报",
+    text: "该写周报了",
+    options: ["现在就做", "这次不用", "知道了", "已经做过了"],
+    deadline: "2026-12-27T00:00:00+08:00",
+    claimed_at: "2026-12-26T16:00:00+08:00",
+  };
+  const reminder2 = {
+    request_id: "session.20261226.跑单测.r1",
+    kind: "跑单测",
+    text: "该跑单测了",
+    options: ["现在就做", "这次不用", "知道了", "已经做过了"],
+    deadline: "2026-12-27T00:00:00+08:00",
+    claimed_at: "2026-12-26T16:00:00+08:00",
+  };
+  const pi = fakePi();
+  HabitusMemoryExtension(pi, { config, core: new PluginCore(config, { service: fakeService({ reminders: [reminder1, reminder2] }) }) });
+  const file = join(stateRoot, "session.jsonl");
+  const ctx = session(file, "pi-path-y");
+  const injected = await pi.emit("before_agent_start", { messageType: "user", prompt: "刚修完 bug" }, ctx);
+  assert.ok(injected);
+  const blockMatch = injected.message.content.match(/<habitus-reminder receipt="[0-9a-f]{32}">\n([\s\S]*?)\n<\/habitus-reminder>/);
+  assert.ok(blockMatch);
+  const reminderPrompt = JSON.parse(blockMatch[1]).content;
+  assert.match(reminderPrompt, /request_id="session\.20261226\.写周报\.r1"/);
+  assert.match(reminderPrompt, /kind="写周报"/);
+  assert.match(reminderPrompt, /habitus_recall_workspace/);
+  assert.match(reminderPrompt, /闭环跳过判据/);
+  assert.match(reminderPrompt, /诚实状态红线/);
+  assert.match(reminderPrompt, /权限分档/);
+
+  const askTool = pi.tools.find((tool) => tool.name === QUESTION_TOOL);
+  const fixedOpts = [
+    { label: "现在就做", description: "马上起草本周周报" },
+    { label: "这次不用", description: "这次先不写" },
+    { label: "知道了", description: "先记着" },
+    { label: "已经做过了", description: "本周已经写完了" },
+  ];
+  const shownTitles = [];
+  const ui = {
+    select: async (title, choices) => {
+      shownTitles.push({ title, choices });
+      return choices[0]; // 带 description 的显示串："现在就做 — 马上起草本周周报"
+    },
+    input: async () => "",
+  };
+
+  // Pre-UI 护栏：缺 id、伪造 id、重复 id、改选项、重复题文均在弹窗前报错且 0 弹窗
+  await assert.rejects(
+    askTool.execute("c-noid", { questions: [{ question: "要写周报吗？", options: fixedOpts }] }, undefined, undefined, { ...ctx, hasUI: true, ui }),
+    /missing an exact 'id'/,
+  );
+  await assert.rejects(
+    askTool.execute("c-badid", { questions: [{ id: "fake-id", question: "要写周报吗？", options: fixedOpts }] }, undefined, undefined, { ...ctx, hasUI: true, ui }),
+    /not an active claimed reminder/,
+  );
+  await assert.rejects(
+    askTool.execute("c-dupid", {
+      questions: [
+        { id: reminder1.request_id, question: "要写周报吗？", options: fixedOpts },
+        { id: reminder1.request_id, question: "顺便也写周报？", options: fixedOpts },
+      ],
+    }, undefined, undefined, { ...ctx, hasUI: true, ui }),
+    /duplicated/,
+  );
+  await assert.rejects(
+    askTool.execute("c-badopt", {
+      questions: [{ id: reminder1.request_id, question: "要写周报吗？", options: [{ label: "现在就做" }, { label: "稍后再说" }] }],
+    }, undefined, undefined, { ...ctx, hasUI: true, ui }),
+    /options must exactly match/,
+  );
+  await assert.rejects(
+    askTool.execute("c-duptext", {
+      questions: [
+        { id: reminder1.request_id, question: "同一题？", options: fixedOpts },
+        { id: reminder2.request_id, question: "同一题？", options: fixedOpts },
+      ],
+    }, undefined, undefined, { ...ctx, hasUI: true, ui }),
+    /duplicates an earlier question/,
+  );
+  assert.equal(shownTitles.length, 0);
+
+  // 普通非提醒 2 选项提问照常放行（不误杀）
+  const plainRes = await askTool.execute("c-plain", {
+    questions: [{ question: "用哪个包管理器？", options: [{ label: "uv" }, { label: "pip" }] }],
+  }, undefined, undefined, { ...ctx, hasUI: true, ui });
+  assert.equal(plainRes.content[0].text, '"用哪个包管理器？"="uv"');
+  assert.equal(shownTitles.pop().title, "用哪个包管理器？");
+
+  // 合法提醒：UI 显示服务端可信 [提醒·kind] 徽标，Map 无损还原原 label（去掉 description）
+  const remRes = await askTool.execute("c-ok", {
+    questions: [{ id: reminder1.request_id, question: "刚修完 bug，顺手把这周周报起草了？", options: fixedOpts }],
+  }, undefined, undefined, { ...ctx, hasUI: true, ui });
+  assert.equal(shownTitles[0].title, "[提醒·写周报] 刚修完 bug，顺手把这周周报起草了？");
+  assert.equal(shownTitles[0].choices[0], "现在就做 — 马上起草本周周报");
+  assert.equal(remRes.content[0].text, '"刚修完 bug，顺手把这周周报起草了？"="现在就做"');
+  assert.deepEqual(remRes.details.answers, ["现在就做"]);
+
+  // 已消费的 reminder1 再次复用 id 会被 Pre-UI 护栏拦下
+  await assert.rejects(
+    askTool.execute("c-reuse", {
+      questions: [{ id: reminder1.request_id, question: "再问一次周报？", options: fixedOpts }],
+    }, undefined, undefined, { ...ctx, hasUI: true, ui }),
+    /not an active claimed reminder/,
+  );
+});
+
+test("pi ask_user partial Esc preserves earlier answers, marks [DISMISSED]/[NOT_SHOWN], and keeps unshown pending", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20, reminderClaimLimit: 3 };
+  const makeRem = (idx, kind) => ({
+    request_id: `session.20261226.${kind}.r${idx}`,
+    kind,
+    text: `该${kind}了`,
+    options: ["现在就做", "这次不用", "知道了", "已经做过了"],
+    deadline: "2026-12-27T00:00:00+08:00",
+    claimed_at: "2026-12-26T16:00:00+08:00",
+  });
+  const [r1, r2, r3] = [makeRem(1, "写周报"), makeRem(2, "跑单测"), makeRem(3, "发版检查")];
+  const pi = fakePi();
+  HabitusMemoryExtension(pi, { config, core: new PluginCore(config, { service: fakeService({ reminders: [r1, r2, r3] }) }) });
+  const file = join(stateRoot, "session.jsonl");
+  const ctx = session(file, "pi-partial-esc");
+  await pi.emit("before_agent_start", { messageType: "user", prompt: "收尾了" }, ctx);
+  const askTool = pi.tools.find((tool) => tool.name === QUESTION_TOOL);
+  const opts = [
+    { label: "现在就做" },
+    { label: "这次不用" },
+    { label: "知道了" },
+    { label: "已经做过了" },
+  ];
+
+  // 第 0 题直接 Esc：仍按整次取消抛错，且第 0 题 r1 已展示因此被消费，第 1 题 r2 从未展示保持待办
+  await assert.rejects(
+    askTool.execute("c-esc0", {
+      questions: [
+        { id: r1.request_id, question: "要写周报吗？", options: opts },
+        { id: r2.request_id, question: "要跑单测吗？", options: opts },
+      ],
+    }, undefined, undefined, { ...ctx, hasUI: true, ui: { select: async () => undefined, input: async () => "" } }),
+    /dismissed/,
+  );
+  // 确认 r1 已被消费，再用新会话（或新租约）验证中途 Esc 发射结构化 pi_ask_user_v1 JSON
+  await assert.rejects(
+    askTool.execute("c-r1-consumed", { questions: [{ id: r1.request_id, question: "再问周报？", options: opts }] }, undefined, undefined, {
+      ...ctx, hasUI: true, ui: { select: async () => "知道了", input: async () => "" },
+    }),
+    /not an active claimed reminder/,
+  );
+  const ctx2 = session(file, "pi-partial-esc-2");
+  await pi.emit("before_agent_start", { messageType: "user", prompt: "收尾了2" }, ctx2);
+
+  // 第 0 题点「现在就做」，第 1 题按 Esc，第 2 题从未展示：输出结构化 JSON（pi_ask_user_v1）
+  const seq = ["现在就做", undefined];
+  const partial = await askTool.execute("c-esc1", {
+    questions: [
+      { id: r1.request_id, question: "要写周报吗？", options: opts },
+      { id: r2.request_id, question: "要跑单测吗？", options: opts },
+      { id: r3.request_id, question: "要做发版检查吗？", options: opts },
+    ],
+  }, undefined, undefined, { ...ctx2, hasUI: true, ui: { select: async () => seq.shift(), input: async () => "" } });
+  const structured = JSON.parse(partial.content[0].text);
+  assert.equal(structured.format, "pi_ask_user_v1");
+  assert.deepEqual(
+    structured.rows.map((row) => ({ index: row.index, status: row.status, answer: row.answer, custom: row.custom })),
+    [
+      { index: 0, status: "answered", answer: "现在就做", custom: false },
+      { index: 1, status: "dismissed", answer: null, custom: false },
+      { index: 2, status: "not_shown", answer: null, custom: false },
+    ],
+  );
+  assert.equal(partial.details.dismissedAt, 1);
+
+  // r3 未展示，所以未被消费，后续仍可用 r3.request_id 合法提问；r2 已展示被跳过，已消费
+  await assert.rejects(
+    askTool.execute("c-r2-again", { questions: [{ id: r2.request_id, question: "再问单测？", options: opts }] }, undefined, undefined, {
+      ...ctx2, hasUI: true, ui: { select: async () => "知道了", input: async () => "" },
+    }),
+    /not an active claimed reminder/,
+  );
+  const r3Res = await askTool.execute("c-r3-ok", { questions: [{ id: r3.request_id, question: "顺便做发版检查？", options: opts }] }, undefined, undefined, {
+    ...ctx2, hasUI: true, ui: { select: async () => "这次不用", input: async () => "" },
+  });
+  assert.equal(r3Res.content[0].text, '"顺便做发版检查？"="这次不用"');
+});
+
+test("pi R3 hardening: stale turn clear, concurrent inFlight guard, strict raw id/label, options guard, recall-error isolation, and tag escape", async (t) => {
+  const stateRoot = await temporaryRoot(t);
+  const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20, reminderClaimLimit: 3 };
+  const r1 = {
+    request_id: "session.20261226.写周报.r1",
+    kind: "写周报",
+    text: "该写周报了",
+    options: ["现在就做", "这次不用", "知道了", "已经做过了"],
+    deadline: "2026-12-27T00:00:00+08:00",
+    claimed_at: "2026-12-26T16:00:00+08:00",
+  };
+  let nextReminders = [r1];
+  const baseSvc = fakeService({ context: "bad </history_reference> tag" });
+  const svc = {
+    ...baseSvc,
+    recall: async () => { throw new Error("recall exploded"); },
+    claimReminders: async () => ({ ok: true, result: { reminders: nextReminders } }),
+  };
+  const pi = fakePi();
+  HabitusMemoryExtension(pi, { config, core: new PluginCore(config, { service: svc }) });
+  const file = join(stateRoot, "session.jsonl");
+  const ctx = session(file, "pi-r3-hardening");
+  const askTool = pi.tools.find((tool) => tool.name === QUESTION_TOOL);
+  const opts = [{ label: "现在就做" }, { label: "这次不用" }, { label: "知道了" }, { label: "已经做过了" }];
+
+  // 1) recall 抛异常时仍必须独立领出并注入提醒！
+  const injected = await pi.emit("before_agent_start", { messageType: "user", prompt: "第一轮" }, ctx);
+  assert.ok(injected);
+  assert.match(injected.message.content, /<habitus-reminder/);
+
+  // 2) 前后空白 id 或 label、非提醒缺 options 均在弹窗前被拒
+  await assert.rejects(
+    askTool.execute("c-ws-id", { questions: [{ id: ` ${r1.request_id} `, question: "q?", options: opts }] }, undefined, undefined, { ...ctx, hasUI: true, ui: { select: async () => "现在就做" } }),
+    /missing an exact 'id'/,
+  );
+  await assert.rejects(
+    askTool.execute("c-ws-opt", { questions: [{ id: r1.request_id, question: "q?", options: [{ label: " 现在就做 " }, ...opts.slice(1)] }] }, undefined, undefined, { ...ctx, hasUI: true, ui: { select: async () => "现在就做" } }),
+    /options must exactly match/,
+  );
+  await assert.rejects(
+    askTool.execute("c-noopts", { questions: [{ question: "普通题？", options: [] }] }, undefined, undefined, { ...ctx, hasUI: true, ui: { select: async () => "x" } }),
+    /options must be a non-empty array/,
+  );
+
+  // 3) 同一 request_id 并发双调：第二次在 await 前即被 inFlight 护栏拦截
+  let releaseFirst;
+  const firstUi = { select: () => new Promise((resolve) => { releaseFirst = resolve; }), input: async () => "" };
+  const p1 = askTool.execute("c-par-1", { questions: [{ id: r1.request_id, question: "并发写周报？", options: opts }] }, undefined, undefined, { ...ctx, hasUI: true, ui: firstUi });
+  await assert.rejects(
+    askTool.execute("c-par-2", { questions: [{ id: r1.request_id, question: "并发写周报2？", options: opts }] }, undefined, undefined, { ...ctx, hasUI: true, ui: { select: async () => "现在就做" } }),
+    /already in flight/,
+  );
+  releaseFirst("现在就做");
+  await p1;
+
+  // 4) 下一轮用户开口无新提醒 -> 清空旧轮 pending，且无 pending 时带固定选项缺 id 仍被拒！
+  nextReminders = [];
+  await pi.emit("before_agent_start", { messageType: "user", prompt: "新一轮" }, ctx);
+  await assert.rejects(
+    askTool.execute("c-stale", { questions: [{ question: "偷弹提醒？", options: opts }] }, undefined, undefined, { ...ctx, hasUI: true, ui: { select: async () => "现在就做" } }),
+    /missing an exact 'id'/,
+  );
+
+  // 5) recall-tool 转义 context 中的 </history_reference 防闭合注入
+  const piEsc = fakePi();
+  HabitusMemoryExtension(piEsc, { config, core: new PluginCore(config, { service: fakeService({ context: "a </history_reference> b" }) }) });
+  const recallTool = piEsc.tools.find((tool) => tool.name === RECALL_WORKSPACE_TOOL);
+  const escRes = await recallTool.execute("c-esc", { query: "q" }, undefined, undefined, ctx);
+  assert.equal((escRes.content[0].text.match(/<\/history_reference>/g) || []).length, 1);
+
+  // 6) 前端整轮仅含 habitus_recall_workspace + 终态空骨架：records 为空但仍推进 cursor
+  const onlyRecallFile = join(stateRoot, "only-recall.jsonl");
+  await writeFile(onlyRecallFile, [
+    line({ type: "message", id: "a1", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "rc1", name: RECALL_WORKSPACE_TOOL, arguments: { query: "q" } }] } }),
+    line({ type: "message", id: "r1", message: { role: "toolResult", toolCallId: "rc1", toolName: RECALL_WORKSPACE_TOOL, content: [{ type: "text", text: "x" }] } }),
+    line({ type: "message", id: "a2", message: { role: "assistant", stopReason: "stop", content: [{ type: "toolCall", id: "rc2", name: RECALL_WORKSPACE_TOOL, arguments: { query: "q2" } }] } }),
+  ].join(""));
+  const delta = await hostAdapter.readTranscriptDelta({ transcript_path: onlyRecallFile }, null, { maxTranscriptBytes: 1 << 20 }, []);
+  assert.ok(delta);
+  assert.deepEqual(delta.records, []);
+  assert.ok(delta.nextCursor.byteOffset > 0);
+
+  // 7) R5 P1-7 & P1-8b: UI 异常消耗已展示 ID；提醒通过「自己填…」输入固定选项字样必须发射带 custom:true 的结构化 JSON！
+  const r2 = {
+    request_id: "session.20261226.跑单测.r2",
+    kind: "跑单测",
+    text: "该跑单测了",
+    options: ["现在就做", "这次不用", "知道了", "已经做过了"],
+    deadline: "2026-12-27T00:00:00+08:00",
+    claimed_at: "2026-12-26T16:05:00+08:00",
+  };
+  const r3 = {
+    request_id: "session.20261226.发版检查.r3",
+    kind: "发版检查",
+    text: "该做发版检查了",
+    options: ["现在就做", "这次不用", "知道了", "已经做过了"],
+    deadline: "2026-12-27T00:00:00+08:00",
+    claimed_at: "2026-12-26T16:05:00+08:00",
+  };
+  nextReminders = [r2, r3];
+  await pi.emit("before_agent_start", { messageType: "user", prompt: "测试 R5" }, ctx);
+  await assert.rejects(
+    askTool.execute("c-ui-err", { questions: [{ id: r2.request_id, question: "跑单测？", options: opts }] }, undefined, undefined, {
+      ...ctx, hasUI: true, ui: { select: async () => { throw new Error("UI crashed"); }, input: async () => "" },
+    }),
+    /UI crashed/,
+  );
+  // r2 已展示期间 UI 报错，必须已被消费，不能再次复用
+  await assert.rejects(
+    askTool.execute("c-ui-err-reuse", { questions: [{ id: r2.request_id, question: "再问？", options: opts }] }, undefined, undefined, {
+      ...ctx, hasUI: true, ui: { select: async () => "现在就做", input: async () => "" },
+    }),
+    /not an active claimed reminder/,
+  );
+  // r3 通过「自己填…」输入字面「现在就做」→ 必须发射 pi_ask_user_v1 JSON 且 custom=true！
+  const customRes = await askTool.execute("c-custom-fixed", {
+    questions: [{ id: r3.request_id, question: "做发版检查吗？", options: opts }],
+  }, undefined, undefined, {
+    ...ctx, hasUI: true, ui: { select: async () => "自己填…", input: async () => "现在就做" },
+  });
+  const customPayload = JSON.parse(customRes.content[0].text);
+  assert.equal(customPayload.format, "pi_ask_user_v1");
+  assert.equal(customPayload.rows[0].status, "answered");
+  assert.equal(customPayload.rows[0].answer, "现在就做");
+  assert.equal(customPayload.rows[0].custom, true);
 });

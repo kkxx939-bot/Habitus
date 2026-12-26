@@ -21,6 +21,7 @@ from habitus.conversation.source.index import SourceIndex, SourceMarker
 from habitus.conversation.source.ledger import ConversationSourceLedger
 from habitus.conversation.source.model import (
     ConversationSourceCapacityError,
+    ConversationSourceConflictError,
     ConversationSourceEnvelope,
     ConversationSourceError,
     conversation_identity,
@@ -98,6 +99,7 @@ __all__ = [
     "ConversationSourceRepairError",
     "ConversationSourceRepairResult",
     "ConversationSourceCapacityError",
+    "ConversationSourceConflictError",
     "ConversationSourceError",
     "ConversationSourcePendingDelivery",
     "ConversationSourceRecovery",

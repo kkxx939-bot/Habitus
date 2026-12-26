@@ -6,12 +6,14 @@ from dataclasses import dataclass, replace
 from functools import partial
 
 from habitus.foundation.observability import ObservationEvent, ObservationStatus
+from habitus.foundation.workspace import BatchWorkspaceRecord
 from habitus.memory.conversation import (
     ConversationAddress,
     ConversationAppendResult,
     ConversationAppendStatus,
     ConversationIngressRequest,
     ConversationMessageJournal,
+    ConversationWorkspaceStore,
 )
 from habitus.memory.conversation.interruption import is_interruption_message
 from habitus.memory.conversation.retention import (
@@ -57,9 +59,11 @@ class ConversationMemoryEnqueuer:
         retention_planner: ConversationRetentionPlanner | None = None,
         tool_result_reducer: ConversationToolResultReducer | None = None,
         message_chunker: ConversationMessageChunker | None = None,
+        workspace_store: ConversationWorkspaceStore | None = None,
     ) -> None:
         self.conversations = conversations
         self.jobs = jobs
+        self.workspace_store = workspace_store
         self.retention_planner = retention_planner or ConversationRetentionPlanner()
         self.tool_result_reducer = tool_result_reducer or ConversationToolResultReducer(self.retention_planner.config)
         self.message_chunker = message_chunker or ConversationMessageChunker(
@@ -75,6 +79,7 @@ class ConversationMemoryEnqueuer:
         after_turn: bool = False,
         omit_tool_call_ids: frozenset[str] = frozenset(),
         ingress: ConversationIngressRequest | None = None,
+        batch_workspaces: BatchWorkspaceRecord | None = None,
     ) -> ConversationMemoryIngestResult:
         """追加消息；只有 afterTurn 边界才可能自动提交完整旧轮次。"""
 
@@ -85,6 +90,7 @@ class ConversationMemoryEnqueuer:
             batch,
             omit_tool_call_ids=omit_tool_call_ids,
             ingress=ingress,
+            batch_workspaces=batch_workspaces,
         )
         queued, final_plan = self.enqueue_ready_segments(
             address,
@@ -104,6 +110,7 @@ class ConversationMemoryEnqueuer:
         *,
         omit_tool_call_ids: frozenset[str] = frozenset(),
         ingress: ConversationIngressRequest | None = None,
+        batch_workspaces: BatchWorkspaceRecord | None = None,
     ) -> ConversationAppendResult:
         """顺延撞上系统收尾消息的序号、丢掉迟到的工具结果、降载工具结果、切分超长文本、把超过一段上限的工具交换抽到放得下，
         再写入唯一 live 主链。"""
@@ -142,7 +149,19 @@ class ConversationMemoryEnqueuer:
             },
             omit_tool_call_ids=omit_tool_call_ids,
         )
-        return self.conversations.append(address, fitted, ingress=ingress)
+        delivery_id = None if ingress is None else ingress.delivery_id
+        store = self.workspace_store
+        if store is None:
+            return self.conversations.append(address, fitted, ingress=ingress)
+        return self.conversations.append(
+            address,
+            fitted,
+            ingress=ingress,
+            before_live_write=lambda: store.validate_appended_unlocked(address, fitted, batch_workspaces),
+            after_live_write=lambda: store.record_appended_unlocked(
+                address, fitted, batch_workspaces, delivery_id=delivery_id
+            ),
+        )
 
     def flush(self, address: ConversationAddress) -> ConversationMemoryFlushResult:
         """显式提交全部剩余完整轮次，不关闭或冻结 Conversation。"""

@@ -109,18 +109,36 @@ export function skipsSession(adapter, input) {
 export async function promptInjection(core, adapter, input, { config, hook }) {
   // 子代理的"一句话"是主 agent 写的任务、非交互会话的是脚本写的，都不是他说的话（宿主认得出时由适配器说）
   if (skipsSession(adapter, input)) return "";
+  if (typeof adapter.onPromptTurnStart === "function") {
+    try { adapter.onPromptTurnStart(adapter.nativeSessionId(input), input); } catch {}
+  }
   // 召回与取提醒同属这一轮：capabilities 只问一次，整条路径落在 config.promptBudgetMs 之内（宿主给 UserPromptSubmit 30 s）
   const turn = core.beginPrompt();
-  const context = await core.recall(adapter, input, turn);
-  const prepared = context ? createContextInjection(context) : null;
-  if (prepared) await core.recordInjection(adapter, input, prepared.receipt);
-  // 提醒出口（裁定 64）：recall 之后取，取到的拼成指令块、同一套回执包装；取不到当这一轮没有提醒。
-  // 去重键与回执在拼好块之后一次记下，拼块出错时这一条下一轮照样注入
+  let prepared = null;
+  let recallErrored = false;
+  try {
+    const context = await core.recall(adapter, input, turn);
+    prepared = context ? createContextInjection(context) : null;
+    if (prepared) await core.recordInjection(adapter, input, prepared.receipt);
+  } catch (error) {
+    recallErrored = true;
+    await writeOperationLog(config, adapter, input, {
+      hook, stage: "recall", status: "error", retryable: true, error,
+    }).catch(() => {});
+  }
+  // 提醒出口（裁定 64）：recall 之后取；若严格分仓宿主（Pi）在 recall 出错或耗尽预算，仍用独立预算兜底拉取提醒
   let reminderInjection = "";
   try {
-    reminderInjection = await core.claimReminderInjection(adapter, input, turn, (reminders) => (
-      createContextInjection(renderReminderInstruction(reminders, adapter.questionTool), undefined, REMINDER_TAG)
+    const render = typeof adapter.renderReminderInstruction === "function"
+      ? (reminders) => adapter.renderReminderInstruction(reminders, adapter.questionTool)
+      : (reminders) => renderReminderInstruction(reminders, adapter.questionTool);
+    const reminderTurn = (adapter.requireWorkspaceScope === true && (recallErrored || turn.end <= Date.now()))
+      ? core.beginPrompt()
+      : turn;
+    reminderInjection = await core.claimReminderInjection(adapter, input, reminderTurn, (reminders) => (
+      createContextInjection(render(reminders), undefined, REMINDER_TAG)
     ));
+    if (reminderTurn !== turn) turn.failures.push(...reminderTurn.failures);
   } catch (error) {
     await writeOperationLog(config, adapter, input, {
       hook, stage: "claim_reminders", status: "error", retryable: true, error,

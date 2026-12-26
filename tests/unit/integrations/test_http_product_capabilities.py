@@ -157,6 +157,8 @@ class CapabilityHandlers:
                 "degradations": [],
                 "budget_exhausted": False,
                 "timed_out": False,
+                "outcome": "grounded",
+                "safe_to_use": True,
             }
         )
 
