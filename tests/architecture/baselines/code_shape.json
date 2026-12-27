@@ -19,7 +19,7 @@
     "habitus/pre/conversation/messages/model.py::ConversationMessage": 268,
     "habitus/runtime/health.py::RuntimeHealthService": 273,
     "habitus/runtime/lifecycle.py::LifecycleWorker": 271,
-    "habitus/runtime/runtime.py::Runtime": 523,
+    "habitus/runtime/runtime.py::Runtime": 522,
     "habitus/runtime/worker.py::MemoryWorker": 300
   },
   "files": {
@@ -34,13 +34,12 @@
     "habitus/memory/conversation/tool_result_extraction.py": 1084,
     "habitus/memory/workflow/jobs/store.py": 898,
     "habitus/model_client/adapters/openai_compatible_chat.py": 777,
-    "habitus/pre/conversation/adapters.py": 1203,
+    "habitus/pre/conversation/adapters.py": 1178,
     "habitus/pre/conversation/messages/model.py": 612,
     "habitus/pre/conversation/summaries/model.py": 659,
-    "habitus/runtime/runtime.py": 742
+    "habitus/runtime/runtime.py": 741
   },
   "functions": {
-    "habitus/behavior/fusion/lanes/session/material.py::split_turns": 66,
     "habitus/behavior/observation/model.py::BehaviorObservation.create": 68,
     "habitus/behavior/reduction/runner.py::BehaviorReductionRunner.__init__": 61,
     "habitus/behavior/reduction/runner.py::BehaviorReductionRunner._run_locked": 100,
@@ -77,7 +76,6 @@
     "habitus/model_client/adapters/openai_compatible_chat.py::_normalize_stream_chunk": 107,
     "habitus/model_client/json_parser.py::_prepare_dependency_repair_source": 82,
     "habitus/model_client/schema_validation.py::_validate": 64,
-    "habitus/pre/conversation/adapters.py::CodexRolloutConversationAdapter.adapt": 92,
     "habitus/pre/conversation/messages/model.py::ConversationMessage.__post_init__": 67
   }
 }

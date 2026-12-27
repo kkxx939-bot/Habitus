@@ -127,14 +127,18 @@ export async function promptInjection(core, adapter, input, { config, hook }) {
       hook, stage: "recall", status: "error", retryable: true, error,
     }).catch(() => {});
   }
-  // 提醒出口（裁定 64）：recall 之后取；若严格分仓宿主（Pi）在 recall 出错或耗尽预算，仍用独立预算兜底拉取提醒
+  // 提醒出口（裁定 64）：recall 之后取；若宿主声明 isolateReminderBudget，recall 出错或耗尽预算时仍用独立预算兜底拉取提醒
   let reminderInjection = "";
   try {
     const render = typeof adapter.renderReminderInstruction === "function"
       ? (reminders) => adapter.renderReminderInstruction(reminders, adapter.questionTool)
       : (reminders) => renderReminderInstruction(reminders, adapter.questionTool);
-    const reminderTurn = (adapter.requireWorkspaceScope === true && (recallErrored || turn.end <= Date.now()))
-      ? core.beginPrompt()
+    const reminderMs = Math.min(config.reminderTimeoutMs || 2_000, config.promptBudgetMs || 10_000);
+    const reminderDeadline = Date.now() + reminderMs;
+    const compatResult = turn.compatibility ? await Promise.resolve(turn.compatibility).catch(() => ({ ok: false })) : null;
+    const recallCompatFailed = compatResult != null && compatResult.ok !== true;
+    const reminderTurn = (adapter.isolateReminderBudget === true && (recallErrored || recallCompatFailed || turn.end <= Date.now()))
+      ? { end: reminderDeadline, recallEnd: reminderDeadline, compatibility: null, failures: [] }
       : turn;
     reminderInjection = await core.claimReminderInjection(adapter, input, reminderTurn, (reminders) => (
       createContextInjection(render(reminders), undefined, REMINDER_TAG)

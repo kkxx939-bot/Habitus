@@ -240,6 +240,12 @@ export async function readJsonlDelta(path, cursorValue, { maxBytes, selectComple
       nextCursor: turns.at(-1).nextCursor,
       afterTurn: selected.afterTurn === true,
       more,
+      ...(Array.isArray(selected.carryRecords) && selected.carryRecords.length > 0
+        ? { carryRecords: Object.freeze(selected.carryRecords) }
+        : {}),
+      ...(selected.carryCwdAnchor && typeof selected.carryCwdAnchor === "object"
+        ? { carryCwdAnchor: selected.carryCwdAnchor }
+        : {}),
       skippedLines: Object.freeze(skipped
         .filter((line) => line.index < passed)
         .map((line) => Object.freeze({ lineCount: line.lineCount, bytes: line.bytes }))),

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
@@ -127,10 +127,12 @@ class BoundQuestion:
 
 @dataclass(frozen=True)
 class QuestionAnswerOutcome:
-    """一题的结果：宿主确实把它摆到了他面前（``displayed``），以及他点的固定选项对应的方向（没有就是 None）。"""
+    """一题的结果：宿主确实把它摆到了他面前（``displayed``），以及他点的固定选项对应的方向（没有就是 None）。
+    ``answer_key`` 为结构化字典作答中实际命中的键（供记账与材料剥离共用同一归属，不参与旧等值断言）。"""
 
     displayed: bool
     polarity: str | None = None
+    answer_key: str | None = field(default=None, compare=False)
 
 
 def normalize_question_text(text: str) -> str:
@@ -245,15 +247,25 @@ def extract_question_answers(
         pi_structured = _pi_structured_outcomes(call_questions, result_content)
         if pi_structured is not None:
             return pi_structured
-    structured = _structured_answers(call_questions, result_content)
-    answers = _text_answers(call_questions, result_content) if structured is None else structured
+    structured = _structured_answers_with_keys(call_questions, result_content)
+    if structured is None:
+        text_answers = _text_answers(call_questions, result_content)
+        answers: dict[int, tuple[str | None, tuple[str, ...] | None]] = {
+            idx: (None, val) for idx, val in text_answers.items()
+        }
+    else:
+        answers = structured
     displayed = tool_status is ConversationToolResultStatus.COMPLETED or (
         _has_structured_answer(call_questions, result_content) if structured is not None else bool(answers)
     )
     if not displayed:
         return {item.index: QuestionAnswerOutcome(False) for item in call_questions}
     return {
-        item.index: QuestionAnswerOutcome(True, _polarity(answers.get(item.index), item.options))
+        item.index: QuestionAnswerOutcome(
+            True,
+            _polarity(answers.get(item.index, (None, None))[1], item.options),
+            answers.get(item.index, (None, None))[0],
+        )
         for item in call_questions
     }
 
@@ -322,7 +334,7 @@ def _has_structured_answer(questions: Sequence[BoundQuestion], content: object) 
     parsed = _json_object(content)
     answers = parsed.get("answers") if parsed is not None else None
     if isinstance(answers, Mapping):
-        return any(bool(_codex_answer(answers, item)) for item in questions)
+        return any(bool(_codex_answer_with_key(answers, item, questions)[1]) for item in questions)
     if not isinstance(answers, list | tuple):
         return False
     if all(isinstance(entry, Mapping) for entry in answers):
@@ -366,16 +378,16 @@ def _json_object(content: object) -> Mapping[str, object] | None:
     return parsed if isinstance(parsed, Mapping) else None
 
 
-def _structured_answers(
+def _structured_answers_with_keys(
     questions: Sequence[BoundQuestion], content: object
-) -> dict[int, tuple[str, ...] | None] | None:
+) -> dict[int, tuple[str | None, tuple[str, ...] | None]] | None:
     """JSON 形状的作答：DSH 的 ``answers[{id, selected, custom}]``、Codex CLI 的 ``answers{身份或题目: {answers: [...]}}`` 或按题号
-    排的 ``answers[...]``。不是这几种形状给 None（再按文字认）；认得形状、某一题认不出就是这一题没有固定作答。"""
+    排的 ``answers[...]``。返回 ``index -> (实际命中的答案键, 标签元组)``；不是这几种形状给 None（再按文字认）。"""
 
     parsed = _json_object(content)
     answers = parsed.get("answers") if parsed is not None else None
     if isinstance(answers, Mapping):
-        return {item.index: _codex_answer(answers, item) for item in questions}
+        return {item.index: _codex_answer_with_key(answers, item, questions) for item in questions}
     if not isinstance(answers, list | tuple):
         return None
     if all(isinstance(entry, Mapping) for entry in answers):
@@ -384,20 +396,49 @@ def _structured_answers(
             for entry in answers
             if isinstance(entry, Mapping) and isinstance(entry.get("id"), str) and entry["id"]
         }
-        return {item.index: _dsh_answer(by_id.get(item.question_id)) for item in questions if item.question_id}
+        return {
+            item.index: (
+                item.question_id if item.question_id in by_id else None,
+                _dsh_answer(by_id.get(item.question_id)),
+            )
+            for item in questions
+            if item.question_id
+        }
     ordered = sorted(questions, key=lambda item: item.index)
     if len(answers) != len(ordered):
         return {}
-    return {item.index: _labels(entry) for item, entry in zip(ordered, answers, strict=True)}
+    return {item.index: (None, _labels(entry)) for item, entry in zip(ordered, answers, strict=True)}
 
 
-def _codex_answer(answers: Mapping[str, object], item: BoundQuestion) -> tuple[str, ...] | None:
+def _codex_answer_with_key(
+    answers: Mapping[str, object], item: BoundQuestion, questions: Sequence[BoundQuestion]
+) -> tuple[str | None, tuple[str, ...] | None]:
+    if (
+        item.question_id is not None
+        and item.question_id in answers
+        and sum(1 for q in questions if q.question_id == item.question_id) == 1
+    ):
+        value = answers[item.question_id]
+        return item.question_id, _labels(value.get("answers") if isinstance(value, Mapping) else value)
+    other_ids = {q.question_id for q in questions if q.index != item.index and q.question_id is not None}
     wanted = normalize_question_text(item.text)
-    keys = [key for key in answers if key == item.question_id or normalize_question_text(str(key)) == wanted]
+    if not wanted:
+        return None, None
+    keys = [str(key) for key in answers if key not in other_ids and normalize_question_text(str(key)) == wanted]
     if len(keys) != 1:
-        return None
-    value = answers[keys[0]]
-    return _labels(value.get("answers") if isinstance(value, Mapping) else value)
+        return None, None
+    siblings_claiming = sum(
+        1
+        for q in questions
+        if q.index != item.index
+        and not (q.question_id is not None and q.question_id in answers)
+        and normalize_question_text(q.text) == wanted
+    )
+    if siblings_claiming > 0:
+        return None, None
+    matched_key = keys[0]
+    value = answers[matched_key]
+    return matched_key, _labels(value.get("answers") if isinstance(value, Mapping) else value)
 
 
 def _dsh_answer(entry: object) -> tuple[str, ...] | None:

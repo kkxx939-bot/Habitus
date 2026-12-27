@@ -275,6 +275,16 @@ class ReminderOutlet:
         with self._lock:
             return frozenset(self._book.accepted_in(calls, at, conversation_id))
 
+    def question_responses(
+        self, calls: frozenset[str], at: datetime, *, conversation_id: str = "", polarity: str | None = None
+    ) -> frozenset[tuple[str, int, str, str | None, datetime | None, bool]]:
+        """供会话 lane 反馈桥读取完整逐题事实（含宿主题目身份、提问时刻与是否单题调用，清扫前后同口径）。"""
+
+        if not calls:
+            return frozenset()
+        with self._lock:
+            return frozenset(self._book.responses_in(calls, at, conversation_id, polarity=polarity))
+
     def record_response(self, request_id: str, polarity: str, *, turn_key: str, at: datetime) -> bool:
         with self._lock:
             return self._book.respond(request_id, polarity, turn_key=turn_key, at=at, now=self.clock())

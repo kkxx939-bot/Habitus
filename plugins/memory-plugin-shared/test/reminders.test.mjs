@@ -176,11 +176,11 @@ test("real Codex hook process injects the reminder block after the memory block 
     request.on("data", (chunk) => { payload += chunk; });
     request.on("end", () => {
       const result = request.url === "/api/v1/capabilities"
-        ? { api_version: "1.0", service_version: "test", protocols: ["codex_rollout"], features: [...FEATURES, "reminders_v1"] }
+        ? { api_version: "1.0", service_version: "test", protocols: ["codex_rollout"], features: [...FEATURES, "reminders_v1", "workspace_scope_v1"] }
         : request.url === "/ready"
           ? { ready: true, recall_ready: true, status: "healthy" }
           : request.url === "/api/v1/memory/recall"
-            ? { context: "remembered context", query: "prompt", memories: [], records: [], summaries: [], notes: [], degradations: [], budget_exhausted: false, timed_out: false }
+            ? { context: "remembered context", query: "prompt", memories: [], records: [], summaries: [], notes: [], degradations: [], budget_exhausted: false, timed_out: false, outcome: "grounded", safe_to_use: true }
             : request.url === "/api/v1/reminders/claim"
               ? ((claimBody = JSON.parse(payload)), { reminders: [REMINDER] })
               : {};
@@ -211,7 +211,7 @@ test("real Codex hook process injects the reminder block after the memory block 
     child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
     child.once("error", reject);
     child.once("close", (code) => resolve({ code, stdout, stderr }));
-    child.stdin.end(JSON.stringify({ session_id: "hook-reminder", prompt: "prompt" }));
+    child.stdin.end(JSON.stringify({ session_id: "hook-reminder", prompt: "prompt", cwd: "/repo" }));
   });
   assert.equal(result.code, 0, result.stderr);
   const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
@@ -528,15 +528,15 @@ test("blocks injected while the transcript keeps failing to read are all strippe
   let recalled = 0;
   let claimed = 0;
   const remote = {
-    capabilities: async () => ({ ok: true, result: { api_version: "1.0", protocols: ["codex_rollout"], features: [...FEATURES, "reminders_v1"] } }),
+    capabilities: async () => ({ ok: true, result: { api_version: "1.0", protocols: ["codex_rollout"], features: [...FEATURES, "reminders_v1", "workspace_scope_v1"] } }),
     ready: async () => ({ ok: true, result: { ready: true, recall_ready: true } }),
-    recall: async () => ({ ok: true, result: { context: `MEM-${++recalled}` } }),
+    recall: async () => ({ ok: true, result: { context: `MEM-${++recalled}`, outcome: "grounded", safe_to_use: true } }),
     claimReminders: async () => {
       claimed += 1;
       return { ok: true, result: { reminders: [{ ...REMINDER, request_id: `q${claimed}`, text: `REM-${claimed}`, claimed_at: `2026-10-26T00:${String(Math.floor(claimed / 60)).padStart(2, "0")}:${String(claimed % 60).padStart(2, "0")}Z` }] } };
     },
   };
-  const input = { session_id: "s16", transcript_path: transcript };
+  const input = { session_id: "s16", transcript_path: transcript, cwd: "/repo" };
   const base = { stateRoot, timeoutMs: 1000, promptBudgetMs: 5000, reminderTimeoutMs: 500 };
   const failing = new PluginCore({ ...base, maxTranscriptBytes: 2048 }, { service: remote });
   const rounds = Math.floor(INJECTION_RECEIPTS_KEPT / 2) + 2;
@@ -565,9 +565,9 @@ test("unconsumed injection receipts are retained past the kept window until capt
   let recalled = 0;
   let claimed = 0;
   const remote = {
-    capabilities: async () => ({ ok: true, result: { api_version: "1.0", protocols: ["codex_rollout"], features: [...FEATURES, "reminders_v1"] } }),
+    capabilities: async () => ({ ok: true, result: { api_version: "1.0", protocols: ["codex_rollout"], features: [...FEATURES, "reminders_v1", "workspace_scope_v1"] } }),
     ready: async () => ({ ok: true, result: { ready: true, recall_ready: true } }),
-    recall: async () => ({ ok: true, result: { context: `UNCAPTURED-MEM-${++recalled}` } }),
+    recall: async () => ({ ok: true, result: { context: `UNCAPTURED-MEM-${++recalled}`, outcome: "grounded", safe_to_use: true } }),
     claimReminders: async () => {
       claimed += 1;
       return { ok: true, result: { reminders: [{ ...REMINDER, request_id: `u${claimed}`, text: `UNCAPTURED-REM-${claimed}`, claimed_at: `2026-10-26T01:${String(Math.floor(claimed / 60)).padStart(2, "0")}:${String(claimed % 60).padStart(2, "0")}Z` }] } };
@@ -575,7 +575,7 @@ test("unconsumed injection receipts are retained past the kept window until capt
   };
   const config = { stateRoot, timeoutMs: 1000, promptBudgetMs: 5000, reminderTimeoutMs: 500, maxTranscriptBytes: 1 << 20 };
   const core = new PluginCore(config, { service: remote });
-  const input = { session_id: "uncaptured-many", transcript_path: transcript };
+  const input = { session_id: "uncaptured-many", transcript_path: transcript, cwd: "/repo" };
   const rounds = Math.floor(INJECTION_RECEIPTS_KEPT / 2) + 3;
   await writeFile(transcript, "");
   for (let index = 0; index < rounds; index += 1) {

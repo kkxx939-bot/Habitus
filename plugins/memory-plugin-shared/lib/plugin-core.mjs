@@ -21,6 +21,8 @@ import {
   requireCompatibleService,
 } from "./compat.mjs";
 import { HabitusServiceClient, errorText, rememberBody } from "./service-client.mjs";
+import { INVALID_CAPTURE_CWD, condenseRecallQuery, executeRecallWorkspace, normalizeStrictCwd } from "./recall-workspace.mjs";
+export { condenseRecallQuery };
 import { requireInjectionReceipt } from "./injection-receipt.mjs";
 import { stripMedia } from "./media.mjs";
 import { sendRememberParts, splitRememberBody } from "./remember-parts.mjs";
@@ -46,44 +48,6 @@ const SKIPPED_LINES_KEPT = 16;
 // 服务上次给出的请求体上限：入队时（Stop 的前台，不问服务）按它把一段增量在轮的边界拆成几批
 const SERVICE_LIMITS_FILE = "service-limits.json";
 const MiB = 1024 * 1024;
-const MAX_RECALL_QUERY_CHARS = 5_000;
-
-function isHighSurrogate(code) { return code >= 0xd800 && code <= 0xdbff; }
-function isLowSurrogate(code) { return code >= 0xdc00 && code <= 0xdfff; }
-
-function safeSliceHead(text, limit) {
-  if (limit <= 0) return "";
-  if (text.length <= limit) return text;
-  let end = limit;
-  if (end > 0 && isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end))) {
-    end -= 1;
-  }
-  return text.slice(0, end);
-}
-
-function safeSliceTail(text, limit) {
-  if (limit <= 0) return "";
-  if (text.length <= limit) return text;
-  let start = text.length - limit;
-  if (start > 0 && isHighSurrogate(text.charCodeAt(start - 1)) && isLowSurrogate(text.charCodeAt(start))) {
-    start += 1;
-  }
-  return text.slice(start);
-}
-
-export function condenseRecallQuery(prompt, maxChars = MAX_RECALL_QUERY_CHARS) {
-  if (typeof prompt !== "string" || maxChars <= 0) return "";
-  const normalized = typeof prompt.toWellFormed === "function" ? prompt.trim().toWellFormed() : prompt.trim();
-  if (normalized.length <= maxChars) return normalized;
-  if (maxChars <= 64) return safeSliceHead(normalized, maxChars).trimEnd();
-  const half = Math.floor((maxChars - 40) / 2);
-  const head = safeSliceHead(normalized, half).trimEnd();
-  const tail = safeSliceTail(normalized, half).trimStart();
-  const omitted = Math.max(1, normalized.length - head.length - tail.length);
-  const marker = `\n…（中间省略 ${omitted} 字）…\n`;
-  const combined = `${head}${marker}${tail}`;
-  return combined.length <= maxChars ? combined : safeSliceHead(combined, maxChars);
-}
 
 function utcDate() { return new Date().toISOString().slice(0, 10); }
 
@@ -144,7 +108,18 @@ function deliveryLimits(capabilities) {
 
 function resolveInputCwd(adapter, input) {
   const raw = typeof adapter.cwd === "function" ? adapter.cwd(input) : input?.cwd;
-  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+  return normalizeStrictCwd(raw);
+}
+
+// 采集写库用 cwd：有效则原样送出；宿主显式给了非法目录（空串/空白/控制字符或 cwdInvalid）则送 "unknown"，
+// 确保服务端记 EXPLICIT_UNSCOPED 而不是当成缺省静默继承旧仓；真正未提供目录时返回 null 保留正常继承
+function resolveCaptureCwd(adapter, input) {
+  const valid = resolveInputCwd(adapter, input);
+  if (valid) return valid;
+  if (input != null && ((input.cwd !== undefined && input.cwd !== null) || input.cwdInvalid === true)) {
+    return INVALID_CAPTURE_CWD;
+  }
+  return null;
 }
 
 function receiptKey(item) {
@@ -290,6 +265,208 @@ function failureDetail(response) {
   return response.status ? `HTTP ${response.status}: ${errorText(response.error)}` : errorText(response.error);
 }
 
+function mergeCarriedContext(existing, incoming) {
+  const merged = Array.isArray(existing) ? [...existing] : [];
+  for (const record of Array.isArray(incoming) ? incoming : []) {
+    if (!record || typeof record !== "object") continue;
+    if (record.type === "session" || record.type === "session_meta") {
+      if (!merged.some((item) => item?.type === record.type)) merged.unshift(record);
+    } else if (record.type === "turn_context") {
+      const idx = merged.findIndex((item) => item?.type === "turn_context");
+      if (idx >= 0) merged[idx] = record;
+      else merged.push(record);
+    } else {
+      merged.push(record);
+    }
+  }
+  return merged;
+}
+
+function readCarriedContext(state, cursor) {
+  const entry = state?.carriedContext;
+  if (!entry || typeof entry !== "object") return { records: [], anchor: null };
+  if (!cursor || entry.fileIdentity !== cursor.fileIdentity || entry.generation !== cursor.generation) {
+    return { records: [], anchor: null };
+  }
+  return {
+    records: Array.isArray(entry.records) ? entry.records : [],
+    anchor: entry.anchor && typeof entry.anchor === "object" ? entry.anchor : null,
+  };
+}
+
+function withCarriedContext(current, cursor, carried, anchor = null) {
+  const { carriedContextRecords: _legacy, carriedContext: _old, ...rest } = current;
+  if ((carried.length > 0 || anchor != null) && cursor) {
+    return {
+      ...rest,
+      carriedContext: {
+        fileIdentity: cursor.fileIdentity,
+        generation: cursor.generation,
+        records: carried,
+        ...(anchor != null ? { anchor } : {}),
+      },
+    };
+  }
+  return rest;
+}
+
+const CODEX_HOST_CONTEXT_PREFIXES = [
+  "<environment_context",
+  "<external_codex",
+  "<recommended_plugins",
+  "<user_instructions",
+  "<skill>",
+  "<in-app-browser",
+  "<turn_aborted",
+  "<user_shell_command",
+  "# AGENTS.md instructions",
+];
+
+function codexMessageText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((block) => (typeof block === "string" ? block : typeof block?.text === "string" ? block.text : ""))
+    .filter(Boolean)
+    .join("\n");
+}
+
+const CODEX_PERSISTABLE_ITEM_TYPES = new Set([
+  "message",
+  "agent_message",
+  "sub_agent_activity",
+  "function_call",
+  "custom_tool_call",
+  "tool_search_call",
+  "function_call_output",
+  "custom_tool_call_output",
+  "tool_search_output",
+]);
+
+function isNonPersistableCodexPreamble(record) {
+  if (!record || typeof record !== "object") return true;
+  if (record.type === "session" || record.type === "session_meta") return true;
+  if (record.type === "event_msg") return record.payload?.type !== "sub_agent_activity";
+  if (record.type !== "response_item") return false;
+  const item = record.payload;
+  if (!item || typeof item !== "object") return true;
+  if (!CODEX_PERSISTABLE_ITEM_TYPES.has(item.type)) return true;
+  if (item.type === "agent_message") {
+    return !codexMessageText(item.content).trim();
+  }
+  if (item.type === "message") {
+    const role = typeof item.role === "string" ? item.role.toLowerCase() : "";
+    if (role !== "user" && role !== "assistant") return true;
+    const text = codexMessageText(item.content).trimStart();
+    if (role === "user") {
+      return !text || CODEX_HOST_CONTEXT_PREFIXES.some((prefix) => text.startsWith(prefix));
+    }
+    return !text && item.phase !== "final_answer";
+  }
+  return false;
+}
+
+function hasLeadingTurnContext(records) {
+  for (const record of records) {
+    if (!record || typeof record !== "object") continue;
+    if (record.type === "turn_context") {
+      return record.payload != null && typeof record.payload === "object" && "cwd" in record.payload;
+    }
+    if (isNonPersistableCodexPreamble(record)) continue;
+    return false;
+  }
+  return false;
+}
+
+export function filterCarriedContextForRecords(carried, records) {
+  if (!Array.isArray(carried) || carried.length === 0) return [];
+  const hasHeader = records.some((r) => r?.type === "session" || r?.type === "session_meta");
+  const startsWithTurnContext = hasLeadingTurnContext(records);
+  return carried.filter((r) => {
+    if (hasHeader && (r?.type === "session" || r?.type === "session_meta")) return false;
+    if (startsWithTurnContext && r?.type === "turn_context") return false;
+    return true;
+  });
+}
+
+const PARTS_HOOK_CONTEXT_PREFIX = /^\s*(?:UserPromptSubmit|SessionStart|Stop) hook additional context:/;
+
+function isSpokenPartsUser(record, stripHookContextPrefix) {
+  const info = record?.info;
+  if (!info || info.role !== "user" || info.summary === true || info.mode === "compaction") return false;
+  if (!Array.isArray(record.parts)) return false;
+  return record.parts.some((p) => (
+    p?.type === "text" && typeof p.text === "string" && Boolean(p.text.trim()) && !p.synthetic && !p.ignored
+    && !(stripHookContextPrefix && PARTS_HOOK_CONTEXT_PREFIX.test(p.text))
+  ));
+}
+
+function isSpokenClaudeUser(record) {
+  if (!record || record.type !== "user" || record.isSidechain === true || record.isMeta === true) return false;
+  if (record.isCompactSummary === true || record.message?.role !== "user") return false;
+  const content = record.message.content;
+  const allowed = (
+    (record.origin && typeof record.origin === "object" && typeof record.origin.kind === "string")
+    || record.turnOrigin === "sdk"
+    || (() => {
+      const first = typeof content === "string"
+        ? content
+        : Array.isArray(content)
+          ? content.find((b) => b?.type === "text" && typeof b.text === "string")?.text
+          : null;
+      return typeof first === "string" && first.trimStart().startsWith("<bash-input>");
+    })()
+  );
+  if (!allowed) return false;
+  if (typeof content === "string") return Boolean(content.trim());
+  return Array.isArray(content) && content.some((b) => b?.type === "text" && typeof b.text === "string" && Boolean(b.text.trim()));
+}
+
+function applyCarriedCwdAnchor(records, carriedAnchor) {
+  if (!carriedAnchor || typeof carriedAnchor !== "object") return records;
+  const { kind, anchor, stripHookContextPrefix = false } = carriedAnchor;
+  if (!anchor || typeof anchor !== "object") return records;
+  if (kind === "parts") {
+    const hasOwn = records.some((r) => {
+      const info = r?.info;
+      if (!info || typeof info !== "object" || info.summary === true || info.mode === "compaction") return false;
+      if (info.role !== "assistant" && !isSpokenPartsUser(r, stripHookContextPrefix)) return false;
+      const p = info.path;
+      return (p && typeof p === "object" && (Object.prototype.hasOwnProperty.call(p, "root") || Object.prototype.hasOwnProperty.call(p, "cwd")))
+        || Object.prototype.hasOwnProperty.call(info, "cwd");
+    });
+    if (hasOwn) return records;
+    let userIdx = records.findIndex((r) => isSpokenPartsUser(r, stripHookContextPrefix));
+    if (userIdx < 0) userIdx = records.findIndex((r) => r?.info?.role === "user");
+    if (userIdx < 0) return records;
+    return records.map((r, idx) => (idx === userIdx ? { ...r, info: { ...r.info, ...anchor } } : r));
+  }
+  if (kind === "claude") {
+    const hasOwn = records.some((r) => (
+      r && typeof r === "object" && Object.prototype.hasOwnProperty.call(r, "cwd")
+      && ((r.type === "assistant" && r.isSidechain !== true && r.isMeta !== true) || isSpokenClaudeUser(r))
+    ));
+    if (hasOwn) return records;
+    let userIdx = records.findIndex(isSpokenClaudeUser);
+    if (userIdx < 0) userIdx = records.findIndex((r) => r?.type === "user" && r?.message?.role === "user");
+    if (userIdx < 0) return records;
+    return records.map((r, idx) => (idx === userIdx ? { ...r, cwd: anchor.cwd } : r));
+  }
+  return records;
+}
+
+function prependCarriedToFirstNonEmptyTurn(turns, carried, carriedAnchor = null) {
+  if (!carried.length && carriedAnchor == null) return { turns, applied: false };
+  const firstIdx = turns.findIndex((turn) => turn.records.length > 0);
+  if (firstIdx < 0) return { turns, applied: false };
+  const target = turns[firstIdx];
+  const prefix = filterCarriedContextForRecords(carried, target.records);
+  const anchored = applyCarriedCwdAnchor(target.records, carriedAnchor);
+  if (!prefix.length && anchored === target.records) return { turns, applied: true };
+  const updated = turns.map((turn, idx) => (idx === firstIdx ? { ...turn, records: [...prefix, ...anchored] } : turn));
+  return { turns: updated, applied: true };
+}
+
 export class PluginCore {
   constructor(config, { service } = {}) {
     this.config = config;
@@ -321,10 +498,14 @@ export class PluginCore {
     const limit = await knownRequestLimit(this.config.stateRoot);
     return this.#locked(adapter, input, async (state) => {
       const queued = await listOutbox(this.config.stateRoot, adapter.host, state.nativeSessionId);
-      let captureCursor = queued.length === 0 ? state.acknowledgedTranscriptCursor : queued.at(-1).transcriptEndCursor;
+      let hasPendingOutbox = queued.length > 0;
+      let captureCursor = hasPendingOutbox ? queued.at(-1).transcriptEndCursor : state.acknowledgedTranscriptCursor;
       let current = state;
       let enqueued = false;
       let advanced = false;
+      let inLoopCarried = [];
+      let inLoopAnchor = null;
+      let inLoopStream = null;
       // 一次只读一段（maxTranscriptBytes），读到文件末尾为止；每段读完就落进 outbox，中途被杀下次从最后一批的结束处接着读
       while (true) {
         let delta;
@@ -340,19 +521,53 @@ export class PluginCore {
           throw error;
         }
         if (delta == null) break;
-        advanced = true;
         // 媒体载荷在入队前换成占位（media.mjs）：outbox 里与送出去的都不带它（readJsonlDelta 读的时候已剥过，这里对哪种适配器都兜住）
-        const turns = (delta.turns ?? [{ records: delta.records, nextCursor: delta.nextCursor }])
+        const rawTurns = (delta.turns ?? [{ records: delta.records, nextCursor: delta.nextCursor }])
           .map((turn) => ({ records: turn.records.map(stripMedia), nextCursor: turn.nextCursor }));
-        if (turns.every((turn) => turn.records.length === 0)) {
-          current = { ...current, acknowledgedTranscriptCursor: delta.nextCursor };
-          await writeState(this.config.stateRoot, adapter.host, current.nativeSessionId, current);
+        const streamMatches = (
+          inLoopStream != null
+          && inLoopStream.fileIdentity === delta.nextCursor.fileIdentity
+          && inLoopStream.generation === delta.nextCursor.generation
+        );
+        const storedCarried = readCarriedContext(current, delta.nextCursor);
+        const prevCarried = mergeCarriedContext(storedCarried.records, streamMatches ? inLoopCarried : []);
+        const prevAnchor = (streamMatches && inLoopAnchor != null) ? inLoopAnchor : storedCarried.anchor;
+        const deltaCarried = Array.isArray(delta.carryRecords) ? delta.carryRecords : [];
+        const deltaAnchor = delta.carryCwdAnchor && typeof delta.carryCwdAnchor === "object" ? delta.carryCwdAnchor : null;
+        if (rawTurns.every((turn) => turn.records.length === 0)) {
+          if (!hasPendingOutbox) {
+            advanced = true;
+            const nextCarried = mergeCarriedContext(prevCarried, deltaCarried);
+            const nextAnchor = deltaAnchor ?? prevAnchor;
+            current = withCarriedContext({ ...current, acknowledgedTranscriptCursor: delta.nextCursor }, delta.nextCursor, nextCarried, nextAnchor);
+            await writeState(this.config.stateRoot, adapter.host, current.nativeSessionId, current);
+            inLoopCarried = [];
+            inLoopAnchor = null;
+            inLoopStream = null;
+          } else {
+            // outbox 尚有未确认批次时绝不抢跑推进 acknowledgedTranscriptCursor，仅在本次循环内暂存上下文以便同轮后续分块拼接；
+            // 若本次再无非空轮次，等 outbox 落定后下次会从队尾游标顺序重读，避免游标回退与重复插入 turn_context
+            inLoopCarried = mergeCarriedContext(streamMatches ? inLoopCarried : [], deltaCarried);
+            inLoopAnchor = deltaAnchor ?? (streamMatches ? inLoopAnchor : null);
+            inLoopStream = { fileIdentity: delta.nextCursor.fileIdentity, generation: delta.nextCursor.generation };
+          }
         } else {
+          advanced = true;
+          const { turns } = prependCarriedToFirstNonEmptyTurn(rawTurns, prevCarried, prevAnchor);
           await this.#enqueueTurns(adapter, current, input, delta, turns, limit);
           enqueued = true;
+          hasPendingOutbox = true;
+          inLoopCarried = [];
+          inLoopAnchor = null;
+          inLoopStream = null;
+          const nextCarried = mergeCarriedContext([], deltaCarried);
+          if (current.carriedContext != null || current.carriedContextRecords != null || nextCarried.length > 0 || deltaAnchor != null) {
+            current = withCarriedContext(current, delta.nextCursor, nextCarried, deltaAnchor);
+            await writeState(this.config.stateRoot, adapter.host, current.nativeSessionId, current);
+          }
         }
         // 这一段已经落下（游标越过了这几行）之后再记：落下之前失败的话，下一次重读还会再碰到它们
-        if (delta.skippedLines?.length > 0) current = await this.#recordSkippedLines(adapter, input, current, delta.skippedLines);
+        if (advanced && delta.skippedLines?.length > 0) current = await this.#recordSkippedLines(adapter, input, current, delta.skippedLines);
         captureCursor = delta.nextCursor;
         if (delta.more !== true) break;
       }
@@ -395,7 +610,7 @@ export class PluginCore {
 
   async #enqueueTurns(adapter, state, input, delta, turns, limit) {
     const at = occurredAt(input);
-    const cwd = resolveInputCwd(adapter, input);
+    const cwd = resolveCaptureCwd(adapter, input);
     const draft = {
       host: adapter.host,
       nativeSessionId: state.nativeSessionId,
@@ -474,8 +689,9 @@ export class PluginCore {
     return typeof response.result?.context === "string" ? response.result.context : "";
   }
 
-  // 严格分仓按需召回（供 Pi 的 habitus_recall_workspace 工具调用）：缺 cwd / 缺能力 / 非 safe_to_use 均显式返回 degraded
-  async recallWorkspace(adapterValue, input, { query, includeProfile = false, timeoutMs } = {}) {
+  // 严格分仓按需召回（供 Pi 原生工具或带会话上下文的调用方）：委托共享 executeRecallWorkspace，
+  // 缺 cwd / 缺能力 / 非 safe_to_use 均显式返回 degraded
+  async recallWorkspace(adapterValue, input, { query, includeProfile = false, scopeMode = null, timeoutMs } = {}) {
     const adapter = requireHostAdapter(adapterValue);
     const normalizedQuery = condenseRecallQuery(typeof query === "string" ? query : "");
     if (!normalizedQuery) return { ok: false, outcome: "degraded", safeToUse: false, context: "", notes: [], reason: "empty_query" };
@@ -494,7 +710,9 @@ export class PluginCore {
       return { ok: false, outcome: "degraded", safeToUse: false, context: "", notes: [], reason: ready.ok ? "service_not_ready" : requestFailure(ready) };
     }
     const state = await this.#locked(adapter, input, (value) => value);
-    const response = await this.service.recall(normalizedQuery, state, resolvedTimeout, { cwd, failClosed: true, includeProfile });
+    const recallOpts = { cwd, failClosed: true, includeProfile };
+    if (typeof scopeMode === "string" && scopeMode) recallOpts.scopeMode = scopeMode;
+    const response = await this.service.recall(normalizedQuery, state, resolvedTimeout, recallOpts);
     if (!response.ok) {
       return { ok: false, outcome: "degraded", safeToUse: false, context: "", notes: [], reason: requestFailure(response), detail: failureDetail(response) };
     }
@@ -506,6 +724,15 @@ export class PluginCore {
       return { ok: false, outcome: "degraded", safeToUse: false, workspace: cwd, context: "", notes, reason: "recall_degraded" };
     }
     return { ok: true, outcome, safeToUse: true, workspace: cwd, context: typeof result.context === "string" ? result.context : "", notes };
+  }
+
+  // 无会话锁工作区召回直通口（供 MCP 等无宿主 session_id 场景）
+  recallWorkspaceStateless({ query, cwd, includeProfile = false, scopeMode = "strict_workspace", timeoutMs } = {}) {
+    return executeRecallWorkspace(
+      this.config,
+      { query, cwd, state: null, includeProfile, scopeMode, timeoutMs },
+      { service: this.service },
+    );
   }
 
   // 领取提醒并拼成注入块（没有就是空串）：拉取之后，去重、拼块、记下去重键与回执在同一次加锁里一次写盘（commitClaimedReminders）。

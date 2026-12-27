@@ -413,11 +413,11 @@ test("real Codex hook process negotiates, recalls, and persists its injection re
   const stateRoot = await temporaryRoot(t);
   const server = createServer((request, response) => {
     const result = request.url === "/api/v1/capabilities"
-      ? { api_version: "1.0", service_version: "test", protocols: ["codex_rollout"], features: FEATURES }
+      ? { api_version: "1.0", service_version: "test", protocols: ["codex_rollout"], features: [...FEATURES, "workspace_scope_v1"] }
       : request.url === "/ready"
         ? { ready: true, recall_ready: true, status: "healthy" }
         : request.url === "/api/v1/memory/recall"
-          ? { context: "remembered context", query: "prompt", memories: [], records: [], summaries: [], notes: [], degradations: [], budget_exhausted: false, timed_out: false }
+          ? { context: "remembered context", query: "prompt", memories: [], records: [], summaries: [], notes: [], degradations: [], budget_exhausted: false, timed_out: false, outcome: "grounded", safe_to_use: true }
           : {};
     response.writeHead(200, { "Content-Type": "application/json" });
     response.end(JSON.stringify({ status: "ok", result }));
@@ -443,7 +443,7 @@ test("real Codex hook process negotiates, recalls, and persists its injection re
   const script = join(PLUGINS_ROOT, "habitus-memory", "scripts", "user-prompt.mjs");
   const result = await runNode(
     script,
-    JSON.stringify({ session_id: "hook-smoke", prompt: "prompt" }),
+    JSON.stringify({ session_id: "hook-smoke", prompt: "prompt", cwd: "/repo" }),
     {
       ...(await isolatedEnv(t)).env,
       HABITUS_URL: `http://127.0.0.1:${address.port}`,

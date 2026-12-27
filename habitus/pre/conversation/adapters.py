@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
 from habitus.foundation.integrity import canonical_digest
-from habitus.foundation.redaction import redact_secrets
 from habitus.foundation.timestamps import TimestampError, TimestampZoneError, utc_timestamp
 from habitus.pre.conversation import pi_strip
 from habitus.pre.conversation.media import describe_media_only
@@ -22,16 +21,43 @@ from habitus.pre.conversation.messages import (
     ConversationToolResultStatus,
 )
 from habitus.pre.conversation.questions import QuestionTool
+from habitus.pre.conversation.recall_strip import (
+    assistant_host_error as _assistant_host_error,
+)
+from habitus.pre.conversation.recall_strip import (
+    close_empty_turn,
+    dsh_result_tool_name,
+    enrich_dsh_answers,
+    is_recall_tool_output,
+    is_recall_workspace_tool,
+    record_dsh_standalone_recall,
+)
+from habitus.pre.conversation.recall_strip import (
+    dsh_turn_end_error as _dsh_turn_end_error,
+)
+from habitus.pre.conversation.recall_strip import (
+    host_error_text as _host_error_text,
+)
+from habitus.pre.conversation.recall_strip import (
+    opencode_answers as _opencode_answers,
+)
 
 
 class ConversationProtocolError(ValueError):
     """外部协议无法无损转换为 Conversation 角色事实。"""
 
 
-class PiAllStrippedBatchError(ConversationProtocolError):
-    def __init__(self, ignored_items: int) -> None:
-        super().__init__("pi payload contained only stripped habitus_recall_workspace items")
+class AllStrippedBatchError(ConversationProtocolError):
+    """整批仅含被剥离的按需召回工具记录，由 HTTP handler 返回零推进幂等回执。"""
+
+    def __init__(self, ignored_items: int, *, protocol: str = "unknown") -> None:
+        super().__init__(f"{protocol} payload contained only stripped habitus_recall_workspace items")
         self.ignored_items = ignored_items
+
+
+class PiAllStrippedBatchError(AllStrippedBatchError):
+    def __init__(self, ignored_items: int) -> None:
+        super().__init__(ignored_items, protocol="pi")
 
 
 @dataclass(frozen=True)
@@ -143,6 +169,8 @@ class _Builder:
         self.context = context
         self.messages: list[ConversationMessage] = []
         self.tool_names: dict[str, str] = {}
+        self.stripped_tool_call_ids: set[str] = set()
+        self.stripped_recall_items: int = 0
 
     def add(
         self,
@@ -155,6 +183,19 @@ class _Builder:
         occurred_at: datetime | None = None,
         mid_turn: bool = False,
     ) -> None:
+        if role is ConversationMessageRole.TOOL_CALL and is_recall_workspace_tool(tool_name):
+            assert tool_call_id is not None and tool_name is not None
+            self.tool_names[tool_call_id] = tool_name
+            self.stripped_tool_call_ids.add(tool_call_id)
+            self.stripped_recall_items += 1
+            return
+        if role is ConversationMessageRole.TOOL_RESULT and (
+            is_recall_workspace_tool(tool_name)
+            or (tool_call_id is not None and tool_call_id in self.stripped_tool_call_ids)
+            or (tool_name in (None, "unknown") and is_recall_tool_output(content))
+        ):
+            self.stripped_recall_items += 1
+            return
         sequence = self.context.start_sequence + len(self.messages)
         identity = canonical_digest({
             "protocol": self.protocol, "conversation_id": self.context.conversation_id, "sequence": sequence,
@@ -185,13 +226,18 @@ class _Builder:
             self.tool_names[tool_call_id] = tool_name
 
     def finish(self, *, after_turn: bool | None = None, ignored_items: int) -> ConversationAdaptation:
+        total_ignored = ignored_items + self.stripped_recall_items
         if not self.messages:
+            if self.stripped_recall_items > 0:
+                if self.protocol == "pi":
+                    raise PiAllStrippedBatchError(total_ignored)
+                raise AllStrippedBatchError(total_ignored, protocol=self.protocol)
             raise ConversationProtocolError("conversation payload contains no persistable messages")
         completed = self.messages[-1].role is ConversationMessageRole.COMPLETION if after_turn is None else after_turn
         return ConversationAdaptation(
             ConversationBatch(self.context.conversation_id, tuple(self.messages)),
             after_turn=completed,
-            ignored_items=ignored_items,
+            ignored_items=total_ignored,
         )
 
 
@@ -340,11 +386,7 @@ class CodexRolloutConversationAdapter:
         return stripped.startswith(cls.host_context_prefixes) or bool(_CODEX_AGENTS_MD_CONTEXT.match(stripped))
 
     def adapt(self, payload: object, context: ConversationAdapterContext) -> ConversationAdaptation:
-        builder = _Builder(self.protocol, context)
-        ignored = 0
-        # Codex 自己分轮（每轮以 task_started 开始）：一轮里第一句人话之后再来的人话是插在这一轮中间的。
-        # 第一个 task_started 之前的人话属于更早一批未完的那一轮——同样标 mid_turn。
-        human_in_turn = True
+        builder, ignored, human_in_turn = _Builder(self.protocol, context), 0, True
         for index, raw in enumerate(_records(payload, "Codex rollout records")):
             record = _mapping(raw, f"records[{index}]")
             record_type = record.get("type")
@@ -357,80 +399,101 @@ class CodexRolloutConversationAdapter:
             if record_type == "event_msg":
                 if item_type in {"task_started", "turn_aborted"}:
                     human_in_turn = False
-                if item_type != "sub_agent_activity":
+                if item_type == "sub_agent_activity":
+                    _add_codex_sub_agent_activity(builder, item, occurred_at)
+                else:
                     ignored += 1
-                    continue
-                _add_codex_sub_agent_activity(builder, item, occurred_at)
                 continue
-            if item_type == "message":
-                role = _clean_text(item.get("role"), "Codex message role").lower()
-                if role in {"system", "developer"}:
-                    ignored += 1
-                    continue
-                if role not in {"user", "assistant"}:
-                    raise ConversationProtocolError(f"unsupported Codex message role: {role}")
-                content = _text_content(item.get("content"))
-                if role == "user" and content.lstrip().startswith("<turn_aborted"):
-                    human_in_turn = False
-                    ignored += 1
-                    continue
-                if not content or (role == "user" and self.is_host_context(content)):
-                    ignored += 1
-                    continue
-                builder.add(
-                    ConversationMessageRole.PROMPT if role == "user" else ConversationMessageRole.COMPLETION,
-                    content,
-                    occurred_at=occurred_at,
-                    mid_turn=role == "user" and human_in_turn,
-                )
-                human_in_turn = human_in_turn or role == "user"
-            elif item_type == "agent_message":
-                if not (content := _text_content(item.get("content"))):
-                    ignored += 1
-                    continue
-                author, recipient = str(item.get("author") or "subagent"), str(item.get("recipient") or "main")
-                builder.add(
-                    ConversationMessageRole.COMPLETION,
-                    f"[agent-message {author} -> {recipient}]\n{content}",
-                    occurred_at=occurred_at,
-                )
-            elif item_type == "sub_agent_activity":
-                _add_codex_sub_agent_activity(builder, item, occurred_at)
-            elif item_type in {"function_call", "custom_tool_call", "tool_search_call"}:
-                call_id = _clean_text(item.get("call_id", item.get("id")), "Codex function_call.call_id")
-                name = (
-                    "tool_search"
-                    if item_type == "tool_search_call"
-                    else _clean_text(item.get("name"), "Codex function_call.name")
-                )
-                builder.add(
-                    ConversationMessageRole.TOOL_CALL,
-                    _tool_arguments(item.get("arguments", item.get("input", {}))),
-                    tool_call_id=call_id,
-                    tool_name=name,
-                    occurred_at=occurred_at,
-                )
-            elif item_type in {"function_call_output", "custom_tool_call_output", "tool_search_output"}:
-                call_id = _clean_text(item.get("call_id", item.get("id")), "Codex function_call_output.call_id")
-                result_name = builder.tool_names.get(call_id)
-                if result_name is None:
-                    raise ConversationProtocolError("Codex function_call_output has no matching function_call")
-                out = (
-                    {"tools": item.get("tools", [])}
-                    if item_type == "tool_search_output"
-                    else item.get("output", item.get("result"))
-                )
-                builder.add(
-                    ConversationMessageRole.TOOL_RESULT,
-                    _tool_result_content(out),
-                    tool_call_id=call_id,
-                    tool_name=result_name,
-                    tool_status=_tool_result_status(item.get("status")),
-                    occurred_at=occurred_at,
-                )
-            else:
-                ignored += 1
+            extra, human_in_turn = _adapt_codex_response_item(
+                builder, item, item_type, occurred_at, human_in_turn=human_in_turn, is_host_context=self.is_host_context
+            )
+            ignored += extra
         return builder.finish(ignored_items=ignored)
+
+
+def _adapt_codex_message(
+    builder: _Builder,
+    item: Mapping[str, object],
+    occurred_at: datetime,
+    *,
+    human_in_turn: bool,
+    is_host_context: Callable[[str], bool],
+) -> tuple[int, bool]:
+    role = _clean_text(item.get("role"), "Codex message role").lower()
+    if role in {"system", "developer"}:
+        return 1, human_in_turn
+    if role not in {"user", "assistant"}:
+        raise ConversationProtocolError(f"unsupported Codex message role: {role}")
+    content = _text_content(item.get("content"))
+    if role == "user" and content.lstrip().startswith("<turn_aborted"):
+        return 1, False
+    if not content or (role == "user" and is_host_context(content)):
+        closed = role == "assistant" and item.get("phase") == "final_answer" and close_empty_turn(builder, occurred_at)
+        return (0 if closed else 1), human_in_turn
+    builder.add(
+        ConversationMessageRole.PROMPT if role == "user" else ConversationMessageRole.COMPLETION,
+        content, occurred_at=occurred_at, mid_turn=role == "user" and human_in_turn,
+    )  # fmt: skip
+    return 0, human_in_turn or role == "user"
+
+
+def _adapt_codex_response_item(
+    builder: _Builder,
+    item: Mapping[str, object],
+    item_type: str,
+    occurred_at: datetime,
+    *,
+    human_in_turn: bool,
+    is_host_context: Callable[[str], bool],
+) -> tuple[int, bool]:
+    if item_type == "message":
+        return _adapt_codex_message(
+            builder, item, occurred_at, human_in_turn=human_in_turn, is_host_context=is_host_context
+        )
+    if item_type == "agent_message":
+        if not (content := _text_content(item.get("content"))):
+            return 1, human_in_turn
+        author, recipient = str(item.get("author") or "subagent"), str(item.get("recipient") or "main")
+        builder.add(
+            ConversationMessageRole.COMPLETION,
+            f"[agent-message {author} -> {recipient}]\n{content}",
+            occurred_at=occurred_at,
+        )
+        return 0, human_in_turn
+    if item_type == "sub_agent_activity":
+        _add_codex_sub_agent_activity(builder, item, occurred_at)
+        return 0, human_in_turn
+    if item_type in {"function_call", "custom_tool_call", "tool_search_call"}:
+        call_id = _clean_text(item.get("call_id", item.get("id")), "Codex function_call.call_id")
+        name = (
+            "tool_search"
+            if item_type == "tool_search_call"
+            else _clean_text(item.get("name"), "Codex function_call.name")
+        )
+        builder.add(
+            ConversationMessageRole.TOOL_CALL, _tool_arguments(item.get("arguments", item.get("input", {}))),
+            tool_call_id=call_id, tool_name=name, occurred_at=occurred_at,
+        )  # fmt: skip
+        return 0, human_in_turn
+    if item_type in {"function_call_output", "custom_tool_call_output", "tool_search_output"}:
+        call_id = _clean_text(item.get("call_id", item.get("id")), "Codex function_call_output.call_id")
+        out = (
+            {"tools": item.get("tools", [])}
+            if item_type == "tool_search_output"
+            else item.get("output", item.get("result"))
+        )
+        rendered = _tool_result_content(out)
+        if (result_name := builder.tool_names.get(call_id)) is None:
+            if is_recall_tool_output(rendered):
+                builder.stripped_recall_items += 1
+                return 0, human_in_turn
+            raise ConversationProtocolError("Codex function_call_output has no matching function_call")
+        builder.add(
+            ConversationMessageRole.TOOL_RESULT, rendered, tool_call_id=call_id, tool_name=result_name,
+            tool_status=_tool_result_status(item.get("status")), occurred_at=occurred_at,
+        )  # fmt: skip
+        return 0, human_in_turn
+    return 1, human_in_turn
 
 
 class ClaudeCodeConversationAdapter:
@@ -448,11 +511,9 @@ class ClaudeCodeConversationAdapter:
     question_tools = (QuestionTool("claude-code", "AskUserQuestion", "question"),)
 
     def adapt(self, payload: object, context: ConversationAdapterContext) -> ConversationAdaptation:
-        builder = _Builder(self.protocol, context)
-        ignored = 0
-        # 仅在助手已进入工具执行（tool_use / tool_result）且尚未给出非 tool_use 答复时标 mid_turn，
-        # 避免把 `!` 本地命令（<bash-input>）或助手未动手就被打断的旧首句粘到新轮上。
-        assistant_active = False
+        builder, ignored, assistant_active = _Builder(self.protocol, context), 0, False
+        pending_empty_close_at: datetime | None = None
+        turn_stripped_recall = False
         for index, raw in enumerate(_records(payload, "Claude Code records")):
             record = _mapping(raw, f"records[{index}]")
             if (
@@ -466,22 +527,38 @@ class ClaudeCodeConversationAdapter:
             role = _clean_text(message.get("role"), "Claude Code message role").lower()
             if role not in {"user", "assistant"}:
                 raise ConversationProtocolError(f"unsupported Claude Code message role: {role}")
-            content = message.get("content")
-            before = len(builder.messages)
+            content, ts = message.get("content"), _timestamp(record.get("timestamp"), context.occurred_at)
+            allow_user = role == "assistant" or _claude_code_user_text(record, content)
+            if role == "user" and allow_user:
+                if pending_empty_close_at is not None:
+                    close_empty_turn(builder, pending_empty_close_at)
+                    assistant_active, pending_empty_close_at = False, None
+                turn_stripped_recall = False
+            before, before_stripped = len(builder.messages), builder.stripped_recall_items
             ignored += _add_anthropic_content(
-                builder,
-                role=role,
-                content=content,
-                occurred_at=_timestamp(record.get("timestamp"), context.occurred_at),
-                user_text=role == "assistant" or _claude_code_user_text(record, content),
-                mid_turn=assistant_active,
+                builder, role=role, content=content, occurred_at=ts, user_text=allow_user, mid_turn=assistant_active
             )
+            turn_stripped_recall = turn_stripped_recall or builder.stripped_recall_items > before_stripped
             if len(builder.messages) > before:
+                pending_empty_close_at = None
                 last_role = builder.messages[-1].role
                 if last_role in {ConversationMessageRole.TOOL_CALL, ConversationMessageRole.TOOL_RESULT}:
                     assistant_active = True
                 elif last_role is ConversationMessageRole.COMPLETION:
                     assistant_active = message.get("stop_reason") == "tool_use"
+                    turn_stripped_recall = turn_stripped_recall and assistant_active
+            elif role == "assistant":
+                stop_reason = message.get("stop_reason")
+                if stop_reason not in (None, "tool_use"):
+                    close_empty_turn(builder, ts)
+                    assistant_active, pending_empty_close_at, turn_stripped_recall = False, None, False
+                elif stop_reason is None and (
+                    turn_stripped_recall
+                    or (isinstance(content, Sequence) and not isinstance(content, str) and not content)
+                ):
+                    pending_empty_close_at = ts
+        if pending_empty_close_at is not None:
+            close_empty_turn(builder, pending_empty_close_at)
         return builder.finish(ignored_items=ignored)
 
 
@@ -614,7 +691,7 @@ def _add_block_assistant(
     *,
     tool_type: str,
     label: str,
-    asked: dict[str, Mapping[str, object]] | None = None,
+    on_tool_call: Callable[[str, str, object], None] | None = None,
 ) -> int:
     if isinstance(content, str):
         return _add_pi_text(builder, ConversationMessageRole.COMPLETION, content, at)
@@ -627,13 +704,14 @@ def _add_block_assistant(
         elif kind == tool_type:
             call_id = _clean_text(block.get("id"), f"{label} {tool_type} id")
             arguments = _tool_arguments(block.get("arguments") or {})
-            if asked is not None and isinstance(arguments, Mapping):
-                asked[call_id] = arguments
+            name = _clean_text(block.get("name"), f"{label} {tool_type} name")
+            if on_tool_call is not None:
+                on_tool_call(call_id, name, arguments)
             builder.add(
                 ConversationMessageRole.TOOL_CALL,
                 arguments,
                 tool_call_id=call_id,
-                tool_name=_clean_text(block.get("name"), f"{label} {tool_type} name"),
+                tool_name=name,
                 occurred_at=at,
             )
         else:
@@ -664,16 +742,27 @@ class OpenCodeConversationAdapter:
             for part in _merged_spoken_parts(parts) if role == "user" else parts:
                 ignored += _add_opencode_part(builder, role, part, created, mid_turn=in_turn)
             has_error = role == "assistant" and isinstance(info.get("error"), Mapping)
+            completed_raw = time.get("completed") if isinstance(time, Mapping) else None
             if has_error:
                 error = _mapping(info.get("error"), "OpenCode error")
-                ended = _epoch_ms(time.get("completed") if isinstance(time, Mapping) else None, created)
-                builder.add(ConversationMessageRole.COMPLETION, _host_error_text(error), occurred_at=ended)
+                builder.add(
+                    ConversationMessageRole.COMPLETION,
+                    _host_error_text(error),
+                    occurred_at=_epoch_ms(completed_raw, created),
+                )
+            finish = info.get("finish")
+            completed_ok = (
+                isinstance(completed_raw, int | float) and not isinstance(completed_raw, bool) and completed_raw > 0
+            )
             if role == "user":
                 in_turn = in_turn or len(builder.messages) > before
             elif has_error:
                 in_turn = False
-            elif info.get("finish") == "tool-calls":
+            elif finish == "tool-calls":
                 in_turn = True
+            elif finish is not None or completed_ok:
+                close_empty_turn(builder, _epoch_ms(completed_raw, created))
+                in_turn = False
             elif len(builder.messages) > before:
                 in_turn = builder.messages[-1].role is not ConversationMessageRole.COMPLETION
         return builder.finish(ignored_items=ignored)
@@ -689,8 +778,8 @@ class DeepSeekHarnessConversationAdapter:
 
     def adapt(self, payload: object, context: ConversationAdapterContext) -> ConversationAdaptation:
         builder, ignored = _Builder(self.protocol, context), 0
-        asked: dict[str, Mapping[str, object]] = {}
         explicit_turn, in_turn = False, False
+        asked_questions: dict[str, Mapping[str, object]] = {}
         for index, raw in enumerate(_records(payload, "DeepSeek Harness records")):
             event = _mapping(raw, f"records[{index}]")
             kind, data = event.get("type"), event.get("data")
@@ -699,13 +788,7 @@ class DeepSeekHarnessConversationAdapter:
                 explicit_turn, in_turn, ignored = True, False, ignored + 1
             elif kind == "turn/end":
                 err = _dsh_turn_end_error(data)
-                if (
-                    err is not None
-                    and builder.messages
-                    and builder.messages[-1].role is not ConversationMessageRole.COMPLETION
-                ):
-                    builder.add(ConversationMessageRole.COMPLETION, err, occurred_at=at)
-                else:
+                if not close_empty_turn(builder, at, err):
                     ignored += 1
                 explicit_turn, in_turn = False, False
             elif kind == "user/message" and isinstance(data, Mapping):
@@ -716,21 +799,18 @@ class DeepSeekHarnessConversationAdapter:
                     open_msg = (
                         bool(builder.messages) and builder.messages[-1].role is not ConversationMessageRole.COMPLETION
                     )
-                    builder.add(
-                        ConversationMessageRole.PROMPT,
-                        text,
-                        occurred_at=at,
-                        mid_turn=in_turn if explicit_turn else open_msg,
-                    )
+                    builder.add(ConversationMessageRole.PROMPT, text, occurred_at=at, mid_turn=in_turn if explicit_turn else open_msg)  # fmt: skip
                     in_turn = True
                 else:
                     ignored += 1
             elif kind == "assistant/message" and isinstance(data, Mapping):
-                before = len(builder.messages)
+                before, before_stripped = len(builder.messages), builder.stripped_recall_items
                 message = _mapping(data.get("message"), "DeepSeek Harness assistant message")
                 ignored += _add_block_assistant(
-                    builder, message.get("content"), at, tool_type="tool-call", label="DeepSeek Harness", asked=asked
-                )
+                    builder, message.get("content"), at, tool_type="tool-call", label="DeepSeek Harness",
+                    on_tool_call=lambda cid, name, args: asked_questions.__setitem__(cid, args)
+                    if name == "ask_user_question" and isinstance(args, Mapping) else None,
+                )  # fmt: skip
                 if (
                     err := _assistant_host_error(message, emitted=len(builder.messages) > before, extra=data)
                 ) is not None:
@@ -740,9 +820,15 @@ class DeepSeekHarnessConversationAdapter:
                         in_turn = True
                     elif not explicit_turn and builder.messages[-1].role is ConversationMessageRole.COMPLETION:
                         in_turn = False
+                elif not explicit_turn and builder.stripped_recall_items > before_stripped:
+                    in_turn = False
+            elif kind == "tool/call" and isinstance(data, Mapping) and record_dsh_standalone_recall(builder, data):
+                continue
             elif kind == "tool/result" and isinstance(data, Mapping):
-                _add_dsh_tool_result(builder, data, at, asked)
-                in_turn = True
+                before_tr = len(builder.messages)
+                _add_dsh_tool_result(builder, data, at, asked_questions)
+                if len(builder.messages) > before_tr:
+                    in_turn = True
             else:
                 ignored += 1
         return builder.finish(ignored_items=ignored)
@@ -753,51 +839,16 @@ def _add_dsh_tool_result(
 ) -> None:
     message = _mapping(data.get("message"), "DeepSeek Harness tool result")
     call_id = _clean_text(message.get("toolCallId"), "DeepSeek Harness toolCallId")
-    raw_content = message.get("content")
-    text = _blocks_text(raw_content, "DeepSeek Harness content")
-    answers = _dsh_answers(asked.get(call_id), text) if text else None
-    content = answers if answers is not None else _blocks_tool_result(raw_content, "DeepSeek Harness content")
+    content = enrich_dsh_answers(asked.get(call_id), _blocks_tool_result(message.get("content"), "DeepSeek Harness content"))  # fmt: skip
+    tool_name = builder.tool_names.get(call_id) or dsh_result_tool_name(data, message) or "unknown"
     builder.add(
         ConversationMessageRole.TOOL_RESULT,
         content,
         tool_call_id=call_id,
-        tool_name=builder.tool_names.get(call_id, "unknown"),
+        tool_name=tool_name,
         tool_status=_tool_result_status_from_error_flag(message.get("isError") is True),
         occurred_at=at,
     )
-
-
-def _dsh_answers(arguments: Mapping[str, object] | None, result: str) -> str | None:
-    """``ask_user_question`` 的结构化作答 → 一行一题 ``"<题目>"="<作答>"``；不是它、或形状不对给 None（用原文）。"""
-
-    questions = arguments.get("questions") if arguments is not None else None
-    if not isinstance(questions, Sequence) or isinstance(questions, str):
-        return None
-    try:
-        parsed = json.loads(result)
-    except ValueError:
-        return None
-    answers = parsed.get("answers") if isinstance(parsed, Mapping) else None
-    if not isinstance(answers, Sequence) or isinstance(answers, str):
-        return None
-    titles = {
-        item.get("id"): item.get("question")
-        for item in questions
-        if isinstance(item, Mapping) and isinstance(item.get("question"), str)
-    }
-    lines: list[str] = []
-    for answer in answers:
-        if not isinstance(answer, Mapping) or answer.get("id") not in titles:
-            return None
-        selected = answer.get("selected")
-        labels = (
-            [label for label in selected if isinstance(label, str) and label] if isinstance(selected, Sequence) else []
-        )
-        custom = answer.get("custom")
-        if isinstance(custom, str) and custom.strip():
-            labels.append(custom.strip() if labels else f"自填：{custom.strip()}")
-        lines.append(f'"{titles[answer.get("id")]}"="{"、".join(labels)}"')
-    return "\n".join(lines) if lines else None
 
 
 class ZCodeConversationAdapter(OpenCodeConversationAdapter):
@@ -920,87 +971,6 @@ _CODEX_AGENTS_MD_CONTEXT = re.compile(
 )
 
 
-def _host_error_text(error: Mapping[str, object]) -> str:
-    """宿主报错写成一条答复：``[host error] <类型>: <信息>``，抹掉凭据。"""
-
-    name, data = error.get("name"), error.get("data")
-    detail = data.get("message") if isinstance(data, Mapping) else error.get("message")
-    kind = name.strip() if isinstance(name, str) and name.strip() else "UnknownError"
-    return _host_error_message(kind, detail)
-
-
-def _host_error_message(kind: str, detail: object = None) -> str:
-    if isinstance(detail, Mapping):
-        return _host_error_text(detail)
-    label = kind.strip() or "HostError"
-    text = (
-        f"[host error] {label}: {detail.strip()}"
-        if isinstance(detail, str) and detail.strip()
-        else f"[host error] {label}"
-    )
-    return redact_secrets(text)
-
-
-def _assistant_host_error(
-    message: Mapping[str, object], *, emitted: bool, extra: Mapping[str, object] | None = None
-) -> str | None:
-    sources = (message, extra) if extra is not None else (message,)
-    for src in sources:
-        if isinstance(err := src.get("error"), Mapping):
-            return _host_error_text(err)
-        if isinstance(err, str) and err.strip():
-            return _host_error_message("error", err)
-    stop_reason = message.get("stopReason")
-    err_msg = message.get("errorMessage") or (extra.get("errorMessage") if extra is not None else None)
-    if stop_reason in {"error", "aborted"} or (isinstance(err_msg, str) and err_msg.strip()):
-        return _host_error_message(
-            stop_reason if isinstance(stop_reason, str) and stop_reason.strip() else "error", err_msg
-        )
-    return _host_error_message("length") if not emitted and stop_reason == "length" else None
-
-
-def _dsh_turn_end_error(data: object) -> str | None:
-    if not isinstance(data, Mapping):
-        return None
-    if isinstance(err := data.get("error"), Mapping):
-        return _host_error_text(err)
-    if isinstance(err, str) and err.strip():
-        return _host_error_message(str(data.get("reason") or "error"), err)
-    reason = data.get("reason")
-    if (
-        isinstance(reason, str)
-        and reason.strip()
-        and reason.strip().lower() not in {"completed", "complete", "stop", "end_turn"}
-    ):
-        return _host_error_message(reason, data.get("errorMessage") or data.get("message"))
-    return None
-
-
-def _opencode_answers(arguments: object, metadata: object) -> str | None:
-    """question 工具自己记的结构化作答：``input.questions[i].question`` 配 ``metadata.answers[i]``（每题一组选中的标签）
-    → 一行一题 ``"<题目>"="<作答>"``（多选用顿号连）。形状不对给 None（用工具原输出）。"""
-
-    questions = arguments.get("questions") if isinstance(arguments, Mapping) else None
-    answers = metadata.get("answers") if isinstance(metadata, Mapping) else None
-    if (
-        not isinstance(questions, Sequence)
-        or isinstance(questions, str)
-        or not isinstance(answers, Sequence)
-        or isinstance(answers, str)
-        or not questions
-        or len(questions) != len(answers)
-    ):
-        return None
-    lines: list[str] = []
-    for item, chosen in zip(questions, answers, strict=True):
-        question = item.get("question") if isinstance(item, Mapping) else None
-        if not isinstance(question, str) or not isinstance(chosen, Sequence) or isinstance(chosen, str):
-            return None
-        labels = [label for label in chosen if isinstance(label, str) and label]
-        lines.append(f'"{question}"="{"、".join(labels)}"')
-    return "\n".join(lines)
-
-
 def _epoch_ms(value: object, fallback: datetime) -> datetime:
     if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
         return fallback
@@ -1088,11 +1058,14 @@ def _add_anthropic_content(
             )  # fmt: skip
         elif block_type == "tool_result":
             call_id = _clean_text(block.get("tool_use_id"), "tool_result.tool_use_id")
+            rendered = _tool_result_content(block.get("content"))
             if (result_name := builder.tool_names.get(call_id)) is None:
+                if is_recall_tool_output(rendered):
+                    builder.stripped_recall_items += 1
+                    continue
                 raise ConversationProtocolError("tool_result has no matching tool_use")
             builder.add(
-                ConversationMessageRole.TOOL_RESULT, _tool_result_content(block.get("content")),
-                tool_call_id=call_id, tool_name=result_name,
+                ConversationMessageRole.TOOL_RESULT, rendered, tool_call_id=call_id, tool_name=result_name,
                 tool_status=_tool_result_status_from_error_flag(block.get("is_error")), occurred_at=occurred_at,
             )  # fmt: skip
         else:
@@ -1196,8 +1169,10 @@ def _tool_result_status_from_error_flag(value: object) -> ConversationToolResult
 
 
 __all__ = [
-    "AnthropicMessagesConversationAdapter", "ClaudeCodeConversationAdapter", "CodexRolloutConversationAdapter",
-    "ConversationAdaptation", "ConversationAdapterContext", "ConversationAdapterRegistry",
-    "ConversationProtocolAdapter", "ConversationProtocolError", "OpenAIChatCompletionsConversationAdapter",
+    "AllStrippedBatchError", "AnthropicMessagesConversationAdapter", "ClaudeCodeConversationAdapter",
+    "CodexRolloutConversationAdapter", "ConversationAdaptation", "ConversationAdapterContext",
+    "ConversationAdapterRegistry", "ConversationProtocolAdapter", "ConversationProtocolError",
+    "DeepSeekHarnessConversationAdapter", "OpenAIChatCompletionsConversationAdapter",
     "OpenAIResponsesConversationAdapter", "OpenClawConversationAdapter", "OpenCodeConversationAdapter",
+    "PiAllStrippedBatchError", "PiConversationAdapter", "ZCodeConversationAdapter",
 ]  # fmt: skip

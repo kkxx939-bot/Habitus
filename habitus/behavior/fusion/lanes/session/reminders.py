@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from typing import Protocol, runtime_checkable
 
 from habitus.behavior.fusion.errors import BehaviorFusionError
-from habitus.behavior.fusion.lanes.session.model import SessionMessage, SessionMessageRole
+from habitus.behavior.fusion.lanes.session.model import EMPTY_TURN_COMPLETION, SessionMessage, SessionMessageRole
 
 #: 回应的方向：模型只判这四种（裁定 61；「已做」= 他说这一次已经做过了，裁定 91）。
 POLARITIES = ("正", "中", "负", "已做")
@@ -58,13 +58,14 @@ class ReminderResponse:
 
 @dataclass(frozen=True)
 class AnsweredQuestion:
-    """出口已按固定选项记过回话的一道提问：哪次调用、第几题（``None`` 表示整次调用）、题文原样、可选题目身份与提问时刻（裁定 133）。"""
+    """出口已按固定选项记过回话的一道提问：哪次调用、第几题（``None`` 表示整次调用）、题文原样、可选宿主题目身份、提问时刻与是否单题调用（裁定 133）。"""
 
     call_id: str
     index: int | None = None
     question: str = ""
     question_id: str | None = None
     asked_at: datetime | None = None
+    single_question: bool = False
 
     def __post_init__(self) -> None:
         if not self.call_id:
@@ -215,10 +216,104 @@ def _has_post_answer_work(messages: Sequence[SessionMessage], start: int, wakes:
             return False
         if future.role is SessionMessageRole.TOOL_CALL:
             return True
-        if future.role is SessionMessageRole.COMPLETION and future.content.strip():
-            return True
-        prev_completion = future.role is SessionMessageRole.COMPLETION
+        if future.role is SessionMessageRole.COMPLETION:
+            stripped = future.content.strip()
+            if stripped and stripped != EMPTY_TURN_COMPLETION:
+                return True
+            prev_completion = True
+            continue
+        prev_completion = False
     return False
+
+
+def match_accepted_reply(
+    call_id: str,
+    index: int | None,
+    question: str,
+    accepted_questions: frozenset[AnsweredQuestion],
+) -> AnsweredQuestion | None:
+    """精确匹配一条异步提醒作答对应的已采纳（「正」）提醒：与出口 ``foresight_observe._answers`` 严格同口径——
+    显式题号按题号匹配；无题号仅在单题调用（``single_question=True``）或整次调用级标记（``index is None``）时匹配。"""
+
+    candidates = [item for item in accepted_questions if item.call_id == call_id]
+    if not candidates:
+        return None
+    if index is not None:
+        return next((item for item in candidates if item.index is None or item.index == index), None)
+    if len(candidates) != 1:
+        return None
+    only = candidates[0]
+    return only if (only.index is None or only.single_question) else None
+
+
+def is_accepted_reply(
+    call_id: str, index: int | None, accepted_questions: frozenset[AnsweredQuestion], question: str = ""
+) -> bool:
+    """判定一条异步提醒作答是否命中同会话已采纳（「正」）提醒。"""
+
+    return match_accepted_reply(call_id, index, question, accepted_questions) is not None
+
+
+def replies_as_prompts(
+    message: SessionMessage,
+    accepted_questions: frozenset[AnsweredQuestion],
+    *,
+    answer_prefix: str,
+    floor_messages: Sequence[SessionMessage] = (),
+) -> tuple[SessionMessage, ...]:
+    """把异步作答消息展开为逐题 PROMPT，并在命中已采纳提醒时应用 ``asked_at + 1us`` 与前轮因果时刻下限。"""
+
+    indices = (
+        message.answer_indices
+        if len(message.answer_indices) == len(message.answers)
+        else (None,) * len(message.answers)
+    )
+    matches = [
+        match_accepted_reply(call_id, index, question, accepted_questions)
+        for (call_id, question, _answer), index in zip(message.answers, indices, strict=True)
+    ]
+    occurred_at = message.occurred_at
+    if any(match is not None for match in matches):
+        floors = [item.occurred_at for item in floor_messages]
+        floors.extend(match.asked_at for match in matches if match is not None and match.asked_at is not None)
+        if floors:
+            floor = max(floors)
+            if occurred_at <= floor:
+                occurred_at = floor + timedelta(microseconds=1)
+    return tuple(
+        SessionMessage(
+            message.sequence,
+            occurred_at,
+            SessionMessageRole.PROMPT,
+            f"{ACCEPTED_ANSWER_PREFIX if match is not None else answer_prefix}{' '.join(question.split())} → {' '.join(answer.split())}",
+            tool_call_id=call_id,
+            question_index=index,
+        )
+        for (call_id, question, answer), index, match in zip(message.answers, indices, matches, strict=True)
+    )
+
+
+def async_mid_turn_split(
+    messages: Sequence[SessionMessage],
+    index: int,
+    message: SessionMessage,
+    current: Sequence[SessionMessage],
+    accepted_questions: frozenset[AnsweredQuestion],
+    *,
+    answer_prefix: str,
+    wakes: Callable[[str], bool],
+) -> tuple[SessionMessage, ...] | None:
+    """Codex Desktop 异步作答落在 ``mid_turn=True``（同轮未开新 ``task_started`` 或跨批首条）且含已采纳提醒、
+    随后有执行证据时，拆出独立 Task B 开头消息序列（确保 ``occurred_at > max(前轮时刻, asked_at)``）。"""
+
+    if not accepted_questions or not message.answers:
+        return None
+    if current and message.sequence <= current[0].sequence:
+        return None
+    if not _has_post_answer_work(messages, index + 1, wakes):
+        return None
+    spoken = replies_as_prompts(message, accepted_questions, answer_prefix=answer_prefix, floor_messages=current)
+    return spoken if any(item.content.startswith(ACCEPTED_ANSWER_PREFIX) for item in spoken) else None
 
 
 def pi_not_shown_indices(messages: Sequence[SessionMessage], answer_prefix: str) -> dict[str, set[int]]:
@@ -281,6 +376,44 @@ def strip_pi_structured_rows(
     return None if not removed else "\n".join(lines)
 
 
+def remove_json_answers(text: str, entries: Sequence[AnsweredQuestion], dropped_ids: set[str]) -> str | None:
+    """Codex CLI（``answers: {id或题目: ...}``）、DSH 原 JSON（``answers: [{id, ...}]``）与 Pi 结构化的逐题剔除；不是这种 JSON 给 None。"""
+
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return None
+    if isinstance(parsed, dict) and parsed.get("format") == "pi_ask_user_v1" and isinstance(parsed.get("rows"), list):
+        return strip_pi_structured_rows(parsed["rows"], entries, dropped_ids)
+    answers = parsed.get("answers") if isinstance(parsed, dict) else None
+    texts = {" ".join(entry.question.split()) for entry in entries if entry.question and not entry.question_id}
+    if isinstance(answers, dict):
+        kept = {
+            key: value
+            for key, value in answers.items()
+            if key not in dropped_ids and " ".join(str(key).split()) not in texts
+        }
+        if len(kept) == len(answers):
+            return None
+        return "" if not kept else json.dumps({**parsed, "answers": kept}, ensure_ascii=False, sort_keys=True)
+    if not isinstance(answers, list):
+        return None
+    if all(isinstance(row, dict) for row in answers):
+        if not dropped_ids and not texts:
+            return None
+        kept_list = [
+            row
+            for row in answers
+            if row.get("id") not in dropped_ids and " ".join(str(row.get("question") or "").split()) not in texts
+        ]
+    else:
+        drop = {entry.index for entry in entries if entry.index is not None}
+        kept_list = [row for idx, row in enumerate(answers) if idx not in drop]
+    if len(kept_list) == len(answers):
+        return None
+    return "" if not kept_list else json.dumps({**parsed, "answers": kept_list}, ensure_ascii=False, sort_keys=True)
+
+
 __all__ = [
     "ACCEPTED_ANSWERED_LABEL",
     "ACCEPTED_ANSWER_PREFIX",
@@ -292,6 +425,11 @@ __all__ = [
     "ReminderResponse",
     "ScopedReminderFeedback",
     "accepted_split_opener",
+    "async_mid_turn_split",
+    "is_accepted_reply",
+    "match_accepted_reply",
     "pi_not_shown_indices",
+    "remove_json_answers",
+    "replies_as_prompts",
     "strip_pi_structured_rows",
 ]

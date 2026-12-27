@@ -7,15 +7,24 @@ import { loadPluginConfig } from "./scripts/shared/config.mjs";
 import { promptInjection, writeDebugStack } from "./scripts/shared/hook-runner.mjs";
 import { writeOperationLog } from "./scripts/shared/operation-log.mjs";
 import { PluginCore } from "./scripts/shared/plugin-core.mjs";
+import { normalizeStrictCwd } from "./scripts/shared/recall-workspace.mjs";
 import { hostAdapter } from "./scripts/host-adapter.mjs";
 import { createPendingReminderStore, questionTool } from "./scripts/question-tool.mjs";
 import { recallWorkspaceTool } from "./scripts/recall-tool.mjs";
 
 const CUSTOM_TYPE = "habitus-memory";
 
-function resolveCwd(ctx) {
-  const raw = ctx?.cwd || ctx?.sessionManager?.getCwd?.();
-  return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+function resolveCwdState(ctx) {
+  if (ctx != null && ctx.cwd !== undefined && ctx.cwd !== null) {
+    const valid = normalizeStrictCwd(ctx.cwd);
+    return valid ? { cwd: valid } : { cwdInvalid: true };
+  }
+  const fallback = ctx?.sessionManager?.getCwd?.();
+  if (fallback !== undefined && fallback !== null) {
+    const valid = normalizeStrictCwd(fallback);
+    return valid ? { cwd: valid } : { cwdInvalid: true };
+  }
+  return {};
 }
 
 export default function HabitusMemoryExtension(pi, { config: given, core } = {}) {
@@ -44,8 +53,7 @@ export default function HabitusMemoryExtension(pi, { config: given, core } = {})
     const transcript = ctx?.sessionManager?.getSessionFile?.();
     const sessionId = ctx?.sessionManager?.getSessionId?.();
     if (!transcript || !sessionId) return null;
-    const cwd = resolveCwd(ctx);
-    return { session_id: sessionId, transcript_path: transcript, ...(cwd ? { cwd } : {}), ...extra };
+    return { session_id: sessionId, transcript_path: transcript, ...resolveCwdState(ctx), ...extra };
   }
 
   const resolveSessionId = (ctx) => {

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { completedTurns, safeIdentifier } from "./host-adapter.mjs";
 import { stripInjectionReceipts } from "./injection-receipt.mjs";
 import { stripMedia } from "./media.mjs";
+import { isRecallWorkspaceTool } from "./recall-workspace.mjs";
 import { withSessionLock } from "./state-store.mjs";
 
 // "消息 + 片段"型宿主（OpenCode、ZCode：一条消息 {info, parts}，会话不落成文件、要从宿主的 API 或库里拿）的转写镜像：
@@ -16,24 +17,126 @@ export function transcriptPath(stateRoot, sessionId, host) {
   return join(stateRoot, "transcripts", host, `${key}.jsonl`);
 }
 
+function stripRecallParts(record) {
+  if (!Array.isArray(record?.parts)) return record;
+  const filtered = record.parts.filter((part) => !(part?.type === "tool" && isRecallWorkspaceTool(part?.tool)));
+  if (filtered.length === record.parts.length) return record;
+  return { ...record, parts: filtered };
+}
+
+const ZCODE_HOOK_CONTEXT_PREFIX = /^\s*(?:UserPromptSubmit|SessionStart|Stop) hook additional context:/;
+
+function hasPersistablePartsMessage(record, { stripHookContextPrefix = false } = {}) {
+  const info = record?.info;
+  if (!info || typeof info !== "object") return false;
+  if (info.summary === true || info.mode === "compaction") return false;
+  if (info.role === "assistant" && info.error && typeof info.error === "object") return true;
+  if (!Array.isArray(record.parts)) return false;
+  return record.parts.some((part) => {
+    if (
+      part?.type === "text"
+      && part.synthetic !== true
+      && part.ignored !== true
+      && typeof part.text === "string"
+      && part.text.trim()
+      && (!stripHookContextPrefix || !ZCODE_HOOK_CONTEXT_PREFIX.test(part.text))
+    ) {
+      return true;
+    }
+    return info.role === "assistant" && part?.type === "tool" && ["completed", "error"].includes(part?.state?.status);
+  });
+}
+
+function extractPartsDirAnchor(records) {
+  let found = null;
+  for (const record of records) {
+    const info = record?.info;
+    if (!info || typeof info !== "object") continue;
+    const path = info.path;
+    if (path && typeof path === "object" && (Object.prototype.hasOwnProperty.call(path, "root") || Object.prototype.hasOwnProperty.call(path, "cwd"))) {
+      const anchorPath = {};
+      if (Object.prototype.hasOwnProperty.call(path, "root")) anchorPath.root = path.root;
+      if (Object.prototype.hasOwnProperty.call(path, "cwd")) anchorPath.cwd = path.cwd;
+      found = { path: anchorPath };
+    } else if (Object.prototype.hasOwnProperty.call(info, "cwd")) {
+      found = { cwd: info.cwd };
+    }
+  }
+  return found;
+}
+
+function isSpokenPartsUserRecord(record, { stripHookContextPrefix = false } = {}) {
+  const info = record?.info;
+  if (!info || info.role !== "user" || info.summary === true || info.mode === "compaction") return false;
+  if (!Array.isArray(record.parts)) return false;
+  return record.parts.some((part) => (
+    part?.type === "text"
+    && typeof part.text === "string"
+    && Boolean(part.text.trim())
+    && !part.synthetic
+    && !part.ignored
+    && !(stripHookContextPrefix && ZCODE_HOOK_CONTEXT_PREFIX.test(part.text))
+  ));
+}
+
+function hasRelevantPartsDirAnchor(records, opts) {
+  return records.some((r) => {
+    const info = r?.info;
+    if (!info || info.summary === true || info.mode === "compaction") return false;
+    if (info.role !== "assistant" && !isSpokenPartsUserRecord(r, opts)) return false;
+    return extractPartsDirAnchor([r]) != null;
+  });
+}
+
+function applyPartsDirAnchorToSlice(records, anchor, opts) {
+  if (!anchor || hasRelevantPartsDirAnchor(records, opts)) return records;
+  let userIdx = records.findIndex((r) => isSpokenPartsUserRecord(r, opts));
+  if (userIdx < 0) userIdx = records.findIndex((r) => r?.info?.role === "user");
+  if (userIdx < 0) return records;
+  const target = records[userIdx];
+  const updated = { ...target, info: { ...target.info, ...anchor } };
+  return records.map((r, idx) => (idx === userIdx ? updated : r));
+}
+
 // 一轮读到最后一条完成了的助手消息为止（info.time.completed 有了才算完成）；只切在一轮结束处（裁定 69）：OpenCode 每调一次
 // 模型是一条助手消息，要接着调工具的那条 finish = "tool-calls"，不切——压缩前送的那一批也不把一轮拆开
-export function selectCompletedMessages(records, injectionReceipts) {
+export function selectCompletedMessages(records, injectionReceipts, { stripHookContextPrefix = false } = {}) {
   const accepted = [];
   const boundaries = [];
+  let turnStart = 0;
+  let turnStrippedRecall = false;
+  let pendingDirAnchor = null;
   for (let index = 0; index < records.length; index += 1) {
     const record = records[index];
     if (record == null) continue;
-    accepted.push(stripInjectionReceipts(record, injectionReceipts).value);
+    const afterReceipt = stripInjectionReceipts(record, injectionReceipts).value;
+    const cleaned = stripRecallParts(afterReceipt);
+    if (cleaned !== afterReceipt) turnStrippedRecall = true;
+    accepted.push(cleaned);
     if (
       record?.info?.role === "assistant"
       && Number.isFinite(record?.info?.time?.completed)
       && record?.info?.finish !== "tool-calls"
     ) {
+      const slice = accepted.slice(turnStart);
+      if (turnStrippedRecall && !slice.some((item) => hasPersistablePartsMessage(item, { stripHookContextPrefix }))) {
+        const anchor = extractPartsDirAnchor(slice);
+        if (anchor != null) pendingDirAnchor = anchor;
+        accepted.length = turnStart;
+      } else if (pendingDirAnchor != null && slice.some((item) => hasPersistablePartsMessage(item, { stripHookContextPrefix }))) {
+        const anchored = applyPartsDirAnchorToSlice(slice, pendingDirAnchor, { stripHookContextPrefix });
+        accepted.splice(turnStart, slice.length, ...anchored);
+        pendingDirAnchor = null;
+      }
       boundaries.push({ consumedCount: index + 1, recordCount: accepted.length });
+      turnStart = accepted.length;
+      turnStrippedRecall = false;
     }
   }
-  return completedTurns(accepted, boundaries);
+  const result = completedTurns(accepted, boundaries);
+  return pendingDirAnchor != null
+    ? { ...result, carryCwdAnchor: { kind: "parts", anchor: pendingDirAnchor, stripHookContextPrefix } }
+    : result;
 }
 
 export class TranscriptMirror {

@@ -1,6 +1,7 @@
 """Conversation 原始消息与可重建历史过程摘要的数据契约。"""
 
 from habitus.pre.conversation.adapters import (
+    AllStrippedBatchError,
     AnthropicMessagesConversationAdapter,
     ClaudeCodeConversationAdapter,
     CodexRolloutConversationAdapter,
@@ -14,6 +15,7 @@ from habitus.pre.conversation.adapters import (
     OpenAIResponsesConversationAdapter,
     OpenClawConversationAdapter,
     OpenCodeConversationAdapter,
+    PiAllStrippedBatchError,
     PiConversationAdapter,
     ZCodeConversationAdapter,
 )
@@ -43,6 +45,7 @@ from habitus.pre.conversation.summaries import (
 )
 
 __all__ = [
+    "AllStrippedBatchError",
     "AnthropicMessagesConversationAdapter",
     "ClaudeCodeConversationAdapter",
     "CodexRolloutConversationAdapter",
@@ -56,6 +59,7 @@ __all__ = [
     "OpenAIResponsesConversationAdapter",
     "OpenClawConversationAdapter",
     "OpenCodeConversationAdapter",
+    "PiAllStrippedBatchError",
     "PiConversationAdapter",
     "ZCodeConversationAdapter",
     "QUESTION_REPLY_TAG",

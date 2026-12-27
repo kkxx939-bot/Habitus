@@ -2,7 +2,7 @@ import { stripInjectionReceipts } from "./shared/injection-receipt.mjs";
 import { readJsonlDelta } from "./shared/jsonl.mjs";
 import { completedTurns, safeIdentifier } from "./shared/host-adapter.mjs";
 import { QUESTION_TOOL } from "./question-tool.mjs";
-import { RECALL_WORKSPACE_TOOL } from "./recall-tool.mjs";
+import { isRecallWorkspaceTool, normalizeStrictCwd } from "./shared/recall-workspace.mjs";
 import { renderPiReminderInstruction } from "./reminder-prompt.mjs";
 
 // pi 自己把会话落成 JSONL（`~/.pi/agent/sessions/.../<时刻>_<会话 id>.jsonl`，只追加；迁移、分叉时整份重写，游标按前缀认出来）：
@@ -36,7 +36,7 @@ function collectRecallCallIds(records) {
     const content = record.message?.content;
     if (!Array.isArray(content)) continue;
     for (const block of content) {
-      if (block?.type === "toolCall" && block?.name === RECALL_WORKSPACE_TOOL && typeof block?.id === "string" && block.id.trim()) {
+      if (block?.type === "toolCall" && isRecallWorkspaceTool(block?.name) && typeof block?.id === "string" && block.id.trim()) {
         ids.add(block.id.trim());
       }
     }
@@ -49,11 +49,11 @@ function stripRecallRecord(record, recallCallIds, isBoundary) {
   const msg = record.message;
   if (msg.role === "toolResult") {
     const callId = typeof msg.toolCallId === "string" ? msg.toolCallId.trim() : "";
-    if (msg.toolName === RECALL_WORKSPACE_TOOL || (callId && recallCallIds.has(callId))) return null;
+    if (isRecallWorkspaceTool(msg.toolName) || (callId && recallCallIds.has(callId))) return null;
     return record;
   }
   if (msg.role === "assistant" && Array.isArray(msg.content)) {
-    const filtered = msg.content.filter((block) => !(block?.type === "toolCall" && block?.name === RECALL_WORKSPACE_TOOL));
+    const filtered = msg.content.filter((block) => !(block?.type === "toolCall" && isRecallWorkspaceTool(block?.name)));
     if (filtered.length === msg.content.length) return record;
     if (filtered.length > 0) return { ...record, message: { ...msg, content: filtered } };
     // 终态助手记录（stop/error/length 且未重试）即使被剥空也保留骨架，确保后端准确关闭 in_turn 与保留 stopReason
@@ -80,7 +80,7 @@ function isPersistableRecord(record, retried) {
     }
     if (typeof msg.content === "string" && msg.content.trim()) return true;
     const stop = msg.stopReason;
-    return ["error", "length"].includes(stop) && !retried.has(record.id);
+    return (["error", "length", "aborted"].includes(stop) || Boolean(msg.errorMessage || msg.error)) && !retried.has(record.id);
   }
   return false;
 }
@@ -91,6 +91,7 @@ function selectCompleted(records, injectionReceipts) {
   const accepted = [];
   const boundaries = [];
   let turnStart = 0;
+  let pendingSessionHeader = null;
   for (let index = 0; index < records.length; index += 1) {
     const record = records[index];
     if (record == null) continue;
@@ -101,26 +102,33 @@ function selectCompleted(records, injectionReceipts) {
     if (isBoundary) {
       const slice = accepted.slice(turnStart);
       if (!slice.some((item) => isPersistableRecord(item, retried))) {
+        const sessionHeader = slice.find((item) => item?.type === "session" && Object.prototype.hasOwnProperty.call(item, "cwd"));
+        if (sessionHeader && !pendingSessionHeader) pendingSessionHeader = sessionHeader;
         accepted.length = turnStart;
+      } else if (pendingSessionHeader) {
+        accepted.splice(turnStart, 0, pendingSessionHeader);
+        pendingSessionHeader = null;
       }
       boundaries.push({ consumedCount: index + 1, recordCount: accepted.length });
       turnStart = accepted.length;
     }
   }
-  return completedTurns(accepted, boundaries);
+  const result = completedTurns(accepted, boundaries);
+  return pendingSessionHeader ? { ...result, carryRecords: [pendingSessionHeader] } : result;
 }
 
 export const hostAdapter = Object.freeze({
   host: "pi",
   protocol: "pi",
   requireWorkspaceScope: true,
+  isolateReminderBudget: true,
   // pi 没有内置的提问工具：插件注册的那一个（scripts/question-tool.mjs）
   questionTool: QUESTION_TOOL,
   renderReminderInstruction: renderPiReminderInstruction,
   nativeSessionId(input) { return safeIdentifier(input?.session_id); },
   conversationId(input) { return `pi-${this.nativeSessionId(input)}`; },
   prompt(input) { return typeof input?.prompt === "string" ? input.prompt.trim() : ""; },
-  cwd(input) { return typeof input?.cwd === "string" && input.cwd.trim() ? input.cwd.trim() : null; },
+  cwd(input) { return normalizeStrictCwd(input?.cwd); },
   successOutput() { return {}; },
   contextOutput(context) { return { context }; },
   transcriptPath(input) {

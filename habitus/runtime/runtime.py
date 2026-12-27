@@ -429,8 +429,7 @@ class Runtime:
             delivery_id=delivery_id,
             cwd=cwd,
         )
-        contradicted = workspace_ingress.has_session_workspace_contradiction(protocol, payload, adaptation.batch, explicit_cwd=cwd)  # fmt: skip
-        with staged_workspaces(self.components.conversation, protocol, payload, adaptation.batch, contradicted=contradicted):  # fmt: skip
+        with staged_workspaces(self.components.conversation, protocol, payload, adaptation.batch, explicit_cwd=cwd):
             ingest = await self.append_conversation(
                 address,
                 adaptation.batch,

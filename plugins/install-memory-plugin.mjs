@@ -91,6 +91,27 @@ async function digestTree(path, logicalPath, hash) {
   hash.update(logicalPath).update("\0").update(await readFile(path)).update("\0");
 }
 
+function replacePluginRoot(value, pluginRoot) {
+  if (typeof value === "string") {
+    return value.includes("${PLUGIN_ROOT}") ? path.normalize(value.replaceAll("${PLUGIN_ROOT}", pluginRoot)) : value;
+  }
+  if (Array.isArray(value)) return value.map((item) => replacePluginRoot(item, pluginRoot));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, replacePluginRoot(v, pluginRoot)]));
+  }
+  return value;
+}
+
+async function expandStagedMcpConfig(stagedPluginDir, committedPluginDir) {
+  const mcpPath = join(stagedPluginDir, ".mcp.json");
+  let raw;
+  try { raw = await readFile(mcpPath, "utf8"); }
+  catch (error) { if (error?.code === "ENOENT") return; throw error; }
+  if (!raw.includes("${PLUGIN_ROOT}")) return;
+  const expanded = replacePluginRoot(JSON.parse(raw), committedPluginDir);
+  await writeFile(mcpPath, `${JSON.stringify(expanded, null, 2)}\n`, { mode: 0o600 });
+}
+
 async function stageMarketplace(root, sourceRoot, registry) {
   const parent = dirname(root);
   await mkdir(parent, { recursive: true, mode: 0o700 });
@@ -99,11 +120,13 @@ async function stageMarketplace(root, sourceRoot, registry) {
   try {
     const definitions = registry.list();
     for (const name of [...new Set(definitions.map((definition) => definition.pluginDirectory))]) {
-      await cp(join(sourceRoot, name), join(staging, "plugins", name), {
+      const stagedDir = join(staging, "plugins", name);
+      await cp(join(sourceRoot, name), stagedDir, {
         recursive: true,
         force: false,
         errorOnExist: true,
       });
+      await expandStagedMcpConfig(stagedDir, join(root, "plugins", name));
     }
     for (const definition of definitions.filter((item) => item.marketplaceManifest)) {
       const destination = join(staging, definition.marketplaceManifest.path);

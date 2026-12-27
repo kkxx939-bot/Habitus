@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
 
@@ -110,6 +111,23 @@ def _bind(
     return bound
 
 
+_REQUEST_ID_LIKE = re.compile(r"^[a-z0-9]+[._\-\s]\d{8}[._\-\s].+", re.IGNORECASE)
+
+
+def _canonical_snake_request_id(value: str) -> str:
+    return value.strip().replace(".", "_").replace("-", "_").lower()
+
+
+def _looks_like_request_id(question_id: str, eligible: Sequence[ClaimRecord]) -> bool:
+    stripped = question_id.strip()
+    if _REQUEST_ID_LIKE.fullmatch(stripped):
+        return True
+    collapsed = re.sub(r"[^a-z0-9]+", "_", stripped.lower()).strip("_")
+    return bool(collapsed) and any(
+        _canonical_snake_request_id(claim.request.request_id) == collapsed for claim in eligible
+    )
+
+
 def _match_question(
     eligible: Sequence[ClaimRecord],
     question_id: str | None,
@@ -122,6 +140,17 @@ def _match_question(
         by_id = [claim for claim in eligible if claim.request.request_id == question_id]
         if by_id or host == "pi":
             return by_id
+        if host == "codex" and _looks_like_request_id(question_id, eligible):
+            if not re.fullmatch(r"[a-z0-9_]{6,}", question_id):
+                return []
+            verbatim = question_text.strip()
+            return [
+                claim
+                for claim in eligible
+                if _canonical_snake_request_id(claim.request.request_id) == question_id
+                and bool(verbatim)
+                and claim.request.text.strip() == verbatim
+            ]
     wanted = normalize_question_text(question_text)
     if not wanted:
         return []
@@ -162,7 +191,10 @@ def _result(mine: Sequence[ClaimRecord], result: ObservedToolResult, protocol: s
             continue
         touched = confirm_asked(claim, _asked(binding, now))
         if outcome.polarity is not None:
-            touched = _respond(claim, binding, outcome.polarity, result.occurred_at, now) or touched
+            touched = (
+                _respond(claim, binding, outcome.polarity, result.occurred_at, now, answer_key=outcome.answer_key)
+                or touched
+            )
         if touched:
             changed.append(claim)
     return changed
@@ -226,7 +258,16 @@ def _asked(binding: Binding, now: datetime) -> Asked:
     )
 
 
-def _respond(claim: ClaimRecord, binding: Binding, polarity: str, at: datetime, now: datetime) -> bool:
+def _respond(
+    claim: ClaimRecord,
+    binding: Binding,
+    polarity: str,
+    at: datetime,
+    now: datetime,
+    *,
+    answer_key: str | None = None,
+) -> bool:
+    effective_qid = answer_key if answer_key is not None else binding.question_id
     response = Response(
         option_event_id(claim.request.request_id, binding.call_id, binding.question_index),
         polarity,
@@ -235,6 +276,9 @@ def _respond(claim: ClaimRecord, binding: Binding, polarity: str, at: datetime, 
         now,
         call_id=binding.call_id,
         question_index=binding.question_index,
+        question_id=effective_qid,
+        single_question=len(binding.call_questions) <= 1,
+        question_text=binding.question_text,
     )
     return add_response(claim, response, host=binding.host, session=binding.session)
 

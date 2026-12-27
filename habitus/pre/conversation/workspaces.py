@@ -23,9 +23,11 @@ from habitus.pre.conversation.adapters import (
     _claude_code_user_text,
     _kept_text_part,
     _responses_text,
+    _tool_result_content,
     _without_hook_context,
 )
 from habitus.pre.conversation.messages import ConversationBatch, ConversationMessageRole
+from habitus.pre.conversation.recall_strip import is_recall_tool_output, is_recall_workspace_tool
 
 #: 每句人话：（规范序号, 原样目录或 None, 这一句是否明确给了目录）。
 PromptCwd = tuple[int, str | None, bool]
@@ -38,13 +40,18 @@ class BatchWorkspaces:
     session_cwd: str | None
     prompt_cwds: tuple[PromptCwd, ...]
     session_explicit: bool = False
+    latest_cwd: str | None = None
+    latest_explicit: bool = False
+    message_cwds: tuple[PromptCwd, ...] = ()
 
     @property
     def empty(self) -> bool:
         return (
             not self.session_explicit
             and self.session_cwd is None
+            and not self.latest_explicit
             and not any(explicit for _seq, _cwd, explicit in self.prompt_cwds)
+            and not any(explicit for _seq, _cwd, explicit in self.message_cwds)
         )
 
 
@@ -76,6 +83,12 @@ def _text(value: object) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
+def _field_cwd(mapping: Mapping[str, object], key: str) -> tuple[str | None, bool]:
+    if key not in mapping:
+        return None, False
+    return _text(mapping.get(key)), True
+
+
 def _role(item: Mapping[str, object]) -> str:
     role = item.get("role")
     return role.strip().lower() if isinstance(role, str) else ""
@@ -100,48 +113,137 @@ def _align(batch: ConversationBatch, spoken: Sequence[_Spoken], session: str | N
 
 def _codex(records: tuple[Mapping[str, object], ...], payload: object, batch: ConversationBatch) -> BatchWorkspaces:
     current: str | None = None
-    given = False
-    session: str | None = None
-    header = False
+    given, session, header = False, None, False
     spoken: list[_Spoken] = []
+    emitted: list[tuple[ConversationMessageRole, str | None, bool]] = []
+    seen_calls: set[str] = set()
+    stripped_calls: set[str] = set()
     for record in records:
         item = record.get("payload")
         if not isinstance(item, Mapping):
             continue
-        if record.get("type") in {"session_meta", "turn_context"}:
+        rec_type = record.get("type")
+        if rec_type in {"session_meta", "turn_context"}:
             if "cwd" in item:
                 current, given = _text(item.get("cwd")), True
-                if record.get("type") == "session_meta":
+                if rec_type == "session_meta":
                     session, header = current, True
                 elif session is None and not header:
                     session = current
             continue
-        if record.get("type") != "response_item" or item.get("type") != "message":
-            continue
-        if _role(item) != "user":
-            continue
+        role = _codex_emitted_role(rec_type, item, emitted, seen_calls, stripped_calls)
+        if role is not None:
+            if role is ConversationMessageRole.PROMPT:
+                spoken.append((current, given))
+            emitted.append((role, current, given))
+    aligned = _align(batch, spoken, session, header)
+    msg_cwds = _codex_message_cwds(batch, emitted, session, header)
+    return BatchWorkspaces(
+        aligned.session_cwd,
+        aligned.prompt_cwds,
+        aligned.session_explicit,
+        latest_cwd=current,
+        latest_explicit=given,
+        message_cwds=msg_cwds,
+    )
+
+
+def _codex_emitted_role(
+    rec_type: object,
+    item: Mapping[str, object],
+    emitted: Sequence[tuple[ConversationMessageRole, str | None, bool]],
+    seen_calls: set[str],
+    stripped_calls: set[str],
+) -> ConversationMessageRole | None:
+    item_type = item.get("type")
+    if rec_type == "event_msg":
+        return ConversationMessageRole.COMPLETION if item_type == "sub_agent_activity" else None
+    if rec_type != "response_item":
+        return None
+    if item_type == "message":
+        role = _role(item)
+        if role not in {"user", "assistant"}:
+            return None
         content = _responses_text(item.get("content"))
-        if content and not CodexRolloutConversationAdapter.is_host_context(content):
-            spoken.append((current, given))
-    return _align(batch, spoken, session, header)
+        if role == "user":
+            return (
+                ConversationMessageRole.PROMPT
+                if content and not CodexRolloutConversationAdapter.is_host_context(content)
+                else None
+            )
+        closed = (
+            item.get("phase") == "final_answer"
+            and bool(emitted)
+            and emitted[-1][0] is not ConversationMessageRole.COMPLETION
+        )
+        return ConversationMessageRole.COMPLETION if content or closed else None
+    if item_type == "agent_message":
+        return ConversationMessageRole.COMPLETION if _responses_text(item.get("content")) else None
+    if item_type == "sub_agent_activity":
+        return ConversationMessageRole.COMPLETION
+    if item_type in {"function_call", "custom_tool_call", "tool_search_call"}:
+        cid = _text(item.get("call_id")) or _text(item.get("id"))
+        name = "tool_search" if item_type == "tool_search_call" else _text(item.get("name"))
+        if is_recall_workspace_tool(name):
+            if cid:
+                stripped_calls.add(cid)
+            return None
+        if cid:
+            seen_calls.add(cid)
+        return ConversationMessageRole.TOOL_CALL
+    if item_type in {"function_call_output", "custom_tool_call_output", "tool_search_output"}:
+        cid = _text(item.get("call_id")) or _text(item.get("id"))
+        out = (
+            {"tools": item.get("tools", [])}
+            if item_type == "tool_search_output"
+            else item.get("output", item.get("result"))
+        )
+        if (cid and cid in stripped_calls) or (
+            (not cid or cid not in seen_calls) and is_recall_tool_output(_tool_result_content(out))
+        ):
+            return None
+        return ConversationMessageRole.TOOL_RESULT
+    return None
+
+
+def _codex_message_cwds(
+    batch: ConversationBatch,
+    emitted: Sequence[tuple[ConversationMessageRole, str | None, bool]],
+    session: str | None,
+    header: bool,
+) -> tuple[PromptCwd, ...]:
+    if len(emitted) != len(batch.messages) or any(
+        role is not msg.role for (role, _cwd, _given), msg in zip(emitted, batch.messages, strict=True)
+    ):
+        return ()
+    anchors: list[PromptCwd] = []
+    last_cwd, last_given = (session, True) if header else (None, False)
+    for msg, (role, cwd, msg_given) in zip(batch.messages, emitted, strict=True):
+        if not msg_given:
+            continue
+        if role is ConversationMessageRole.PROMPT or not last_given or cwd != last_cwd:
+            anchors.append((msg.sequence, cwd, True))
+            last_cwd, last_given = cwd, True
+    return tuple(anchors)
 
 
 def _claude(records: tuple[Mapping[str, object], ...], payload: object, batch: ConversationBatch) -> BatchWorkspaces:
     kept = [r for r in records if r.get("type") in {"user", "assistant"} and r.get("isSidechain") is not True]
     kept = [r for r in kept if r.get("isMeta") is not True]
-    session = next((cwd for r in kept if (cwd := _text(r.get("cwd"))) is not None), None)
-    spoken: list[_Spoken] = []
-    latest = session
+    rows: list[tuple[str, str | None, bool, bool]] = []
     for record in kept:
-        own = _text(record.get("cwd"))
-        latest = own if own is not None else latest
         message = record.get("message")
-        if not isinstance(message, Mapping) or _role(message) != "user":
+        role = _role(message) if isinstance(message, Mapping) else ""
+        spoken = role == "user" and isinstance(message, Mapping) and _claude_user_spoken(record, message.get("content"))
+        cwd, given = _field_cwd(record, "cwd")
+        rows.append((role, cwd, given, spoken))
+    session = next((path for _role_name, path, given, _spoken in rows if given), None)
+    spoken_list: list[_Spoken] = []
+    for index, (_role_name, path, given, spoken) in enumerate(rows):
+        if not spoken:
             continue
-        content = message.get("content")
-        if _claude_user_spoken(record, content):
-            spoken.append((latest, latest is not None))
-    return _align(batch, spoken, session, False)
+        spoken_list.append((path, True) if given else _nearby_assistant_path(rows, index))
+    return _align(batch, spoken_list, session, False)
 
 
 def _claude_user_spoken(record: Mapping[str, object], content: object) -> bool:
@@ -153,17 +255,28 @@ def _claude_user_spoken(record: Mapping[str, object], content: object) -> bool:
     return any(isinstance(block, Mapping) and block.get("type") == "text" for block in blocks)
 
 
-def _opencode_path(info: Mapping[str, object]) -> str | None:
+def _opencode_path(info: Mapping[str, object]) -> tuple[str | None, bool]:
     path = info.get("path")
+    seen_null = False
     if isinstance(path, Mapping):
-        found = _text(path.get("root")) or _text(path.get("cwd"))
-        if found is not None:
-            return found
-    return _text(info.get("cwd"))
+        for key in ("root", "cwd"):
+            if key not in path:
+                continue
+            val = path.get(key)
+            if val is None:
+                seen_null = True
+                continue
+            return _text(val), True
+    if "cwd" in info:
+        val = info.get("cwd")
+        if val is not None:
+            return _text(val), True
+        seen_null = True
+    return (None, True) if seen_null else (None, False)
 
 
 def _opencode(records: tuple[Mapping[str, object], ...], payload: object, batch: ConversationBatch) -> BatchWorkspaces:
-    rows: list[tuple[str, str | None, bool]] = []
+    rows: list[tuple[str, str | None, bool, bool]] = []
     for record in records:
         info = record.get("info")
         if not isinstance(info, Mapping) or info.get("summary") is True or info.get("mode") == "compaction":
@@ -171,14 +284,14 @@ def _opencode(records: tuple[Mapping[str, object], ...], payload: object, batch:
         role = _role(info)
         parts = record.get("parts")
         spoken = isinstance(parts, Sequence) and any(isinstance(p, Mapping) and _kept_text_part(p) for p in parts)
-        rows.append((role, _opencode_path(info), role == "user" and spoken))
-    session = next((path for _kind, path, _spoken in rows if path is not None), None)
+        cwd, given = _opencode_path(info)
+        rows.append((role, cwd, given, role == "user" and spoken))
+    session = next((path for _kind, path, given, _spoken in rows if given), None)
     found: list[_Spoken] = []
-    for index, (_kind, path, spoken) in enumerate(rows):
+    for index, (_kind, path, given, spoken) in enumerate(rows):
         if not spoken:
             continue
-        near = path or _nearby_assistant_path(rows, index)
-        found.append((near, near is not None))
+        found.append((path, True) if given else _nearby_assistant_path(rows, index))
     return _align(batch, found, session, False)
 
 
@@ -187,22 +300,19 @@ def _zcode(records: tuple[Mapping[str, object], ...], payload: object, batch: Co
     return _opencode(tuple(item for item in unhooked if isinstance(item, Mapping)), payload, batch)
 
 
-def _nearby_assistant_path(rows: Sequence[tuple[str, str | None, bool]], index: int) -> str | None:
-    """人的消息没带目录时：同一轮后面紧接着的助手消息的，没有再取前面最近的助手消息的。"""
+def _nearby_assistant_path(rows: Sequence[tuple[str, str | None, bool, bool]], index: int) -> tuple[str | None, bool]:
+    """人的消息没带目录时，只取同一轮后面紧随的助手消息目录（含明确给出的空/非法目录），绝不跨轮倒借上一轮助手旧目录。"""
 
-    for role, path, _spoken in rows[index + 1 :]:
+    for role, path, given, _spoken in rows[index + 1 :]:
         if role == "user":
             break
-        if path is not None:
-            return path
-    for role, path, _spoken in reversed(rows[:index]):
-        if role == "assistant" and path is not None:
-            return path
-    return None
+        if given:
+            return path, True
+    return None, False
 
 
 def _pi(records: tuple[Mapping[str, object], ...], payload: object, batch: ConversationBatch) -> BatchWorkspaces:
-    header = next((r for r in records if r.get("type") == "session" and isinstance(r.get("cwd"), str)), None)
+    header = next((r for r in records if r.get("type") == "session" and "cwd" in r), None)
     if header is None:
         return _EMPTY
     cwd = _text(header.get("cwd"))
@@ -211,14 +321,16 @@ def _pi(records: tuple[Mapping[str, object], ...], payload: object, batch: Conve
 
 
 def _dsh(records: tuple[Mapping[str, object], ...], payload: object, batch: ConversationBatch) -> BatchWorkspaces:
-    cwd = _text(payload.get("cwd")) if isinstance(payload, Mapping) else None
+    cwd, given = _field_cwd(payload, "cwd") if isinstance(payload, Mapping) else (None, False)
     for record in records:
-        if cwd is not None:
+        if given:
             break
-        data = record.get("data")
         if record.get("type") == "session":
-            cwd = _text(record.get("cwd")) or (_text(data.get("cwd")) if isinstance(data, Mapping) else None)
-    if cwd is None:
+            cwd, given = _field_cwd(record, "cwd")
+            data = record.get("data")
+            if not given and isinstance(data, Mapping):
+                cwd, given = _field_cwd(data, "cwd")
+    if not given:
         return _EMPTY
     sequences = _prompts(batch)
     return BatchWorkspaces(cwd, ((sequences[0], cwd, True),) if sequences else (), True)

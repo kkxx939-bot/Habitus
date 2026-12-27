@@ -92,12 +92,11 @@ export class HabitusServiceClient {
   }
 
   recall(query, state, timeoutMs, options = {}) {
-    const body = {
-      query,
-      conversation_id: state.conversationId,
-      started_on: state.startedOn,
-    };
+    const body = { query };
+    if (state?.conversationId) body.conversation_id = state.conversationId;
+    if (state?.startedOn) body.started_on = state.startedOn;
     if (typeof options.cwd === "string" && options.cwd) body.cwd = options.cwd;
+    if (typeof options.scopeMode === "string" && options.scopeMode) body.scope_mode = options.scopeMode;
     if (typeof options.failClosed === "boolean") body.fail_closed = options.failClosed;
     if (typeof options.includeProfile === "boolean") body.include_profile = options.includeProfile;
     return this.request("/api/v1/memory/recall", {

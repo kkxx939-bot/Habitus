@@ -315,35 +315,72 @@ def test_opencode_messages_keep_typed_text_finished_tools_and_question_answers()
     """OpenCode：合成段（我们注入的上下文、它自己读文件的回执）不是他说的话；没结束的工具不收；提问工具的作答按
     ``"<题目>"="<作答>"`` 写成结果，与 Claude Code 同形。"""
 
-    question = {"questions": [{"question": "周四了，周报还没写。", "header": "提醒", "options": [{"label": "现在就做", "description": ""}]}]}
+    question = {
+        "questions": [
+            {
+                "question": "周四了，周报还没写。",
+                "header": "提醒",
+                "options": [{"label": "现在就做", "description": ""}],
+            }
+        ]
+    }
     records = [
         {
             "info": {"id": "msg_1", "role": "user", "sessionID": "ses_1", "time": {"created": 1792000000000}},
             "parts": [
-                {"type": "text", "text": "<habitus-memory-context receipt=\"x\">…</habitus-memory-context>", "synthetic": True},
+                {
+                    "type": "text",
+                    "text": '<habitus-memory-context receipt="x">…</habitus-memory-context>',
+                    "synthetic": True,
+                },
                 {"type": "text", "text": "帮我看看这个报错"},
             ],
         },
         {
-            "info": {"id": "msg_2", "role": "assistant", "sessionID": "ses_1", "time": {"created": 1792000001000, "completed": 1792000060000}},
+            "info": {
+                "id": "msg_2",
+                "role": "assistant",
+                "sessionID": "ses_1",
+                "time": {"created": 1792000001000, "completed": 1792000060000},
+            },
             "parts": [
                 {"type": "step-start"},
                 {"type": "reasoning", "text": "想一想"},
                 {
-                    "type": "tool", "callID": "call_q", "tool": "question",
+                    "type": "tool",
+                    "callID": "call_q",
+                    "tool": "question",
                     "state": {
-                        "status": "completed", "input": question, "title": "",
+                        "status": "completed",
+                        "input": question,
+                        "title": "",
                         "output": 'User has answered your questions: "周四了，周报还没写。"="这次不用". You can now continue.',
                         "metadata": {"answers": [["这次不用"]]},
                         "time": {"start": 1792000002000, "end": 1792000010000},
                     },
                 },
                 {
-                    "type": "tool", "callID": "call_b", "tool": "bash",
-                    "state": {"status": "error", "input": {"command": "pytest"}, "error": "exit 1", "time": {"start": 1792000011000, "end": 1792000012000}},
+                    "type": "tool",
+                    "callID": "call_b",
+                    "tool": "bash",
+                    "state": {
+                        "status": "error",
+                        "input": {"command": "pytest"},
+                        "error": "exit 1",
+                        "time": {"start": 1792000011000, "end": 1792000012000},
+                    },
                 },
-                {"type": "tool", "callID": "call_r", "tool": "read", "state": {"status": "running", "input": {}, "time": {"start": 1792000013000}}},
-                {"type": "text", "text": "看完了，是依赖版本不对。", "time": {"start": 1792000050000, "end": 1792000060000}},
+                {
+                    "type": "tool",
+                    "callID": "call_r",
+                    "tool": "read",
+                    "state": {"status": "running", "input": {}, "time": {"start": 1792000013000}},
+                },
+                {
+                    "type": "text",
+                    "text": "看完了，是依赖版本不对。",
+                    "time": {"start": 1792000050000, "end": 1792000060000},
+                },
             ],
         },
     ]
@@ -370,12 +407,24 @@ def test_opencode_compaction_summaries_are_not_agent_replies() -> None:
     """压缩写的摘要（summary 为真）不是 agent 对他说的话。"""
 
     records = [
-        {"info": {"id": "u", "role": "user", "time": {"created": 1792000000000}}, "parts": [{"type": "compaction", "auto": True}]},
         {
-            "info": {"id": "s", "role": "assistant", "summary": True, "mode": "compaction", "time": {"created": 1792000001000, "completed": 1792000002000}},
+            "info": {"id": "u", "role": "user", "time": {"created": 1792000000000}},
+            "parts": [{"type": "compaction", "auto": True}],
+        },
+        {
+            "info": {
+                "id": "s",
+                "role": "assistant",
+                "summary": True,
+                "mode": "compaction",
+                "time": {"created": 1792000001000, "completed": 1792000002000},
+            },
             "parts": [{"type": "text", "text": "## Summary\n之前在改登录页"}],
         },
-        {"info": {"id": "u2", "role": "user", "time": {"created": 1792000003000}}, "parts": [{"type": "text", "text": "继续改"}]},
+        {
+            "info": {"id": "u2", "role": "user", "time": {"created": 1792000003000}},
+            "parts": [{"type": "text", "text": "继续改"}],
+        },
     ]
     result = ConversationAdapterRegistry.with_builtins().adapt("opencode", {"records": records}, context())
     assert [item.content for item in result.batch.messages] == ["继续改"]
@@ -384,7 +433,9 @@ def test_opencode_compaction_summaries_are_not_agent_replies() -> None:
 def test_opencode_timestamps_out_of_range_are_protocol_errors() -> None:
     """坏时间戳按协议错误拒收（400），不当成服务内部错误（500）。"""
 
-    records = [{"info": {"id": "m", "role": "user", "time": {"created": 10**20}}, "parts": [{"type": "text", "text": "x"}]}]
+    records = [
+        {"info": {"id": "m", "role": "user", "time": {"created": 10**20}}, "parts": [{"type": "text", "text": "x"}]}
+    ]
     with pytest.raises(ConversationProtocolError, match="out of range"):
         ConversationAdapterRegistry.with_builtins().adapt("opencode", {"records": records}, context())
 
@@ -397,10 +448,20 @@ def test_each_harness_protocol_declares_its_host_and_question_tools() -> None:
     registry = ConversationAdapterRegistry.with_builtins()
     assert registry.host("codex_rollout") == "codex" and registry.host("CLAUDE_CODE") == "claude-code"
     assert registry.host("openai_chat_completions") is None and registry.host("nope") is None
-    assert [tool.tool for tool in registry.question_tools("codex_rollout")] == ["request_user_input", "request_user_input_async"]
+    assert [tool.tool for tool in registry.question_tools("codex_rollout")] == [
+        "request_user_input",
+        "request_user_input_async",
+    ]
     assert registry.question_tools("opencode") == (QuestionTool("opencode", "question", "question"),)
     assert registry.question_tools("openai_chat_completions") == ()
-    assert {tool.host for tool in registry.question_tools()} == {"codex", "claude-code", "opencode", "pi", "zcode", "dsh"}
+    assert {tool.host for tool in registry.question_tools()} == {
+        "codex",
+        "claude-code",
+        "opencode",
+        "pi",
+        "zcode",
+        "dsh",
+    }
     with pytest.raises(ValueError):
         QuestionTool("codex", " ", "title")
 
@@ -411,22 +472,92 @@ def test_pi_session_entries_keep_spoken_text_tools_and_the_ask_user_answer() -> 
 
     records = [
         {"type": "session", "version": 3, "id": "s1", "timestamp": "2026-10-22T07:00:00Z", "cwd": "/w"},
-        {"type": "model_change", "id": "a", "parentId": None, "timestamp": "2026-10-22T07:00:00Z", "provider": "x", "modelId": "y"},
-        {"type": "message", "id": "b", "parentId": "a", "timestamp": "2026-10-22T07:00:01Z",
-         "message": {"role": "user", "content": [{"type": "text", "text": "帮我看看这个报错"}], "timestamp": 1792998001000}},
-        {"type": "message", "id": "c", "parentId": "b", "timestamp": "2026-10-22T07:00:01Z",
-         "message": {"role": "custom", "customType": "habitus-memory", "content": "<habitus-memory-context>…", "display": False, "timestamp": 1792998001000}},
-        {"type": "message", "id": "d", "parentId": "c", "timestamp": "2026-10-22T07:00:05Z",
-         "message": {"role": "assistant", "stopReason": "toolUse", "timestamp": 1792998002000, "content": [
-             {"type": "thinking", "thinking": "想一想"},
-             {"type": "toolCall", "id": "call_q", "name": "ask_user", "arguments": {"questions": [{"question": "周报还没写。", "options": [{"label": "现在就做"}]}]}},
-         ]}},
-        {"type": "message", "id": "e", "parentId": "d", "timestamp": "2026-10-22T07:00:09Z",
-         "message": {"role": "toolResult", "toolCallId": "call_q", "toolName": "ask_user", "isError": False, "timestamp": 1792998009000,
-                     "content": [{"type": "text", "text": '"周报还没写。"="这次不用"'}]}},
-        {"type": "compaction", "id": "f", "parentId": "e", "timestamp": "2026-10-22T07:00:10Z", "summary": "…", "firstKeptEntryId": "b"},
-        {"type": "message", "id": "g", "parentId": "f", "timestamp": "2026-10-22T07:00:20Z",
-         "message": {"role": "assistant", "stopReason": "stop", "timestamp": 1792998011000, "content": [{"type": "text", "text": "看完了，是依赖版本不对。"}]}},
+        {
+            "type": "model_change",
+            "id": "a",
+            "parentId": None,
+            "timestamp": "2026-10-22T07:00:00Z",
+            "provider": "x",
+            "modelId": "y",
+        },
+        {
+            "type": "message",
+            "id": "b",
+            "parentId": "a",
+            "timestamp": "2026-10-22T07:00:01Z",
+            "message": {
+                "role": "user",
+                "content": [{"type": "text", "text": "帮我看看这个报错"}],
+                "timestamp": 1792998001000,
+            },
+        },
+        {
+            "type": "message",
+            "id": "c",
+            "parentId": "b",
+            "timestamp": "2026-10-22T07:00:01Z",
+            "message": {
+                "role": "custom",
+                "customType": "habitus-memory",
+                "content": "<habitus-memory-context>…",
+                "display": False,
+                "timestamp": 1792998001000,
+            },
+        },
+        {
+            "type": "message",
+            "id": "d",
+            "parentId": "c",
+            "timestamp": "2026-10-22T07:00:05Z",
+            "message": {
+                "role": "assistant",
+                "stopReason": "toolUse",
+                "timestamp": 1792998002000,
+                "content": [
+                    {"type": "thinking", "thinking": "想一想"},
+                    {
+                        "type": "toolCall",
+                        "id": "call_q",
+                        "name": "ask_user",
+                        "arguments": {"questions": [{"question": "周报还没写。", "options": [{"label": "现在就做"}]}]},
+                    },
+                ],
+            },
+        },
+        {
+            "type": "message",
+            "id": "e",
+            "parentId": "d",
+            "timestamp": "2026-10-22T07:00:09Z",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_q",
+                "toolName": "ask_user",
+                "isError": False,
+                "timestamp": 1792998009000,
+                "content": [{"type": "text", "text": '"周报还没写。"="这次不用"'}],
+            },
+        },
+        {
+            "type": "compaction",
+            "id": "f",
+            "parentId": "e",
+            "timestamp": "2026-10-22T07:00:10Z",
+            "summary": "…",
+            "firstKeptEntryId": "b",
+        },
+        {
+            "type": "message",
+            "id": "g",
+            "parentId": "f",
+            "timestamp": "2026-10-22T07:00:20Z",
+            "message": {
+                "role": "assistant",
+                "stopReason": "stop",
+                "timestamp": 1792998011000,
+                "content": [{"type": "text", "text": "看完了，是依赖版本不对。"}],
+            },
+        },
     ]
     result = ConversationAdapterRegistry.with_builtins().adapt("pi", {"records": records}, context())
     messages = result.batch.messages
@@ -460,9 +591,13 @@ def test_zcode_messages_read_like_opencode_with_ask_user_question_and_no_hook_co
             "info": {"id": "m2", "role": "assistant", "time": {"created": 1792000001000, "completed": 1792000060000}},
             "parts": [
                 {
-                    "type": "tool", "callID": "call_q", "tool": "AskUserQuestion",
+                    "type": "tool",
+                    "callID": "call_q",
+                    "tool": "AskUserQuestion",
                     "state": {
-                        "status": "completed", "input": {"questions": [{"question": "周报还没写。"}]}, "metadata": {},
+                        "status": "completed",
+                        "input": {"questions": [{"question": "周报还没写。"}]},
+                        "metadata": {},
                         "output": 'User has answered your questions: "周报还没写。"="现在就做". You can now continue with the user\'s answers in mind.',
                         "time": {"start": 1792000002000, "end": 1792000010000},
                     },
@@ -475,32 +610,113 @@ def test_zcode_messages_read_like_opencode_with_ask_user_question_and_no_hook_co
     messages = registry.adapt("zcode", {"records": records}, context()).batch.messages
     assert [item.content for item in messages if item.role is ConversationMessageRole.PROMPT] == ["帮我看看这个报错"]
     assert '"周报还没写。"="现在就做"' in messages[2].content
-    assert registry.host("zcode") == "zcode" and [tool.tool for tool in registry.question_tools("zcode")] == ["AskUserQuestion"]
+    assert registry.host("zcode") == "zcode" and [tool.tool for tool in registry.question_tools("zcode")] == [
+        "AskUserQuestion"
+    ]
 
 
 def test_deepseek_harness_events_keep_human_text_tools_and_structured_question_answers() -> None:
     """DeepSeek Harness 的日志事件：只有人亲手输入（source.kind user）算他说的话，hook 桥注入的上下文不算；tool-call 块是调用、
-    tool/call 事件重复不收；ask_user_question 的结构化作答按题目 id 配回成 ``"<题目>"="<作答>"``。"""
+    tool/call 事件重复不收；ask_user_question 的结构化作答原样保留 JSON（保留 id 与显式 custom），与跨批口径一致。"""
 
-    question_args = json.dumps({"questions": [{"id": "q1", "question": "周报还没写。", "options": [{"label": "现在就做"}]}]}, ensure_ascii=False)
+    question_args = json.dumps(
+        {"questions": [{"id": "q1", "question": "周报还没写。", "options": [{"label": "现在就做"}]}]},
+        ensure_ascii=False,
+    )
     records = [
         {"id": "s1", "createdAt": "2026-10-22T07:00:00Z", "cwd": "/w"},
         {"type": "turn/start", "seq": 1, "time": 1792998000000, "data": {"turn": 1}},
-        {"type": "user/message", "seq": 2, "time": 1792998001000, "surfaceOp": "append",
-         "data": {"id": "u1", "role": "user", "source": {"kind": "user"}, "content": [{"type": "text", "text": "帮我看看这个报错"}]}},
-        {"type": "user/message", "seq": 3, "time": 1792998001000, "surfaceOp": "append",
-         "data": {"id": "u2", "role": "user", "source": {"kind": "hooks-claude-code"}, "content": [{"type": "text", "text": "<habitus-memory-context>…"}]}},
-        {"type": "assistant/message", "seq": 4, "time": 1792998002000, "surfaceOp": "append",
-         "data": {"turn": 1, "step": 1, "stream": [], "message": {"id": "a1", "role": "assistant", "source": {"kind": "model"}, "content": [
-             {"type": "reasoning", "text": "想一想"},
-             {"type": "tool-call", "id": "call_q", "name": "ask_user_question", "arguments": question_args},
-         ]}}},
-        {"type": "tool/call", "seq": 5, "time": 1792998002000, "data": {"turn": 1, "step": 1, "callId": "call_q", "name": "ask_user_question", "arguments": question_args}},
-        {"type": "tool/result", "seq": 6, "time": 1792998009000, "surfaceOp": "append",
-         "data": {"turn": 1, "step": 1, "message": {"id": "t1", "role": "tool", "toolCallId": "call_q", "source": {"kind": "tool"},
-                  "content": [{"type": "text", "text": json.dumps({"answers": [{"id": "q1", "selected": ["这次不用"]}]}, ensure_ascii=False)}]}}},
-        {"type": "assistant/message", "seq": 7, "time": 1792998011000, "surfaceOp": "append",
-         "data": {"turn": 1, "step": 2, "stream": [], "message": {"id": "a2", "role": "assistant", "source": {"kind": "model"}, "content": [{"type": "text", "text": "好，那先不写。"}]}}},
+        {
+            "type": "user/message",
+            "seq": 2,
+            "time": 1792998001000,
+            "surfaceOp": "append",
+            "data": {
+                "id": "u1",
+                "role": "user",
+                "source": {"kind": "user"},
+                "content": [{"type": "text", "text": "帮我看看这个报错"}],
+            },
+        },
+        {
+            "type": "user/message",
+            "seq": 3,
+            "time": 1792998001000,
+            "surfaceOp": "append",
+            "data": {
+                "id": "u2",
+                "role": "user",
+                "source": {"kind": "hooks-claude-code"},
+                "content": [{"type": "text", "text": "<habitus-memory-context>…"}],
+            },
+        },
+        {
+            "type": "assistant/message",
+            "seq": 4,
+            "time": 1792998002000,
+            "surfaceOp": "append",
+            "data": {
+                "turn": 1,
+                "step": 1,
+                "stream": [],
+                "message": {
+                    "id": "a1",
+                    "role": "assistant",
+                    "source": {"kind": "model"},
+                    "content": [
+                        {"type": "reasoning", "text": "想一想"},
+                        {"type": "tool-call", "id": "call_q", "name": "ask_user_question", "arguments": question_args},
+                    ],
+                },
+            },
+        },
+        {
+            "type": "tool/call",
+            "seq": 5,
+            "time": 1792998002000,
+            "data": {"turn": 1, "step": 1, "callId": "call_q", "name": "ask_user_question", "arguments": question_args},
+        },
+        {
+            "type": "tool/result",
+            "seq": 6,
+            "time": 1792998009000,
+            "surfaceOp": "append",
+            "data": {
+                "turn": 1,
+                "step": 1,
+                "message": {
+                    "id": "t1",
+                    "role": "tool",
+                    "toolCallId": "call_q",
+                    "source": {"kind": "tool"},
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": json.dumps(
+                                {"answers": [{"id": "q1", "selected": ["这次不用"]}]}, ensure_ascii=False
+                            ),
+                        }
+                    ],
+                },
+            },
+        },
+        {
+            "type": "assistant/message",
+            "seq": 7,
+            "time": 1792998011000,
+            "surfaceOp": "append",
+            "data": {
+                "turn": 1,
+                "step": 2,
+                "stream": [],
+                "message": {
+                    "id": "a2",
+                    "role": "assistant",
+                    "source": {"kind": "model"},
+                    "content": [{"type": "text", "text": "好，那先不写。"}],
+                },
+            },
+        },
         {"type": "turn/end", "seq": 8, "time": 1792998011000, "data": {"turn": 1, "reason": "completed"}},
     ]
     registry = ConversationAdapterRegistry.with_builtins()
@@ -514,10 +730,17 @@ def test_deepseek_harness_events_keep_human_text_tools_and_structured_question_a
     ]
     assert messages[0].content == "帮我看看这个报错"
     assert messages[1].tool_name == "ask_user_question"
-    assert messages[2].content == '"周报还没写。"="这次不用"' and messages[2].tool_name == "ask_user_question"
+    assert json.loads(messages[2].content) == {
+        "answers": [{"id": "q1", "question": "周报还没写。", "selected": ["这次不用"]}]
+    }
+    assert messages[2].tool_name == "ask_user_question"
     assert messages[0].occurred_at == datetime.fromtimestamp(1792998001, tz=UTC)
-    assert result.after_turn and result.ignored_items == 6  # 会话头、turn/start、注入的上下文、思考、tool/call、turn/end
-    assert registry.host("dsh") == "dsh" and [tool.tool for tool in registry.question_tools("dsh")] == ["ask_user_question"]
+    assert (
+        result.after_turn and result.ignored_items == 6
+    )  # 会话头、turn/start、注入的上下文、思考、tool/call、turn/end
+    assert registry.host("dsh") == "dsh" and [tool.tool for tool in registry.question_tools("dsh")] == [
+        "ask_user_question"
+    ]
 
 
 # ── 宿主时刻倒退（U1）：先后以转写顺序为准，时刻夹成不降 ────────────────────────────────────────────
@@ -526,13 +749,23 @@ _T = 1_790_000_000_000  # 毫秒
 
 
 def _opencode_user(text: str = "查一下") -> dict:
-    return {"info": {"role": "user", "time": {"created": _T}}, "parts": [{"type": "text", "text": text, "time": {"start": _T, "end": _T}}]}
+    return {
+        "info": {"role": "user", "time": {"created": _T}},
+        "parts": [{"type": "text", "text": text, "time": {"start": _T, "end": _T}}],
+    }
 
 
 def _opencode_tool(call_id: str, start: int, end: int) -> dict:
     return {
-        "type": "tool", "callID": call_id, "tool": "WebSearch",
-        "state": {"status": "completed", "input": {"q": call_id}, "output": f"r-{call_id}", "time": {"start": _T + start, "end": _T + end}},
+        "type": "tool",
+        "callID": call_id,
+        "tool": "WebSearch",
+        "state": {
+            "status": "completed",
+            "input": {"q": call_id},
+            "output": f"r-{call_id}",
+            "time": {"start": _T + start, "end": _T + end},
+        },
     }
 
 
@@ -556,16 +789,21 @@ def test_parallel_opencode_tools_and_a_text_part_that_ends_earlier_keep_transcri
             {"type": "text", "text": "读完了", "time": {"start": _T + 6700, "end": _T + 6709}},
         ],
     }
-    messages = ConversationAdapterRegistry.with_builtins().adapt(
-        protocol, {"records": [_opencode_user(), parallel, later_text]}, context()
-    ).batch.messages
+    messages = (
+        ConversationAdapterRegistry.with_builtins()
+        .adapt(protocol, {"records": [_opencode_user(), parallel, later_text]}, context())
+        .batch.messages
+    )
 
     assert [(item.role.value, item.tool_call_id) for item in messages] == [
         ("prompt", None),
-        ("tool_call", "a"), ("tool_result", "a"),
-        ("tool_call", "b"), ("tool_result", "b"),
+        ("tool_call", "a"),
+        ("tool_result", "a"),
+        ("tool_call", "b"),
+        ("tool_result", "b"),
         ("completion", None),
-        ("tool_call", "c"), ("tool_result", "c"),
+        ("tool_call", "c"),
+        ("tool_result", "c"),
         ("completion", None),
     ]
     assert [item.sequence for item in messages] == list(range(10, 19))
@@ -573,25 +811,61 @@ def test_parallel_opencode_tools_and_a_text_part_that_ends_earlier_keep_transcri
     at = lambda offset: datetime.fromtimestamp((_T + offset) / 1000, tz=UTC)  # noqa: E731
     # 早于上一条的夹到上一条，不早的照原样
     assert [item.occurred_at for item in messages] == [
-        at(0), at(100), at(5000), at(5000), at(5000), at(5200), at(6694), at(6738), at(6738)
+        at(0),
+        at(100),
+        at(5000),
+        at(5000),
+        at(5000),
+        at(5200),
+        at(6694),
+        at(6738),
+        at(6738),
     ]
 
 
 def test_claude_code_parallel_tool_results_written_a_few_ms_out_of_order_are_accepted() -> None:
     records = [
-        {"type": "user", "origin": {"kind": "human"}, "timestamp": "2026-10-01T00:00:00.000Z", "message": {"role": "user", "content": "读两个文件"}},
-        {"type": "assistant", "timestamp": "2026-10-01T00:00:01.000Z",
-         "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {"f": 1}}]}},
-        {"type": "assistant", "timestamp": "2026-10-01T00:00:01.100Z",
-         "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t2", "name": "Read", "input": {"f": 2}}]}},
-        {"type": "user", "timestamp": "2026-10-01T00:00:01.261Z",
-         "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "a"}]}},
-        {"type": "user", "timestamp": "2026-10-01T00:00:01.259Z",
-         "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t2", "content": "b"}]}},
-        {"type": "assistant", "timestamp": "2026-10-01T00:00:02.000Z",
-         "message": {"role": "assistant", "content": [{"type": "text", "text": "完成"}]}},
+        {
+            "type": "user",
+            "origin": {"kind": "human"},
+            "timestamp": "2026-10-01T00:00:00.000Z",
+            "message": {"role": "user", "content": "读两个文件"},
+        },
+        {
+            "type": "assistant",
+            "timestamp": "2026-10-01T00:00:01.000Z",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {"f": 1}}],
+            },
+        },
+        {
+            "type": "assistant",
+            "timestamp": "2026-10-01T00:00:01.100Z",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "t2", "name": "Read", "input": {"f": 2}}],
+            },
+        },
+        {
+            "type": "user",
+            "timestamp": "2026-10-01T00:00:01.261Z",
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "a"}]},
+        },
+        {
+            "type": "user",
+            "timestamp": "2026-10-01T00:00:01.259Z",
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t2", "content": "b"}]},
+        },
+        {
+            "type": "assistant",
+            "timestamp": "2026-10-01T00:00:02.000Z",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "完成"}]},
+        },
     ]
-    messages = ConversationAdapterRegistry.with_builtins().adapt("claude_code", {"records": records}, context()).batch.messages
+    messages = (
+        ConversationAdapterRegistry.with_builtins().adapt("claude_code", {"records": records}, context()).batch.messages
+    )
 
     assert [(item.role.value, item.tool_call_id, item.content) for item in messages[3:5]] == [
         ("tool_result", "t1", "a"),
@@ -605,10 +879,24 @@ def test_claude_code_parallel_tool_results_written_a_few_ms_out_of_order_are_acc
 
 
 def test_message_identity_does_not_depend_on_ignored_records_in_the_payload() -> None:
-    meta = {"type": "user", "isMeta": True, "timestamp": "2026-10-01T00:00:00Z", "message": {"role": "user", "content": "<local-command-caveat>x"}}
+    meta = {
+        "type": "user",
+        "isMeta": True,
+        "timestamp": "2026-10-01T00:00:00Z",
+        "message": {"role": "user", "content": "<local-command-caveat>x"},
+    }
     turn = [
-        {"type": "user", "origin": {"kind": "human"}, "timestamp": "2026-10-01T00:00:01Z", "message": {"role": "user", "content": "你好"}},
-        {"type": "assistant", "timestamp": "2026-10-01T00:00:02Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "在"}]}},
+        {
+            "type": "user",
+            "origin": {"kind": "human"},
+            "timestamp": "2026-10-01T00:00:01Z",
+            "message": {"role": "user", "content": "你好"},
+        },
+        {
+            "type": "assistant",
+            "timestamp": "2026-10-01T00:00:02Z",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "在"}]},
+        },
     ]
     registry = ConversationAdapterRegistry.with_builtins()
     with_meta = registry.adapt("claude_code", {"records": [meta, *turn]}, context()).batch.messages
@@ -620,8 +908,12 @@ def test_message_identity_does_not_depend_on_ignored_records_in_the_payload() ->
 def test_the_same_words_at_two_sequences_of_one_conversation_have_two_identities() -> None:
     registry = ConversationAdapterRegistry.with_builtins()
     payload = {"messages": [{"role": "user", "content": "继续"}]}
-    first = registry.adapt("openai_chat_completions", payload, ConversationAdapterContext("c", 0, datetime(2026, 10, 1, tzinfo=UTC)))
-    later = registry.adapt("openai_chat_completions", payload, ConversationAdapterContext("c", 5, datetime(2026, 10, 1, tzinfo=UTC)))
+    first = registry.adapt(
+        "openai_chat_completions", payload, ConversationAdapterContext("c", 0, datetime(2026, 10, 1, tzinfo=UTC))
+    )
+    later = registry.adapt(
+        "openai_chat_completions", payload, ConversationAdapterContext("c", 5, datetime(2026, 10, 1, tzinfo=UTC))
+    )
 
     assert first.batch.messages[0].message_id != later.batch.messages[0].message_id
 
@@ -630,7 +922,9 @@ def test_the_same_words_at_two_sequences_of_one_conversation_have_two_identities
 
 
 def _spoken(protocol: str, records: list) -> list[tuple[str, str]]:
-    messages = ConversationAdapterRegistry.with_builtins().adapt(protocol, {"records": records}, context()).batch.messages
+    messages = (
+        ConversationAdapterRegistry.with_builtins().adapt(protocol, {"records": records}, context()).batch.messages
+    )
     return [(item.role.value, str(item.content)) for item in messages]
 
 
@@ -648,11 +942,17 @@ def test_claude_code_meta_records_are_not_his_words() -> None:
 @pytest.mark.parametrize("event", ["UserPromptSubmit", "SessionStart", "Stop"])
 def test_every_zcode_hook_context_line_is_not_his_words(event: str) -> None:
     records = [
-        {"info": {"role": "user", "time": {"created": _T}}, "parts": [
-            {"type": "text", "text": f"{event} hook additional context: x", "time": {"end": _T}},
-            {"type": "text", "text": "真话", "time": {"end": _T}},
-        ]},
-        {"info": {"role": "assistant", "time": {"created": _T + 1}}, "parts": [{"type": "text", "text": "答", "time": {"end": _T + 2}}]},
+        {
+            "info": {"role": "user", "time": {"created": _T}},
+            "parts": [
+                {"type": "text", "text": f"{event} hook additional context: x", "time": {"end": _T}},
+                {"type": "text", "text": "真话", "time": {"end": _T}},
+            ],
+        },
+        {
+            "info": {"role": "assistant", "time": {"created": _T + 1}},
+            "parts": [{"type": "text", "text": "答", "time": {"end": _T + 2}}],
+        },
     ]
     assert _spoken("zcode", records) == [("prompt", "真话"), ("completion", "答")]
 
@@ -660,8 +960,14 @@ def test_every_zcode_hook_context_line_is_not_his_words(event: str) -> None:
 def test_an_opencode_summary_flagged_message_is_not_an_agent_reply() -> None:
     records = [
         _opencode_user("问"),
-        {"info": {"role": "assistant", "summary": True, "time": {"created": _T + 1}}, "parts": [{"type": "text", "text": "压缩摘要", "time": {"end": _T + 2}}]},
-        {"info": {"role": "assistant", "time": {"created": _T + 3}}, "parts": [{"type": "text", "text": "答", "time": {"end": _T + 4}}]},
+        {
+            "info": {"role": "assistant", "summary": True, "time": {"created": _T + 1}},
+            "parts": [{"type": "text", "text": "压缩摘要", "time": {"end": _T + 2}}],
+        },
+        {
+            "info": {"role": "assistant", "time": {"created": _T + 3}},
+            "parts": [{"type": "text", "text": "答", "time": {"end": _T + 4}}],
+        },
     ]
     assert _spoken("opencode", records) == [("prompt", "问"), ("completion", "答")]
 
@@ -669,7 +975,11 @@ def test_an_opencode_summary_flagged_message_is_not_an_agent_reply() -> None:
 def test_a_late_deepseek_harness_question_reply_is_his_words() -> None:
     records = [
         {"type": "user/message", "time": _T, "data": {"source": {"kind": "user"}, "content": "问"}},
-        {"type": "assistant/message", "time": _T + 1, "data": {"message": {"content": [{"type": "text", "text": "要不要?"}]}}},
+        {
+            "type": "assistant/message",
+            "time": _T + 1,
+            "data": {"message": {"content": [{"type": "text", "text": "要不要?"}]}},
+        },
         {"type": "user/message", "time": _T + 2, "data": {"source": {"kind": "user-question-reply"}, "content": "要"}},
     ]
     assert _spoken("dsh", records) == [("prompt", "问"), ("completion", "要不要?"), ("prompt", "要")]
@@ -681,23 +991,34 @@ def test_a_late_deepseek_harness_question_reply_is_his_words() -> None:
 def test_codex_shell_commands_and_aborted_turn_notes_are_not_his_words(text: str) -> None:
     records = [
         {"type": "event_msg", "timestamp": "2026-10-01T00:00:00Z", "payload": {"type": "task_started"}},
-        {"type": "response_item", "timestamp": "2026-10-01T00:00:01Z",
-         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "做事"}]}},
-        {"type": "response_item", "timestamp": "2026-10-01T00:00:02Z",
-         "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "好"}]}},
-        {"type": "response_item", "timestamp": "2026-10-01T00:00:03Z",
-         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}},
+        {
+            "type": "response_item",
+            "timestamp": "2026-10-01T00:00:01Z",
+            "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "做事"}]},
+        },
+        {
+            "type": "response_item",
+            "timestamp": "2026-10-01T00:00:02Z",
+            "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "好"}]},
+        },
+        {
+            "type": "response_item",
+            "timestamp": "2026-10-01T00:00:03Z",
+            "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
+        },
     ]
     assert _spoken("codex_rollout", records) == [("prompt", "做事"), ("completion", "好")]
 
 
 @pytest.mark.parametrize("status", ["cancelled", "canceled"])
 def test_a_cancelled_tool_result_keeps_its_terminal_status(status: str) -> None:
-    payload = {"items": [
-        {"type": "message", "role": "user", "content": "x"},
-        {"type": "function_call", "call_id": "1", "name": "f", "arguments": "{}"},
-        {"type": "function_call_output", "call_id": "1", "output": "stop", "status": status},
-    ]}
+    payload = {
+        "items": [
+            {"type": "message", "role": "user", "content": "x"},
+            {"type": "function_call", "call_id": "1", "name": "f", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "1", "output": "stop", "status": status},
+        ]
+    }
     messages = ConversationAdapterRegistry.with_builtins().adapt("openai_responses", payload, context()).batch.messages
     assert messages[-1].tool_status is ConversationToolResultStatus.CANCELLED
 
@@ -707,11 +1028,20 @@ def test_a_cancelled_tool_result_keeps_its_terminal_status(status: str) -> None:
 
 @pytest.mark.parametrize("protocol", ["opencode", "zcode"])
 def test_an_assistant_message_that_ended_in_a_host_error_becomes_the_turn_s_reply(protocol: str) -> None:
-    error = {"name": "AiSdkModelAdapterError", "data": {"message": "exceed quota limit, api_key=sk-abc123", "code": "model_request_failed"}}
+    error = {
+        "name": "AiSdkModelAdapterError",
+        "data": {"message": "exceed quota limit, api_key=sk-abc123", "code": "model_request_failed"},
+    }
     records = [
         {"info": {"role": "user", "time": {"created": 1_791_469_998_000}}, "parts": [{"type": "text", "text": "继续"}]},
-        {"info": {"role": "assistant", "time": {"created": 1_791_469_998_188, "completed": 1_791_469_998_283}, "error": error},
-         "parts": [{"type": "step-start"}]},
+        {
+            "info": {
+                "role": "assistant",
+                "time": {"created": 1_791_469_998_188, "completed": 1_791_469_998_283},
+                "error": error,
+            },
+            "parts": [{"type": "step-start"}],
+        },
     ]
     adapted = ConversationAdapterRegistry.with_builtins().adapt(protocol, {"records": records}, context())
 
@@ -719,21 +1049,43 @@ def test_an_assistant_message_that_ended_in_a_host_error_becomes_the_turn_s_repl
         ("prompt", "继续"),
         ("completion", "[host error] AiSdkModelAdapterError: exceed quota limit, api_key=[REDACTED]"),
     ]
-    assert adapted.batch.messages[1].occurred_at == datetime(2026, 10, 8, 14, 33, 18, 283000, tzinfo=UTC)  # 取 info.time.completed
+    assert adapted.batch.messages[1].occurred_at == datetime(
+        2026, 10, 8, 14, 33, 18, 283000, tzinfo=UTC
+    )  # 取 info.time.completed
     assert adapted.after_turn
 
 
 def test_a_host_error_after_tools_closes_the_turn_after_the_last_result() -> None:
     records = [
         {"info": {"role": "user", "time": {"created": 1_000}}, "parts": [{"type": "text", "text": "看下目录"}]},
-        {"info": {"role": "assistant", "time": {"created": 1_100}}, "parts": [
-            {"type": "tool", "callID": "b1", "tool": "Bash",
-             "state": {"status": "completed", "input": {"command": "ls"}, "output": "a", "time": {"start": 1_200, "end": 1_300}}},
-        ]},
-        {"info": {"role": "assistant", "time": {"created": 1_400}, "error": {"name": "StartPlanBusyAutoRetryExhaustedError"}},
-         "parts": [{"type": "step-start"}]},
+        {
+            "info": {"role": "assistant", "time": {"created": 1_100}},
+            "parts": [
+                {
+                    "type": "tool",
+                    "callID": "b1",
+                    "tool": "Bash",
+                    "state": {
+                        "status": "completed",
+                        "input": {"command": "ls"},
+                        "output": "a",
+                        "time": {"start": 1_200, "end": 1_300},
+                    },
+                },
+            ],
+        },
+        {
+            "info": {
+                "role": "assistant",
+                "time": {"created": 1_400},
+                "error": {"name": "StartPlanBusyAutoRetryExhaustedError"},
+            },
+            "parts": [{"type": "step-start"}],
+        },
     ]
-    messages = ConversationAdapterRegistry.with_builtins().adapt("zcode", {"records": records}, context()).batch.messages
+    messages = (
+        ConversationAdapterRegistry.with_builtins().adapt("zcode", {"records": records}, context()).batch.messages
+    )
 
     assert [item.role.value for item in messages] == ["prompt", "tool_call", "tool_result", "completion"]
     assert messages[-1].content == "[host error] StartPlanBusyAutoRetryExhaustedError"
@@ -759,9 +1111,15 @@ def claude_code_host_messages() -> list[dict[str, object]]:
         user("<local-command-stdout>Set model to opus</local-command-stdout>"),
         user("跑一下全量回归", **human),
         assistant({"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "pytest"}}),
-        user("<task-notification><status>completed</status></task-notification>",
-             origin={"kind": "task-notification"}, turnOrigin="task_notification"),
-        {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}},
+        user(
+            "<task-notification><status>completed</status></task-notification>",
+            origin={"kind": "task-notification"},
+            turnOrigin="task_notification",
+        ),
+        {
+            "type": "user",
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]},
+        },
         user("[Request interrupted by user]"),
         user("先别跑了", **human),
         assistant({"type": "text", "text": "已停。"}),
@@ -775,9 +1133,11 @@ def claude_code_host_messages() -> list[dict[str, object]]:
 
 
 def test_claude_code_keeps_only_his_words_by_the_host_s_own_marks() -> None:
-    messages = ConversationAdapterRegistry.with_builtins().adapt(
-        "claude_code", {"records": claude_code_host_messages()}, context()
-    ).batch.messages
+    messages = (
+        ConversationAdapterRegistry.with_builtins()
+        .adapt("claude_code", {"records": claude_code_host_messages()}, context())
+        .batch.messages
+    )
 
     assert [(item.role.value, str(item.content)[:20], item.mid_turn) for item in messages] == [
         ("prompt", "跑一下全量回归", False),
@@ -802,45 +1162,92 @@ def _two_text_blocks(protocol: str) -> object:
 
     anthropic = [{"type": "text", "text": _FIRST}, {"type": "text", "text": _SECOND}]
     opencode = [
-        {"info": {"role": "user", "time": {"created": _T}}, "parts": [{"type": "text", "text": _FIRST}, {"type": "text", "text": _SECOND}]},
+        {
+            "info": {"role": "user", "time": {"created": _T}},
+            "parts": [{"type": "text", "text": _FIRST}, {"type": "text", "text": _SECOND}],
+        },
         {"info": {"role": "assistant", "time": {"created": _T + 1}}, "parts": [{"type": "text", "text": "好的"}]},
     ]
     payloads: dict[str, object] = {
-        "openai_chat_completions": {"messages": [{"role": "user", "content": anthropic}, {"role": "assistant", "content": "好的"}]},
-        "openai_responses": {"items": [
-            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": _FIRST}, {"type": "input_text", "text": _SECOND}]},
-            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "好的"}]},
-        ]},
-        "anthropic_messages": {"messages": [
-            {"role": "user", "content": anthropic},
-            {"role": "assistant", "content": [{"type": "text", "text": "好的"}]},
-        ]},
-        "codex_rollout": {"records": [
-            {"type": "event_msg", "timestamp": "2026-10-01T00:00:00Z", "payload": {"type": "task_started"}},
-            {"type": "response_item", "timestamp": "2026-10-01T00:00:01Z", "payload": {
-                "type": "message", "role": "user",
-                "content": [{"type": "input_text", "text": _FIRST}, {"type": "input_text", "text": _SECOND}]}},
-            {"type": "response_item", "timestamp": "2026-10-01T00:00:02Z",
-             "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "好的"}]}},
-        ]},
-        "claude_code": {"records": [
-            {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": anthropic}},
-            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "好的"}]}},
-        ]},
-        "openclaw": {"records": [
-            {"type": "message", "message": {"role": "user", "content": anthropic}},
-            {"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "好的"}]}},
-        ]},
-        "pi": {"records": [
-            {"type": "message", "message": {"role": "user", "content": anthropic, "timestamp": _T}},
-            {"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "好的"}], "timestamp": _T + 1}},
-        ]},
+        "openai_chat_completions": {
+            "messages": [{"role": "user", "content": anthropic}, {"role": "assistant", "content": "好的"}]
+        },
+        "openai_responses": {
+            "items": [
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": _FIRST}, {"type": "input_text", "text": _SECOND}],
+                },
+                {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "好的"}]},
+            ]
+        },
+        "anthropic_messages": {
+            "messages": [
+                {"role": "user", "content": anthropic},
+                {"role": "assistant", "content": [{"type": "text", "text": "好的"}]},
+            ]
+        },
+        "codex_rollout": {
+            "records": [
+                {"type": "event_msg", "timestamp": "2026-10-01T00:00:00Z", "payload": {"type": "task_started"}},
+                {
+                    "type": "response_item",
+                    "timestamp": "2026-10-01T00:00:01Z",
+                    "payload": {
+                        "type": "message",
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": _FIRST}, {"type": "input_text", "text": _SECOND}],
+                    },
+                },
+                {
+                    "type": "response_item",
+                    "timestamp": "2026-10-01T00:00:02Z",
+                    "payload": {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "好的"}],
+                    },
+                },
+            ]
+        },
+        "claude_code": {
+            "records": [
+                {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": anthropic}},
+                {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "好的"}]}},
+            ]
+        },
+        "openclaw": {
+            "records": [
+                {"type": "message", "message": {"role": "user", "content": anthropic}},
+                {"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "好的"}]}},
+            ]
+        },
+        "pi": {
+            "records": [
+                {"type": "message", "message": {"role": "user", "content": anthropic, "timestamp": _T}},
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "好的"}],
+                        "timestamp": _T + 1,
+                    },
+                },
+            ]
+        },
         "opencode": {"records": opencode},
         "zcode": {"records": opencode},
-        "dsh": {"records": [
-            {"type": "user/message", "time": _T, "data": {"source": {"kind": "user"}, "content": anthropic}},
-            {"type": "assistant/message", "time": _T + 1, "data": {"message": {"content": [{"type": "text", "text": "好的"}]}}},
-        ]},
+        "dsh": {
+            "records": [
+                {"type": "user/message", "time": _T, "data": {"source": {"kind": "user"}, "content": anthropic}},
+                {
+                    "type": "assistant/message",
+                    "time": _T + 1,
+                    "data": {"message": {"content": [{"type": "text", "text": "好的"}]}},
+                },
+            ]
+        },
     }
     return payloads[protocol]
 
@@ -886,8 +1293,12 @@ def test_a_claude_code_compact_summary_is_not_his_words_even_when_marked_sdk() -
     assert _spoken(
         "claude_code",
         [
-            {"type": "user", "isCompactSummary": True, "turnOrigin": "sdk",
-             "message": {"role": "user", "content": "This session is being continued from a previous conversation."}},
+            {
+                "type": "user",
+                "isCompactSummary": True,
+                "turnOrigin": "sdk",
+                "message": {"role": "user", "content": "This session is being continued from a previous conversation."},
+            },
             {"type": "user", "turnOrigin": "sdk", "message": {"role": "user", "content": "[system]\n跑一下"}},
             {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "好"}]}},
         ],
@@ -899,26 +1310,79 @@ def test_a_claude_code_compact_summary_is_not_his_words_even_when_marked_sdk() -
 
 def test_pi_mid_turn_and_host_error_termination_respecting_context_edit_retries() -> None:
     records = [
-        {"type": "message", "id": "u1", "timestamp": "2026-10-22T07:00:01Z",
-         "message": {"role": "user", "content": "帮我跑测试", "timestamp": _T}},
-        {"type": "message", "id": "a_retry", "timestamp": "2026-10-22T07:00:02Z",
-         "message": {"role": "assistant", "stopReason": "error", "errorMessage": "rate limit", "content": [], "timestamp": _T + 1000}},
+        {
+            "type": "message",
+            "id": "u1",
+            "timestamp": "2026-10-22T07:00:01Z",
+            "message": {"role": "user", "content": "帮我跑测试", "timestamp": _T},
+        },
+        {
+            "type": "message",
+            "id": "a_retry",
+            "timestamp": "2026-10-22T07:00:02Z",
+            "message": {
+                "role": "assistant",
+                "stopReason": "error",
+                "errorMessage": "rate limit",
+                "content": [],
+                "timestamp": _T + 1000,
+            },
+        },
         {"type": "context_edit", "id": "ce1", "targetId": "a_retry", "replacement": None},
-        {"type": "message", "id": "a1", "timestamp": "2026-10-22T07:00:03Z",
-         "message": {"role": "assistant", "stopReason": "toolUse", "timestamp": _T + 2000,
-                     "content": [{"type": "toolCall", "id": "c1", "name": "bash", "arguments": {"cmd": "pytest"}}]}},
-        {"type": "message", "id": "u2", "timestamp": "2026-10-22T07:00:04Z",
-         "message": {"role": "user", "content": "顺便加 -x", "timestamp": _T + 3000}},
-        {"type": "message", "id": "t1", "timestamp": "2026-10-22T07:00:05Z",
-         "message": {"role": "toolResult", "toolCallId": "c1", "toolName": "bash", "isError": False,
-                     "content": [{"type": "text", "text": "ok"}], "timestamp": _T + 4000}},
-        {"type": "message", "id": "a2", "timestamp": "2026-10-22T07:00:06Z",
-         "message": {"role": "assistant", "stopReason": "error", "errorMessage": "bad key sk-secret1234567890abcd",
-                     "content": [], "timestamp": _T + 5000}},
-        {"type": "message", "id": "u3", "timestamp": "2026-10-22T07:00:07Z",
-         "message": {"role": "user", "content": "新的一轮", "timestamp": _T + 6000}},
-        {"type": "message", "id": "a3", "timestamp": "2026-10-22T07:00:08Z",
-         "message": {"role": "assistant", "stopReason": "length", "content": [], "timestamp": _T + 7000}},
+        {
+            "type": "message",
+            "id": "a1",
+            "timestamp": "2026-10-22T07:00:03Z",
+            "message": {
+                "role": "assistant",
+                "stopReason": "toolUse",
+                "timestamp": _T + 2000,
+                "content": [{"type": "toolCall", "id": "c1", "name": "bash", "arguments": {"cmd": "pytest"}}],
+            },
+        },
+        {
+            "type": "message",
+            "id": "u2",
+            "timestamp": "2026-10-22T07:00:04Z",
+            "message": {"role": "user", "content": "顺便加 -x", "timestamp": _T + 3000},
+        },
+        {
+            "type": "message",
+            "id": "t1",
+            "timestamp": "2026-10-22T07:00:05Z",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "c1",
+                "toolName": "bash",
+                "isError": False,
+                "content": [{"type": "text", "text": "ok"}],
+                "timestamp": _T + 4000,
+            },
+        },
+        {
+            "type": "message",
+            "id": "a2",
+            "timestamp": "2026-10-22T07:00:06Z",
+            "message": {
+                "role": "assistant",
+                "stopReason": "error",
+                "errorMessage": "bad key sk-secret1234567890abcd",
+                "content": [],
+                "timestamp": _T + 5000,
+            },
+        },
+        {
+            "type": "message",
+            "id": "u3",
+            "timestamp": "2026-10-22T07:00:07Z",
+            "message": {"role": "user", "content": "新的一轮", "timestamp": _T + 6000},
+        },
+        {
+            "type": "message",
+            "id": "a3",
+            "timestamp": "2026-10-22T07:00:08Z",
+            "message": {"role": "assistant", "stopReason": "length", "content": [], "timestamp": _T + 7000},
+        },
     ]
     adapted = ConversationAdapterRegistry.with_builtins().adapt("pi", {"records": records}, context())
     summary = [(m.role.value, str(m.content), m.mid_turn) for m in adapted.batch.messages]
@@ -938,21 +1402,34 @@ def test_pi_mid_turn_and_host_error_termination_respecting_context_edit_retries(
 def test_opencode_and_zcode_mark_mid_turn_during_tool_calls_and_clear_on_completion_or_error(protocol: str) -> None:
     records = [
         {"info": {"role": "user", "time": {"created": _T}}, "parts": [{"type": "text", "text": "查日志"}]},
-        {"info": {"role": "assistant", "finish": "tool-calls", "time": {"created": _T + 10}},
-         "parts": [
-             {"type": "text", "text": "先查下目录", "time": {"end": _T + 20}},
-             _opencode_tool("c1", 30, 40),
-         ]},
+        {
+            "info": {"role": "assistant", "finish": "tool-calls", "time": {"created": _T + 10}},
+            "parts": [
+                {"type": "text", "text": "先查下目录", "time": {"end": _T + 20}},
+                _opencode_tool("c1", 30, 40),
+            ],
+        },
         {"info": {"role": "user", "time": {"created": _T + 50}}, "parts": [{"type": "text", "text": "只看最近十行"}]},
-        {"info": {"role": "assistant", "finish": "stop", "time": {"created": _T + 60}},
-         "parts": [{"type": "text", "text": "好了", "time": {"end": _T + 70}}]},
+        {
+            "info": {"role": "assistant", "finish": "stop", "time": {"created": _T + 60}},
+            "parts": [{"type": "text", "text": "好了", "time": {"end": _T + 70}}],
+        },
         {"info": {"role": "user", "time": {"created": _T + 80}}, "parts": [{"type": "text", "text": "下一轮"}]},
-        {"info": {"role": "assistant", "finish": "tool-calls", "error": {"name": "TimeoutError"}, "time": {"created": _T + 90}},
-         "parts": []},
+        {
+            "info": {
+                "role": "assistant",
+                "finish": "tool-calls",
+                "error": {"name": "TimeoutError"},
+                "time": {"created": _T + 90},
+            },
+            "parts": [],
+        },
         {"info": {"role": "user", "time": {"created": _T + 100}}, "parts": [{"type": "text", "text": "报错后新轮"}]},
         {"info": {"role": "assistant", "time": {"created": _T + 110}}, "parts": [{"type": "text", "text": "收到"}]},
     ]
-    messages = ConversationAdapterRegistry.with_builtins().adapt(protocol, {"records": records}, context()).batch.messages
+    messages = (
+        ConversationAdapterRegistry.with_builtins().adapt(protocol, {"records": records}, context()).batch.messages
+    )
     prompts = [(str(m.content), m.mid_turn) for m in messages if m.role is ConversationMessageRole.PROMPT]
     assert prompts == [("查日志", False), ("只看最近十行", True), ("下一轮", False), ("报错后新轮", False)]
 
@@ -961,13 +1438,24 @@ def test_dsh_mid_turn_inside_explicit_turn_and_host_error_on_abnormal_end_or_ass
     records = [
         {"type": "turn/start", "time": _T, "data": {"turn": 1}},
         {"type": "user/message", "time": _T + 10, "data": {"source": {"kind": "user"}, "content": "开始任务"}},
-        {"type": "assistant/message", "time": _T + 20, "data": {"message": {"content": [{"type": "text", "text": "进行中"}]}}},
-        {"type": "user/message", "time": _T + 30, "data": {"source": {"kind": "user"}, "content": "中途补充"}} ,
-        {"type": "turn/end", "time": _T + 40, "data": {"turn": 1, "reason": "aborted", "message": "api_key=sk-abc1234567890"}},
+        {
+            "type": "assistant/message",
+            "time": _T + 20,
+            "data": {"message": {"content": [{"type": "text", "text": "进行中"}]}},
+        },
+        {"type": "user/message", "time": _T + 30, "data": {"source": {"kind": "user"}, "content": "中途补充"}},
+        {
+            "type": "turn/end",
+            "time": _T + 40,
+            "data": {"turn": 1, "reason": "aborted", "message": "api_key=sk-abc1234567890"},
+        },
         {"type": "turn/start", "time": _T + 50, "data": {"turn": 2}},
         {"type": "user/message", "time": _T + 60, "data": {"source": {"kind": "user"}, "content": "第二轮"}},
-        {"type": "assistant/message", "time": _T + 70,
-         "data": {"message": {"stopReason": "error", "errorMessage": "quota exceeded", "content": []}}},
+        {
+            "type": "assistant/message",
+            "time": _T + 70,
+            "data": {"message": {"stopReason": "error", "errorMessage": "quota exceeded", "content": []}},
+        },
         {"type": "turn/end", "time": _T + 80, "data": {"turn": 2, "reason": "error"}},
     ]
     adapted = ConversationAdapterRegistry.with_builtins().adapt("dsh", {"records": records}, context())
@@ -988,16 +1476,36 @@ def test_codex_turn_aborted_resets_human_in_turn_and_passes_retention_after_turn
 
     records = [
         {"type": "event_msg", "timestamp": "2026-10-01T00:00:00Z", "payload": {"type": "task_started"}},
-        {"type": "response_item", "timestamp": "2026-10-01T00:00:01Z",
-         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "旧任务被打断"}]}},
+        {
+            "type": "response_item",
+            "timestamp": "2026-10-01T00:00:01Z",
+            "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "旧任务被打断"}]},
+        },
         {"type": "event_msg", "timestamp": "2026-10-01T00:00:02Z", "payload": {"type": "turn_aborted"}},
-        {"type": "response_item", "timestamp": "2026-10-01T00:00:03Z",
-         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<turn_aborted>Esc</turn_aborted>"}]}},
+        {
+            "type": "response_item",
+            "timestamp": "2026-10-01T00:00:03Z",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "<turn_aborted>Esc</turn_aborted>"}],
+            },
+        },
         {"type": "event_msg", "timestamp": "2026-10-01T00:00:04Z", "payload": {"type": "task_started"}},
-        {"type": "response_item", "timestamp": "2026-10-01T00:00:05Z",
-         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "改做新任务"}]}},
-        {"type": "response_item", "timestamp": "2026-10-01T00:00:06Z",
-         "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "好的，已完成。"}]}},
+        {
+            "type": "response_item",
+            "timestamp": "2026-10-01T00:00:05Z",
+            "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "改做新任务"}]},
+        },
+        {
+            "type": "response_item",
+            "timestamp": "2026-10-01T00:00:06Z",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "好的，已完成。"}],
+            },
+        },
     ]
     adapted = ConversationAdapterRegistry.with_builtins().adapt("codex_rollout", {"records": records}, context())
     assert [(m.role.value, m.content, m.mid_turn) for m in adapted.batch.messages] == [
@@ -1023,18 +1531,41 @@ def test_claude_code_skips_blank_text_blocks_and_does_not_glue_pre_tool_interrup
 
     human = {"origin": {"kind": "human"}, "turnOrigin": "human"}
     records = [
-        {"type": "user", **human, "timestamp": "2026-10-01T00:00:00Z",
-         "message": {"role": "user", "content": [{"type": "text", "text": ""}, {"type": "text", "text": "\n\n"}]}},
-        {"type": "user", **human, "timestamp": "2026-10-01T00:00:01Z",
-         "message": {"role": "user", "content": "   "}},
-        {"type": "user", **human, "timestamp": "2026-10-01T00:00:02Z",
-         "message": {"role": "user", "content": [{"type": "text", "text": ""}, {"type": "text", "text": "被打断的旧问题"}]}},
-        {"type": "user", "timestamp": "2026-10-01T00:00:03Z",
-         "message": {"role": "user", "content": "[Request interrupted by user]"}},
-        {"type": "user", **human, "timestamp": "2026-10-01T00:00:04Z",
-         "message": {"role": "user", "content": "换个新问题"}},
-        {"type": "assistant", "timestamp": "2026-10-01T00:00:05Z",
-         "message": {"role": "assistant", "content": [{"type": "text", "text": "  \n "}, {"type": "text", "text": "回答新问题"}]}},
+        {
+            "type": "user",
+            **human,
+            "timestamp": "2026-10-01T00:00:00Z",
+            "message": {"role": "user", "content": [{"type": "text", "text": ""}, {"type": "text", "text": "\n\n"}]},
+        },
+        {"type": "user", **human, "timestamp": "2026-10-01T00:00:01Z", "message": {"role": "user", "content": "   "}},
+        {
+            "type": "user",
+            **human,
+            "timestamp": "2026-10-01T00:00:02Z",
+            "message": {
+                "role": "user",
+                "content": [{"type": "text", "text": ""}, {"type": "text", "text": "被打断的旧问题"}],
+            },
+        },
+        {
+            "type": "user",
+            "timestamp": "2026-10-01T00:00:03Z",
+            "message": {"role": "user", "content": "[Request interrupted by user]"},
+        },
+        {
+            "type": "user",
+            **human,
+            "timestamp": "2026-10-01T00:00:04Z",
+            "message": {"role": "user", "content": "换个新问题"},
+        },
+        {
+            "type": "assistant",
+            "timestamp": "2026-10-01T00:00:05Z",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "  \n "}, {"type": "text", "text": "回答新问题"}],
+            },
+        },
     ]
     adapted = ConversationAdapterRegistry.with_builtins().adapt("claude_code", {"records": records}, context())
     assert [(m.role.value, m.content, m.mid_turn) for m in adapted.batch.messages] == [
@@ -1058,17 +1589,44 @@ def test_codex_agents_md_filter_skips_only_exact_host_injected_wrapper() -> None
     plain_mention = "# AGENTS.md instructions 里提到的依赖边界需要补测试"
     records = [
         {"type": "event_msg", "timestamp": "2026-10-01T00:00:00Z", "payload": {"type": "task_started"}},
-        {"type": "response_item", "timestamp": "2026-10-01T00:00:01Z",
-         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": host_injected}]}},
-        {"type": "response_item", "timestamp": "2026-10-01T00:00:02Z",
-         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": copied_with_task}]}},
-        {"type": "response_item", "timestamp": "2026-10-01T00:00:03Z",
-         "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "改好了。"}]}},
+        {
+            "type": "response_item",
+            "timestamp": "2026-10-01T00:00:01Z",
+            "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": host_injected}]},
+        },
+        {
+            "type": "response_item",
+            "timestamp": "2026-10-01T00:00:02Z",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": copied_with_task}],
+            },
+        },
+        {
+            "type": "response_item",
+            "timestamp": "2026-10-01T00:00:03Z",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "改好了。"}],
+            },
+        },
         {"type": "event_msg", "timestamp": "2026-10-01T00:00:04Z", "payload": {"type": "task_started"}},
-        {"type": "response_item", "timestamp": "2026-10-01T00:00:05Z",
-         "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": plain_mention}]}},
-        {"type": "response_item", "timestamp": "2026-10-01T00:00:06Z",
-         "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "已补齐。"}]}},
+        {
+            "type": "response_item",
+            "timestamp": "2026-10-01T00:00:05Z",
+            "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": plain_mention}]},
+        },
+        {
+            "type": "response_item",
+            "timestamp": "2026-10-01T00:00:06Z",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "已补齐。"}],
+            },
+        },
     ]
     assert _spoken("codex_rollout", records) == [
         ("prompt", copied_with_task),
@@ -1110,22 +1668,56 @@ def test_pi_and_dsh_pure_media_tool_results_preserve_metadata_and_identity(proto
         if protocol == "pi":
             return [
                 {"type": "message", "message": {"role": "user", "content": "截个图", "timestamp": _T}},
-                {"type": "message", "message": {"role": "assistant", "stopReason": "toolUse", "timestamp": _T + 1,
-                 "content": [{"type": "toolCall", "id": "c1", "name": "screenshot", "arguments": {}}]}},
-                {"type": "message", "message": {"role": "toolResult", "toolCallId": "c1", "toolName": "screenshot",
-                 "isError": False, "content": media_content, "timestamp": _T + 2}},
-                {"type": "message", "message": {"role": "assistant", "stopReason": "stop", "timestamp": _T + 3,
-                 "content": [{"type": "text", "text": "已截图。"}]}},
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "assistant",
+                        "stopReason": "toolUse",
+                        "timestamp": _T + 1,
+                        "content": [{"type": "toolCall", "id": "c1", "name": "screenshot", "arguments": {}}],
+                    },
+                },
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "toolResult",
+                        "toolCallId": "c1",
+                        "toolName": "screenshot",
+                        "isError": False,
+                        "content": media_content,
+                        "timestamp": _T + 2,
+                    },
+                },
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "assistant",
+                        "stopReason": "stop",
+                        "timestamp": _T + 3,
+                        "content": [{"type": "text", "text": "已截图。"}],
+                    },
+                },
             ]
         return [
             {"type": "turn/start", "time": _T, "data": {"turn": 1}},
             {"type": "user/message", "time": _T + 1, "data": {"source": {"kind": "user"}, "content": "截个图"}},
-            {"type": "assistant/message", "time": _T + 2,
-             "data": {"message": {"content": [{"type": "tool-call", "id": "c1", "name": "screenshot", "arguments": {}}]}}},
-            {"type": "tool/result", "time": _T + 3,
-             "data": {"message": {"toolCallId": "c1", "isError": False, "content": media_content}}},
-            {"type": "assistant/message", "time": _T + 4,
-             "data": {"message": {"content": [{"type": "text", "text": "已截图。"}]}}},
+            {
+                "type": "assistant/message",
+                "time": _T + 2,
+                "data": {
+                    "message": {"content": [{"type": "tool-call", "id": "c1", "name": "screenshot", "arguments": {}}]}
+                },
+            },
+            {
+                "type": "tool/result",
+                "time": _T + 3,
+                "data": {"message": {"toolCallId": "c1", "isError": False, "content": media_content}},
+            },
+            {
+                "type": "assistant/message",
+                "time": _T + 4,
+                "data": {"message": {"content": [{"type": "text", "text": "已截图。"}]}},
+            },
             {"type": "turn/end", "time": _T + 5, "data": {"turn": 1, "reason": "completed"}},
         ]
 
@@ -1150,30 +1742,42 @@ def test_pi_and_dsh_pure_media_tool_results_preserve_metadata_and_identity(proto
     [
         (
             "openai_chat_completions",
-            {"messages": [
-                {"role": "user", "content": "第一问"}, {"role": "assistant", "content": "第一答"},
-                {"role": "user", "content": "第二问"}, {"role": "assistant", "content": "第二答"},
-                {"role": "user", "content": "第三问"}, {"role": "assistant", "content": "第三答"},
-            ]},
+            {
+                "messages": [
+                    {"role": "user", "content": "第一问"},
+                    {"role": "assistant", "content": "第一答"},
+                    {"role": "user", "content": "第二问"},
+                    {"role": "assistant", "content": "第二答"},
+                    {"role": "user", "content": "第三问"},
+                    {"role": "assistant", "content": "第三答"},
+                ]
+            },
         ),
         (
             "openai_responses",
-            {"items": [
-                {"type": "message", "role": "user", "content": "第一问"},
-                {"type": "message", "role": "assistant", "content": "第一答"},
-                {"type": "message", "role": "user", "content": "第二问"},
-                {"type": "message", "role": "assistant", "content": "第二答"},
-                {"type": "message", "role": "user", "content": "第三问"},
-                {"type": "message", "role": "assistant", "content": "第三答"},
-            ]},
+            {
+                "items": [
+                    {"type": "message", "role": "user", "content": "第一问"},
+                    {"type": "message", "role": "assistant", "content": "第一答"},
+                    {"type": "message", "role": "user", "content": "第二问"},
+                    {"type": "message", "role": "assistant", "content": "第二答"},
+                    {"type": "message", "role": "user", "content": "第三问"},
+                    {"type": "message", "role": "assistant", "content": "第三答"},
+                ]
+            },
         ),
         (
             "anthropic_messages",
-            {"messages": [
-                {"role": "user", "content": "第一问"}, {"role": "assistant", "content": "第一答"},
-                {"role": "user", "content": "第二问"}, {"role": "assistant", "content": "第二答"},
-                {"role": "user", "content": "第三问"}, {"role": "assistant", "content": "第三答"},
-            ]},
+            {
+                "messages": [
+                    {"role": "user", "content": "第一问"},
+                    {"role": "assistant", "content": "第一答"},
+                    {"role": "user", "content": "第二问"},
+                    {"role": "assistant", "content": "第二答"},
+                    {"role": "user", "content": "第三问"},
+                    {"role": "assistant", "content": "第三答"},
+                ]
+            },
         ),
     ],
 )

@@ -366,7 +366,7 @@ test("pi Path Y: reminder instruction includes request_id, kind, Path Y protocol
     kind: "写周报",
     text: "该写周报了",
     options: ["现在就做", "这次不用", "知道了", "已经做过了"],
-    deadline: "2026-12-27T00:00:00+08:00",
+    deadline: new Date(Date.now() + 86_400_000).toISOString(),
     claimed_at: "2026-12-26T16:00:00+08:00",
   };
   const reminder2 = {
@@ -374,7 +374,7 @@ test("pi Path Y: reminder instruction includes request_id, kind, Path Y protocol
     kind: "跑单测",
     text: "该跑单测了",
     options: ["现在就做", "这次不用", "知道了", "已经做过了"],
-    deadline: "2026-12-27T00:00:00+08:00",
+    deadline: new Date(Date.now() + 86_400_000).toISOString(),
     claimed_at: "2026-12-26T16:00:00+08:00",
   };
   const pi = fakePi();
@@ -477,7 +477,7 @@ test("pi ask_user partial Esc preserves earlier answers, marks [DISMISSED]/[NOT_
     kind,
     text: `该${kind}了`,
     options: ["现在就做", "这次不用", "知道了", "已经做过了"],
-    deadline: "2026-12-27T00:00:00+08:00",
+    deadline: new Date(Date.now() + 86_400_000).toISOString(),
     claimed_at: "2026-12-26T16:00:00+08:00",
   });
   const [r1, r2, r3] = [makeRem(1, "写周报"), makeRem(2, "跑单测"), makeRem(3, "发版检查")];
@@ -556,7 +556,7 @@ test("pi R3 hardening: stale turn clear, concurrent inFlight guard, strict raw i
     kind: "写周报",
     text: "该写周报了",
     options: ["现在就做", "这次不用", "知道了", "已经做过了"],
-    deadline: "2026-12-27T00:00:00+08:00",
+    deadline: new Date(Date.now() + 86_400_000).toISOString(),
     claimed_at: "2026-12-26T16:00:00+08:00",
   };
   let nextReminders = [r1];
@@ -636,7 +636,7 @@ test("pi R3 hardening: stale turn clear, concurrent inFlight guard, strict raw i
     kind: "跑单测",
     text: "该跑单测了",
     options: ["现在就做", "这次不用", "知道了", "已经做过了"],
-    deadline: "2026-12-27T00:00:00+08:00",
+    deadline: new Date(Date.now() + 86_400_000).toISOString(),
     claimed_at: "2026-12-26T16:05:00+08:00",
   };
   const r3 = {
@@ -644,7 +644,7 @@ test("pi R3 hardening: stale turn clear, concurrent inFlight guard, strict raw i
     kind: "发版检查",
     text: "该做发版检查了",
     options: ["现在就做", "这次不用", "知道了", "已经做过了"],
-    deadline: "2026-12-27T00:00:00+08:00",
+    deadline: new Date(Date.now() + 86_400_000).toISOString(),
     claimed_at: "2026-12-26T16:05:00+08:00",
   };
   nextReminders = [r2, r3];

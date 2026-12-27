@@ -19,7 +19,7 @@ import { requireHostAdapter } from "../lib/host-adapter.mjs";
 import { PluginCore } from "../lib/plugin-core.mjs";
 import { isolatedEnv } from "./support/isolated-env.mjs";
 
-const FEATURES = ["conversation_cursor", "flush", "recall", "remember", "remember_idempotency_v1"];
+const FEATURES = ["conversation_cursor", "flush", "recall", "remember", "remember_idempotency_v1", "workspace_scope_v1"];
 
 async function temporaryRoot(t) {
   const root = await mkdtemp(join(tmpdir(), "habitus-opencode-test-"));
@@ -36,7 +36,7 @@ function fakeService({ reminders = [], context = "", remembered = [] } = {}) {
   return {
     capabilities: async () => ({ ok: true, result: { api_version: "1.0", protocols: ["opencode"], features: [...FEATURES, "reminders_v1"] } }),
     ready: async () => ({ ok: true, result: { ready: true, recall_ready: true } }),
-    recall: async () => ({ ok: true, result: { context } }),
+    recall: async () => ({ ok: true, result: { context, outcome: context ? "grounded" : "empty", safe_to_use: true } }),
     claimReminders: async () => ({ ok: true, result: { reminders } }),
     cursor: async () => ({ ok: true, result: { next_sequence: 0 } }),
     remember: async (item) => {
@@ -60,7 +60,7 @@ test("chat.message injects recalled memory and the reminder block as one synthet
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20, reminderClaimLimit: 3 };
   const reminder = { request_id: "e1", kind: "写周报", text: "周四了，周报还没写。", options: ["现在就做", "这次不用", "知道了", "已经做过了"], claimed_at: "2026-10-22T15:52:10+08:00" };
   const core = new PluginCore(config, { service: fakeService({ context: "用户偏好简洁回答。", reminders: [reminder] }) });
-  const hooks = await HabitusMemoryPlugin({ client: {} }, { config, core });
+  const hooks = await HabitusMemoryPlugin({ client: {}, directory: "/repo" }, { config, core });
   const output = { message: { id: "msg_1", sessionID: "ses_1" }, parts: [{ type: "text", text: "帮我看看这个报错" }] };
   await hooks["chat.message"]({ sessionID: "ses_1", messageID: "msg_1" }, output);
   assert.equal(output.parts.length, 2);
@@ -181,7 +181,7 @@ test("a failed reminder claim still injects the recalled memory", async (t) => {
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20, reminderClaimLimit: 3 };
   const core = new PluginCore(config, { service: fakeService({ context: "用户偏好简洁回答。" }) });
   core.claimReminderInjection = async () => { throw new Error("state lock timed out"); };
-  const hooks = await HabitusMemoryPlugin({ client: {} }, { config, core });
+  const hooks = await HabitusMemoryPlugin({ client: {}, directory: "/repo" }, { config, core });
   const output = { message: { id: "msg_1", sessionID: "ses_1" }, parts: [{ type: "text", text: "帮我看看" }] };
   await hooks["chat.message"]({ sessionID: "ses_1", messageID: "msg_1" }, output);
   assert.equal(output.parts.length, 2);
@@ -230,7 +230,7 @@ test("a subagent session's task prompt neither recalls memory nor claims reminde
   const core = new PluginCore(config, { service: { ...fakeService({ context: "记忆" }), claimReminders: async () => { claims += 1; return { ok: true, result: { reminders: [] } }; } } });
   // 插件进程重启过：没收到 session.created，父会话问 OpenCode
   const client = { session: { get: async ({ path }) => ({ data: { id: path.id, parentID: path.id === "ses_child" ? "ses_parent" : undefined } }) } };
-  const hooks = await HabitusMemoryPlugin({ client }, { config, core });
+  const hooks = await HabitusMemoryPlugin({ client, directory: "/repo" }, { config, core });
   const task = { message: { id: "msg_1", sessionID: "ses_child" }, parts: [{ type: "text", text: "去查一下这个报错的根因" }] };
   await hooks["chat.message"]({ sessionID: "ses_child", messageID: "msg_1" }, task);
   assert.equal(task.parts.length, 1);

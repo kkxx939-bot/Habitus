@@ -22,7 +22,9 @@ const DEFINITIONS = [
     requiredHooks: ["SessionStart", "UserPromptSubmit", "Stop", "PreCompact", "SessionEnd"],
     requiredAssets: [
       ".codex-plugin/plugin.json",
+      ".mcp.json",
       "hooks/hooks.json",
+      "scripts/mcp-server.mjs",
       "scripts/shared/plugin-core.mjs",
     ],
     marketplaceManifest: {
@@ -73,7 +75,9 @@ const DEFINITIONS = [
     requiredHooks: ["SessionStart", "UserPromptSubmit", "Stop", "PreCompact", "SessionEnd"],
     requiredAssets: [
       ".claude-plugin/plugin.json",
+      ".mcp.json",
       "hooks/hooks.json",
+      "scripts/mcp-server.mjs",
       "scripts/shared/plugin-core.mjs",
     ],
     marketplaceManifest: {
@@ -111,7 +115,7 @@ const DEFINITIONS = [
     pluginManifest: ".claude-plugin/plugin.json",
     hooksManifest: "hooks/hooks.json",
     requiredHooks: ["SessionStart", "UserPromptSubmit", "Stop"],
-    requiredAssets: [".claude-plugin/plugin.json", "hooks/hooks.json", "scripts/zcode-adapter.mjs", "scripts/shared/parts-transcript.mjs"],
+    requiredAssets: [".claude-plugin/plugin.json", ".mcp.json", "hooks/hooks.json", "scripts/mcp-server.mjs", "scripts/zcode-adapter.mjs", "scripts/shared/parts-transcript.mjs"],
     // 清单由 claude-code 那条写，这里只在宿主里登记
     manifestOf: "claude-code",
     marketplaceInventory: ["plugins", "marketplace", "list", "--json"],
@@ -138,6 +142,7 @@ const DEFINITIONS = [
       "package.json",
       "index.mjs",
       "scripts/host-adapter.mjs",
+      "scripts/mcp-server.mjs",
       "scripts/shared/parts-transcript.mjs",
       "scripts/shared/plugin-core.mjs",
     ],
@@ -179,7 +184,7 @@ const DEFINITIONS = [
     pluginManifest: "package.json",
     hooksManifest: "hooks/hooks.json",
     requiredHooks: ["SessionStart", "UserPromptSubmit", "Stop"],
-    requiredAssets: ["package.json", "hooks/hooks.json", "scripts/host-adapter.mjs", "scripts/session-log.mjs", "scripts/shared/plugin-core.mjs"],
+    requiredAssets: ["package.json", "hooks/hooks.json", "scripts/host-adapter.mjs", "scripts/mcp-server.mjs", "scripts/session-log.mjs", "scripts/shared/plugin-core.mjs"],
     registration: "cordis-patch",
     patchEntry: { package: "@deepseek-ai/dsh-hooks-claude-code@next", profile: "web" },
   },

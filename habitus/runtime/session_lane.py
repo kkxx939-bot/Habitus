@@ -226,24 +226,35 @@ def session_turns(
 
 
 def _accepted_in_envelope(
-    lane: SessionLane, envelope: ConversationSourceEnvelope, sync_tools: tuple[str, ...]
+    lane: SessionLane,
+    envelope: ConversationSourceEnvelope,
+    sync_tools: tuple[str, ...],
+    async_tools: frozenset[str] = frozenset(),
 ) -> frozenset[AnsweredQuestion]:
-    if not isinstance(lane.reminders, ScopedReminderFeedback) or not sync_tools or not envelope.batch.messages:
+    if not isinstance(lane.reminders, ScopedReminderFeedback) or not envelope.batch.messages:
         return frozenset()
     asking = frozenset(sync_tools)
-    calls = frozenset(
-        item.tool_call_id
-        for item in envelope.batch.messages
-        if item.role is ConversationMessageRole.TOOL_RESULT
-        and item.tool_call_id
-        and (item.tool_name in asking or (envelope.protocol == "dsh" and item.tool_name in (None, "unknown")))
-        and item.tool_status not in (ConversationToolResultStatus.ERROR, ConversationToolResultStatus.CANCELLED)
-    )
+    calls: set[str] = set()
+    if asking:
+        calls.update(
+            item.tool_call_id
+            for item in envelope.batch.messages
+            if item.role is ConversationMessageRole.TOOL_RESULT
+            and item.tool_call_id
+            and (item.tool_name in asking or (envelope.protocol == "dsh" and item.tool_name in (None, "unknown")))
+            and item.tool_status not in (ConversationToolResultStatus.ERROR, ConversationToolResultStatus.CANCELLED)
+        )
+    if async_tools:
+        for item in envelope.batch.messages:
+            if item.role is ConversationMessageRole.PROMPT and isinstance(item.content, str):
+                calls.update(
+                    reply.call_id for reply in parse_question_replies(item.content) if reply.tool in async_tools
+                )
     if not calls:
         return frozenset()
     at = max(item.occurred_at for item in envelope.batch.messages)
     identity = canonical_path_identity(envelope.conversation_id, "conversation_id")
-    return lane.reminders.accepted_questions(calls, at, identity)
+    return lane.reminders.accepted_questions(frozenset(calls), at, identity)
 
 
 def _message(message: ConversationMessage, async_tools: frozenset[str]) -> SessionMessage:
@@ -263,7 +274,7 @@ def _message(message: ConversationMessage, async_tools: frozenset[str]) -> Sessi
         failed=message.tool_status in (ConversationToolResultStatus.ERROR, ConversationToolResultStatus.CANCELLED),
         mid_turn=message.mid_turn,
         answers=tuple((reply.call_id, reply.question, reply.answer) for reply in replies),
-        answer_indices=tuple(reply.index for reply in replies),
+        answer_indices=tuple(reply.index if reply.index_explicit else None for reply in replies),
     )
 
 
@@ -292,8 +303,8 @@ class _OutletReminderFeedback:
         self, calls: frozenset[str], at: datetime, conversation_id: str
     ) -> frozenset[AnsweredQuestion]:
         return frozenset(
-            AnsweredQuestion(call_id, index, question, question_id)
-            for call_id, index, question, question_id in self.outlet.answered_questions(
+            AnsweredQuestion(call_id, index, question, question_id, asked_at, single_question=single_question)
+            for call_id, index, question, question_id, asked_at, single_question in self.outlet.question_responses(
                 calls, at, conversation_id=conversation_id
             )
         )
@@ -302,9 +313,9 @@ class _OutletReminderFeedback:
         self, calls: frozenset[str], at: datetime, conversation_id: str
     ) -> frozenset[AnsweredQuestion]:
         return frozenset(
-            AnsweredQuestion(call_id, index, question, question_id, asked_at)
-            for call_id, index, question, question_id, asked_at in self.outlet.accepted_questions(
-                calls, at, conversation_id=conversation_id
+            AnsweredQuestion(call_id, index, question, question_id, asked_at, single_question=single_question)
+            for call_id, index, question, question_id, asked_at, single_question in self.outlet.question_responses(
+                calls, at, conversation_id=conversation_id, polarity="正"
             )
         )
 
@@ -423,11 +434,12 @@ class BehaviorSessionConsumer:
         if self.observe_envelope is not None:
             await asyncio.to_thread(self.observe_envelope, envelope)
         sync_tools = self.question_tools(envelope.protocol)
-        accepted = await asyncio.to_thread(_accepted_in_envelope, self.lane, envelope, sync_tools)
+        later_tools = self.async_tools(envelope.protocol)
+        accepted = await asyncio.to_thread(_accepted_in_envelope, self.lane, envelope, sync_tools, later_tools)
         turns = session_turns(
             envelope,
             question_tools=sync_tools,
-            async_tools=self.async_tools(envelope.protocol),
+            async_tools=later_tools,
             accepted_questions=accepted,
         )
         return await asyncio.to_thread(with_workspaces, turns, self.workspaces) if turns else _skipped(SKIP_NO_TURNS)
@@ -483,11 +495,12 @@ def session_salvager(
         if observe_envelope is not None:
             observe_envelope(envelope)
         sync_tools = question_tools(envelope.protocol)
-        accepted = _accepted_in_envelope(session, envelope, sync_tools)
+        later_tools = async_tools(envelope.protocol)
+        accepted = _accepted_in_envelope(session, envelope, sync_tools, later_tools)
         turns = session_turns(
             envelope,
             question_tools=sync_tools,
-            async_tools=async_tools(envelope.protocol),
+            async_tools=later_tools,
             accepted_questions=accepted,
         )
         session.salvage(with_workspaces(turns, workspaces))

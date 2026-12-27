@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import tzinfo
 from typing import Any
@@ -31,8 +31,10 @@ from habitus.behavior.fusion.lanes.session.reminders import (
     AnsweredQuestion,
     PendingReminder,
     accepted_split_opener,
+    async_mid_turn_split,
     pi_not_shown_indices,
-    strip_pi_structured_rows,
+    remove_json_answers,
+    replies_as_prompts,
 )
 
 # 宿主注入、不是人说的话（压缩摘要、斜杠命令记录、环境上下文等）由各协议适配器按宿主自己的标记去掉，到这里的
@@ -54,6 +56,55 @@ ANSWERED_LABEL = "（没有新的话；他回答了系统的一道提醒提问�
 REPLAY_BURST = 3
 
 
+def _build_turn(conversation_id: str, current: Sequence[SessionMessage], woken: bool) -> SessionTurn:
+    head = current[0]
+    return SessionTurn(
+        conversation_id=conversation_id, start_sequence=head.sequence, end_sequence=current[-1].sequence,
+        instructed_at=head.occurred_at, completed_at=max(item.occurred_at for item in current),
+        instruction=head.content.strip(), messages=tuple(current), woken=woken,
+    )  # fmt: skip
+
+
+def _split_prompt(
+    messages: Sequence[SessionMessage],
+    index: int,
+    message: SessionMessage,
+    current: list[SessionMessage],
+    woken: bool,
+    replayed: set[int],
+    accepted_questions: frozenset[AnsweredQuestion],
+    close: Callable[[], None],
+) -> tuple[list[SessionMessage], bool]:
+    text = message.content.strip()
+    if not text or (message.mid_turn and _wakes(text)):
+        return current, woken
+    if message.mid_turn and message.answers:
+        split = async_mid_turn_split(
+            messages, index, message, current, accepted_questions, answer_prefix=ANSWER_PREFIX, wakes=_wakes
+        )
+        if split is not None:
+            close()
+            return list(split), False
+    if message.mid_turn and not current:
+        return current, woken
+    if _wakes(text):
+        if not current or current[-1].role is SessionMessageRole.COMPLETION:
+            close()
+            return [_wake_as_prompt(message)], True
+        return current, woken
+    if index in replayed:
+        close()
+        return [], False
+    spoken = (
+        replies_as_prompts(message, accepted_questions, answer_prefix=ANSWER_PREFIX) if message.answers else (message,)
+    )
+    if message.mid_turn:
+        current.extend(spoken)
+        return current, woken
+    close()
+    return list(spoken), False
+
+
 def split_turns(
     conversation_id: str,
     messages: Sequence[SessionMessage],
@@ -62,60 +113,30 @@ def split_turns(
     accepted_questions: frozenset[AnsweredQuestion] = frozenset(),
 ) -> tuple[SessionTurn, ...]:
     """把会话消息拆成一轮一轮（裁定 69）：同秒重放不开轮，叫醒通知在助手停下后自成一轮；
-    仅当同步提问作答命中已采纳（「正」）提醒且同轮随后存在执行证据时拆出独立子轮（裁定 69 部分修订）。"""
+    仅当同步/异步提问作答命中已采纳（「正」）提醒且同轮随后存在执行证据时拆出独立子轮（裁定 69 部分修订）。"""
 
     asking, replayed = frozenset(question_tools), _replayed_indices(messages)
     accepted_calls = frozenset(item.call_id for item in accepted_questions)
     turns: list[SessionTurn] = []
     current: list[SessionMessage] = []
-    woken = [False]
+    woken = False
 
     def close() -> None:
-        if not current:
-            return
-        head = current[0]
-        turns.append(
-            SessionTurn(
-                conversation_id=conversation_id,
-                start_sequence=head.sequence,
-                end_sequence=current[-1].sequence,
-                instructed_at=head.occurred_at,
-                completed_at=max(item.occurred_at for item in current),
-                instruction=head.content.strip(),
-                messages=tuple(current),
-                woken=woken[0],
-            )  # fmt: skip
-        )
+        if current:
+            turns.append(_build_turn(conversation_id, current, woken))
 
     for index, message in enumerate(messages):
         if message.role is SessionMessageRole.PROMPT:
-            text = message.content.strip()
-            if (message.mid_turn and (not current or _wakes(text))) or not text:
-                continue
-            if _wakes(text):
-                if not current or current[-1].role is SessionMessageRole.COMPLETION:
-                    close()
-                    current, woken[0] = [_wake_as_prompt(message)], True
-                continue
-            if index in replayed:
-                close()
-                current, woken[0] = [], False
-                continue
-            spoken = _replies_as_prompts(message) if message.answers else (message,)
-            if message.mid_turn:
-                current.extend(spoken)
-                continue
-            close()
-            current, woken[0] = list(spoken), False
+            current, woken = _split_prompt(
+                messages, index, message, current, woken, replayed, accepted_questions, close
+            )
         elif _is_answer(message, asking, accepted_calls):
             opener = accepted_split_opener(messages, index, message, current, accepted_questions, wakes=_wakes)
             if current:
                 current.append(_answer_as_prompt(message))
-                if opener is not None:
-                    close()
-                    current, woken[0] = [opener], False
-            elif opener is not None:
-                current, woken[0] = [opener], False
+            if opener is not None:
+                close()
+                current, woken = [opener], False
         elif current:
             current.append(message)
     close()
@@ -162,43 +183,17 @@ def _wake_as_prompt(message: SessionMessage) -> SessionMessage:
 
 
 def _is_answer(message: SessionMessage, asking: frozenset[str], accepted_calls: frozenset[str] = frozenset()) -> bool:
-    return (
-        message.role is SessionMessageRole.TOOL_RESULT
-        and (
-            message.tool_name in asking or (message.tool_call_id is not None and message.tool_call_id in accepted_calls)
-        )
-        and not message.failed
-        and bool(message.content.strip())
-    )
+    matched_tool = message.tool_name in asking or (
+        message.tool_name in (None, "unknown") and message.tool_call_id is not None and message.tool_call_id in accepted_calls
+    )  # fmt: skip
+    return message.role is SessionMessageRole.TOOL_RESULT and matched_tool and not message.failed and bool(message.content.strip())  # fmt: skip
 
 
 def _answer_as_prompt(message: SessionMessage) -> SessionMessage:
     return SessionMessage(
-        message.sequence,
-        message.occurred_at,
-        SessionMessageRole.PROMPT,
-        f"{ANSWER_PREFIX}{message.content.strip()}",
-        tool_call_id=message.tool_call_id,
-    )
-
-
-def _replies_as_prompts(message: SessionMessage) -> tuple[SessionMessage, ...]:
-    indices = (
-        message.answer_indices
-        if len(message.answer_indices) == len(message.answers)
-        else (None,) * len(message.answers)
-    )
-    return tuple(
-        SessionMessage(
-            message.sequence,
-            message.occurred_at,
-            SessionMessageRole.PROMPT,
-            f"{ANSWER_PREFIX}{' '.join(question.split())} → {' '.join(answer.split())}",
-            tool_call_id=call_id,
-            question_index=index,
-        )
-        for (call_id, question, answer), index in zip(message.answers, indices, strict=True)
-    )
+        message.sequence, message.occurred_at, SessionMessageRole.PROMPT,
+        f"{ANSWER_PREFIX}{message.content.strip()}", tool_call_id=message.tool_call_id,
+    )  # fmt: skip
 
 
 def question_calls(turn: SessionTurn) -> frozenset[str]:
@@ -219,13 +214,27 @@ def without_answered(turn: SessionTurn, answered: frozenset[str] | frozenset[Ans
     if tuple(filtered) == turn.messages:
         return turn
     head_original = turn.messages[0]
-    if _strip_message(head_original, whole, partial, dropped_ids, hidden) is not None:
+    head_kept = _strip_message(head_original, whole, partial, dropped_ids, hidden) is not None
+    accepted_stripped = any(
+        m.role is SessionMessageRole.PROMPT
+        and m.sequence == head_original.sequence
+        and m.content.startswith(ACCEPTED_ANSWER_PREFIX)
+        and _strip_message(m, whole, partial, dropped_ids, hidden) is None
+        for m in turn.messages
+    )
+    if accepted_stripped:
+        head = SessionMessage(
+            head_original.sequence, head_original.occurred_at, SessionMessageRole.PROMPT, ACCEPTED_ANSWERED_LABEL
+        )
+        rest = tuple(filtered)
+    elif head_kept:
         head, rest = filtered[0], tuple(filtered[1:])
     elif filtered and filtered[0].role is SessionMessageRole.PROMPT and filtered[0].sequence == head_original.sequence:
         head, rest = filtered[0], tuple(filtered[1:])
     else:
-        label = ACCEPTED_ANSWERED_LABEL if head_original.content.startswith(ACCEPTED_ANSWER_PREFIX) else ANSWERED_LABEL
-        head = SessionMessage(head_original.sequence, head_original.occurred_at, SessionMessageRole.PROMPT, label)
+        head = SessionMessage(
+            head_original.sequence, head_original.occurred_at, SessionMessageRole.PROMPT, ANSWERED_LABEL
+        )
         rest = tuple(filtered)
     return replace(turn, instruction=head.content.strip(), messages=(head, *rest))
 
@@ -250,15 +259,21 @@ def _parse_questions(content: str) -> tuple[dict[str, object], list[object]] | N
     return (parsed, questions) if isinstance(questions, list) else None
 
 
-def _dropped_question_ids(messages: Sequence[SessionMessage], partial: Mapping[str, list[AnsweredQuestion]]) -> dict[str, set[str]]:  # fmt: skip
-    found: dict[str, set[str]] = {}
+def _dropped_question_ids(
+    messages: Sequence[SessionMessage], partial: Mapping[str, list[AnsweredQuestion]]
+) -> dict[str, dict[int, str]]:
+    found: dict[str, dict[int, str]] = {}
     for item in messages:
         entries = partial.get(item.tool_call_id or "") if item.role is SessionMessageRole.TOOL_CALL else None
         parsed = _parse_questions(item.content) if entries and item.tool_call_id else None
         if not parsed or not entries or not item.tool_call_id:
             continue
         drop = {entry.index for entry in entries if entry.index is not None}
-        ids = {q["id"] for idx, q in enumerate(parsed[1]) if idx in drop and isinstance(q, dict) and isinstance(q.get("id"), str) and q["id"]}  # fmt: skip
+        ids = {
+            idx: q["id"]
+            for idx, q in enumerate(parsed[1])
+            if idx in drop and isinstance(q, dict) and isinstance(q.get("id"), str) and q["id"]
+        }
         if ids:
             found[item.tool_call_id] = ids
     return found
@@ -268,7 +283,7 @@ def _strip_message(
     item: SessionMessage,
     whole: set[str],
     partial: Mapping[str, list[AnsweredQuestion]],
-    dropped_ids: Mapping[str, set[str]],
+    dropped_ids: Mapping[str, Mapping[int, str]],
     hidden: Mapping[str, set[int]],
 ) -> SessionMessage | None:
     call_id = item.tool_call_id
@@ -281,11 +296,29 @@ def _strip_message(
         return _strip_tool_call(item, entries, hidden.get(call_id, set()))
     if item.role is SessionMessageRole.PROMPT and item.question_index is not None:
         return None if item.question_index in {e.index for e in entries if e.index is not None} else item
+    if item.role is SessionMessageRole.PROMPT and item.content.startswith(ACCEPTED_ANSWER_PREFIX):
+        return None if entries else item
     if item.role is SessionMessageRole.TOOL_RESULT or (
         item.role is SessionMessageRole.PROMPT and item.content.startswith(ANSWER_PREFIX)
     ):
-        ids = set(dropped_ids.get(call_id, set())) | {e.question_id for e in entries if e.question_id}
-        return _strip_answer_text(item, entries, ids)
+        indexed = dropped_ids.get(call_id, {})
+        resolved = [
+            replace(e, question_id=indexed[e.index])
+            if e.question_id is None and e.index is not None and e.index in indexed
+            else e
+            for e in entries
+        ]
+        ids = {e.question_id for e in resolved if e.question_id}
+        stripped = _strip_answer_text(item, resolved, ids)
+        if (
+            stripped is item
+            and item.role is SessionMessageRole.PROMPT
+            and item.question_index is None
+            and item.content.startswith(ANSWER_PREFIX)
+            and " → " in item.content
+        ):
+            return None if len(entries) == 1 and entries[0].single_question else item
+        return stripped
     return item
 
 
@@ -309,7 +342,7 @@ def _strip_answer_text(
 ) -> SessionMessage | None:
     prefixed = item.role is SessionMessageRole.PROMPT and item.content.startswith(ANSWER_PREFIX)
     body = item.content[len(ANSWER_PREFIX) :] if prefixed else item.content
-    stripped = _remove_json_answers(body, entries, dropped_ids)
+    stripped = remove_json_answers(body, entries, dropped_ids)
     if stripped is None:
         stripped = _remove_answered_segments(body, [entry.question for entry in entries if entry.question])
     if stripped is None:
@@ -317,40 +350,6 @@ def _strip_answer_text(
     if not stripped:
         return None
     return replace(item, content=f"{ANSWER_PREFIX}{stripped}" if prefixed else stripped)
-
-
-def _remove_json_answers(text: str, entries: Sequence[AnsweredQuestion], dropped_ids: set[str]) -> str | None:
-    """Codex CLI（``answers: {id或题目: ...}``）与 DSH 原 JSON（``answers: [{id, ...}]``）的逐题剔除；不是这种 JSON 给 None。"""
-
-    try:
-        parsed = json.loads(text)
-    except ValueError:
-        return None
-    if isinstance(parsed, dict) and parsed.get("format") == "pi_ask_user_v1" and isinstance(parsed.get("rows"), list):
-        return strip_pi_structured_rows(parsed["rows"], entries, dropped_ids)
-    answers = parsed.get("answers") if isinstance(parsed, dict) else None
-    if isinstance(answers, dict):
-        texts = {" ".join(entry.question.split()) for entry in entries if entry.question}
-        kept = {
-            key: value
-            for key, value in answers.items()
-            if key not in dropped_ids and " ".join(str(key).split()) not in texts
-        }
-        if len(kept) == len(answers):
-            return None
-        return "" if not kept else json.dumps({**parsed, "answers": kept}, ensure_ascii=False, sort_keys=True)
-    if not isinstance(answers, list):
-        return None
-    if all(isinstance(row, dict) for row in answers):
-        if not dropped_ids:
-            return None
-        kept_list = [row for row in answers if row.get("id") not in dropped_ids]
-    else:
-        drop = {entry.index for entry in entries if entry.index is not None}
-        kept_list = [row for idx, row in enumerate(answers) if idx not in drop]
-    if len(kept_list) == len(answers):
-        return None
-    return "" if not kept_list else json.dumps({**parsed, "answers": kept_list}, ensure_ascii=False, sort_keys=True)
 
 
 _WRAP_HEADS = ("Your questions have been answered:", "User has answered your questions:")

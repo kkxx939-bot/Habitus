@@ -118,6 +118,9 @@ class Response:
     turn_key: str | None = None
     call_id: str | None = None
     question_index: int | None = None
+    question_id: str | None = None
+    single_question: bool = False
+    question_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -302,7 +305,7 @@ def _decode_binding(raw: Mapping[str, Any]) -> Binding:
 
 
 def _encode_response(item: Response) -> dict[str, Any]:
-    return {
+    encoded: dict[str, Any] = {
         "event_id": item.event_id,
         "polarity": item.polarity,
         "source": item.source,
@@ -312,10 +315,19 @@ def _encode_response(item: Response) -> dict[str, Any]:
         "call_id": item.call_id,
         "question_index": item.question_index,
     }
+    if item.question_id is not None:
+        encoded["question_id"] = item.question_id
+    if item.single_question:
+        encoded["single_question"] = True
+    if item.question_text:
+        encoded["question_text"] = item.question_text
+    return encoded
 
 
 def _decode_response(raw: Mapping[str, Any]) -> Response:
     index = raw.get("question_index")
+    qid = raw.get("question_id")
+    qtext = raw.get("question_text")
     return Response(
         str(raw["event_id"]),
         str(raw["polarity"]),
@@ -325,6 +337,9 @@ def _decode_response(raw: Mapping[str, Any]) -> Response:
         None if raw.get("turn_key") is None else str(raw["turn_key"]),
         None if raw.get("call_id") is None else str(raw["call_id"]),
         None if index is None else int(index),
+        None if qid is None else str(qid),
+        bool(raw.get("single_question", False)),
+        qtext if isinstance(qtext, str) else "",
     )
 
 

@@ -12,8 +12,13 @@ from habitus.pre.conversation.messages.model import (
     ConversationMessageRole,
     ConversationToolResultStatus,
 )
+from habitus.pre.conversation.recall_strip import (
+    EMPTY_TURN_COMPLETION,
+    RECALL_WORKSPACE_TOOL_NAME,
+    is_recall_workspace_tool,
+)
 
-PI_RECALL_TOOL_NAME = "habitus_recall_workspace"
+PI_RECALL_TOOL_NAME = RECALL_WORKSPACE_TOOL_NAME
 
 
 class PiMessageSink(Protocol):
@@ -79,7 +84,7 @@ def collect_stripped_pi_call_ids(records: Sequence[Mapping[str, object]]) -> fro
             if (
                 isinstance(block, Mapping)
                 and block.get("type") == "toolCall"
-                and block.get("name") == PI_RECALL_TOOL_NAME
+                and is_recall_workspace_tool(block.get("name"))
             ):
                 call_id = block.get("id")
                 if isinstance(call_id, str) and call_id.strip():
@@ -98,7 +103,11 @@ def strip_pi_assistant_content(content: object) -> tuple[object, int, bool]:
     kept: list[object] = []
     stripped = 0
     for block in content:
-        if isinstance(block, Mapping) and block.get("type") == "toolCall" and block.get("name") == PI_RECALL_TOOL_NAME:
+        if (
+            isinstance(block, Mapping)
+            and block.get("type") == "toolCall"
+            and is_recall_workspace_tool(block.get("name"))
+        ):
             stripped += 1
             continue
         kept.append(block)
@@ -110,7 +119,7 @@ def strip_pi_assistant_content(content: object) -> tuple[object, int, bool]:
 def is_stripped_pi_tool_result(message: Mapping[str, object], stripped_call_ids: frozenset[str]) -> bool:
     """判断一条 Pi toolResult 是否属于被剥离的 habitus_recall_workspace 调用（含孤立结果）。"""
 
-    if message.get("toolName") == PI_RECALL_TOOL_NAME:
+    if is_recall_workspace_tool(message.get("toolName")):
         return True
     call_id = message.get("toolCallId")
     return isinstance(call_id, str) and call_id.strip() in stripped_call_ids
@@ -197,6 +206,7 @@ def _adapt_assistant(
     if not is_retried and (err := hooks.host_error(message, emitted=len(hooks.sink.messages) > before)):
         hooks.sink.add(ConversationMessageRole.COMPLETION, err, occurred_at=at)
     emitted = len(hooks.sink.messages) > before
+    stripped_empty = stripped > 0 and not emitted
     frontend_skeleton = (
         stripped == 0
         and not emitted
@@ -208,12 +218,21 @@ def _adapt_assistant(
     )
     if frontend_skeleton:
         ignored += 1
+    if (
+        not is_retried
+        and not emitted
+        and message.get("stopReason") == "stop"
+        and hooks.sink.messages
+        and hooks.sink.messages[-1].role is not ConversationMessageRole.COMPLETION
+    ):
+        hooks.sink.add(ConversationMessageRole.COMPLETION, EMPTY_TURN_COMPLETION, occurred_at=at)
+        emitted = True
     next_turn = next_pi_assistant_in_turn(
         message,
         is_retried=is_retried,
         emitted=emitted,
         last_role=hooks.sink.messages[-1].role if emitted else None,
-        emptied_by_strip=emptied,
+        emptied_by_strip=emptied or stripped_empty,
         in_turn=in_turn,
     )
     return ignored, stripped, next_turn

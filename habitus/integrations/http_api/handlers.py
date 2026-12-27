@@ -45,7 +45,7 @@ from habitus.memory.conversation import ConversationAddress
 from habitus.memory.model import MemoryKind, MemoryLevel
 from habitus.memory.uri import MemoryURI
 from habitus.memory.workflow import MemoryJob, MemoryJobBlockedError, MemoryJobStatus
-from habitus.pre.conversation.adapters import PiAllStrippedBatchError
+from habitus.pre.conversation.adapters import AllStrippedBatchError
 from habitus.runtime import MemoryConsistencySnapshot, Runtime, RuntimeHealthReport, RuntimeStateError
 
 _PUBLIC_JOB_ERROR_MAX_CHARS = 500
@@ -121,7 +121,7 @@ class RuntimeHTTPHandlers:
                 address, protocol=protocol, payload=payload, start_sequence=start_sequence,
                 occurred_at=occurred_at, after_turn=after_turn, delivery_id=delivery_id, cwd=cwd,
             )  # fmt: skip
-        except PiAllStrippedBatchError as exc:
+        except AllStrippedBatchError as exc:
             res = await zero_advance_remember(
                 self.runtime, address, after_turn=after_turn, ignored_items=exc.ignored_items
             )

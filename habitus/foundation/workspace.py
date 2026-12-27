@@ -288,10 +288,10 @@ def _parse_message_assignments(raw_messages: object) -> tuple[MessageWorkspaceAs
 
 
 def _resolve_candidate(raw_cwd: str | None, *, home: Path | None) -> tuple[Path | None, Path | None]:
-    if raw_cwd is None:
+    if raw_cwd is None or not raw_cwd or raw_cwd != raw_cwd.strip():
         return None, None
-    raw = raw_cwd.strip()
-    if not raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw) or raw.casefold() in _GENERIC_NAMES:
+    raw = raw_cwd
+    if any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in raw) or raw.casefold() in _GENERIC_NAMES:
         return None, None
     if _DRIVE_RELATIVE.match(raw):
         return None, None

@@ -167,7 +167,9 @@ class WorkspaceLog:
             "at": at.isoformat(),
             "session_workspace": self._canonical(found.session_cwd),
             "session_explicit": found.session_explicit,
-            "prompts": [[seq, self._canonical(cwd), given] for seq, cwd, given in found.prompt_cwds],
+            "prompts": [
+                [seq, self._canonical(cwd), given] for seq, cwd, given in (found.message_cwds or found.prompt_cwds)
+            ],
         }
         self._append(day, (json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
         try:
@@ -295,9 +297,10 @@ def staged_workspaces(
     batch: ConversationBatch,
     *,
     contradicted: bool = False,
+    explicit_cwd: str | None = None,
 ) -> Iterator[None]:
     """Runtime 接下一批协议转写时：取出这批里的目录暂存；若交付后续抛错（如 409 序号冲突）则撤销刚写出的工作区行，
-    走完都清掉暂存。会话头与显式 HTTP cwd 矛盾时暂存明确无仓态，确保行为层与记忆层同口径。"""
+    走完都清掉暂存。结合显式 HTTP cwd 处理会话头冲突与尾轮换仓，确保行为层与记忆层同口径。"""
 
     log = conversation.behavior_session_consumer.workspaces
     key: tuple[str, str] | None = None
@@ -305,9 +308,18 @@ def staged_workspaces(
     if log is not None:
         try:
             key = staging_key(batch.conversation_id, batch)
-            extracted = (
-                BatchWorkspaces(None, (), True) if contradicted else extract_batch_workspaces(protocol, payload, batch)
-            )
+            if contradicted:
+                from habitus.runtime.workspace_ingress import unscoped_behavior_batch
+
+                extracted = unscoped_behavior_batch(batch)
+            elif explicit_cwd is not None:
+                from habitus.runtime.workspace_ingress import resolve_behavior_workspaces
+
+                extracted = resolve_behavior_workspaces(
+                    protocol, payload, batch, explicit_cwd=explicit_cwd, home=log.home
+                )
+            else:
+                extracted = extract_batch_workspaces(protocol, payload, batch)
             log.stage(key, extracted, on_commit=committed.append)
         except Exception:
             logger.warning("pick workspaces of a %s batch were not staged", protocol, exc_info=True)

@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { readJsonlDelta } from "./shared/jsonl.mjs";
 import { safeIdentifier } from "./shared/host-adapter.mjs";
 import { TranscriptMirror, selectCompletedMessages, transcriptPath } from "./shared/parts-transcript.mjs";
+import { normalizeStrictCwd } from "./shared/recall-workspace.mjs";
+import { createPathYReminderRenderer } from "./shared/reminder-prompt.mjs";
 
 // ZCode（zai-org/ZCode，Apache-2.0）认 Claude Code 的插件与 hooks.json，同一份插件在 ZCode 里跑时用这个适配器
 // （hook 进程带 ZCODE_SESSION_ID，见 host-adapter.mjs）。和 Claude Code 不一样的两处（ZCode v3.15.1 源码）：
@@ -66,7 +68,17 @@ export function createZCodeAdapter({ dbPath = SESSION_DB, readSession = readZCod
   return Object.freeze({
     host: HOST,
     protocol: "zcode",
+    requireWorkspaceScope: true,
+    isolateReminderBudget: true,
     questionTool: "AskUserQuestion",
+    renderReminderInstruction: createPathYReminderRenderer({
+      questionTool: "AskUserQuestion",
+      supportsQuestionId: false,
+      allowNaturalQuestion: false,
+      supportsHeader: true,
+      supportsDescription: true,
+      singleSelectField: "multiSelect: false",
+    }),
     retiresOnSessionStart: true,
     nativeSessionId(input) { return safeIdentifier(input?.session_id); },
     hostSessionId(input) { return typeof input?.session_id === "string" ? input.session_id : null; },
@@ -77,6 +89,7 @@ export function createZCodeAdapter({ dbPath = SESSION_DB, readSession = readZCod
     },
     conversationId(input) { return `zcode-${this.nativeSessionId(input)}`; },
     prompt(input) { return typeof input?.prompt === "string" ? input.prompt.trim() : ""; },
+    cwd(input) { return normalizeStrictCwd(input?.cwd); },
     successOutput() { return {}; },
     contextOutput(context) {
       return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } };
@@ -98,7 +111,7 @@ export function createZCodeAdapter({ dbPath = SESSION_DB, readSession = readZCod
     readTranscriptDelta(input, cursor, config, injectionReceipts) {
       return readJsonlDelta(this.transcriptPath(input), cursor, {
         maxBytes: config.maxTranscriptBytes,
-        selectCompleted: (records) => selectCompletedMessages(records, injectionReceipts),
+        selectCompleted: (records) => selectCompletedMessages(records, injectionReceipts, { stripHookContextPrefix: true }),
       });
     },
   });

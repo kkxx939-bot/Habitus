@@ -297,7 +297,7 @@ export function mirrorPath(stateRoot, sessionId) {
 // 把 dsh 会话头里的 cwd 保留进本地镜像（type: "session"，与服务端 workspaces._dsh 口径对齐）
 function sessionHeaderRecord(header) {
   if (!header || typeof header !== "object") return null;
-  if (typeof header.cwd !== "string" || !header.cwd.trim()) return null;
+  if (!Object.prototype.hasOwnProperty.call(header, "cwd")) return null;
   return { ...header, type: "session" };
 }
 
@@ -315,7 +315,7 @@ export async function mirrorEvents(stateRoot, sessionId, events, header = null) 
         if (!line.trim()) continue;
         try {
           const parsed = JSON.parse(line);
-          if (parsed?.type === "session" && typeof parsed?.cwd === "string" && parsed.cwd.trim()) {
+          if (parsed?.type === "session" && Object.prototype.hasOwnProperty.call(parsed, "cwd")) {
             hasSessionHeader = true;
           }
           if (Number.isFinite(parsed?.seq) && parsed.seq > last) last = parsed.seq;

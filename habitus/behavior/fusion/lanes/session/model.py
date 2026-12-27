@@ -15,6 +15,9 @@ from typing import Any
 from habitus.behavior.fusion.errors import BehaviorFusionError
 from habitus.foundation.ids import canonical_path_identity
 
+#: 协议层为召回空轮补齐的轮界占位答复，仅满足保留层闭合，不代表真实助手执行或输出。
+EMPTY_TURN_COMPLETION = "[no visible assistant text]"
+
 
 class SessionMessageRole(str, Enum):
     """一条消息是谁的、是什么。"""
@@ -43,7 +46,7 @@ class SessionMessage:
     mid_turn: bool = False
     answers: tuple[tuple[str, str, str], ...] = ()
     question_index: int | None = None
-    answer_indices: tuple[int, ...] = ()
+    answer_indices: tuple[int | None, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "role", SessionMessageRole(self.role))
@@ -118,10 +121,14 @@ class SessionTurn:
 
     @property
     def answered(self) -> bool:
-        """助手在这一轮里有没有答复或调用。都没有就是被打断或出错了，不出记录。"""
+        """助手在这一轮里有没有答复或调用。都没有（含仅补齐轮界的合成空答复）就是被打断、出错或纯召回空轮，不出记录。"""
 
         return any(
-            (item.role is SessionMessageRole.COMPLETION and item.content.strip())
+            (
+                item.role is SessionMessageRole.COMPLETION
+                and bool(stripped := item.content.strip())
+                and stripped != EMPTY_TURN_COMPLETION
+            )
             or item.role is SessionMessageRole.TOOL_CALL
             for item in self.messages[1:]
         )
@@ -198,4 +205,11 @@ def _workspace(raw: object) -> str | None:
     return raw
 
 
-__all__ = ["SessionMessage", "SessionMessageRole", "SessionTurn", "decode_turn", "encode_turn"]
+__all__ = [
+    "EMPTY_TURN_COMPLETION",
+    "SessionMessage",
+    "SessionMessageRole",
+    "SessionTurn",
+    "decode_turn",
+    "encode_turn",
+]

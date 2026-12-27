@@ -11,6 +11,7 @@ from habitus.foundation.workspace import (
     MessageWorkspaceAssignment,
     WorkspaceEntryState,
     canonicalize_strict_workspace,
+    canonicalize_workspace,
 )
 from habitus.memory.conversation import ConversationAddress, ConversationIngressRequest
 from habitus.pre.conversation import (
@@ -19,6 +20,7 @@ from habitus.pre.conversation import (
     ConversationAdapterRegistry,
     ConversationBatch,
 )
+from habitus.pre.conversation.messages import ConversationMessageRole
 from habitus.pre.conversation.workspaces import BatchWorkspaces, extract_batch_workspaces
 
 
@@ -110,10 +112,10 @@ def build_batch_workspace_record(
     """
 
     extracted = extract_batch_workspaces(protocol, payload, batch)
-    if _session_contradicts_explicit(extracted, explicit_cwd=explicit_cwd, home=home):
+    if _batch_contradicts_explicit(extracted, explicit_cwd=explicit_cwd, home=home):
         return BatchWorkspaceRecord(batch_state=WorkspaceEntryState.EXPLICIT_UNSCOPED, batch_workspace=None)
     by_seq = {msg.sequence: (msg.logical_message_id or msg.message_id) for msg in batch.messages}
-    assignments, prompt_states = _prompt_assignments(extracted, by_seq, home=home)
+    assignments, prompt_states = _prompt_assignments(extracted, by_seq, explicit_cwd=explicit_cwd, home=home)
     batch_state, batch_ws = _batch_level_state(extracted, prompt_states, explicit_cwd=explicit_cwd, home=home)
     record = BatchWorkspaceRecord(batch_state=batch_state, batch_workspace=batch_ws, messages=assignments)
     return None if record.is_pure_inherit else record
@@ -134,10 +136,79 @@ def has_session_workspace_contradiction(
     )
 
 
+def _normalized_raw_path(raw: str | None) -> Path | None:
+    if raw is None or not raw or raw != raw.strip():
+        return None
+    if any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in raw):
+        return None
+    try:
+        path = Path(raw).expanduser()
+        return path.resolve(strict=False) if path.is_absolute() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _same_workspace(raw_a: str | None, raw_b: str | None, *, home: Path | None) -> bool:
+    """判断两个原始目录是否指向同一工作区/目录：严格 git 仓优先，其次普通规范目录，最后规范绝对路径，杜绝不同非 git 目录误判相等。"""
+
+    strict_a = canonicalize_strict_workspace(raw_a, home=home)
+    strict_b = canonicalize_strict_workspace(raw_b, home=home)
+    if strict_a is not None or strict_b is not None:
+        return strict_a == strict_b
+    canon_a = canonicalize_workspace(raw_a, home=home)
+    canon_b = canonicalize_workspace(raw_b, home=home)
+    if canon_a is not None or canon_b is not None:
+        return canon_a == canon_b
+    path_a, path_b = _normalized_raw_path(raw_a), _normalized_raw_path(raw_b)
+    return path_a is not None and path_a == path_b
+
+
+def _switched_to_explicit(extracted: BatchWorkspaces, *, explicit_cwd: str | None, home: Path | None) -> bool:
+    """判断批内逐轮工作区是否合法从会话头切到了 ``explicit_cwd``（如 Codex ``turn_context`` 换仓，含切仓后无持久化 PROMPT 的轮）。"""
+
+    if not extracted.session_explicit or explicit_cwd is None:
+        return False
+    if _same_workspace(extracted.session_cwd, explicit_cwd, home=home):
+        return False
+    if extracted.latest_explicit:
+        return _same_workspace(extracted.latest_cwd, explicit_cwd, home=home)
+    explicit_cwds = [raw_cwd for _seq, raw_cwd, given in (extracted.message_cwds or extracted.prompt_cwds) if given]
+    if not explicit_cwds:
+        return False
+    return _same_workspace(explicit_cwds[-1], explicit_cwd, home=home)
+
+
 def _session_contradicts_explicit(extracted: BatchWorkspaces, *, explicit_cwd: str | None, home: Path | None) -> bool:
     if not extracted.session_explicit or explicit_cwd is None:
         return False
-    return _to_state(extracted.session_cwd, given=True, home=home) != _to_state(explicit_cwd, given=True, home=home)
+    if _same_workspace(extracted.session_cwd, explicit_cwd, home=home):
+        return False
+    return not _switched_to_explicit(extracted, explicit_cwd=explicit_cwd, home=home)
+
+
+def _batch_contradicts_explicit(extracted: BatchWorkspaces, *, explicit_cwd: str | None, home: Path | None) -> bool:
+    """判定整批最终显式转写目录是否与显式 HTTP ``cwd`` 矛盾（覆盖带会话头与无会话头的全部协议）。"""
+
+    if explicit_cwd is None:
+        return False
+    if extracted.session_explicit:
+        return _session_contradicts_explicit(extracted, explicit_cwd=explicit_cwd, home=home)
+    if extracted.latest_explicit:
+        return not _same_workspace(extracted.latest_cwd, explicit_cwd, home=home)
+    entries = extracted.message_cwds or extracted.prompt_cwds
+    if entries and entries[-1][2]:
+        return not _same_workspace(entries[-1][1], explicit_cwd, home=home)
+    return False
+
+
+def unscoped_behavior_batch(batch: ConversationBatch) -> BatchWorkspaces:
+    """按本批实际起止序号生成行为层明确无仓标记，防止跨批次冲突写成序号 0 被前批更高序号旧仓覆盖。"""
+
+    seqs = tuple(m.sequence for m in batch.messages if m.role is ConversationMessageRole.PROMPT)
+    if not seqs and batch.messages:
+        seqs = (batch.messages[0].sequence,)
+    first_seq = seqs[0] if seqs else 0
+    return BatchWorkspaces(None, tuple((seq, None, True) for seq in seqs), first_seq == 0)
 
 
 def _to_state(raw_cwd: str | None, *, given: bool, home: Path | None) -> tuple[WorkspaceEntryState, str | None]:
@@ -153,18 +224,29 @@ def _prompt_assignments(
     extracted: BatchWorkspaces,
     by_seq: dict[int, str],
     *,
+    explicit_cwd: str | None = None,
     home: Path | None,
 ) -> tuple[tuple[MessageWorkspaceAssignment, ...], set[tuple[WorkspaceEntryState, str | None]]]:
+    entries = extracted.message_cwds or extracted.prompt_cwds
+    last_given_idx = max((i for i, (_seq, _cwd, given) in enumerate(entries) if given), default=-1)
+    tail_contradicts = (
+        last_given_idx >= 0
+        and explicit_cwd is not None
+        and not _same_workspace(entries[last_given_idx][1], explicit_cwd, home=home)
+    )
     items: list[MessageWorkspaceAssignment] = []
     seen_ids: set[str] = set()
     states: set[tuple[WorkspaceEntryState, str | None]] = set()
-    for seq, raw_cwd, given in extracted.prompt_cwds:
+    for idx, (seq, raw_cwd, given) in enumerate(entries):
         if not given:
-            continue
+            if not (tail_contradicts and idx > last_given_idx):
+                continue
+            state, ws = WorkspaceEntryState.EXPLICIT_UNSCOPED, None
+        else:
+            state, ws = _to_state(raw_cwd, given=True, home=home)
         logical_id = by_seq.get(seq)
         if logical_id is None or logical_id in seen_ids:
             continue
-        state, ws = _to_state(raw_cwd, given=True, home=home)
         seen_ids.add(logical_id)
         states.add((state, ws))
         items.append(MessageWorkspaceAssignment(logical_id, state, ws))
@@ -182,23 +264,23 @@ def _batch_level_state(
         sess_state, sess_ws = _to_state(extracted.session_cwd, given=True, home=home)
         if explicit_cwd is None:
             return sess_state, sess_ws
-        exp_state, exp_ws = _to_state(explicit_cwd, given=True, home=home)
-        if (exp_state, exp_ws) == (sess_state, sess_ws):
+        if _same_workspace(extracted.session_cwd, explicit_cwd, home=home) or _switched_to_explicit(
+            extracted, explicit_cwd=explicit_cwd, home=home
+        ):
             return sess_state, sess_ws
         # 显式 HTTP cwd 与转写会话头矛盾时宁标未知、不误标单仓
         return WorkspaceEntryState.EXPLICIT_UNSCOPED, None
     if prompt_states:
-        # 无显式会话头但批次内存在逐条 prompt 工作区锚点：保持 batch 级 INHERIT，
-        # 让前置续接消息继续继承上一序号真实工作区，新 prompt 在其精确物理序号处切仓
+        # 无显式会话头但批次内存在逐条工作区锚点：保持 batch 级 INHERIT，
+        # 让前置续接消息继续继承上一序号真实工作区，新锚点在其精确物理序号处切仓
         return WorkspaceEntryState.INHERIT, None
     if extracted.session_cwd is not None:
         sess_state, sess_ws = _to_state(extracted.session_cwd, given=True, home=home)
         if explicit_cwd is None:
             return sess_state, sess_ws
-        exp_state, exp_ws = _to_state(explicit_cwd, given=True, home=home)
         return (
             (sess_state, sess_ws)
-            if (exp_state, exp_ws) == (sess_state, sess_ws)
+            if _same_workspace(extracted.session_cwd, explicit_cwd, home=home)
             else (
                 WorkspaceEntryState.EXPLICIT_UNSCOPED,
                 None,
@@ -209,9 +291,62 @@ def _batch_level_state(
     return WorkspaceEntryState.INHERIT, None
 
 
+def resolve_behavior_workspaces(
+    protocol: str,
+    payload: object,
+    batch: ConversationBatch,
+    *,
+    explicit_cwd: str | None = None,
+    home: Path | None = None,
+) -> BatchWorkspaces:
+    """按与记忆层完全一致的冲突与尾轮换仓口径，生成行为层 WorkspaceLog 暂存用的 BatchWorkspaces。"""
+
+    extracted = extract_batch_workspaces(protocol, payload, batch)
+    if _batch_contradicts_explicit(extracted, explicit_cwd=explicit_cwd, home=home):
+        return unscoped_behavior_batch(batch)
+    entries = extracted.message_cwds or extracted.prompt_cwds
+    if not entries:
+        if extracted.session_cwd is not None and explicit_cwd is not None:
+            if not _same_workspace(extracted.session_cwd, explicit_cwd, home=home):
+                return unscoped_behavior_batch(batch)
+        if extracted.empty and explicit_cwd is not None and batch.messages:
+            return BatchWorkspaces(None, ((batch.messages[0].sequence, explicit_cwd, True),), False)
+        return extracted
+    last_given_idx = max((i for i, (_seq, _cwd, given) in enumerate(entries) if given), default=-1)
+    tail_contradicts = (
+        last_given_idx >= 0
+        and explicit_cwd is not None
+        and not _same_workspace(entries[last_given_idx][1], explicit_cwd, home=home)
+    )
+    if not tail_contradicts:
+        if last_given_idx < 0 and explicit_cwd is not None:
+            return BatchWorkspaces(
+                extracted.session_cwd,
+                tuple((seq, explicit_cwd, True) for seq, _cwd, _given in entries),
+                extracted.session_explicit,
+            )
+        return extracted
+    adjusted = tuple(
+        (seq, None, True) if (not given and idx > last_given_idx) else (seq, raw_cwd, given)
+        for idx, (seq, raw_cwd, given) in enumerate(entries)
+    )
+    if extracted.message_cwds:
+        return BatchWorkspaces(
+            extracted.session_cwd,
+            extracted.prompt_cwds,
+            extracted.session_explicit,
+            extracted.latest_cwd,
+            extracted.latest_explicit,
+            adjusted,
+        )
+    return BatchWorkspaces(extracted.session_cwd, adjusted, extracted.session_explicit)
+
+
 __all__ = [
     "build_batch_workspace_record",
     "build_protocol_ingress",
     "build_source_envelope",
     "has_session_workspace_contradiction",
+    "resolve_behavior_workspaces",
+    "unscoped_behavior_batch",
 ]

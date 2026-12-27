@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createJsonDurably, replaceJsonDurably, unlinkDurably } from "./atomic-file.mjs";
+import { INVALID_CAPTURE_CWD, normalizeStrictCwd } from "./recall-workspace.mjs";
 import { errorText } from "./service-client.mjs";
 import { sessionKey } from "./state-store.mjs";
 
@@ -32,7 +33,8 @@ function semanticDraft(draft) {
     transcriptStartCursor: draft.transcriptStartCursor,
     transcriptEndCursor: draft.transcriptEndCursor,
   };
-  const cwd = typeof draft.cwd === "string" ? draft.cwd.trim() : "";
+  const cwd = normalizeStrictCwd(draft.cwd)
+    ?? (draft.cwd !== undefined && draft.cwd !== null ? INVALID_CAPTURE_CWD : null);
   if (cwd) base.cwd = cwd;
   return base;
 }
@@ -57,8 +59,9 @@ export async function enqueueDelta(root, draft) {
   const dir = directory(root, draft.host, draft.nativeSessionId);
   await mkdir(dir, { recursive: true, mode: DIR_MODE });
   const normalizedDraft = { ...draft };
-  const trimmedCwd = typeof normalizedDraft.cwd === "string" ? normalizedDraft.cwd.trim() : "";
-  if (trimmedCwd) normalizedDraft.cwd = trimmedCwd;
+  const strictCwd = normalizeStrictCwd(normalizedDraft.cwd)
+    ?? (normalizedDraft.cwd !== undefined && normalizedDraft.cwd !== null ? INVALID_CAPTURE_CWD : null);
+  if (strictCwd) normalizedDraft.cwd = strictCwd;
   else delete normalizedDraft.cwd;
   const deliveryId = createHash("sha256").update(stable(semanticDraft(normalizedDraft))).digest("hex");
   const filename = `${cursorOrder(normalizedDraft.transcriptStartCursor)}-${cursorOrder(normalizedDraft.transcriptEndCursor)}-${deliveryId}.json`;
