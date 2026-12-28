@@ -8,9 +8,10 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from habitus.runtime.foresight_feedback import FEEDBACK_SCHEMA, FeedbackLog
@@ -98,14 +99,19 @@ def _decode_feedback_line(raw: str, *, lane: str, day_text: str) -> tuple[str | 
 
 
 def _read_feedback_day(log: FeedbackLog, day: date) -> tuple[dict[str, list[SaidFeedback]], OSError | None]:
+    path = log.path(day)
     try:
-        text = log.path(day).read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError as exc:
+        directory = getattr(log, "directory", None)
+        if os.path.lexists(path) or (directory is not None and os.path.lexists(directory) and not directory.is_dir()):
+            return {}, exc
         return {}, None
     except OSError as exc:
         return {}, exc
     day_text = day.isoformat()
     seen: set[str] = set()
+    seen_anonymous: set[tuple[str, str, str, datetime]] = set()
     found: dict[str, list[SaidFeedback]] = {}
     for raw in text.splitlines():
         if not raw.strip():
@@ -118,6 +124,11 @@ def _read_feedback_day(log: FeedbackLog, day: date) -> tuple[dict[str, list[Said
             if event_id in seen:
                 continue
             seen.add(event_id)
+        else:
+            anon_key = (request_id, item.polarity, item.source, item.at.astimezone(UTC))
+            if anon_key in seen_anonymous:
+                continue
+            seen_anonymous.add(anon_key)
         found.setdefault(request_id, []).append(item)
     return found, None
 

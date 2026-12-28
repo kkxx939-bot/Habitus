@@ -14,6 +14,9 @@ from datetime import date
 
 from habitus.scene.weights.model import Signal, WeightsError, WeightTable, sigmoid
 
+#: 关系卡片展示权重的舍入小数位（过滤舍入后显示为 0 的极小求解器残差，避免在增减栏渲染"权重 0"）。
+CARD_WEIGHT_DECIMALS = 4
+
 
 @dataclass(frozen=True)
 class CardSignal:
@@ -54,8 +57,14 @@ def word_card(table: WeightTable, word: str, *, signals: int, min_segments: int)
         for signal, weight in entry.weights.items()
         if signal in entry.presence and entry.presence[signal][0] >= min_segments
     ]
-    raising = sorted((item for item in listed if item.weight > 0), key=lambda item: (-item.weight, item.signal))
-    lowering = sorted((item for item in listed if item.weight < 0), key=lambda item: (item.weight, item.signal))
+    raising = sorted(
+        (item for item in listed if round(item.weight, CARD_WEIGHT_DECIMALS) > 0.0),
+        key=lambda item: (-item.weight, item.signal),
+    )
+    lowering = sorted(
+        (item for item in listed if round(item.weight, CARD_WEIGHT_DECIMALS) < 0.0),
+        key=lambda item: (item.weight, item.signal),
+    )
     return WordCard(
         word=word,
         natural_count=entry.natural_count,
@@ -71,4 +80,4 @@ def word_card(table: WeightTable, word: str, *, signals: int, min_segments: int)
     )
 
 
-__all__ = ["CardSignal", "WordCard", "carded_words", "word_card"]
+__all__ = ["CARD_WEIGHT_DECIMALS", "CardSignal", "WordCard", "carded_words", "word_card"]

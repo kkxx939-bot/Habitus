@@ -25,6 +25,31 @@ function powershellCache(entry) {
   return parts.slice(0, shared).every((part, index) => part === POWERSHELL_CACHE[index]);
 }
 
+function formatFailureDetails(stdout, stderr) {
+  const lines = stdout.split("\n");
+  const details = [];
+  let inFailureYaml = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^not ok\b/.test(trimmed)) {
+      details.push(line);
+      inFailureYaml = true;
+      continue;
+    }
+    if (inFailureYaml) {
+      if (line.startsWith("  ")) {
+        details.push(line);
+        if (trimmed === "...") inFailureYaml = false;
+        continue;
+      }
+      inFailureYaml = false;
+    }
+    if (/^# (pass|fail)\b/.test(trimmed)) details.push(line);
+  }
+  if (stderr.trim()) details.push("--- stderr ---", stderr.trim());
+  return details.join("\n");
+}
+
 test("no plugin test reaches a host command or the home directory it inherits", { timeout: 300_000 }, async (t) => {
   const isolated = await isolatedEnv(t);
   const env = { ...isolated.env };
@@ -38,14 +63,15 @@ test("no plugin test reaches a host command or the home directory it inherits", 
     const child = spawn(process.execPath, ["--test", "--test-reporter=tap", ...files], {
       cwd: PLUGINS, env, stdio: ["ignore", "pipe", "pipe"],
     });
-    let output = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk) => { output += chunk; });
-    child.stderr.setEncoding("utf8").on("data", (chunk) => { output += chunk; });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
     child.once("error", reject);
-    child.once("close", (code) => resolve({ code, output }));
+    child.once("close", (code) => resolve({ code, stdout, stderr }));
   });
-  assert.equal(result.code, 0, result.output.split("\n").filter((line) => /^not ok|^# (pass|fail)/.test(line.trim())).join("\n"));
-  assert.match(result.output, /^# fail 0$/m);
+  assert.equal(result.code, 0, formatFailureDetails(result.stdout, result.stderr));
+  assert.match(result.stdout, /^# fail 0$/m);
   assert.deepEqual(await isolated.calls(), [], "a test ran a host command from the inherited PATH");
   const written = (await readdir(isolated.home, { recursive: true })).filter((entry) => !powershellCache(entry));
   assert.deepEqual(written, [], "a test wrote into the inherited HOME");

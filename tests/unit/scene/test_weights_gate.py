@@ -492,3 +492,34 @@ def test_two_pass_same_day_penalty_isolation_for_unplaced_reject_and_order_symme
     w2 = seg(D, "a", 2, NOT_DONE, [0.85], said=True)
     _, tonight = _night(FINAL, table(0.70, a=gate(0.16)), [u1, w2], day=D)
     assert tonight.gate_of("a") == gate(0.24)
+
+
+def test_same_day_said_right_and_reject_are_order_symmetric_and_direct_never_open_reject_applies() -> None:
+    """回归 Helium Bug 5/6 + Codex Block 41：
+    1. 同日 SAID+RIGHT 与显式「负」（无论先后、无论挂段或未挂段、无论 cd=0 或 cd=7）不产生顺序偏移膨胀或误抵消；
+    2. 直接调用 settle_gate_day 传入 NEVER_OPEN + said=True + 「负」不丢冷却与偏移。"""
+
+    s1_right = seg(D, "a", 1, DONE, [0.85], said=True)
+    s2_neg = replace(seg(D, "a", 2, DONE, [0.85], said=True), feedback=(SaidFeedback("负", "option", at(200.5)),))
+    s1_neg = replace(seg(D, "a", 1, DONE, [0.85], said=True), feedback=(SaidFeedback("负", "option", at(100.5)),))
+    s2_right = seg(D, "a", 2, DONE, [0.85], said=True)
+    until = D + timedelta(days=7)
+
+    # 挂段前后对称（起始 offset=0.08）：先「负」后对 == 先对后「负」 == (0.08, D+7)
+    assert _night(EACH, table(0.70, a=gate(0.08)), [s1_neg, s2_right], day=D)[1].gate_of("a") == gate(0.08, until)
+    assert _night(EACH, table(0.70, a=gate(0.08)), [s1_right, s2_neg], day=D)[1].gate_of("a") == gate(0.08, until)
+
+    # 挂段 SAID+RIGHT + 未挂段「负」：cd=7 从 0.08 -> 0.0 -> 0.08；cd=0 从 0.0 -> 0.0 -> 0.08（不被 Seg 1 抵消回 0）
+    z2 = seg(D, "a", 2, NOT_DONE, [0.85], zero=True, said=False)
+    unplaced = [("a", (SaidFeedback("负", "option", at(200.5)),))]
+    n7 = settle_gate_day(EACH, table(0.70, a=gate(0.08)), [s1_right, z2], day=D, unplaced_feedback=unplaced)
+    assert n7.table.gate_of("a") == gate(0.08, until)
+    no_cd = rules(reject_cooldown_days=0, daily_limit=None)
+    n0 = settle_gate_day(no_cd, starting_table(no_cd), [s1_right, z2], day=D, unplaced_feedback=unplaced)
+    assert n0.table.gate_of("a") == gate(0.08, None)
+
+    # 直接调用者传入 NEVER_OPEN 且 said=True 带「负」：仍记 NEVER_OPEN 且生效冷却与偏移
+    direct_zero = replace(seg(D, "b", 1, NOT_DONE, [0.80], zero=True, said=True), feedback=(SaidFeedback("负", "option", at(100.5)),))
+    acc_z, t_z = _night(FINAL, starting_table(FINAL), [direct_zero], day=D)
+    assert acc_z["b", 1].bucket is Bucket.NEVER_OPEN
+    assert t_z.gate_of("b") == gate(0.08, until)

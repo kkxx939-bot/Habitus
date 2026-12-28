@@ -1,15 +1,7 @@
-"""提醒出口的单事实源与审计流水（裁定 133）。
+"""提醒出口的单事实源与审计流水（裁定 133；全部方法在出口锁内调用）。
 
-- ``OpenOpportunity``：白天判交给出口的一次\"这一段该说\"的机会（还没有身份，身份由出口按段锚定、分配）。
-- ``FeedbackLog``：``<foresight_root>/<lane>/feedback/<那一天>.jsonl``（``habitus.reminder_event/v1``），与\"说了\"的流水同级、只往后加、
-  不清旧日；一行一个有证据的事实（首次发布、领走、问到了、回应、过了时限加补证窗口还没问到），按 ``event_id`` 只记一次，
-  只存精简的审计事实，不存对话原文。
-- ``ClaimBook``：``claims/<request_id>.json`` 的读写与两步提交——任何状态迁移先把完整新状态原子写进状态文件，再幂等补\"说了\"的
-  流水与审计流水；补完一样落一次盘。清扫、领取、看转写、取开着的提醒之前都会把上次没补完的补上。
-- 会话 lane 的反馈口用到的几样：此刻这场会话里问到了、还开着的提醒；已按固定选项记过回应的那几题；模型判出的回应与它的
-  两段式暂存。
-
-全部方法都在出口那一把锁里调。
+- ``OpenOpportunity``：白天判交给出口的待锚定机会；``FeedbackLog``：``<foresight_root>/<lane>/feedback/<day>.jsonl``。
+- ``ClaimBook``：``claims/<request_id>.json`` 读写与两步提交（先写状态，再幂等补审计流水与"说了"流水），以及会话 lane 反馈口。
 """
 
 from __future__ import annotations
@@ -128,7 +120,7 @@ class FeedbackLog:
             if event_id in seen:
                 continue
             data = (json.dumps(dict(event), ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-            append_line(self.root, self.path(day), data, label="reminder events")
+            append_line(self.root, self.path(day), data, label="reminder events", heal_tail=True)
             seen.add(event_id)
             added += 1
         return added
@@ -248,24 +240,28 @@ class ClaimBook:
         self.store.write_claim(claim.request.request_id, encode_claim(claim))
 
     def settle(self, claim: ClaimRecord) -> bool:
-        """补齐两步提交的第二步：问到了就幂等补\"说了\"的流水，待补审计事件写入流水后清空。
-        读写或路径完整性出错时保留待补状态、计入观测，下一次再补。"""
-
+        """补齐两步提交的第二步：先写审计反馈再补"说了"流水；出错保留待补状态并计入观测，降级回写受保护以免中断清扫。"""
         if not claim.unsettled():
             return True
         try:
-            # 先写审计反馈再补"说了"流水：防止换代并发读到 said 时同批已就绪的 feedback 尚未落盘
             if claim.pending_events:
                 self.feedback[claim.request.lane].append_missing(claim.pending_events)
                 claim.pending_events = []
             if claim.asked is not None and not claim.asked.said_projected:
                 self._project_said(claim)
         except _IO_ERRORS as exc:
-            self.write(claim)
+            self._safe_write(claim)
             self.observe(ObservationStatus.FAILURE, "settle", {"error": type(exc).__name__})
             return False
-        self.write(claim)
-        return True
+        return self._safe_write(claim)
+
+    def _safe_write(self, claim: ClaimRecord) -> bool:
+        try:
+            self.write(claim)
+            return True
+        except _IO_ERRORS as exc:
+            self.observe(ObservationStatus.FAILURE, "settle", {"error": type(exc).__name__})
+            return False
 
     def _project_said(self, claim: ClaimRecord) -> None:
         assert claim.asked is not None
@@ -277,6 +273,7 @@ class ClaimBook:
                 if request.formed_at.tzinfo is not None
                 else claim.asked.asked_at
             )
+            log.heal_tail(request.day)
             log.append(SaidLine(request.request_id, request.kind_token, request.day, request.formed_at, asked_at))
         claim.asked.said_projected = True
 
@@ -309,7 +306,6 @@ class ClaimBook:
 
     def record_published(self, rows: Sequence[OpenRequest], now: datetime) -> None:
         """首次进入可取清单的请求各记一条发布（重写清单不重复记）；写不进去只计入观测，不拦发布。"""
-
         for row in rows:
             try:
                 self.feedback[row.lane].append_missing(
@@ -579,18 +575,7 @@ def require_lane(lane: str, rows: Iterable[OpenRequest | OpenOpportunity]) -> No
 
 
 __all__ = [
-    "FEEDBACK_DIRECTORY",
-    "FEEDBACK_SCHEMA",
-    "RETENTION",
-    "ClaimBook",
-    "FeedbackLog",
-    "OpenOpportunity",
-    "add_response",
-    "confirm_asked",
-    "day_usage",
-    "model_event_id",
-    "option_event_id",
-    "reminder_event",
-    "require_lane",
-    "with_limit",
-]
+    "FEEDBACK_DIRECTORY", "FEEDBACK_SCHEMA", "RETENTION", "ClaimBook", "FeedbackLog", "OpenOpportunity",
+    "add_response", "confirm_asked", "day_usage", "model_event_id", "option_event_id", "reminder_event",
+    "require_lane", "with_limit",
+]  # fmt: skip

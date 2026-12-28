@@ -21,7 +21,7 @@ from habitus.behavior.kinds.model import Vocabulary
 from habitus.infrastructure.tree.files import TreeFiles
 from habitus.infrastructure.tree.layout import RELATION_CARDS_DIRECTORY
 from habitus.runtime.record_files import RecordFileError, RecordFiles, StoredRecord
-from habitus.scene.weights.cards import CardSignal, WordCard, carded_words, word_card
+from habitus.scene.weights.cards import CARD_WEIGHT_DECIMALS, CardSignal, WordCard, carded_words, word_card
 from habitus.scene.weights.model import WeightTable
 from habitus.scene.weights.moments import TODAY_DID
 
@@ -216,7 +216,7 @@ def _signal(item: CardSignal, names: Mapping[str, str]) -> dict[str, Any]:
     kind, *values = item.signal
     if kind == TODAY_DID:
         values = [names.get(value, value) for value in values]
-    rounded = round(item.weight, 4)
+    rounded = round(item.weight, CARD_WEIGHT_DECIMALS)
     return {
         "signal": " ".join([kind, *values]),
         "weight": 0.0 if rounded == 0.0 else rounded,

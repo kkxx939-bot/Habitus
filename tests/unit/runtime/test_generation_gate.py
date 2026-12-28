@@ -917,3 +917,100 @@ def test_p0_3_replay_guards_rule_changes_non_closing_feedback_and_probe_oserror(
     # Day 4 因 OSError 保留原记录，绝不被空反馈擦掉它的 muted_until=day(4)+7
     assert store.read(day(4)) == before_d4
     assert store.read(day(5)).table.gate_of("weekly").muted_until == day(4) + timedelta(days=7)
+
+
+def test_replay_handles_second_reject_late_said_override_cooldown_change_and_middle_io_merge(tmp_path: Path) -> None:
+    """回归 Helium Bugs 1-4 + Codex Blocks 14/16/39：
+    1. daily_limit=2 第 2 条提醒晚到「负」（无论 cooldown=7 已静音或 cooldown=0）精确触发回放叠加 offset；
+    2. 晚到 said 行（无终结反馈）精确触发回放；
+    3. model「负」被晚到 option「已做」/「正」覆盖触发回放清除旧冷却与偏移；
+    4. 改 reject_cooldown_days（7→30）但无新证据绝不误重写旧日；
+    5. 同日重跑遇反馈 OSError 保留盘上已结算记录；中间日 OSError 回放时词级差分合并保留前序回放词与中间日自身词；
+    6. LaneGate.prune 在接反馈回放时至少保留 FEEDBACK_REPLAY_DAYS+1 天，且缺前序基线时拒绝破坏性回放。"""
+
+    # 1. 第 2 条未挂段提醒晚到「负」：cooldown=7 与 cooldown=0 均抬升 offset 至 0.16
+    for idx, cd in enumerate((7, 0)):
+        sub = tmp_path / f"two_{idx}"
+        log = said_log(sub)
+        fb = FeedbackLog(log.root, lane=LANE)
+        weights, store, lane = parts(sub, gate_rules=rules(daily_limit=2, reject_cooldown_days=cd), said=log, feedback=fb)
+        stored_table(weights, day(1))
+        stored_table(weights, day(2))
+        r1 = SaidLine(f"session.{day(2):%Y%m%d}.weekly.1", "weekly", day(2), at(day(2), 9, 0), at(day(2), 9, 5))
+        r2 = SaidLine(f"session.{day(2):%Y%m%d}.weekly.2", "weekly", day(2), at(day(2), 10, 10), at(day(2), 10, 11))
+        log.append(r1)
+        log.append(r2)
+        _append_fb(fb, r1, polarity="负", source="option", occurred=(9, 10))
+        refresh(lane, 2, 2)
+        assert store.read(day(2)).table.gate_of("weekly").offset == 0.08
+        _append_fb(fb, r2, polarity="负", source="option", occurred=(10, 12), suffix="r2")
+        run3 = refresh(lane, 3, 3)
+        assert [item.record.day for item in run3.days] == [day(2), day(3)]
+        assert store.read(day(2)).table.gate_of("weekly").offset == 0.16
+
+    # 2. 晚到 said 行（无反馈）+ model「负」被 option「已做」覆盖 + 改 cooldown 不误重写 + 同日重跑 IO 保护
+    sub2 = tmp_path / "late_and_override"
+    log2 = said_log(sub2)
+    fb2 = FeedbackLog(log2.root, lane=LANE)
+    weights2, store2, lane2 = parts(sub2, said=log2, feedback=fb2)
+    stored_table(weights2, day(1))
+    refresh(lane2, 2, 2)
+    assert store2.read(day(2)).table.gate_of("mail") == WordGate(0.0, None)
+    # 补写 Day 2 晚到 said（无反馈）→ Day 3 回放 Day 2 记为说错 offset=0.08
+    m2 = say(log2, "mail", 2, (8, 10), (8, 12))
+    stored_table(weights2, day(2))
+    run3 = refresh(lane2, 3, 3)
+    assert [item.record.day for item in run3.days] == [day(2), day(3)]
+    assert store2.read(day(2)).table.gate_of("mail") == WordGate(0.08, None)
+    # 先加 model「负」再被 option「已做」覆盖 → 清除 offset 与 muted_until
+    _append_fb(fb2, m2, polarity="负", source="model", occurred=(8, 15))
+    refresh(lane2, 3, 3)
+    assert store2.read(day(2)).table.gate_of("mail") == WordGate(0.08, day(2) + timedelta(days=7))
+    # 改 reject_cooldown_days=30 无新证据：不重算 Day 2
+    lane2_cd30 = LaneGate(weights2, store2, CONFIG, rules(reject_cooldown_days=30), said=log2, feedback=fb2)
+    stored_table(weights2, day(3))
+    run4 = refresh(lane2_cd30, 4, 4)
+    assert [item.record.day for item in run4.days] == [day(4)]
+    assert store2.read(day(2)).table.gate_of("mail").muted_until == day(2) + timedelta(days=7)
+    # option「已做」覆盖 model「负」→ 回放清除冷却与偏移
+    _append_fb(fb2, m2, polarity="已做", source="option", occurred=(8, 16), suffix="opt")
+    run4b = refresh(lane2, 4, 4)
+    assert day(2) in [item.record.day for item in run4b.days]
+    assert store2.read(day(2)).table.gate_of("mail") == WordGate(0.0, None)
+    # 同日重跑遇反馈 OSError：保留既有 Day 4 记录不覆写
+    w4 = say(log2, "weekly", 4, (9, 0), (9, 5))
+    _append_fb(fb2, w4, polarity="负", source="option", occurred=(9, 10))
+    refresh(lane2, 4, 4)
+    saved_d4 = store2.read(day(4))
+    assert saved_d4.table.gate_of("weekly").muted_until == day(4) + timedelta(days=7)
+    fb2.path(day(4)).unlink()
+    fb2.path(day(4)).mkdir()
+    retry4 = refresh(lane2, 4, 4)
+    assert retry4.said_failed_days == 1 and store2.read(day(4)) == saved_d4
+
+    # 3. 回放经过中间 OSError 日：Day 3 改 weekly、Day 4 改 mail 且 Day 4 反馈 OSError → Day 5 同时保住 weekly 和 mail
+    sub3 = tmp_path / "middle_merge"
+    log3 = said_log(sub3)
+    fb3 = FeedbackLog(log3.root, lane=LANE)
+    root3 = sub3 / "scene" / LANE
+    weights3 = WeightStore(root3, lane=LANE, fallback_generations=3)
+    store3 = GateStore(root3, lane=LANE)
+    lane3 = LaneGate(weights3, store3, CONFIG, RULES, said=log3, feedback=fb3)
+    for n in (1, 2, 3, 4):
+        stored_table(weights3, day(n))
+    refresh(lane3, 2, 2)
+    w3 = say(log3, "weekly", 3, (9, 0), (9, 5))
+    refresh(lane3, 3, 3)
+    say(log3, "mail", 4, (8, 10), (8, 12))
+    refresh(lane3, 4, 4)
+    assert store3.read(day(4)).table.gate_of("mail") == WordGate(0.08, None)
+    # Day 3 补落晚到「负」，同时 Day 4 反馈目录触发 OSError
+    _append_fb(fb3, w3, polarity="负", source="option", occurred=(9, 10))
+    fb3.path(day(4)).mkdir(parents=True)
+    run5 = refresh(lane3, 5, 5)
+    assert run5.said_failed_days >= 1
+    assert store3.read(day(5)).table.gate_of("weekly") == WordGate(0.08, day(3) + timedelta(days=7))
+    assert store3.read(day(5)).table.gate_of("mail") == WordGate(0.08, None)
+    # prune 保底留足 FEEDBACK_REPLAY_DAYS + 1 天
+    lane3.prune(day(5), kept_days=1)
+    assert day(2) in store3.days() and day(3) in store3.days()

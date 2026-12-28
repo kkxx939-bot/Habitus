@@ -2,37 +2,14 @@
 做这件事，就用门禁判（``judge_open_segment``），这一段今天还没记过就落一行（``runtime.daytime_log``，带判定）；判成"说"的
 整份写进提醒出口。
 
-那一刻怎么算（"那一天"是这一轮开口那一刻换成本地时区以后的日子）：
-1. 凡经会话 lane 正常描述、选词、记成并回调的轮次（词、「表外」「待定」「续话」「非事件」）都进入刷新；若本轮是「续话」且
-   所续目标为本支的词，先在查表早退前登记短期活跃区间（仅用于 ``doing_now``，不进入事件序列与切段；同一个词只留最后所见
-   最晚的一条，最多留 ``_MAX_ACTIVE_SPANS`` 个词；原子落盘到 ``DaytimeLog`` 目录下的 ``_active_spans.json`` 以便重启保留，
-   无盘目录时降级纯内存；对 ``<= 60s`` 的轻微未来时钟抖动安全夹回 ``seen_utc``）。
-2. 读盘上最晚的一张权重表；没有，或者表的截止日不早于那一天：什么都不做（也不碰出口）。有表可用时，那一天的记录文件不存在
-   就先建一个空的（口在跑、一条都没记到的日子，对账照样数得出晚上到线而白天没记到的段）。线和每件事的状态取日子早于那一天
-   的最晚一份读得出的提醒表记录当晚算完的那张表（日子不早于那一天的那份是算完那一天以后的，不能拿来判那一天）；一份都没有
-   用起步的表（校准基准线、零偏移、无冷却）。
-3. 拼出这一支那一天和前一天的事：先读还没落树的判断（桥 ``worded``），再读树（``SeriesReader.read_days``，不走缓存）；
-   ``chain_digest`` 在树上已经有的判断丢掉（树上的为准），在转成序列记录之前丢。读的时候出错（正赶上归约在删判断）整个重来
-   一次。上下级用盘上的概念集，和换代同一个 ``parents_of``（含还没有自己概念、只挂在上级 ``classes`` 里的下级），事件与
-   续话活跃区间共用。一轮只取一次词表换算，树上的事、还没落树的判断和续话活跃区间共用。
-4. 每个词还开着的那一段（``scene.weights.open_segments``），按此刻真实本地时间经 ``entry.confidence`` 计算含全段尾生存的实时把握
-   （仅同日推进至 ``seen.at``，跨午夜晚到轮保持 ``last.at`` 所在桶，同时保留形成时刻 ``last.at`` 供出口锚定）。此刻
-   在线上才算到线：只拿这一段最后一个时刻交给门禁的 ``first_reach``（第 1 关不过的段 ``judge_open_segment`` 不给到线时刻，所以
-   先找），更早的时刻到过线不算；不在线上这个词什么都不做。他正在做的也什么都不做：这个词自己或它的下级在那两天的事或短期
-   续话活跃区间里有一条已开始且最后所见在此刻往前 ``doing_now_seconds`` 秒之内（``gate.doing_now``，独立于历史合并窗口
-   ``temporal.merge_window_seconds``，默认 ``foresight.doing_now_minutes = 15``）。剩下的就判：自然做过
-   几次取表里的，"今天已经占了几次"是这一支"说了"的流水里那一天、这个词的行数（挂在出口里没被取走的不数）。
-5. 这一段（那一天、词、段号）今天已经记过就不再记；"记过哪些段"在进程里，某一天第一次用到时从那一天的文件里读回来。一行的
-   到线时刻、把握和判定是这一段第一次被看到此刻在线上（他又没在做）那一轮的，不是"写没写进出口"。
-6. 这一支此刻该挂着的全部：判成"说"、流水里没有一行落进这一段（到线时刻不早于这一段的开段）、词表里取得到这个活着的词的，
-   各出一条机会（带开段时刻、到线时刻、当日上限）交给 ``ReminderOutlet.publish_opportunities``（裁定 133）：由出口在锁内按
-   ``formed_at >= segment_started_at`` 锚定稳定身份（``<lane>.<YYYYMMDD>.<词>.r<序号>`` 或沿用既有领取身份）并按当日名额把关；
-   一条都没有也发一份空的（收回上一轮挂着、这一轮不该挂的）。口的钟换成本地日子不是那一天（前一天晚到的一轮）时不发。
-
-等它做完再处理下一轮：外层 ``asyncio.Lock`` 在事件循环上排队，线程内再用 ``threading.RLock`` 串起状态读写、缓存更新与
-``outlet.publish``（避免任务取消后两次线程重叠执行）；权重表、概念集、提醒表的缓存记号除日期外纳入盘上相关文件指纹，同日
-重写后下一轮立刻重读。它出任何 ``Exception`` 都只写一条 warning 日志，不连累这一轮（这一轮不发清单，上一轮的留着）；被杀、
-取消照常往上走。
+1. 所有正常回调轮次均进入刷新；「续话」目标为本支词时先登记短期活跃区间（仅用于 ``doing_now``，最多 ``_MAX_ACTIVE_SPANS``
+   个词，原子落盘到 ``_active_spans.json``；``<= 60s`` 轻微正向时钟抖动夹回 ``seen_utc``）。
+2. 无可用权重表或截止日不早于当天时早退；提醒表取早于当天的最晚可读记录，无则起步表。
+3. 拼当天与前一天事件（先读未落树判断再读树，按 ``chain_digest`` 去重，出错重试一次）；上下级与词表换算全轮共用。
+4. ``open_segments`` 后按此刻真实本地时间计算含尾生存实时把握（仅 ``survival_beta > 0``、同日且生存桶严格前进时推进至
+   ``seen.at``，防 DST 回拨复活旧提醒），仅看末刻是否过线且非 ``doing_now``，再交 ``judge_open_segment``；同段不重复记行。
+5. 判成"说"且该段尚未在 ``said`` 流水记过的活词机会交 ``ReminderOutlet.publish_opportunities``（前一天晚到轮不发）。
+6. 外层 ``asyncio.Lock`` + 线程内 ``threading.RLock`` 串行，缓存含盘上文件指纹；任何 ``Exception`` 仅记 warning 不连累主轮。
 """
 
 from __future__ import annotations
@@ -41,6 +18,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 import threading
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -71,6 +49,7 @@ from habitus.scene.weights.daytime import DaytimeLine
 from habitus.scene.weights.gate import ActiveSpan, doing_now, first_reach, judge_open_segment
 from habitus.scene.weights.gate_model import GateRules, GateTable, Verdict, starting_table
 from habitus.scene.weights.gate_store import GateStore
+from habitus.scene.weights.progress import hour_bucket
 from habitus.scene.weights.store import WeightStore
 from habitus.series import EventSeries
 from habitus.series.reader import SeriesReader, unsealed_records
@@ -230,17 +209,15 @@ class DaytimeGate:
             # 一轮只取一次词表换算：树上的事、还没落树的判断和续话活跃区间对同一个词用同一版
             resolve = None if self.reader.kinds is None else self.reader.kinds()
             events = self._events(day, material.parents, resolve=resolve)
-            # 读完表再看一次钟：读盘期间跨过午夜时按新的此刻判，不发前一天的清单
+            # 读完表再看一次钟：读盘期间跨过午夜时按新的此刻判，不发前一天的清单；无时区时钟直接拒收防止污染日志
             seen = _Seen(key, judgement_id, day, self.clock())
-            # 切段只消费截至此刻（含 <=60s 轻微正向时钟抖动）已完成的事件，防止真正未来完成时刻进入 reached_at；
-            # doing_now 同时将轻微正向时钟抖动事件夹回 seen_utc 纳入活跃区间，避免刚做完该词就立即误提醒
-            if seen.at.utcoffset() is not None:
-                seen_utc = seen.at.astimezone(UTC)
-                slack_utc = seen_utc + _ACTIVE_FUTURE_SLACK
-                completed = tuple(event for event in events if event.last_seen.astimezone(UTC) <= slack_utc)
-                skewed = _skewed_active_spans(events, seen_utc, slack_utc)
-            else:
-                completed, skewed = events, ()
+            if seen.at.utcoffset() is None:
+                logger.warning("ignored daytime gate look with naive clock for turn %s", key)
+                return
+            seen_utc = seen.at.astimezone(UTC)
+            slack_utc = seen_utc + _ACTIVE_FUTURE_SLACK
+            completed = tuple(event for event in events if event.last_seen.astimezone(UTC) <= slack_utc)
+            skewed = _skewed_active_spans(events, seen_utc, slack_utc)
             segments = open_segments(table, completed, day_calendar(day, self.calendar), self.config)
             said = self.said.read(day).lines
             self._prune_active(seen.at)
@@ -269,8 +246,15 @@ class DaytimeGate:
         for word in sorted(segments):
             segment, entry = segments[word], table.words[word]
             last = segment.moments[-1]
-            local_last = last.at.astimezone(self.zone)
-            eval_at = local_seen if local_seen.date() == seen.day and local_seen_utc > last.at.astimezone(UTC) else local_last
+            eval_at = (
+                local_seen
+                if table.survival_beta > 0.0
+                and local_seen.date() == seen.day
+                and local_seen_utc > last.at.astimezone(UTC)
+                and hour_bucket(local_seen, seen.day, table.survival_buckets)
+                > hour_bucket(last.at, seen.day, table.survival_buckets)
+                else last.at
+            )
             live_confidence = entry.confidence(
                 last.present, at=eval_at, day=seen.day, segment_number=segment.number, survival_beta=table.survival_beta
             )
@@ -291,7 +275,9 @@ class DaytimeGate:
                     )
                 )  # fmt: skip
                 done.add((word, segment.number))
-            if verdict is Verdict.SAY and not any(line.reached_at.astimezone(UTC) >= segment.started_at.astimezone(UTC) for line in taken):
+            if verdict is Verdict.SAY and not any(
+                line.reached_at.astimezone(UTC) >= segment.started_at.astimezone(UTC) for line in taken
+            ):
                 says.append(_Say(word, reached[0], segment.started_at, reached[1]))
         return says
 
@@ -476,13 +462,11 @@ def _fresher(item: _ActiveRecord, held: _ActiveRecord) -> bool:
 
 
 def _skewed_active_spans(events: Sequence[Event], seen_utc: datetime, slack_utc: datetime) -> tuple[ActiveSpan, ...]:
-    """把落在 ``(seen_utc, seen_utc + 60s]`` 轻微正向时钟抖动内的有词事件夹回 ``seen_utc``，供 ``doing_now`` 拦截。"""
+    """把起点落在 ``(seen_utc, seen_utc + 60s]`` 轻微正向时钟抖动内的有词事件夹回 ``seen_utc``，供 ``doing_now`` 拦截。"""
     return tuple(
         ActiveSpan(ev.word, seen_utc, seen_utc, ev.parents)
         for ev in events
-        if ev.word is not None
-        and seen_utc < ev.started_at.astimezone(UTC) <= slack_utc
-        and ev.last_seen.astimezone(UTC) <= slack_utc
+        if ev.word is not None and seen_utc < ev.started_at.astimezone(UTC) <= slack_utc
     )
 
 
@@ -527,9 +511,14 @@ def _opportunities(
 
 
 def _file_fingerprint(path: Path) -> _FileFingerprint:
-    """盘上文件的轻量指纹：``(文件名, st_mtime_ns, st_size, st_ino)``，捕获同日原子替换与原地改写。"""
+    """盘上文件的轻量指纹：``(文件名, st_mtime_ns, st_size, st_ino)``，兼容 Windows 长路径并捕获同日替换与改写。"""
+    target: str | Path = path
+    if sys.platform == "win32" and os.path.isabs(path):
+        from habitus.infrastructure.store.filesystem import windows_api
+
+        target = windows_api.extended_path(os.path.abspath(path))
     try:
-        stat = os.lstat(path)
+        stat = os.lstat(target)
     except OSError:
         return (path.name, -1, -1, -1)
     return (path.name, stat.st_mtime_ns, stat.st_size, stat.st_ino)

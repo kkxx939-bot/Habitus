@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -431,3 +431,51 @@ def test_bucket_clock_tracks_current_bucket_after_wall_clock_drop_and_huge_dir_e
 
     huge_tbl = train_table(history(seed), replace(CONFIG, survival_dirichlet_eps=1e308), through=nth(2))
     assert huge_tbl.words["w"].survival[0] == pytest.approx(1.0)
+
+
+def test_reminded_dst_fallback_zero_width_already_done_and_simultaneous_utc_bucket_advance() -> None:
+    """回归 Carbon Bug 1/4 + Codex Block 39：
+    1. DST 回拨歧义小时（fold=0 自然 vs fold=1 被提醒）下 ``mark_reminded`` 按 UTC 区分绝不错标或吞标；
+    2. 0 宽末段收到显式「已做」反馈时 ``already_done_segments`` 正确屏蔽训练段为 UNKNOWN；
+    3. 同一 UTC 结束时刻多条非目标完成事件存在东移时区偏移时，拨钟取最大桶号不丢桶进位。"""
+
+    from habitus.scene.weights.gate_model import SaidFeedback
+    from habitus.scene.weights.reminded import already_done_segments, mark_reminded
+
+    # 1. PEP 495 DST 回拨：01:30 EDT(05:30Z, 自然) vs 01:30 EST(06:30Z, 05:50Z 提醒后)
+    ny = ZoneInfo("America/New_York")
+    fall_day = date(2026, 11, 1)
+    t0 = datetime(2026, 11, 1, 1, 30, tzinfo=ny, fold=0)
+    t1 = datetime(2026, 11, 1, 1, 30, tzinfo=ny, fold=1)
+    said_dst = {
+        fall_day: {
+            "w": [
+                (
+                    datetime(2026, 11, 1, 1, 50, tzinfo=ny, fold=0),
+                    datetime(2026, 11, 1, 1, 51, tzinfo=ny, fold=0),
+                )
+            ]
+        }
+    }
+    marked = mark_reminded([Event("w", LANE, fall_day, t0, t0), Event("w", LANE, fall_day, t1, t1)], said_dst, window_seconds=2700)
+    assert [ev.reminded for ev in marked] == [False, True]
+
+    # 2. 0 宽末段（当天最后事件为 w 10:00..10:10）在 10:10 发出提醒并收到「已做」→ 屏蔽 (d, 'w', 2)
+    d = nth(2)
+    evs_zero = [Event("A", LANE, d, T("8:00", d), T("8:10", d)), Event("w", LANE, d, T("10:00", d), T("10:10", d))]
+    said_z = {d: {"w": [(T("10:10", d), T("10:10", d))]}}
+    fb_z = {d: {"w": [(SaidFeedback("已做", "option", T("10:11", d)),)]}}
+    assert already_done_segments(evs_zero, said_z, fb_z, window_seconds=2700) == frozenset({(d, "w", 2)})
+
+    # 3. 同一 UTC 05:00Z：重复词 A（+00:00 桶 1）与表外事件（+08:00 13:00 桶 3）同时完成，必须补记桶 3 纯时钟刻
+    tz0, tz8 = UTC, timezone(timedelta(hours=8))
+    seed = [item for k in range(3) for item in (E("A", "7:00", day=nth(k)), E("w", "9:00", day=nth(k)))]
+    tbl = train_table(history(seed), CONFIG, through=nth(2))
+    d3 = nth(3)
+    same_utc = [
+        Event("A", LANE, d3, datetime(2026, 3, 5, 4, 10, tzinfo=tz0), datetime(2026, 3, 5, 4, 20, tzinfo=tz0)),
+        Event("A", LANE, d3, datetime(2026, 3, 5, 4, 55, tzinfo=tz0), datetime(2026, 3, 5, 5, 0, tzinfo=tz0)),
+        Event(None, LANE, d3, datetime(2026, 3, 5, 12, 58, tzinfo=tz8), datetime(2026, 3, 5, 13, 0, tzinfo=tz8)),
+    ]
+    seg_out = cut_day(tbl, same_utc, DayCalendar(d3, "工作日"), (), CONFIG)["w"][0]
+    assert seg_out.moments[-1].at == datetime(2026, 3, 5, 13, 0, tzinfo=tz8) and seg_out.moments[-1].new == ()

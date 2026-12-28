@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
 
-from habitus.scene.weights.gate_facts import place_said_indexed
+from habitus.scene.weights.gate_facts import landing, place_said_indexed
 from habitus.scene.weights.gate_model import SaidFeedback, SaidMoment, resolve_feedback
 from habitus.scene.weights.model import Answer, Event
 from habitus.scene.weights.moments import Occurrence, day_order, ends_segment, merge_events, word_day
@@ -87,7 +87,7 @@ def already_done_segments(
     *,
     window_seconds: int,
 ) -> frozenset[tuple[date, str, int]]:
-    """收到有效「已做」反馈（且未发生取走撞车）的 ``(日子, 词, 段号)`` 集合，供训练侧将对应段权重答案屏蔽为 ``UNKNOWN``。"""
+    """收到有效「已做」反馈（且未发生取走撞车，含 0 宽末段）的 ``(日子, 词, 段号)`` 集合，供训练侧将对应段答案屏蔽为 ``UNKNOWN``。"""
 
     by_day: dict[date, list[Occurrence]] = {}
     for item in merge_events(events, window_seconds=window_seconds):
@@ -103,10 +103,12 @@ def already_done_segments(
             if not word_fb:
                 continue
             segments = word_segments(word, ordered)
-            spans = [(number, opened, ended) for number, (opened, ended, _) in enumerate(segments, start=1)]
-            placed, _ = place_said_indexed(spans, moments)
-            for number, (index, (_, taken)) in placed.items():
-                if index >= len(word_fb):
+            opened = [(number, start) for number, (start, _, _) in enumerate(segments, start=1)]
+            for index, (reached, taken) in enumerate(moments):
+                if index >= len(word_fb) or not word_fb[index]:
+                    continue
+                number = landing(opened, reached)
+                if number is None:
                     continue
                 _, ended, closer = segments[number - 1]
                 if closer is not None and closer.word == word:
@@ -145,10 +147,10 @@ def mark_reminded(
             word_fb = None if day_fb is None else day_fb.get(word)
             for closer in reminded_occurrences(word, ordered, moments, feedback=word_fb):
                 first = closer.members[0]
-                firsts.add((first.word, first.started_at, first.last_seen))
+                firsts.add((first.word, first.started_at.astimezone(UTC), first.last_seen.astimezone(UTC)))
     marked: set[int] = set()
     for index, event in enumerate(events):
-        key = (event.word, event.started_at, event.last_seen)
+        key = (event.word, event.started_at.astimezone(UTC), event.last_seen.astimezone(UTC))
         if key in firsts:
             firsts.discard(key)
             marked.add(index)

@@ -41,11 +41,15 @@ function windowsEnv(home) {
   const inherited = (name) => process.env[name];
   return {
     SystemRoot: inherited("SystemRoot"),
+    SystemDrive: inherited("SystemDrive"),
+    windir: inherited("windir") || inherited("SystemRoot"),
     ComSpec: inherited("ComSpec"),
     PATHEXT: inherited("PATHEXT") || ".COM;.EXE;.BAT;.CMD",
     TEMP: tmpdir(),
     TMP: tmpdir(),
     USERPROFILE: home,
+    LOCALAPPDATA: join(home, "AppData", "Local"),
+    APPDATA: join(home, "AppData", "Roaming"),
     ...WINDOWS_SHIM_PATHS,
   };
 }

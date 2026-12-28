@@ -110,8 +110,7 @@ def _entry_from(word: str, body: Mapping[str, Any]) -> WordEntry:
             word=word,
             bias=_strict_float(body["bias"], "bias"),
             weights={
-                tuple(str(part) for part in signal): _strict_float(value, "weight")
-                for signal, value in body["weights"]
+                tuple(str(part) for part in signal): _strict_float(value, "weight") for signal, value in body["weights"]
             },
             presence={
                 tuple(str(part) for part in signal): (

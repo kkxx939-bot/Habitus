@@ -174,6 +174,7 @@ def _said(
     day: date,
     answer: Answer,
     after_start: bool,
+    was_muted: bool = False,
     eligible_for_offset: bool = True,
     pre_action_base_hit: bool = True,
     feedback: Sequence[SaidFeedback] = (),
@@ -182,7 +183,7 @@ def _said(
     """说了的段（P7a 解耦）：结果、是否有效计分、是否显式撞车、走过以后的词状态、是否触发了当晚惩罚。
 
     优先级：显式撞车（做了且取走不早于开始）→ 有效显式反馈「负」（无论后来做没做、自然次数多少一律说错，抬高软偏移并设独立冷却期）
-    /「已做」（不算、不撞车、不动状态）→ 行为答案口径（满足第 1 关才更新行为偏移：说对且事前把握达基准线且未处冷却期时回调；
+    /「已做」（不算、不撞车、不动状态）→ 行为答案口径（满足第 1 关才更新行为偏移：说对且事前把握达基准线且入今日前未处冷却期时回调；
     说错抬高软偏移）。"""
 
     if answer is Answer.DONE and after_start:
@@ -195,7 +196,7 @@ def _said(
     if answer is Answer.UNKNOWN:
         return Result.UNCOUNTED, False, False, current, False
     if answer is Answer.DONE:
-        if not eligible_for_offset or not pre_action_base_hit or current.is_muted(day):
+        if not eligible_for_offset or not pre_action_base_hit or was_muted:
             return Result.RIGHT, True, False, current, False
         return (
             Result.RIGHT,
@@ -225,8 +226,11 @@ class _Night:
             word: WordGate(offset=min(state.offset, rules.offset_cap), muted_until=state.muted_until)
             for word, state in last_night.words.items()
         }
-        self.recoverable: dict[str, float] = {word: state.offset for word, state in self.words.items() if state.offset > 0.0}
+        self.recoverable: dict[str, float] = {
+            word: state.offset for word, state in self.words.items() if state.offset > 0.0
+        }
         self.penalized_today: set[str] = set()
+        self.deferred_rejects: list[tuple[str, date]] = []
         self.taken: dict[str, int] = {}
 
     def account(self, segment: GateSegment) -> SegmentAccount:
@@ -239,6 +243,10 @@ class _Night:
         )
         if segment.opened_at.astimezone(UTC) >= segment.ended_at.astimezone(UTC):
             bucket, counted, result, after_start = Bucket.NEVER_OPEN, False, None, False
+            if segment.said and not (segment.answer is Answer.DONE and segment.said_after_start):
+                eff = resolve_feedback(segment.feedback, behavior_done=segment.answer, ended_at=segment.ended_at)
+                if eff is not None and eff.polarity == "负":
+                    self.deferred_rejects.append((segment.word, segment.day))
         elif segment.said:
             bucket, counted, result, after_start = self._said(segment)
         else:
@@ -261,6 +269,7 @@ class _Night:
             day=segment.day,
             answer=segment.answer,
             after_start=segment.said_after_start,
+            was_muted=self.last_night.gate_of(word).is_muted(segment.day),
             eligible_for_offset=eligible,
             pre_action_base_hit=pre_hit,
             feedback=segment.feedback,
@@ -298,27 +307,41 @@ class _Night:
             return Bucket.SILENT, False, Result.UNCOUNTED
         return Bucket.NOT_TAKEN, False, Result.UNCOUNTED
 
-    def prescan_penalties(self, segments: Sequence[GateSegment]) -> None:
-        """整晚记账前先扫描当日所有有效惩罚（说错或显式「负」），确保未说自然 DONE 无论落在前后段均绝不抵消同日惩罚。"""
+    def prescan_penalties(
+        self,
+        segments: Sequence[GateSegment],
+        unplaced_feedback: Sequence[tuple[str, Sequence[SaidFeedback]]] = (),
+    ) -> None:
+        """整晚记账前先扫描当日所有有效惩罚（挂段、0 宽直接调用或未挂段的说错/显式「负」），确保未说自然 DONE 绝不抵消同日惩罚。"""
 
         for segment in segments:
-            if not segment.said or segment.opened_at.astimezone(UTC) >= segment.ended_at.astimezone(UTC):
-                continue
-            if segment.answer is Answer.DONE and segment.said_after_start:
+            if not segment.said or (segment.answer is Answer.DONE and segment.said_after_start):
                 continue
             effective = resolve_feedback(segment.feedback, behavior_done=segment.answer, ended_at=segment.ended_at)
             if effective is not None and effective.polarity == "负":
                 self.penalized_today.add(segment.word)
             elif effective is not None and effective.polarity == "已做":
                 continue
-            elif segment.answer is Answer.NOT_DONE and segment.natural_count >= self.rules.min_occurrences:
+            elif (
+                segment.opened_at.astimezone(UTC) < segment.ended_at.astimezone(UTC)
+                and segment.answer is Answer.NOT_DONE
+                and segment.natural_count >= self.rules.min_occurrences
+            ):
                 self.penalized_today.add(segment.word)
+        for word, responses in unplaced_feedback:
+            if not word:
+                raise WeightsError("word must be non-empty text")
+            effective = resolve_feedback(responses, behavior_done=Answer.UNKNOWN, ended_at=None)
+            if effective is not None and effective.polarity == "负":
+                self.penalized_today.add(word)
 
     def apply_unplaced_feedback(
         self, unplaced_feedback: Sequence[tuple[str, Sequence[SaidFeedback]]], settle_day: date | None
     ) -> None:
-        """处理未挂段（如 0 宽末段）的有效显式「负」反馈，确保用户明确拒绝绝不丢失冷却与偏移。"""
+        """在常规段记账之后落地未挂段（及直接调用的 0 宽段）有效显式「负」反馈，避免提前改状态引发同日顺序不对称。"""
 
+        for word, reject_day in self.deferred_rejects:
+            self.words[word] = _apply_reject(self.words.get(word, WordGate()), self.rules, reject_day)
         if not unplaced_feedback:
             return
         if settle_day is None:
@@ -328,9 +351,7 @@ class _Night:
                 raise WeightsError("word must be non-empty text")
             effective = resolve_feedback(responses, behavior_done=Answer.UNKNOWN, ended_at=None)
             if effective is not None and effective.polarity == "负":
-                current = self.words.get(word, WordGate())
-                self.words[word] = _apply_reject(current, self.rules, settle_day)
-                self.penalized_today.add(word)
+                self.words[word] = _apply_reject(self.words.get(word, WordGate()), self.rules, settle_day)
 
     def finalized_words(self, settle_day: date | None) -> dict[str, WordGate]:
         """按当前 ``offset_cap`` 夹紧、清掉截至 ``settle_day`` 已到期的冷却截止日，并略去已恢复默认的词。"""
@@ -359,10 +380,10 @@ def settle_gate_day(
     ordered = _ordered(segments, day=day)
     settle_day = day if day is not None else (ordered[0].day if ordered else None)
     night = _Night(rules, last_night)
-    # 先落地未挂段显式「负」并预扫全天惩罚，再逐段记账：确保同日任意位置的未说自然 DONE 绝不抵消同日惩罚
-    night.apply_unplaced_feedback(unplaced_feedback, settle_day)
-    night.prescan_penalties(ordered)
+    # 先预扫全天惩罚（含挂段与未挂段），再逐段记账，最后落地未挂段显式「负」：确保同日未说不抵消惩罚且同日「说对+负」顺序对称
+    night.prescan_penalties(ordered, unplaced_feedback)
     accounts = tuple(night.account(segment) for segment in ordered)
+    night.apply_unplaced_feedback(unplaced_feedback, settle_day)
     return GateNight(
         accounts,
         GateTable(target=rules.target, line=rules.base_threshold, words=night.finalized_words(settle_day)),

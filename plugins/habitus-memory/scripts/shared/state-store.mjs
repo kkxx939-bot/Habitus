@@ -142,19 +142,24 @@ export async function writeState(root, host, nativeSessionId, value) {
   await replaceJsonDurably(target.state, { ...value, schemaVersion: 3 });
 }
 
-// io 只给测试换掉锁目录的改名、删除、读 owner.json 与平台判断；平时不传
+// io 只给测试换掉锁目录的改名、删除、读 owner.json、平台判断与 Windows 进程启动时刻读法；平时不传
 export async function withSessionLock(root, host, nativeSessionId, callback, io = {}) {
   const lockIo = {
     rename: io.rename ?? rename,
     rm: io.rm ?? rm,
     readFile: io.readFile ?? readFile,
     platform: io.platform ?? process.platform,
+    readProcessIdentity: io.readProcessIdentity ?? readProcessIdentity,
+    readWindowsProcessStart: io.readWindowsProcessStart ?? readWindowsProcessStart,
   };
   const target = paths(root, host, nativeSessionId);
   await mkdir(target.directory, { recursive: true, mode: DIR_MODE });
   const deadline = Date.now() + 5000;
   const ownerToken = randomUUID();
-  const processIdentity = await readProcessIdentity(process.pid);
+  const processIdentity = await lockIo.readProcessIdentity(process.pid);
+  // 同一次等锁循环内按 (ownerToken, pid) 缓存已核验过的 Windows 进程启动时刻，避免 50ms 轮询反复拉起 PowerShell
+  // 或因某次偶发超时返回 null 而把已证实存活的锁抢走
+  const windowsStartCache = new Map();
   while (true) {
     try {
       await mkdir(target.lock, { mode: DIR_MODE });
@@ -167,7 +172,7 @@ export async function withSessionLock(root, host, nativeSessionId, callback, io 
       break;
     } catch (error) {
       if (error?.code !== "EEXIST") { await discardUninitializedLock(target, ownerToken, lockIo); throw error; }
-      if (await reclaimAbandonedLock(target, ownerToken, lockIo)) continue;
+      if (await reclaimAbandonedLock(target, ownerToken, lockIo, windowsStartCache)) continue;
       if (Date.now() >= deadline) throw new Error("timed out waiting for the plugin session lock");
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -208,7 +213,26 @@ async function removeQuarantine(quarantine, lockIo) {
   } catch {}
 }
 
-async function reclaimAbandonedLock(target, contenderToken, lockIo) {
+async function renameWithWindowsRetry(from, to, lockIo) {
+  for (let attempt = 0; ; attempt += 1) {
+    try { await lockIo.rename(from, to); return; }
+    catch (error) {
+      if (!isWindowsTransientRename(error, lockIo.platform) || attempt >= RELEASE_RENAME_RETRY_DELAYS_MS.length) throw error;
+      await new Promise((resolve) => setTimeout(resolve, RELEASE_RENAME_RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
+
+async function cachedWindowsProcessStart(owner, lockIo, cache) {
+  if (!Number.isFinite(owner.processStartedAtMs)) return null;
+  const key = `${owner.ownerToken ?? ""}:${owner.pid}`;
+  if (cache.has(key)) return cache.get(key);
+  const started = await lockIo.readWindowsProcessStart(owner.pid);
+  if (Number.isFinite(started)) cache.set(key, started);
+  return started;
+}
+
+async function reclaimAbandonedLock(target, contenderToken, lockIo, windowsStartCache = new Map()) {
   let metadata;
   try { metadata = await stat(target.owner); }
   catch (error) {
@@ -222,19 +246,23 @@ async function reclaimAbandonedLock(target, contenderToken, lockIo) {
   let owner;
   try { owner = JSON.parse(await lockIo.readFile(target.owner, "utf8")); } catch {}
   if (owner?.schemaVersion === 2 && processIsAlive(owner.pid)) {
-    const currentIdentity = await readProcessIdentity(owner.pid);
+    const currentIdentity = await lockIo.readProcessIdentity(owner.pid);
     if (currentIdentity !== null && typeof owner.processIdentity === "string" && currentIdentity === owner.processIdentity) return false;
-    // Windows：这个 pid 现在的进程启动时刻与持锁者记下的相同 → 还是它；不同 → pid 被复用、原主已死。
-    const verdict = currentIdentity === null ? windowsOwnerVerdict(await readWindowsProcessStart(owner.pid), owner.processStartedAtMs) : null;
+    // Windows：仅在锁记录了启动时刻时才查内核启动时刻；相同 → 还是它，不同 → pid 被复用、原主已死。
+    const startedAtMs = currentIdentity === null ? await cachedWindowsProcessStart(owner, lockIo, windowsStartCache) : null;
+    const verdict = currentIdentity === null ? windowsOwnerVerdict(startedAtMs, owner.processStartedAtMs) : null;
     if (verdict === "holder") return false;
-    if (currentIdentity === null && verdict === null && staleAge <= LOCK_UNVERIFIED_LIVE_MAX_STALE_MS) return false;
+    // 若查询启动时刻期间原进程已经退出，则直接按死锁回收；仍在跑且无法核验时保守等待满 5 分钟。
+    if (currentIdentity === null && verdict === null && processIsAlive(owner.pid) && staleAge <= LOCK_UNVERIFIED_LIVE_MAX_STALE_MS) {
+      return false;
+    }
   } else if (owner?.schemaVersion === 1 && processIsAlive(owner.pid)) {
     if (staleAge <= LOCK_UNVERIFIED_LIVE_MAX_STALE_MS) return false;
   }
   const quarantine = `${target.lock}.stale-${contenderToken}`;
-  try { await lockIo.rename(target.lock, quarantine); }
+  try { await renameWithWindowsRetry(target.lock, quarantine, lockIo); }
   catch (error) {
-    // Windows 上一时改不了名同"抢输了"：外层的等锁循环本来就会再试，到截止为止
+    // Windows 上重试用完仍改不了名同"抢输了"：外层的等锁循环会再试到截止为止
     if (["ENOENT", "EEXIST", "ENOTEMPTY"].includes(error?.code) || isWindowsTransientRename(error, lockIo.platform)) return false;
     throw error;
   }
@@ -267,16 +295,19 @@ async function readProcessIdentity(pid) {
   return null;
 }
 
-// 两个时刻都是各自那一刻取的墙钟、之后固定不变，所以时钟回拨不影响比较；容差吸收 Node 启动耗时（内核建进程到
-// Node 取 timeOrigin 之间）。没有记录（旧锁、非 Windows 写的锁）或查不到时返回 null，交回 5 分钟的保守上限。
-const WINDOWS_START_TOLERANCE_MS = 5000;
+// 两个时刻都是各自那一刻取的墙钟、之后固定不变，所以时钟回拨不影响比较。物理误差是非对称的：
+// 同一进程下，内核建进程（startedAtMs）早于 Node 初始化完成取 performance.timeOrigin（recordedStartMs），
+// Windows 高负载/杀软扫描时启动延迟可达十余秒（容差 30s）；而 PID 被新进程复用时新进程启动更晚（容差仅留 5s）。
+const WINDOWS_BOOT_LAG_TOLERANCE_MS = 30_000;
+const WINDOWS_CLOCK_SKEW_TOLERANCE_MS = 5_000;
 
 export function windowsOwnerVerdict(startedAtMs, recordedStartMs) {
   if (!Number.isFinite(startedAtMs) || !Number.isFinite(recordedStartMs)) return null;
-  return Math.abs(startedAtMs - recordedStartMs) <= WINDOWS_START_TOLERANCE_MS ? "holder" : "reused";
+  const delta = startedAtMs - recordedStartMs;
+  return delta >= -WINDOWS_BOOT_LAG_TOLERANCE_MS && delta <= WINDOWS_CLOCK_SKEW_TOLERANCE_MS ? "holder" : "reused";
 }
 
-async function readWindowsProcessStart(pid) {
+export async function readWindowsProcessStart(pid) {
   if (process.platform !== "win32" || !Number.isSafeInteger(pid) || pid <= 0) return null;
   const script = `[Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToUniversalTime().ToString('o')`;
   try {
@@ -284,7 +315,7 @@ async function readWindowsProcessStart(pid) {
     const powershell = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     const { stdout } = await execFileAsync(
       powershell,
-      ["-NoProfile", "-NonInteractive", "-Command", script],
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
       { timeout: 10_000, maxBuffer: 4096, windowsHide: true },
     );
     const started = Date.parse(stdout.trim());
@@ -298,13 +329,10 @@ async function releaseOwnedLock(target, ownerToken, lockIo) {
   if (![1, 2].includes(owner?.schemaVersion) || owner.ownerToken !== ownerToken) return;
   const quarantine = `${target.lock}.released-${ownerToken}`;
   // 放锁只能自己做：Windows 上一时改不了名就退避重试，用完仍不行照样报错（锁留着，等陈旧后由别人回收）
-  for (let attempt = 0; ; attempt += 1) {
-    try { await lockIo.rename(target.lock, quarantine); break; }
-    catch (error) {
-      if (error?.code === "ENOENT") return;
-      if (!isWindowsTransientRename(error, lockIo.platform) || attempt >= RELEASE_RENAME_RETRY_DELAYS_MS.length) throw error;
-      await new Promise((resolve) => setTimeout(resolve, RELEASE_RENAME_RETRY_DELAYS_MS[attempt]));
-    }
+  try { await renameWithWindowsRetry(target.lock, quarantine, lockIo); }
+  catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
   }
   await removeQuarantine(quarantine, lockIo);
 }

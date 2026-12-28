@@ -15,10 +15,10 @@
   某一天整份读不了也按空的算、照算照写（别的日子不受影响），天数进报告 ``said.failed_days``——不然一个坏文件会让这一步每一代
   停在同一天。要算的那几天里读不出的行数进报告 ``said.unreadable``；没有能用的权重表、那一天不算的，那一天流水里读得出的
   行数进 ``said.no_table``（不回头补算）。
-- 晚到显式反馈回放（P7a）：出口允许时限后 24 小时补证，换代在 ``FEEDBACK_REPLAY_DAYS = 2`` 回望窗内探测已结算日的终结显式反馈
-  （``正`` / ``负`` / ``已做``），按原结算权重表严格检验是否改变了段级裁决结果或缺失「负」冷却/偏移；若确由晚到反馈引发变化，
-  自动从最早受影响日顺推重算并向后传播状态（无新反馈或仅配置变更时不误重写）；若回放日反馈文件读盘失败（``OSError``），记入
-  ``said.failed_days`` 并保留原记录不以空反馈覆写。
+- 晚到证据回放（P7a）：出口允许时限后 24 小时补证，换代在 ``FEEDBACK_REPLAY_DAYS = 2`` 回望窗内探测已结算日的"说了"与终结
+  显式反馈（``正`` / ``负`` / ``已做``）规范指纹（``said_digest``）；仅在证据指纹相对落盘记录发生变化且原权重表与前序门禁基线
+  完整时，从最早受影响日顺推重算并向后传播状态（无新证据、仅非终结「中」或仅规矩配置变更时绝不误重写）；若已结算日或回放日遭遇
+  流水读盘失败（``OSError``），记入 ``said.failed_days``、保留盘上原记录并按词级差分合并传播状态，不丢失前序回放更新。
 - 对账：算出的每一天顺带读那一天白天判的文件（``daytime``，组合根注入；没接、或那一天没有白天的文件，数都是 0），按落在
   晚上算的哪一段对，几天的数加在一起进这一步的报告（``daytime``）；白天的文件不改写。
 - 按天数清：白天的文件和提醒表记录一起清（``prune``），由换代在这一代写成以后调（``runtime.generation_runner``），这一步不清；
@@ -27,9 +27,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 from typing import Any
 
 from habitus.conditions import DayTypeCalendar
@@ -42,19 +44,16 @@ from habitus.scene.concepts.model import ConceptSet
 from habitus.scene.weights import LaneHistory, WeightsConfig, day_calendar, lane_history
 from habitus.scene.weights.daytime import add_reconciliation, empty_reconciliation, reconcile
 from habitus.scene.weights.gate_day import GateDay, SettledDay, settle_day, tally
-from habitus.scene.weights.gate_facts import gate_facts_of_day
 from habitus.scene.weights.gate_model import (
     CLOSING_POLARITIES,
     GateRules,
     GateTable,
     SaidFeedback,
     SaidMoment,
-    resolve_feedback,
+    WordGate,
     starting_table,
 )
 from habitus.scene.weights.gate_store import GateStore, GateStoreError
-from habitus.scene.weights.model import Answer
-from habitus.scene.weights.moments import cut_day
 from habitus.scene.weights.store import WeightStore, WeightStoreError
 from habitus.series import EventSeries
 
@@ -128,7 +127,7 @@ class LaneGate:
         # TODO(BHV-PHYSICAL-LATE-001): 某一天的提醒表算完以后才送到的物理数据不会让那一天的记录重算。
         latest = self.store.latest()
         original_first = yesterday if latest is None else min(latest.day + timedelta(days=1), yesterday)
-        first, probe_failed = self._replay_first(series, concepts, calendar, original_first, yesterday)
+        first, probe_failed = self._replay_first(original_first, yesterday)
         days = [first + timedelta(days=offset) for offset in range((yesterday - first).days + 1)]
         said = read_said(self.said, days, feedback=self.feedback)
         history = lane_history(
@@ -137,14 +136,20 @@ class LaneGate:
         )  # fmt: skip
         found = self.store.latest(before=first)
         last, previous = (starting_table(self.rules), None) if found is None else (found.table, found.day)
+        old_tables: dict[date, GateTable] = {} if found is None else {found.day: found.table}
+        for day in days:
+            if (existing := self._preserved_record(day)) is not None:
+                old_tables[day] = existing.table
         settled: list[SettledDay] = []
         missing: list[date] = []
         earlier: list[date] = []
         reconciled, no_table = empty_reconciliation(), 0
         failed_io = set(said.failed) | set(said.feedback_failed)
         for day in days:
-            if day < original_first and day in failed_io and (preserved := self._preserved_record(day)) is not None:
-                last, previous = preserved.table, day
+            if day in failed_io and (preserved := self._preserved_record(day)) is not None:
+                old_prev = self._old_previous_table(preserved, old_tables)
+                last = _merge_preserved_table(last, preserved.table, old_prev, day, self.rules)
+                previous = day
                 continue
             one = self._settle(
                 history, calendar, day, last, previous, earlier, said.of(day),
@@ -168,15 +173,16 @@ class LaneGate:
         except GateStoreError:
             return None
 
-    def _replay_first(
-        self,
-        series: EventSeries,
-        concepts: ConceptSet,
-        calendar: DayTypeCalendar,
-        first: date,
-        yesterday: date,
-    ) -> tuple[date, set[date]]:
-        """检查补证回望窗内已结算的日子：仅在终结显式反馈改变了结算结果时回拨起始日，并汇总探测阶段读盘错误。"""
+    def _old_previous_table(self, preserved: GateDay, old_tables: Mapping[date, GateTable]) -> GateTable:
+        if preserved.previous is None:
+            return starting_table(self.rules)
+        if preserved.previous in old_tables:
+            return old_tables[preserved.previous]
+        prior = self._preserved_record(preserved.previous)
+        return starting_table(self.rules) if prior is None else prior.table
+
+    def _replay_first(self, first: date, yesterday: date) -> tuple[date, set[date]]:
+        """检查补证回望窗内已结算的日子：仅在"说了"或终结显式反馈指纹变化且基线完整时回拨起始日，并汇总探测阶段读盘错误。"""
 
         if self.feedback is None or self.said is None:
             return first, set()
@@ -186,55 +192,28 @@ class LaneGate:
             return first, set()
         probe_said = read_said(self.said, candidates, feedback=self.feedback)
         probe_failed = set(probe_said.failed) | set(probe_said.feedback_failed)
-        active = [
-            day
-            for day in candidates
-            if day not in probe_failed
-            and any(
-                item.polarity in CLOSING_POLARITIES
-                for responses in probe_said.feedback_of(day).values()
-                for group in responses
-                for item in group
-            )
-        ]
-        if not active:
-            return first, probe_failed
-        history = lane_history(
-            series,
-            lane=self.store.lane,
-            parents=parents_of(concepts),
-            calendar=calendar,
-            said=probe_said.moments,
-            window_seconds=self.config.merge_window_seconds,
-            feedback=probe_said.feedback,
-        )
-        for day in active:
-            if self._day_changed_by_feedback(history, calendar, day, probe_said):
+        for day in candidates:
+            if day in probe_failed:
+                continue
+            existing = self._preserved_record(day)
+            if existing is None or not self._can_replay(day, existing):
+                continue
+            if compute_said_digest(probe_said.of(day), probe_said.feedback_of(day)) != existing.said_digest:
                 return day, probe_failed
         return first, probe_failed
 
-    def _day_changed_by_feedback(
-        self, history: LaneHistory, calendar: DayTypeCalendar, day: date, probe_said: Any
-    ) -> bool:
-        existing = self._preserved_record(day)
-        if existing is None:
-            return False
+    def _can_replay(self, day: date, existing: GateDay) -> bool:
+        """确认原结算权重表与前序门禁记录均在盘上且一致，避免在残缺历史基线上盲目重算丢失状态。"""
+
         try:
-            table = self.weights.read(existing.table_through)
+            self.weights.read(existing.table_through)
         except WeightStoreError:
             return False
-        prev = self.store.latest(before=day)
-        last_table, prev_day = (starting_table(self.rules), None) if prev is None else (prev.table, prev.day)
-        events = [event for event in history.events if abs((event.day - day).days) <= 1]
-        day_cal = day_calendar(day, calendar)
-        day_said, day_fb = probe_said.of(day), probe_said.feedback_of(day)
-        recomputed = settle_day(
-            table, events, day_cal, history.unseen, self.config, self.rules, last_table, prev_day, day_said, feedback=day_fb
-        ).record
-        if _feedback_segment_signature(recomputed) != _feedback_segment_signature(existing):
-            return True
-        facts = gate_facts_of_day(table, cut_day(table, events, day_cal, history.unseen, self.config), day_said, feedback=day_fb)
-        return _missing_reject_effect(existing, recomputed, last_table, facts, day, self.rules)
+        if existing.previous is not None:
+            prev = self.store.latest(before=day)
+            if prev is None or prev.day != existing.previous:
+                return False
+        return True
 
     def _settle(
         self,
@@ -277,15 +256,17 @@ class LaneGate:
             previous,
             said,
             feedback=feedback,
+            said_digest=compute_said_digest(said, feedback),
         )
         self.store.write(settled.record)
         return settled
 
     def prune(self, yesterday: date, kept_days: int) -> None:
-        """提醒表记录、白天的文件里早于 ``yesterday − kept_days`` 的删掉（最晚一份读得出的提醒表记录不删）；"说了"的流水
-        不清（裁定 130）。"""
+        """提醒表记录、白天的文件里早于 ``yesterday − kept_days`` 的删掉（最晚一份读得出的提醒表记录不删；接了补证回放时
+        提醒表至少留 ``FEEDBACK_REPLAY_DAYS + 1`` 天保住前序基线）；"说了"的流水不清（裁定 130）。"""
 
-        self.store.prune(yesterday, kept_days)
+        gate_kept = max(kept_days, FEEDBACK_REPLAY_DAYS + 1) if self.feedback is not None else kept_days
+        self.store.prune(yesterday, gate_kept)
         if self.daytime is not None:
             self.daytime.prune(yesterday, kept_days)
 
@@ -296,37 +277,66 @@ class LaneGate:
         return reconcile(read.lines, read.unreadable, record) if read.found else empty_reconciliation()
 
 
-def _feedback_segment_signature(record: GateDay) -> list[tuple[object, ...]]:
-    """段级反馈敏感签名（独立于 target / offset_step / offset_cap 变更，仅捕捉反馈驱动的结果与计分变化）。"""
+def compute_said_digest(
+    said: Mapping[str, Sequence[SaidMoment]],
+    feedback: Mapping[str, Sequence[Sequence[SaidFeedback]]] | None = None,
+) -> str:
+    """计算当日"说了"流水与终结显式反馈（正/负/已做）的规范 SHA-256 指纹，供补证回放精准判变（独立于规矩参数）。"""
 
-    return [(s.word, s.number, s.result, s.counted, s.said_after_start) for s in record.segments]
-
-
-def _missing_reject_effect(
-    existing: GateDay, recomputed: GateDay, last_table: GateTable, facts: Any, day: date, rules: GateRules
-) -> bool:
-    """检查是否存在有效「负」反馈（挂段或未挂段）在旧记录中尚未体现冷却或偏移抬升。"""
-
-    rejected_words: set[str] = set()
-    for seg in facts.segments:
-        if not seg.said or (seg.answer is Answer.DONE and seg.said_after_start):
+    rows: list[list[object]] = []
+    for word in sorted(said):
+        moments = said[word]
+        if not moments:
             continue
-        eff = resolve_feedback(seg.feedback, behavior_done=seg.answer, ended_at=seg.ended_at)
-        if eff is not None and eff.polarity == "负":
-            rejected_words.add(seg.word)
-    for word, responses in facts.unplaced_feedback:
-        eff = resolve_feedback(responses, behavior_done=Answer.UNKNOWN, ended_at=None)
-        if eff is not None and eff.polarity == "负":
-            rejected_words.add(word)
-    for word in rejected_words:
-        ex_gate = existing.table.gate_of(word)
-        if rules.reject_cooldown_days > 0:
-            want_until = day + timedelta(days=rules.reject_cooldown_days)
-            if ex_gate.muted_until is None or ex_gate.muted_until < want_until:
-                return True
-        elif recomputed.table.gate_of(word).offset > ex_gate.offset and ex_gate.offset <= last_table.gate_of(word).offset:
-            return True
-    return False
+        word_fb = () if feedback is None else feedback.get(word, ())
+        items: list[list[object]] = []
+        for index, (reached, claimed) in enumerate(moments):
+            raw_fb = word_fb[index] if index < len(word_fb) else ()
+            closing = sorted(
+                {
+                    (item.polarity, item.source, item.at.astimezone(UTC).isoformat())
+                    for item in raw_fb
+                    if item.polarity in CLOSING_POLARITIES
+                }
+            )
+            items.append([reached.astimezone(UTC).isoformat(), claimed.astimezone(UTC).isoformat(), closing])
+        rows.append([word, items])
+    payload = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _expired_word(state: WordGate, day: date, cap: float) -> WordGate:
+    offset = min(state.offset, cap)
+    muted = None if state.muted_until is not None and state.muted_until <= day else state.muted_until
+    return WordGate(offset=offset, muted_until=muted)
+
+
+def _merge_preserved_table(
+    last: GateTable, preserved: GateTable, old_prev: GateTable, day: date, rules: GateRules
+) -> GateTable:
+    """回放经过读盘失败日时，按词合并前序回放更新与该日原有状态：该日未触碰的词沿用新回放态，仅该日改动的词保留原态，
+    两边同改的词取更保守的偏移上限与更晚冷却截止日。"""
+
+    if last == old_prev:
+        return preserved
+    words: dict[str, WordGate] = {}
+    for word in sorted(set(last.words) | set(preserved.words)):
+        base = _expired_word(old_prev.gate_of(word), day, rules.offset_cap)
+        cur = _expired_word(last.gate_of(word), day, rules.offset_cap)
+        kept = _expired_word(preserved.gate_of(word), day, rules.offset_cap)
+        if kept == base:
+            chosen = cur
+        elif cur == base:
+            chosen = kept
+        else:
+            muted_candidates = [item for item in (cur.muted_until, kept.muted_until) if item is not None]
+            chosen = WordGate(
+                offset=min(rules.offset_cap, max(cur.offset, kept.offset)),
+                muted_until=max(muted_candidates) if muted_candidates else None,
+            )
+        if chosen.offset > 0.0 or chosen.muted_until is not None:
+            words[word] = chosen
+    return GateTable(target=preserved.target, line=preserved.line, words=words)
 
 
 __all__ = ["FEEDBACK_REPLAY_DAYS", "GateRun", "LaneGate"]

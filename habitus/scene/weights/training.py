@@ -280,7 +280,11 @@ def _build_survival_curves(
     else:
         avg = [1.0 / n_buckets] * n_buckets
     denom_u = 1.0 + n_buckets * dir_eps
-    pi_user = [1.0 / n_buckets] * n_buckets if not math.isfinite(denom_u) else [(avg[b] + dir_eps) / denom_u for b in range(n_buckets)]
+    pi_user = (
+        [1.0 / n_buckets] * n_buckets
+        if not math.isfinite(denom_u)
+        else [(avg[b] + dir_eps) / denom_u for b in range(n_buckets)]
+    )
 
     prior_curve = tail_survival(pi_user)
     surv1 = {word: _shrink_curve(counts_seg1.get(word), pi_user, alpha, prior_curve) for word in sorted(words)}

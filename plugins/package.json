@@ -49,7 +49,7 @@
   ],
   "scripts": {
     "sync": "node memory-plugin-shared/sync.mjs",
-    "test": "node --test memory-plugin-shared/test/*.test.mjs",
+    "test": "node memory-plugin-shared/test/run.mjs",
     "prepublishOnly": "npm test"
   }
 }

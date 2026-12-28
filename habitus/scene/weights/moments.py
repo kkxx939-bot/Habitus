@@ -315,8 +315,11 @@ def _apply_segment_events(cutter: _DayCutter, events: Sequence[_SegmentEvent], *
                 cutter.see(item.last_seen, [(TODAY_DID, word)], item.started_at)
                 emitted = True
         if advance_clock and not emitted:
-            first = events[index][4]
-            cutter.advance_clock(first.last_seen, first.started_at)
+            best = max(
+                (events[pos][4] for pos in range(index, end)),
+                key=lambda item: hour_bucket(item.last_seen, cutter.day, cutter.survival_buckets),
+            )
+            cutter.advance_clock(best.last_seen, best.started_at)
         index = end
 
 

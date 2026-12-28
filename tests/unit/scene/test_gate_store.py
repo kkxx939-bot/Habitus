@@ -62,7 +62,7 @@ def test_a_written_day_reads_back_the_same_after_reopening(tmp_path: Path) -> No
     text = path.read_text(encoding="utf-8")
     body = json.loads(text)
     assert body["schema"] == GATE_SCHEMA == "habitus.scene.gate/v2"
-    assert set(body) == {"schema", "lane", "day", "table_through", "previous", "line", "segments", "table"}
+    assert set(body) == {"schema", "lane", "day", "table_through", "previous", "line", "said_digest", "segments", "table"}
     assert set(body["table"]) == {"target", "line", "words"}
     assert body["table"]["words"]["v"] == {"offset": 0.16, "muted_until": (D1 + timedelta(days=5)).isoformat()}
     assert body["table"]["words"]["x"] == {"offset": 0.08, "muted_until": None}
@@ -121,6 +121,9 @@ SPOILED = [
     ("lane 对不上", D1, _edited(lambda body: body.update(lane="physical"))),
     ("重新编码和原文不同", D1, json.dumps(json.loads(encode_day(record())), ensure_ascii=False, indent=1)),
     ("少了顶层一栏", D1, _edited(lambda body: body.pop("previous"))),
+    ("少了证据指纹", D1, _edited(lambda body: body.pop("said_digest"))),
+    ("证据指纹非十六进制", D1, _edited(lambda body: body.update(said_digest="z" * 64))),
+    ("证据指纹不是字符串", D1, _edited(lambda body: body.update(said_digest=123))),
     ("多了顶层一栏", D1, _edited(lambda body: body.update(extra=1))),
     ("段少了一栏", D1, _edited(lambda body: body["segments"][0].pop("before"))),
     ("段多了一栏", D1, _edited(lambda body: body["segments"][0].update(kind="x"))),

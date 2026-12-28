@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from habitus.conditions import DayTypeCalendar
@@ -121,10 +121,12 @@ class LaneWeights:
         标出被提醒才做的（裁定 130）；某一天整份读不了那一天按没有算、计数，表照训照写（标记每晚从头重算，读得了以后
         下一晚就对了）。"""
 
-        said = read_said(self.said, lane_days(series, self.store.lane), feedback=self.feedback)
+        cutoff = through + timedelta(days=1)
+        bounded = series.until(cutoff) if cutoff < series.cutoff else series
+        said = read_said(self.said, lane_days(bounded, self.store.lane), feedback=self.feedback)
         parents: Mapping[str, tuple[str, ...]] = parents_of(concepts)
         history = lane_history(
-            series,
+            bounded,
             lane=self.store.lane,
             parents=parents,
             calendar=calendar,

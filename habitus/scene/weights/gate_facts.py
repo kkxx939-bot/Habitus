@@ -94,11 +94,7 @@ def place_said_indexed(
     unplaced = 0
     for index, moment in enumerate(said):
         number = landing(opened, moment[0])
-        if (
-            number is None
-            or number in placed
-            or ends[number][0].astimezone(UTC) >= ends[number][1].astimezone(UTC)
-        ):
+        if number is None or number in placed or ends[number][0].astimezone(UTC) >= ends[number][1].astimezone(UTC):
             unplaced += 1
             continue
         placed[number] = (index, moment)
@@ -149,11 +145,7 @@ def _collect_unplaced_feedback(
             continue
         landed = landing(opened, moment[0])
         target = None if landed is None else by_number.get(landed)
-        if (
-            target is not None
-            and target[2] is Answer.DONE
-            and moment[1].astimezone(UTC) >= target[1].astimezone(UTC)
-        ):
+        if target is not None and target[2] is Answer.DONE and moment[1].astimezone(UTC) >= target[1].astimezone(UTC):
             continue
         effective = resolve_feedback(
             responses,

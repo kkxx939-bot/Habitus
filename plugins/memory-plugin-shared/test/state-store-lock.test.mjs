@@ -198,23 +198,25 @@ test("a session state with a malformed claimed-reminder list or an empty session
   }
 });
 
-test("windows owner verdict compares the recorded and the live process start times, not the wall clock", async () => {
+test("windows owner verdict compares the recorded and the live process start times asymmetrically", async () => {
   const { windowsOwnerVerdict } = await import("../lib/state-store.mjs");
   const recorded = Date.parse("2026-11-07T08:00:00.000Z");
   assert.equal(windowsOwnerVerdict(recorded - 300, recorded), "holder");
+  assert.equal(windowsOwnerVerdict(recorded - 15_000, recorded), "holder");
   assert.equal(windowsOwnerVerdict(recorded + 4_000, recorded), "holder");
+  assert.equal(windowsOwnerVerdict(recorded + 15_000, recorded), "reused");
   assert.equal(windowsOwnerVerdict(recorded + 60_000, recorded), "reused");
   assert.equal(windowsOwnerVerdict(recorded - 60_000, recorded), "reused");
   assert.equal(windowsOwnerVerdict(null, recorded), null);
   assert.equal(windowsOwnerVerdict(recorded, undefined), null);
 });
 
-async function plantOwner(root, processStartedAtMs) {
+async function plantOwner(root, processStartedAtMs, staleAgeMs = 600_000) {
   const lock = join(root, "sessions", "test-host", `${sessionKey("test-host", "session")}.lock`);
   await mkdir(lock, { recursive: true });
   const owner = join(lock, "owner.json");
   await writeFile(owner, JSON.stringify({ schemaVersion: 2, ownerToken: "planted", pid: process.pid, processIdentity: null, acquiredAt: new Date().toISOString(), processStartedAtMs }));
-  const old = new Date(Date.now() - 600_000);
+  const old = new Date(Date.now() - staleAgeMs);
   await utimes(owner, old, old);
   await utimes(lock, old, old);
 }
@@ -223,20 +225,78 @@ test(
   "windows: a planted lock whose recorded start differs from the live pid is reclaimed, a matching one is not",
   { skip: process.platform !== "win32" && "Windows 才走进程启动时刻判定" },
   async (t) => {
+    const { readWindowsProcessStart, windowsOwnerVerdict } = await import("../lib/state-store.mjs");
+    const recordedNow = Math.round(performance.timeOrigin);
+    const liveStart = await readWindowsProcessStart(process.pid);
+    assert.ok(Number.isFinite(liveStart), `readWindowsProcessStart(${process.pid}) returned ${liveStart}`);
+    assert.equal(
+      windowsOwnerVerdict(liveStart, recordedNow),
+      "holder",
+      `liveStart=${liveStart} recordedNow=${recordedNow} delta=${liveStart - recordedNow}ms`,
+    );
+
     const root = await mkdtemp(join(tmpdir(), "habitus-plugin-lock-win-"));
     t.after(() => rm(root, { recursive: true, force: true }));
-    await plantOwner(root, Date.parse("2000-01-01T00:00:00.000Z"));
+    // Part 1 用 120s（在 60s 与 300s 之间）：只有真正判出 "reused" 才会回收，PowerShell 返回 null 时绝不会假通过
+    await plantOwner(root, Date.parse("2000-01-01T00:00:00.000Z"), 120_000);
     let entered = false;
     await withSessionLock(root, "test-host", "session", async () => { entered = true; });
     assert.equal(entered, true);
 
-    await plantOwner(root, Math.round(performance.timeOrigin));
+    // Part 2 用 600s（超过 300s 兜底线）并跳时钟：只有真正判出 "holder" 才拒收且不必空转等 5 秒
+    await plantOwner(root, recordedNow, 600_000);
+    const restore = jumpClockAfterFirstRead(t);
     await assert.rejects(
       withSessionLock(root, "test-host", "session", async () => {}),
       /timed out waiting for the plugin session lock/,
     );
+    restore();
   },
 );
+
+test("windows process start lookup is skipped when processStartedAtMs is missing and cached across poll retries", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "habitus-plugin-lock-win-cache-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const noPosixId = async () => null;
+  // 缺少 processStartedAtMs 且 staleAge=120s：不调用 readWindowsProcessStart，保守等待至超时
+  await plantOwner(root, undefined, 120_000);
+  let calls = 0;
+  const spy = async () => { calls += 1; return Date.now(); };
+  const restore1 = jumpClockAfterFirstRead(t);
+  await assert.rejects(
+    withSessionLock(root, "test-host", "session", async () => {}, {
+      readProcessIdentity: noPosixId,
+      readWindowsProcessStart: spy,
+      platform: "win32",
+    }),
+    /timed out waiting for the plugin session lock/,
+  );
+  restore1();
+  assert.equal(calls, 0);
+
+  // 同一个活锁的连续轮询只查一次启动时刻（缓存命中，即使后续偶发返回 null 也不抢走活锁）
+  const recorded = Date.parse("2026-11-07T08:00:00.000Z");
+  await plantOwner(root, recorded, 600_000);
+  let pollCalls = 0;
+  const flakyStart = async () => {
+    pollCalls += 1;
+    return pollCalls === 1 ? recorded - 10_000 : null;
+  };
+  const realNow = Date.now;
+  let reads = 0;
+  Date.now = () => realNow() + (reads++ < 4 ? 0 : 10_000);
+  t.after(() => { Date.now = realNow; });
+  await assert.rejects(
+    withSessionLock(root, "test-host", "session", async () => {}, {
+      readProcessIdentity: noPosixId,
+      readWindowsProcessStart: flakyStart,
+      platform: "win32",
+    }),
+    /timed out waiting for the plugin session lock/,
+  );
+  Date.now = realNow;
+  assert.equal(pollCalls, 1);
+});
 
 // 改名到含 marker 的目标时，前 failures 次按 code 失败，之后照真改名；calls() 是改到这类目标的次数
 function flakyRename(marker, code, failures) {

@@ -1751,3 +1751,59 @@ def test_clock_skew_within_slack_blocks_immediate_self_reminder_and_midnight_lat
     )
     (late_line,) = site.lines(YESTERDAY)
     assert late_line["word"] == W and late_line["confidence"] == pytest.approx(HIGH)
+
+
+def test_naive_clock_long_skewed_span_and_dst_fallback_bucket_monotonicity(site: DaytimeSite) -> None:
+    """回归 Hydrogen Bug 1/2 + Carbon Bug 5：
+    1. ``_look`` 收到无时区 ``clock()`` 时直接拒收不写坏行也不污染 ``_recorded``；
+    2. 起点轻微前倾（<=60s）但结束超过 +60s 的长事件仍纳入 ``doing_now`` 拦截；
+    3. DST 回拨导致钟面桶号回落（48 桶：01:45 EDT 桶 3 → 01:15 EST 桶 2）时不抬升过线复活提醒。"""
+
+    from zoneinfo import ZoneInfo
+
+    from habitus.runtime.daytime_gate import _skewed_active_spans
+    from habitus.scene.weights import Event
+    from habitus.scene.weights.gate import doing_now
+
+    # 1. naive clock：不写坏行、不挂出口、后续正常带时区时钟照常记行
+    site.table(entry(W, bias=1.0))
+    naive_now = datetime(DAY.year, DAY.month, DAY.day, 11, 55, 0)
+    site.record(at("8:00"), at("8:05"), A, seen_at=naive_now)
+    read_after_naive = site.hook.log.read(DAY)
+    assert read_after_naive.lines == () and read_after_naive.unreadable == 0 and site.rows() == []
+    site.record(at("8:10"), at("8:15"), B, conversation="conv-aware")
+    assert len(site.hook.log.read(DAY).lines) == 1 and [row["kind_token"] for row in site.rows()] == [W]
+
+    # 2. start_utc in (seen_utc, seen_utc+60s] 且 end_utc > seen_utc+60s 仍被 doing_now 拦截
+    seen_utc = at("10:00").astimezone(UTC)
+    long_ev = Event(W, "session", DAY, seen_utc + timedelta(seconds=10), seen_utc + timedelta(seconds=120))
+    skewed = _skewed_active_spans((long_ev,), seen_utc, seen_utc + timedelta(seconds=60))
+    assert len(skewed) == 1 and doing_now((long_ev,), W, seen_utc, 900, active=skewed)
+
+    # 3. DST 回拨 48 桶：01:45 EDT（桶 3，p=0.678 < 0.70）后 30 分钟到 01:15 EST（桶 2，真实更晚但桶号更小），绝不复活提醒
+    ny = ZoneInfo("America/New_York")
+    fall_day = date(2026, 11, 1)
+    prev_day = date(2026, 10, 31)
+    surv48 = tuple(1.0 if idx <= 2 else 0.70 for idx in range(48))
+    w_dst = WordEntry(W, 0.95, {(TODAY_DID, A): 0.01}, {}, 10, 1.0, prev_day, (prev_day,), prev_day, surv48, surv48)
+    site.hook.zone = ny
+    site.hook.config = replace(site.hook.config, survival_buckets=48)
+    site.hook.weights.write(
+        WeightTable("session", prev_day, 4.0, 0.25, 0.93, 30, 48, 0.6, {W: w_dst})
+    )
+    site.record(
+        datetime(2026, 11, 1, 1, 40, tzinfo=ny, fold=0),
+        datetime(2026, 11, 1, 1, 45, tzinfo=ny, fold=0),
+        A,
+        conversation="conv-dst-1",
+        seen_at=datetime(2026, 11, 1, 1, 46, tzinfo=ny, fold=0),
+    )
+    assert site.rows() == []
+    site.record(
+        datetime(2026, 11, 1, 1, 10, tzinfo=ny, fold=1),
+        datetime(2026, 11, 1, 1, 15, tzinfo=ny, fold=1),
+        NONE,
+        conversation="conv-dst-2",
+        seen_at=datetime(2026, 11, 1, 1, 15, tzinfo=ny, fold=1),
+    )
+    assert site.rows() == [] and site.lines(fall_day) == []

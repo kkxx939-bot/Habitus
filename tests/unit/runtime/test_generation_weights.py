@@ -490,3 +490,40 @@ def test_lane_weights_masks_already_done_segment_weight_answer_to_unknown(tmp_pa
     assert dict(run_with_fb.table.words["weekly"].presence) == dict(run_day1.table.words["weekly"].presence)
     assert ("今天做过", "other") not in run_with_fb.table.words["weekly"].presence
 
+
+def test_lane_weights_bounds_series_and_said_to_through_and_hardens_feedback_reader(tmp_path: Path) -> None:
+    """回归 Carbon Bug 3 + Helium Bugs 7/10：
+    1. ``refresh(..., through=d1)`` 收到延伸至 ``d2`` 的长序列时，截断至 ``<= d1``，绝不跨午夜泄漏 ``d2`` 记录或流水计数；
+    2. 反馈悬空符号链接报 ``feedback_failed``（而非当成空文件），缺失 ``event_id`` 的重复行自动去重。"""
+
+    d1, d2 = _day(1), _day(2)
+    r_d1 = [record(at(d1, 23, 30), "s-k0002", minutes=5), record(at(d1, 23, 50), "s-k0001", minutes=5)]
+    r_d2 = [record(at(d2, 0, 5), "s-k0002", minutes=35), record(at(d2, 10, 0), "s-k0001", minutes=5)]
+    concepts = ConceptSet((_concept("s-k0001", ("s-k0001", "s-k0002"), "父"), _concept("s-k0002", ("s-k0002",), "子")))
+    said = _said_log(tmp_path)
+    said.append(SaidLine("req-p", "s-k0001", d1, at(d1, 23, 40), at(d1, 23, 41)))
+    cfg = replace(CONFIG, learn_reminded=False)
+    early = LaneWeights(WeightStore(tmp_path / "s1", lane="session", fallback_generations=2), cfg, said=said).refresh(
+        series(r_d1, cutoff=d2), concepts, LocalCalendar(), through=d1
+    )
+    full = LaneWeights(WeightStore(tmp_path / "s2", lane="session", fallback_generations=2), cfg, said=said).refresh(
+        series(r_d1 + r_d2, cutoff=_day(3)), concepts, LocalCalendar(), through=d1
+    )
+    assert early.reminded == full.reminded == 1
+    assert early.table.words["s-k0001"].natural_count == full.table.words["s-k0001"].natural_count == 0
+
+    # 反馈悬空链接 + 缺 event_id 去重
+    fb = FeedbackLog(said.root, lane="session")
+    fb.directory.mkdir(parents=True, exist_ok=True)
+    fb.path(d1).symlink_to(tmp_path / "missing_feedback.jsonl")
+    said.append(SaidLine("req-d2", "s-k0001", d2, at(d2, 9, 0), at(d2, 9, 5)))
+    anon = (
+        '{"schema":"habitus.reminder_event/v1","event":"responded","request_id":"req-d2",'
+        f'"lane":"session","day":"{d2.isoformat()}","occurred_at":"{at(d2, 9, 10).isoformat()}",'
+        '"polarity":"负","source":"option"}\n'
+    )
+    fb.path(d2).write_text(anon + anon, encoding="utf-8")
+    loaded = read_said(said, [d1, d2], feedback=fb)
+    assert d1 in loaded.feedback_failed
+    assert len(loaded.feedback_of(d2)["s-k0001"][0]) == 1
+

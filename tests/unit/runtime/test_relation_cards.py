@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import math
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -14,6 +13,7 @@ from habitus.behavior.kinds.model import Vocabulary, Word
 from habitus.config import HabitusConfig
 from habitus.runtime.scene import relation_cards
 from habitus.scene.weights.model import WeightTable, WordEntry
+from habitus.scene.weights.moments import TODAY_DID
 
 EXAMPLE = Path(__file__).resolve().parents[3] / "habitus" / "config" / "example.yaml"
 THROUGH = date(2026, 3, 19)
@@ -93,12 +93,14 @@ def test_legacy_v2_relation_card_upgrades_cleanly_while_spoiled_card_still_abort
     cards._legacy_files.write(card_path, legacy_fields, old=None, now=created_at)
     assert "这一代用的步子 α 0.1、遍数 K 1" in card_path.read_text(encoding="utf-8")
 
-    # 极小负权重 -4e-5 测试不渲染 -0
+    # 极小求解器残差 ±4e-5 舍入为 0 必须被过滤（绝不渲染"权重 0"或"权重 -0"），而有效负权 -0.0001 保留
+    pos_tiny = (TODAY_DID, "s-k0002")
+    real_neg = (TODAY_DID, "s-k0003")
     entry = WordEntry(
         word=str(WORD),
         bias=-1.0,
-        weights={TEN: -4e-5},
-        presence={TEN: (10, 5)},
+        weights={TEN: -4e-5, pos_tiny: 4e-5, real_neg: -0.0001},
+        presence={TEN: (10, 5), pos_tiny: (10, 5), real_neg: (10, 2)},
         natural_count=12,
         usual_per_day=1.0,
         last_day=THROUGH,
@@ -113,11 +115,13 @@ def test_legacy_v2_relation_card_upgrades_cleanly_while_spoiled_card_still_abort
     assert synced.written == 1 and synced.deleted == 0
     upgraded = card_path.read_text(encoding="utf-8")
     assert "这一代用的正则 L2 4、衰减 γ 0.93、时段生存 6 桶（β 0.6）" in upgraded
-    assert "权重 -0" not in upgraded
+    assert "权重 0；" not in upgraded and "权重 -0；" not in upgraded
+    assert "权重 -0.0001；" in upgraded
     meta = json.loads(upgraded.split("HABITUS_FIELDS", 1)[1].split("\n", 1)[1].rsplit("\n-->", 1)[0])
     assert meta["revision"] == 2
     assert meta["created_at"] == "2026-03-01T00:00:00.000000Z"
-    assert not math.copysign(1.0, meta["fields"]["lowering"][0]["weight"]) < 0.0
+    assert meta["fields"]["raising"] == []
+    assert [item["weight"] for item in meta["fields"]["lowering"]] == [-0.0001]
 
     # 手改的旧卡片仍必须报 RecordFileError，绝不静默覆盖
     spoiled_path = tmp_path / "spoiled_data"

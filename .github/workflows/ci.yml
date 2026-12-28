@@ -4,8 +4,14 @@ on:
   push:
   pull_request:
 
+# 同一分支/PR 新提交自动取消旧跑，避免 push 与 pull_request 双触发同时抢占 macOS runner 队列
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
   verify:
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -31,11 +37,11 @@ jobs:
         run: |
           Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 0 -Type DWord
           Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
       - name: Install dependencies and tooling
@@ -43,7 +49,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install -e . --no-deps
+      # 插件测试纯跑 Node 22、与 Python 版本无关：每个操作系统只跑一遍（3.12 这一路），避免 9 路各跑两遍拖慢 CI
       - name: Verify Agent plugins
+        if: matrix.python-version == '3.12'
         working-directory: plugins
         run: |
           npm run sync
@@ -53,6 +61,8 @@ jobs:
       # 不会因为插件测试先红而把 Python 那半整段跳过；任何一步红，整个 job 照样红。
       - name: Compile, lint, type check and full test suite (scripts/ci.sh)
         if: ${{ !cancelled() }}
+        env:
+          HABITUS_CI_SKIP_PLUGINS: "1"
         run: bash scripts/ci.sh
       - name: Verify unified bootstrap and secure non-interactive init
         if: ${{ !cancelled() }}

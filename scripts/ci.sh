@@ -49,8 +49,11 @@ step "Full deterministic test suite with branch coverage"
 python -m coverage run --branch -m pytest -q
 python -m coverage report
 
-# 宿主插件与 npm 命令行（plugins/）：共享库副本是否与源一致由测试守住
-step "Agent plugins and npm CLI (node --test)"
-(cd plugins && npm test)
+# 宿主插件与 npm 命令行（plugins/）：共享库副本是否与源一致由测试守住；
+# CI 里前置步骤已单独跑过时通过 HABITUS_CI_SKIP_PLUGINS=1 跳过避免同一任务重复跑两遍
+if [[ "${HABITUS_CI_SKIP_PLUGINS:-0}" != "1" ]]; then
+    step "Agent plugins and npm CLI (node --test)"
+    (cd plugins && npm test)
+fi
 
 printf '\nAll checks passed.\n'

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import os
+import stat
+import sys
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -19,7 +21,11 @@ from typing import Any
 
 from habitus.config import HabitusConfig
 from habitus.foresight.errors import ForesightError
-from habitus.infrastructure.store.filesystem import append_regular_bytes
+from habitus.infrastructure.store.filesystem import (
+    DurablePathIntegrityError,
+    append_regular_bytes,
+    require_safe_artifact_path,
+)
 
 SAID_SCHEMA = "habitus.said/v1"
 SAID_DIRECTORY = "said"
@@ -71,6 +77,13 @@ class SaidLog:
         data = (json.dumps(_encode(line), ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
         append_line(self.root, self.path(line.day), data, label="said lines")
 
+    def heal_tail(self, day: date) -> None:
+        """在锁内调用：若当日流水尾残留未换行半行，先补一个换行符隔离残行，再由后续 ``append`` 独立成行。"""
+
+        path = self.path(day)
+        if _needs_leading_newline(self.root, path, label="said lines"):
+            append_regular_bytes(path, b"\n", artifact_root=self.root, retry_short_writes=False, label="said lines")
+
     def read(self, day: date) -> SaidRead:
         """同一天里同一个 ``request_id`` 只留第一次出现的那一行（重复的行不算读不出）。"""
 
@@ -96,10 +109,36 @@ class SaidLog:
         return SaidRead(tuple(lines), unreadable, True)
 
 
-def append_line(root: Path, path: Path, data: bytes, *, label: str) -> None:
-    """往 ``root`` 下的一个只追加文件里一次写一行（不 fsync）；只写进半行时抛 ``OSError``。"""
+def _needs_leading_newline(root: Path, path: Path, *, label: str) -> bool:
+    """若目标常规文件已存在、非空且末尾缺换行（上次短写/崩盘残行），补前置换行以隔离残行（不跟随软链/联接，兼容 Windows 长路径）。"""
 
-    append_regular_bytes(path, data, artifact_root=root, retry_short_writes=False, label=label)
+    try:
+        safe = require_safe_artifact_path(root, path, label=label)
+        target: str | Path = safe
+        if sys.platform == "win32":
+            from habitus.infrastructure.store.filesystem import windows_api
+
+            target = windows_api.extended_path(os.path.abspath(safe))
+        fd = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except (OSError, DurablePathIntegrityError):
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode) or os.lseek(fd, 0, os.SEEK_END) <= 0:
+            return False
+        os.lseek(fd, -1, os.SEEK_END)
+        return os.read(fd, 1) != b"\n"
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def append_line(root: Path, path: Path, data: bytes, *, label: str, heal_tail: bool = False) -> None:
+    """往 ``root`` 下的一个只追加文件里一次写一行（不 fsync）；只写进半行时抛 ``OSError``；
+    在锁内调用且 ``heal_tail=True`` 时，若文件尾残留未换行残行则前置 ``\\n`` 隔离。"""
+
+    payload = b"\n" + data if heal_tail and _needs_leading_newline(root, path, label=label) else data
+    append_regular_bytes(path, payload, artifact_root=root, retry_short_writes=False, label=label)
 
 
 def said_log_of(config: HabitusConfig, lane: str) -> SaidLog:

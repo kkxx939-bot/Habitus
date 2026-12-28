@@ -36,6 +36,9 @@ from habitus.scene.weights.model import Answer, DayCalendar, Event, Unseen, Weig
 from habitus.scene.weights.moments import cut_day
 
 _FLOOR, _CEILING = 0.0001, 0.9999
+_HEX_CHARS = frozenset("0123456789abcdef")
+#: 空"说了"/终结显式反馈（``[]``）的规范 SHA-256 指纹（零外部库依赖常量）。
+EMPTY_SAID_DIGEST = "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
 
 #: 报告里各归类、各结果的键（只有固定的字，进报告与 span）。
 BUCKET_CODES = {
@@ -102,6 +105,7 @@ class GateDay:
     line: float
     segments: tuple[GateEntry, ...]
     table: GateTable
+    said_digest: str = EMPTY_SAID_DIGEST
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "segments", tuple(self.segments))
@@ -113,6 +117,8 @@ class GateDay:
             raise WeightsError("a day is settled with a table that ends before it")
         if self.previous is not None and self.previous >= self.day:
             raise WeightsError("previous gate day must precede the settled day")
+        if len(self.said_digest) != 64 or any(ch not in _HEX_CHARS for ch in self.said_digest):
+            raise WeightsError("said_digest must be a 64-character lowercase hex digest")
         keys = [(item.word, item.number) for item in self.segments]
         if any(later <= earlier for earlier, later in zip(keys, keys[1:], strict=False)):
             raise WeightsError("a record holds each (word, segment number) once, in order")
@@ -177,6 +183,7 @@ def settle_day(
     said: Mapping[str, Sequence[SaidMoment]],
     *,
     feedback: Mapping[str, Sequence[Sequence[SaidFeedback]]] | None = None,
+    said_digest: str = EMPTY_SAID_DIGEST,
 ) -> SettledDay:
     """``events`` 是这条 lane 前一天、这一天、后一天的事；``table`` 是这一天用的权重表（截止日早于这一天）；
     ``last_night`` 是上一晚的表，``previous`` 是它的日子（起步表是 ``None``）；``said`` 是这一天每件事"说了"的
@@ -197,6 +204,7 @@ def settle_day(
             _entry(segment, account) for segment, account in zip(facts.segments, night.accounts, strict=True)
         ),
         table=night.table,
+        said_digest=said_digest,
     )
     mismatched = _mismatched(rules, last_night, facts.segments)
     shifted = sum(
@@ -267,6 +275,7 @@ def tally(days: Sequence[SettledDay]) -> dict[str, Any]:
 
 __all__ = [
     "BUCKET_CODES",
+    "EMPTY_SAID_DIGEST",
     "RESULT_CODES",
     "GateDay",
     "GateEntry",

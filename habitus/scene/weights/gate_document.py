@@ -33,6 +33,7 @@ def encode_day(record: GateDay) -> str:
         "table_through": record.table_through,
         "previous": record.previous,
         "line": float(record.line),
+        "said_digest": record.said_digest,
         "segments": [_segment(item) for item in record.segments],
         "table": _table(record.table),
     }
@@ -59,6 +60,9 @@ def decode_day(text: str, *, lane: str, day: date) -> GateDay:
         raise GateDocumentError("gate record segments must be a list")
     try:
         previous = payload["previous"]
+        said_digest = payload["said_digest"]
+        if not isinstance(said_digest, str):
+            raise TypeError("said_digest must be a string")
         record = GateDay(
             lane=str(payload["lane"]),
             day=date.fromisoformat(payload["day"]),
@@ -67,6 +71,7 @@ def decode_day(text: str, *, lane: str, day: date) -> GateDay:
             line=_strict_float(payload["line"], "line"),
             segments=tuple(_segment_from(item) for item in raw_segments),
             table=_table_from(payload["table"]),
+            said_digest=said_digest,
         )
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as exc:
         raise GateDocumentError(f"gate record is not valid: {exc}") from exc
