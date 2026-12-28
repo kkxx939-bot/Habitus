@@ -75,7 +75,7 @@ class DaytimeSite:
         return self.lane.turn_recorded
 
     def table(self, *entries: WordEntry, through: date = YESTERDAY) -> WeightTable:
-        table = WeightTable("session", through, 0.1, 10, {item.word: item for item in entries}, None)
+        table = WeightTable("session", through, 4.0, 0.25, 0.93, 30, 6, 0.6, {item.word: item for item in entries})
         WeightStore(
             scene_branch_root(self.config, "session"),
             lane="session",
@@ -84,9 +84,10 @@ class DaytimeSite:
         return table
 
     def gate(self, day: date, line: float, words: dict[str, WordGate] | None = None) -> GateDay:
-        """手工放一份第 ``day`` 天的提醒表记录（空账），当晚算完的线是 ``line``、每件事的状态是 ``words``。"""
+        """手工放一份第 ``day`` 天的提醒表记录（空账），当晚算完的基准线是 ``line``、每件事的状态是 ``words``。"""
 
-        record = GateDay("session", day, day - timedelta(days=1), None, 0.55, (), GateTable(0.2, line, words or {}))
+        target = round(0.90 - line, 10)
+        record = GateDay("session", day, day - timedelta(days=1), None, 0.70, (), GateTable(target, line, words or {}))
         GateStore(scene_branch_root(self.config, "session"), lane="session").write(record)
         return record
 

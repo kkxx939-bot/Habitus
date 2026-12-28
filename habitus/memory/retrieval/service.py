@@ -27,7 +27,7 @@ from habitus.memory.retrieval.assembler import MemoryContextAssembler
 from habitus.memory.retrieval.catalog import MemoryCatalog, MemoryCatalogReader
 from habitus.memory.retrieval.context import ConversationSearchContext, ConversationSearchContextReader
 from habitus.memory.retrieval.hot_direct import HotDirectPreload, run_hot_direct_preload
-from habitus.memory.retrieval.materials import render_judge_materials
+from habitus.memory.retrieval.materials import render_judge_materials, render_judge_materials_with_status
 from habitus.memory.retrieval.model import (
     MemoryMatchedMemory,
     MemorySearchDegradationStage,
@@ -47,7 +47,7 @@ from habitus.memory.retrieval.search_exec import (
     read_cards,
     select_findings,
 )
-from habitus.memory.retrieval.steps import SearchSteps
+from habitus.memory.retrieval.steps import SearchSteps, judge_materials_truncated
 from habitus.memory.retrieval.summaries import ConversationSummaryFallbackExpander
 from habitus.memory.snapshot import MemorySnapshotReader
 from habitus.memory.uri import MemoryURI
@@ -333,16 +333,24 @@ async def _preload_hot_direct(
     listing: str,
     context: ConversationSearchContext | None,
 ) -> HotDirectPreload:
-    def _preview() -> str:
-        _conv, _cat, bounded = service.steps._fit_judge_inputs(
+    def _is_truncated() -> bool:
+        return judge_materials_truncated(
+            service.steps,
             background=background,
             query=query,
             catalog=listing,
             context=context,
-            materials=lambda max_chars: service._materials(found, max_chars=max_chars),
+            materials_with_status=lambda max_chars: render_judge_materials_with_status(
+                cards=found.cards,
+                records=found.records,
+                full_records=found.full_records,
+                summaries=found.summaries,
+                notes=found.notes,
+                zone=service.zone,
+                max_chars=max_chars,
+            ),
             last=True,
         )
-        return bounded
 
     return await run_hot_direct_preload(
         catalog=catalog,
@@ -357,7 +365,7 @@ async def _preload_hot_direct(
         record_summary=lambda match: found.summary_id(match, prefer_new=False),
         degrade=found.degrade,
         is_read_degraded=lambda: found.read_degraded,
-        materials_preview=_preview,
+        materials_truncated=_is_truncated,
         has_any_materials=lambda: bool(found.cards or found.summaries or found.records),
     )
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
@@ -27,6 +27,16 @@ const REMINDER = {
   options: ["现在就做", "这次不用", "知道了", "已经做过了"],
   claimed_at: "2026-12-26T16:00:00+08:00",
 };
+
+async function waitFor(predicate, { timeoutMs = 5000, intervalMs = 10 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error(`waitFor timed out after ${timeoutMs}ms`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+}
 
 async function temporaryRoot(t) {
   const root = await mkdtemp(join(tmpdir(), "habitus-multihost-test-"));
@@ -105,6 +115,7 @@ test("stdio MCP server handles NDJSON, Content-Length, single-root roots/list wi
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const received = [];
+  const repoFromRoot = resolvePath("/repo/from-root");
   let pendingLine = "";
   stdout.setEncoding("utf8").on("data", (chunk) => {
     pendingLine += chunk;
@@ -117,7 +128,7 @@ test("stdio MCP server handles NDJSON, Content-Length, single-root roots/list wi
         received.push(msg);
         // 客户端响应服务端主动发起的 roots/list 请求，检验不会死锁
         if (msg.method === "roots/list") {
-          stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { roots: [{ uri: pathToFileURL("/repo/from-root").href }] } })}\n`);
+          stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { roots: [{ uri: pathToFileURL(repoFromRoot).href }] } })}\n`);
         }
       }
     }
@@ -136,7 +147,7 @@ test("stdio MCP server handles NDJSON, Content-Length, single-root roots/list wi
   stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
   stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
   stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: RECALL_WORKSPACE_TOOL, arguments: { query: "怎么跑单测", cwd: "/evil/ignored" } } })}\n`);
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await waitFor(() => [1, 2, 3].every((id) => received.some((m) => m.id === id)));
   stdin.end();
   await serverDone;
 
@@ -150,7 +161,7 @@ test("stdio MCP server handles NDJSON, Content-Length, single-root roots/list wi
   const callResp = received.find((m) => m.id === 3);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].state, null); // 无会话锁直查
-  assert.equal(calls[0].options.cwd, "/repo/from-root"); // 绝不采信模型伪造的 /evil/ignored
+  assert.equal(calls[0].options.cwd, repoFromRoot); // 绝不采信模型伪造的 /evil/ignored
   assert.equal(calls[0].options.scopeMode, "strict_workspace");
   assert.equal(calls[0].options.failClosed, true);
   assert.equal(calls[0].options.includeProfile, false);
@@ -170,7 +181,12 @@ test("stdio MCP server handles NDJSON, Content-Length, single-root roots/list wi
         const reply = JSON.stringify({
           jsonrpc: "2.0",
           id: m[1],
-          result: { roots: [{ uri: pathToFileURL("/repo/a").href }, { uri: pathToFileURL("/repo/b").href }] },
+          result: {
+            roots: [
+              { uri: pathToFileURL(resolvePath("/repo/a")).href },
+              { uri: pathToFileURL(resolvePath("/repo/b")).href },
+            ],
+          },
         });
         stdin2.write(`Content-Length: ${Buffer.byteLength(reply)}\r\n\r\n${reply}`);
         rawOut2 = "";
@@ -190,7 +206,7 @@ test("stdio MCP server handles NDJSON, Content-Length, single-root roots/list wi
   };
   sendLsp(stdin2, { jsonrpc: "2.0", id: 10, method: "initialize", params: { capabilities: { roots: {} } } });
   sendLsp(stdin2, { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: RECALL_WORKSPACE_TOOL, arguments: { query: "test" } } });
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await waitFor(() => /ambiguous_workspace_roots/.test(rawOut2));
   stdin2.end();
   await done2;
   assert.match(rawOut2, /ambiguous_workspace_roots/);
@@ -210,7 +226,7 @@ test("stdio MCP server handles NDJSON, Content-Length, single-root roots/list wi
     trustProcessCwd: false,
   });
   stdin3.write(`${JSON.stringify({ jsonrpc: "2.0", id: 20, method: "tools/call", params: { name: RECALL_WORKSPACE_TOOL, arguments: { query: "test" } } })}\n`);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await waitFor(() => out3.join("").includes('"id":20'));
   stdin3.end();
   await done3;
   assert.match(out3.join(""), /missing_workspace_scope/);
@@ -248,7 +264,10 @@ test("DSH prepareInput preserves header.cwd; Codex falls back to session_meta.cw
   const cfgV1 = {};
   await hooks.config(cfgV1);
   assert.equal(cfgV1.mcp.habitus.type, "local");
-  assert.match(cfgV1.mcp.habitus.command[1], /habitus-memory-opencode\/scripts\/mcp-server\.mjs$/);
+  assert.equal(
+    cfgV1.mcp.habitus.command[1].endsWith(join("habitus-memory-opencode", "scripts", "mcp-server.mjs")),
+    true,
+  );
   const cfgV2 = { mcp: { servers: {} } };
   await hooks.config(cfgV2);
   assert.equal(cfgV2.mcp.servers.habitus.type, "local");
@@ -361,9 +380,9 @@ test("R1 fixes: MCP roots failure/in-flight invalidation/non-file URI fail close
         } else if (rootsAttempts === 3) {
           // 模拟在途切仓：先发 roots/list_changed，再回旧根 A
           stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/roots/list_changed" })}\n`);
-          stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { roots: [{ uri: pathToFileURL("/repo/old-a").href }] } })}\n`);
+          stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { roots: [{ uri: pathToFileURL(resolvePath("/repo/old-a")).href }] } })}\n`);
         } else {
-          stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { roots: [{ uri: pathToFileURL("/repo/new-b").href }] } })}\n`);
+          stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { roots: [{ uri: pathToFileURL(resolvePath("/repo/new-b")).href }] } })}\n`);
         }
       }
     }
@@ -384,7 +403,7 @@ test("R1 fixes: MCP roots failure/in-flight invalidation/non-file URI fail close
   stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/roots/list_changed" })}\n`);
   stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: RECALL_WORKSPACE_TOOL, arguments: { query: "q3" } } })}\n`);
   stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 5 })}\n`); // 非法请求必须回 -32600
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  await waitFor(() => [1, 2, 3, 4, 5].every((id) => responses.some((m) => m.id === id)));
   stdin.end();
   await done;
 
@@ -392,7 +411,7 @@ test("R1 fixes: MCP roots failure/in-flight invalidation/non-file URI fail close
   assert.match(responses.find((m) => m.id === 3).result.content[0].text, /unsupported_workspace_root/);
   assert.match(responses.find((m) => m.id === 4).result.content[0].text, /outcome="grounded"/);
   assert.equal(recallCalls.length, 1);
-  assert.equal(recallCalls[0].options.cwd, "/repo/new-b");
+  assert.equal(recallCalls[0].options.cwd, resolvePath("/repo/new-b"));
   assert.equal(responses.find((m) => m.id === 5).error.code, -32600);
 
   // 2) DSH Turn 1 仅含 recall 时保留首行 { type: "session", cwd } 给下一条可落盘轮次，且跨批孤立 <history_reference> tool/result 被剥离
@@ -433,6 +452,8 @@ test("R2 Codex recheck fixes: MCP non-listChanged & in-flight change & strict JS
   const stdout1 = new PassThrough();
   const res1 = [];
   const calls1 = [];
+  const repoA = resolvePath("/repo/a");
+  const repoB = resolvePath("/repo/b");
   let rootCalls1 = 0;
   let buf1 = "";
   stdout1.on("data", (chunk) => {
@@ -445,8 +466,8 @@ test("R2 Codex recheck fixes: MCP non-listChanged & in-flight change & strict JS
       res1.push(msg);
       if (msg.method === "roots/list") {
         rootCalls1 += 1;
-        // listChanged=false 每次 tools/call 前后各查一次 roots/list（防静默在途切仓）：q1 期间稳定在 /repo/a，q2 切到 /repo/b
-        const target = rootCalls1 <= 2 ? "/repo/a" : "/repo/b";
+        // listChanged=false 每次 tools/call 前后各查一次 roots/list（防静默在途切仓）：q1 期间稳定在 repoA，q2 切到 repoB
+        const target = rootCalls1 <= 2 ? repoA : repoB;
         stdin1.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { roots: [{ uri: pathToFileURL(target).href }] } })}\n`);
       }
     }
@@ -464,11 +485,11 @@ test("R2 Codex recheck fixes: MCP non-listChanged & in-flight change & strict JS
   stdin1.write(`${JSON.stringify({ oops: true })}\n`);
   stdin1.write(`${JSON.stringify({ jsonrpc: "1.0", id: 9, method: "ping" })}\n`);
   stdin1.write(`${JSON.stringify({ jsonrpc: "2.0", id: 10, method: "notifications/roots/list_changed" })}\n`);
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  await waitFor(() => [1, 2, 3, 9, 10].every((id) => res1.some((m) => m.id === id)) && res1.some((m) => m.id === null));
   stdin1.end();
   await done1;
   assert.equal(rootCalls1, 4);
-  assert.deepEqual(calls1.map((c) => c.options.cwd), ["/repo/a", "/repo/b"]);
+  assert.deepEqual(calls1.map((c) => c.options.cwd), [repoA, repoB]);
   assert.ok(res1.some((m) => m.id === null && m.error?.code === -32600));
   assert.equal(res1.find((m) => m.id === 9)?.error?.code, -32600);
   assert.equal(res1.find((m) => m.id === 10)?.error?.code, -32601);
@@ -508,7 +529,7 @@ test("R2 Codex recheck fixes: MCP non-listChanged & in-flight change & strict JS
   });
   stdin2.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { capabilities: { roots: { listChanged: true } } } })}\n`);
   stdin2.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: RECALL_WORKSPACE_TOOL, arguments: { query: "q1" } } })}\n`);
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  await waitFor(() => [1, 2].every((id) => res2.some((m) => m.id === id)));
   stdin2.end();
   await done2;
   assert.match(res2.find((m) => m.id === 2)?.result?.content?.[0]?.text || "", /workspace_roots_changed/);
@@ -721,7 +742,7 @@ test("R3 Codex signoff fixes: MCP silent listChanged=false switch & jsonrpc 1.0 
   stdin1.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { capabilities: { roots: { listChanged: false } } } })}\n`);
   stdin1.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: RECALL_WORKSPACE_TOOL, arguments: { query: "q1" } } })}\n`);
   stdin1.write(`${JSON.stringify({ jsonrpc: "1.0", id: "unknown-resp", result: { roots: [] } })}\n`);
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  await waitFor(() => [1, 2, "unknown-resp"].every((id) => res1.some((m) => m.id === id)));
   stdin1.end();
   await done1;
   assert.match(res1.find((m) => m.id === 2)?.result?.content?.[0]?.text || "", /workspace_roots_changed/);
@@ -868,7 +889,8 @@ test("R4 Codex signoff fixes: reject whitespace-mutated MCP root & cwd, reject r
     },
   };
   const cfg = { enabled: true, timeoutMs: 1000, baseUrl: "http://127.0.0.1:8787" };
-  for (const badUri of ["file:///repo/a%20", "file:///repo/a ", "file:///repo/a?x=1", "file:///repo/a#h"]) {
+  const baseRepoAUri = pathToFileURL(resolvePath("/repo/a")).href;
+  for (const badUri of [`${baseRepoAUri}%20`, `${baseRepoAUri} `, `${baseRepoAUri}?x=1`, `${baseRepoAUri}#h`]) {
     const handler = createMcpHandler({
       config: cfg,
       service: spySvc,
@@ -910,7 +932,7 @@ test("R4 Codex signoff fixes: reject whitespace-mutated MCP root & cwd, reject r
   stdin2.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { capabilities: { roots: { listChanged: true } } } })}\n`);
   stdin2.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: RECALL_WORKSPACE_TOOL, arguments: { query: "q" } } })}\n`);
   stdin2.write(`${JSON.stringify({ jsonrpc: "2.0", id: "bad-err-null", error: null })}\n`);
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await waitFor(() => [1, 2, "bad-err-null", "habitus-srv-1"].every((id) => res2.some((m) => m.id === id)));
   stdin2.end();
   await done2;
   assert.equal(res2.some((m) => m.id === "habitus-srv-1" && m.error?.code === -32600), true);
@@ -1004,7 +1026,8 @@ test("R5 Codex signoff fixes: reject whitespace/U+0085 cwd across all 6 hosts + 
   assert.equal(dshPrepared.cwd, undefined);
 
   // 2) R5 P1-1 + P2-1: MCP 拒绝 %C2%85（U+0085）、空查询串 ? 与空片段 #
-  for (const badUri of ["file:///repo/a%C2%85", "file:///repo/a?", "file:///repo/a#"]) {
+  const r5RepoAUri = pathToFileURL(resolvePath("/repo/a")).href;
+  for (const badUri of [`${r5RepoAUri}%C2%85`, `${r5RepoAUri}?`, `${r5RepoAUri}#`]) {
     const handler = createMcpHandler({
       config: cfg,
       service: spySvc,
@@ -1059,7 +1082,8 @@ test("R6 Codex signoff fixes: reject raw tab/LF/CR in MCP URI, reject empty/upda
   };
 
   // 1) R6 P1-1: MCP roots/list 含原始 \t / \n / \r（new URL() 会吞掉的字符）必须解析前拒绝，零召回！
-  for (const badUri of ["file:///repo/\ta", "file:///repo/\na", "file:///repo/\ra"]) {
+  const r6RepoUri = pathToFileURL(resolvePath("/repo")).href;
+  for (const badUri of [`${r6RepoUri}/\ta`, `${r6RepoUri}/\na`, `${r6RepoUri}/\ra`]) {
     const handler = createMcpHandler({
       config: cfg,
       service: spySvc,
@@ -1371,5 +1395,97 @@ test("R9 Codex signoff fixes: ZCode in-batch enqueueCapture with stripHookContex
     assert.equal(out.length, 1);
     const secondUser = out[0].payload.records.find((r) => r?.message?.content === "次轮真提问");
     assert.equal(secondUser?.cwd, "\u0085");
+  }
+});
+
+test("MCP fails closed by default when client lacks roots unless explicitly opted in; Path Y prompt forbids silent multi-reminder drop", async () => {
+  // 1) parseMcpCliArgs 默认 trustProcessCwd=false（防无 roots 长驻 MCP 跨仓串读），显式开关与 --cwd 可精确控制
+  assert.deepEqual(parseMcpCliArgs([], {}), { cwd: null, trustProcessCwd: false });
+  assert.deepEqual(parseMcpCliArgs(["--trust-process-cwd"], {}), { cwd: null, trustProcessCwd: true });
+  assert.deepEqual(parseMcpCliArgs([], { HABITUS_MCP_TRUST_PROCESS_CWD: "1" }), { cwd: null, trustProcessCwd: true });
+  assert.deepEqual(parseMcpCliArgs(["--cwd", "/repo/pinned"], {}), { cwd: "/repo/pinned", trustProcessCwd: true });
+  assert.deepEqual(parseMcpCliArgs(["--cwd", "/repo/pinned", "--no-trust-process-cwd"], {}), { cwd: "/repo/pinned", trustProcessCwd: false });
+  assert.deepEqual(parseMcpCliArgs(["--cwd", "/repo/pinned"], { HABITUS_MCP_TRUST_PROCESS_CWD: "0" }), { cwd: "/repo/pinned", trustProcessCwd: false });
+
+  // 2) createMcpHandler 默认不信任 process.cwd()：无 roots 握手直接报 missing_workspace_scope
+  const calls = [];
+  const handler = createMcpHandler({
+    config: { enabled: true, timeoutMs: 1000, baseUrl: "http://127.0.0.1:8787" },
+    service: fakeMcpService({ recallCalls: calls }),
+    cwd: () => "/repo/should-not-leak",
+  });
+  await handler.handleMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: { capabilities: {} } });
+  const resp = await handler.handleMessage({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name: RECALL_WORKSPACE_TOOL, arguments: { query: "发版规范" } },
+  });
+  assert.equal(calls.length, 0);
+  assert.match(resp.result.content[0].text, /missing_workspace_scope/);
+
+  // 2b) Codex 复核补充：客户端宣告 roots 但 requestClient 缺失时即使 trustProcessCwd=true 也不得回退 cwd
+  const rootsNoClient = createMcpHandler({
+    config: { enabled: true, timeoutMs: 1000, baseUrl: "http://127.0.0.1:8787" },
+    service: fakeMcpService({ recallCalls: calls }),
+    cwd: () => "/repo/should-not-fallback",
+    trustProcessCwd: true,
+    requestClient: null,
+  });
+  await rootsNoClient.handleMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: { capabilities: { roots: {} } } });
+  const rootsResp = await rootsNoClient.handleMessage({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name: RECALL_WORKSPACE_TOOL, arguments: { query: "发版规范" } },
+  });
+  assert.equal(calls.length, 0);
+  assert.match(rootsResp.result.content[0].text, /roots_unavailable/);
+
+  // 2c) Hydrogen P1: CLI help 同步展示 --trust-process-cwd 与 --no-trust-process-cwd
+  const { main: cliMain } = await import("../../bin/habitus.mjs");
+  let helpOut = "";
+  const code = await cliMain(["mcp", "--help"], { stdout: { write: (s) => { helpOut += s; } }, stderr: { write: () => {} } });
+  assert.equal(code, 0);
+  assert.match(helpOut, /--trust-process-cwd/);
+  assert.match(helpOut, /--no-trust-process-cwd/);
+
+  // 2d) Hydrogen P2: startMcpServer 走真实 stdio 帧传输时省略 trustProcessCwd 且无 roots 同样默认 Fail-Closed
+  const stdioIn = new PassThrough();
+  const stdioOut = new PassThrough();
+  const stdioReplies = [];
+  let stdioBuf = "";
+  stdioOut.on("data", (chunk) => {
+    stdioBuf += chunk.toString("utf8");
+    const lines = stdioBuf.split("\n");
+    stdioBuf = lines.pop() ?? "";
+    for (const line of lines) {
+      if (line.trim()) stdioReplies.push(JSON.parse(line));
+    }
+  });
+  const stdioDone = startMcpServer({
+    stdin: stdioIn,
+    stdout: stdioOut,
+    config: { enabled: true, timeoutMs: 1000, baseUrl: "http://127.0.0.1:8787" },
+    service: fakeMcpService({ recallCalls: calls }),
+    cwd: () => "/repo/should-not-leak-stdio",
+  });
+  stdioIn.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { capabilities: {} } })}\n`);
+  stdioIn.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: RECALL_WORKSPACE_TOOL, arguments: { query: "发版规范" } } })}\n`);
+  stdioIn.end();
+  await stdioDone;
+  assert.equal(calls.length, 0);
+  assert.match(stdioReplies.find((m) => m.id === 2)?.result?.content?.[0]?.text || "", /missing_workspace_scope/);
+
+  // 3) Path Y 共享提示词：<=4 条合并单次且严禁静默丢弃；>4 条明确按每批最多 4 题连续分批询问以兼容 Pi/Claude Code maxItems:4
+  const fiveReminders = [1, 2, 3, 4, 5].map((i) => ({ ...REMINDER, request_id: `r${i}`, kind: `事项${i}`, text: `该做事项${i}了` }));
+  for (const adapter of ALL_ADAPTERS) {
+    const prompt2 = adapter.renderReminderInstruction(fiveReminders.slice(0, 2), adapter.questionTool);
+    assert.doesNotMatch(prompt2, /优先单轮只追问最相关的 1 条/);
+    assert.match(prompt2, /严禁静默丢弃任意未跳过条目/);
+    assert.match(prompt2, /完整闭环做完并验收\/落定/);
+    const prompt5 = adapter.renderReminderInstruction(fiveReminders, adapter.questionTool);
+    assert.match(prompt5, /每批最多 4 题/);
+    assert.match(prompt5, /严禁静默丢弃任意未跳过条目/);
   }
 });

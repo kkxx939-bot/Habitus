@@ -62,10 +62,9 @@ _CANDIDATE_SYSTEM_PROMPT = (
 
 _WORKSPACE_ACTIVE_RULE = (
     "当前对话归属已确认的单一工作区（见 workspace_context.active_workspace 与 scope_tag）："
-    "1) 对 preferences 与 entities，必须显式填写 scope：本仓专属的长期工程习惯、构建/测试/CI 命令、"
-    "禁令与验收标准、提交与 .gitignore 约定、CLI 入口变更及与兄弟仓的协作边界，沉淀到 "
-    "preferences 且 scope 设为 workspace_context.scope_tag；跨仓通用的个人工程工作流（如 Spec 迭代、"
-    "虚拟环境习惯）或跨项目实体设 scope 为 global。仍严禁把一次性排障流水写入记忆。"
+    "1) 对 preferences 与 entities，必须显式填写 scope：本仓专属偏好或实体设 scope 为 "
+    "workspace_context.scope_tag；跨仓通用的个人偏好或跨项目实体设 scope 为 global。"
+    "仍严禁把一次性排障流水写入记忆。"
     "2) 严禁抢注兄弟仓实体：在当前仓库会话中提及另一兄弟仓或外部项目 B 时，不得为 B 创建独立的 "
     "entities 项目卡片；与 B 的协作边界记入当前仓库自己的卡片并标注当前仓库 scope。"
     "3) 严禁编造其他工作区的 scope，严禁把已有 workspace:* 卡片放宽为 global，严禁向共享 tools/ "

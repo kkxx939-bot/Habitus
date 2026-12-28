@@ -1,6 +1,6 @@
-"""``scene.gate``：门禁（提醒表）的九个数（裁定 128）。类型在 YAML 加载时按注解查（整数不收小数和布尔、数不收布尔），取值在
-配置层查；不写这一组用默认值；``example.yaml`` 列出每一项；"一件事一天最多说几次"许 ``null``（不限）。``scene.weights`` 里
-再写原来的 ``line``、``min_occurrences`` 是未知字段。"""
+"""``scene.gate``：极简门禁（v2）的七个数。类型在 YAML 加载时按注解查（整数不收小数和布尔、数不收布尔），取值在
+配置层查；不写这一组用默认值；``example.yaml`` 列出每一项；"一件事一天最多说几次"许 ``null``（不限）。旧版棘轮/连错静默键
+均为未知字段。"""
 
 from __future__ import annotations
 
@@ -23,16 +23,14 @@ def test_without_the_group_the_defaults_apply() -> None:
     assert dataclasses.asdict(gate) == {
         "min_occurrences": 5,
         "target": 0.2,
-        "start": 0.55,
-        "floor": 0.5,
         "ceiling": 0.95,
-        "step": 0.02,
-        "misses_to_silence": 2,
-        "hits_to_resume": 2,
+        "offset_step": 0.08,
+        "offset_cap": 0.3,
+        "reject_cooldown_days": 7,
         "daily_limit": 1,
     }
     loaded = SceneConfig.from_mapping({"gate": {"target": 0.25, "daily_limit": 3}}).gate
-    assert (loaded.target, loaded.daily_limit, loaded.start) == (0.25, 3, 0.55)
+    assert (loaded.target, loaded.daily_limit, loaded.offset_step) == (0.25, 3, 0.08)
 
 
 def test_daily_limit_may_be_null_for_no_limit() -> None:
@@ -42,15 +40,15 @@ def test_daily_limit_may_be_null_for_no_limit() -> None:
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("step", True),
-        ("start", False),
+        ("offset_step", True),
+        ("offset_cap", False),
+        ("ceiling", True),
         ("min_occurrences", 0.5),
         ("min_occurrences", 5.0),
         ("min_occurrences", False),
         ("min_occurrences", True),
-        ("min_occurrences", 1.5),
-        ("misses_to_silence", 1.5),
-        ("hits_to_resume", True),
+        ("reject_cooldown_days", 7.0),
+        ("reject_cooldown_days", True),
         ("daily_limit", 1.0),
         ("daily_limit", True),
     ],
@@ -64,13 +62,18 @@ def test_wrong_types_are_refused_when_the_yaml_is_loaded(field: str, value: obje
     ("changes", "field"),
     [
         ({"target": 0.3}, "target"),
-        ({"start": float("nan")}, "start"),
-        ({"step": float("inf")}, "step"),
-        ({"floor": 0.6}, "floor"),
+        ({"ceiling": float("nan")}, "ceiling"),
+        ({"offset_step": float("inf")}, "offset_step"),
+        ({"ceiling": 0.69}, "ceiling"),  # 低于 target=0.2 对应基准线 0.70
+        ({"target": 0.15, "ceiling": 0.74}, "ceiling"),  # 低于 target=0.15 对应基准线 0.75
         ({"ceiling": 1.0}, "ceiling"),
-        ({"step": -0.01}, "step"),
+        ({"offset_step": -0.01}, "offset_step"),
+        ({"offset_step": 1.0}, "offset_step"),
+        ({"offset_cap": -0.01}, "offset_cap"),
+        ({"offset_cap": 1.0}, "offset_cap"),
         ({"min_occurrences": -1}, "min_occurrences"),
-        ({"misses_to_silence": 0}, "misses_to_silence"),
+        ({"reject_cooldown_days": -1}, "reject_cooldown_days"),
+        ({"reject_cooldown_days": 366}, "reject_cooldown_days"),
         ({"daily_limit": 0}, "daily_limit"),
     ],
 )
@@ -81,8 +84,6 @@ def test_bad_values_are_refused(changes: dict[str, object], field: str) -> None:
 
 @pytest.mark.parametrize("value", [0, 200_000])
 def test_min_occurrences_takes_any_integer_from_zero_up(value: int) -> None:
-    """第 1 关的门槛许 0（不设门槛），没有上限；负数、布尔、小数照样拒。"""
-
     assert SceneConfig.from_mapping({"gate": {"min_occurrences": value}}).gate.min_occurrences == value
 
 
@@ -96,14 +97,15 @@ def test_min_occurrences_zero_loads_through_the_whole_config_and_reaches_the_gat
 
 
 def test_nan_and_infinity_from_yaml_are_refused() -> None:
-    for text in ("start: .nan", "step: .inf", "ceiling: -.inf"):
+    for text in ("offset_step: .nan", "offset_cap: .inf", "ceiling: -.inf"):
         with pytest.raises(ConfigError, match="scene.gate"):
             SceneConfig.from_mapping({"gate": yaml.safe_load(text)})
 
 
-def test_unknown_keys_are_refused() -> None:
+@pytest.mark.parametrize("key", ["line", "start", "floor", "step", "misses_to_silence", "hits_to_resume"])
+def test_unknown_and_removed_legacy_gate_keys_are_refused(key: str) -> None:
     with pytest.raises(ConfigError, match="unknown"):
-        SceneConfig.from_mapping({"gate": {"line": 0.67}})
+        SceneConfig.from_mapping({"gate": {key: 0.6}})
 
 
 @pytest.mark.parametrize("key", ["line", "min_occurrences"])
@@ -126,7 +128,7 @@ def test_the_example_yaml_lists_every_field_and_uncommented_it_loads_the_default
     assert HabitusConfig.from_mapping(payload).scene.gate == SceneGateConfig()
 
 
-def test_the_composition_root_copies_the_nine_keys_into_the_gate_rules(tmp_path: Path) -> None:
+def test_the_composition_root_copies_the_seven_keys_into_the_gate_rules(tmp_path: Path) -> None:
     from habitus.runtime.generation_weights import gate_rules
 
     payload = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
@@ -134,14 +136,13 @@ def test_the_composition_root_copies_the_nine_keys_into_the_gate_rules(tmp_path:
     chosen = {
         "min_occurrences": 3,
         "target": 0.15,
-        "start": 0.6,
-        "floor": 0.52,
         "ceiling": 0.9,
-        "step": 0.03,
-        "misses_to_silence": 3,
-        "hits_to_resume": 1,
+        "offset_step": 0.05,
+        "offset_cap": 0.25,
+        "reject_cooldown_days": 14,
         "daily_limit": None,
     }
     payload["scene"] = {"gate": chosen}
     rules = gate_rules(HabitusConfig.from_mapping(payload))
     assert dataclasses.asdict(rules) == chosen
+    assert rules.base_threshold == 0.75

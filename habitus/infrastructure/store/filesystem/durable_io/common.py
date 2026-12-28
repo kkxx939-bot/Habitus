@@ -5,7 +5,11 @@ from __future__ import annotations
 import os
 import re
 import stat
-from dataclasses import dataclass
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
 
 
 class ImmutableArtifactConflictError(ValueError):
@@ -22,6 +26,41 @@ class DurableDirectoryEntry:
 
     def is_dir(self) -> bool:
         return stat.S_ISDIR(self.mode)
+
+
+@dataclass
+class _PathAppendLock:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    waiters: int = 0
+
+
+_APPEND_LOCKS_GUARD = threading.Lock()
+_APPEND_LOCKS: dict[str, _PathAppendLock] = {}
+
+
+@contextmanager
+def _append_path_lock(path: Path) -> Iterator[None]:
+    """进程内按规范路径串行化只追加写（保护容量判断、短写补写与关闭窗口，引用计数归零即回收）。"""
+
+    key = os.path.normcase(os.path.abspath(os.fspath(path)))
+    with _APPEND_LOCKS_GUARD:
+        entry = _APPEND_LOCKS.get(key)
+        if entry is None:
+            entry = _PathAppendLock()
+            _APPEND_LOCKS[key] = entry
+        entry.waiters += 1
+    acquired = False
+    try:
+        entry.lock.acquire()
+        acquired = True
+        yield
+    finally:
+        if acquired:
+            entry.lock.release()
+        with _APPEND_LOCKS_GUARD:
+            entry.waiters -= 1
+            if entry.waiters == 0:
+                _APPEND_LOCKS.pop(key, None)
 
 
 _ATOMIC_TEMPORARY_NAME = re.compile(r"^\.(?P<destination>[^/]+)\.(?P<nonce>[0-9a-f]{32})\.tmp$")
@@ -48,5 +87,7 @@ def _write_all(descriptor: int, encoded: bytes) -> None:
 __all__ = [
     "DurableDirectoryEntry",
     "ImmutableArtifactConflictError",
+    "_append_path_lock",
+    "_write_all",
     "atomic_temporary_destination",
 ]

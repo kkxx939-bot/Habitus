@@ -171,6 +171,14 @@ def test_orphan_markers_are_cleared_only_after_the_grace_period(tmp_path: Path) 
     assert len(service.ledger.index.address_directories()) == 0
 
 
+async def _wait_until(predicate, *, timeout: float = 5.0) -> None:  # type: ignore[no-untyped-def]
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AssertionError("timed out waiting for expected recovery state")
+        await asyncio.sleep(0.01)
+
+
 def test_the_participant_hands_the_batch_to_the_coordinator_without_waiting(tmp_path: Path) -> None:
     async def scenario() -> None:
         _sources, _outcomes, memory_outputs, behavior_outputs = stores(tmp_path)
@@ -187,7 +195,10 @@ def test_the_participant_hands_the_batch_to_the_coordinator_without_waiting(tmp_
         )
 
         await participant.maintain(_Context())
-        await asyncio.sleep(0.05)
+        await _wait_until(
+            lambda: (envelope.source_id, MEMORY, "periodic")
+            not in {(item.source_id, item.consumer, item.conversation_id) for item in coordinator.pending_deliveries}
+        )
         # MEMORY 已完成立即脱离在途，只有仍在阻塞的 BEHAVIOR 留在 pending_deliveries 并携带 conversation_id
         assert {(item.source_id, item.consumer, item.conversation_id) for item in coordinator.pending_deliveries} == {
             (envelope.source_id, BEHAVIOR, "periodic"),
@@ -226,16 +237,19 @@ def test_recovery_tracks_each_consumer_and_unordered_entry_independently(tmp_pat
         coordinator = ConversationSourceCoordinator(service.sources, service)
         participant = ConversationSourceRecoveryParticipant(recovery(service), coordinator, wake_memory=lambda: None)
 
+        def _pending() -> set[tuple[str, ConversationSourceConsumer, str]]:
+            return {(item.source_id, item.consumer, item.conversation_id) for item in coordinator.pending_deliveries}
+
         await participant.maintain(_Context())
-        await asyncio.sleep(0.05)
-        pending = {(item.source_id, item.consumer, item.conversation_id) for item in coordinator.pending_deliveries}
+        await _wait_until(lambda: (fast.source_id, BEHAVIOR, "conv-fast") not in _pending())
+        pending = _pending()
         # fast 的 BEHAVIOR 已完成立即退出在途，不再被 slow 或 MEMORY 绑在同一 Task 上
         assert (fast.source_id, BEHAVIOR, "conv-fast") not in pending
         assert (slow.source_id, BEHAVIOR, "conv-slow") in pending
         assert (fast.source_id, MEMORY, "conv-fast") in pending
 
         slow_release.set()
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: not any(item.consumer is BEHAVIOR for item in coordinator.pending_deliveries))
         # 所有 BEHAVIOR 均已完成：即使 MEMORY 仍在跑，BEHAVIOR 已全部清零
         assert not any(item.consumer is BEHAVIOR for item in coordinator.pending_deliveries)
         assert any(item.consumer is MEMORY for item in coordinator.pending_deliveries)

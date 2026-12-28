@@ -576,8 +576,8 @@ def _claude_code_user_text(record: Mapping[str, object], content: object) -> boo
         texts: tuple[object, ...] = (content,)
     elif isinstance(content, Sequence):
         texts = tuple(
-            block.get("text") for block in content if isinstance(block, Mapping) and block.get("type") == "text"
-        )
+            b.get("text") for b in content if isinstance(b, Mapping) and isinstance(t := b.get("type"), str) and t.strip() == "text"
+        )  # fmt: skip
     else:
         texts = ()
     return bool(texts) and isinstance(texts[0], str) and texts[0].lstrip().startswith("<bash-input>")

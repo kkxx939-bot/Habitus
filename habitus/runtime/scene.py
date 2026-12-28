@@ -156,13 +156,19 @@ def foresight_wired(config: HabitusConfig, lane: str) -> bool:
 
 def lane_weights(config: HabitusConfig, lane: str) -> LaneWeights:
     """一支的权重表：存在这一支的语义树根下（``<scene_root>/<lane>/weights/<lane>/``），最晚一代之外留
-    ``lifecycle.fallback_generations`` 代。接了预测层的会话一支另接"说了"的流水与显式反馈审计流水（出口写、这里读），
-    标出被提醒才做的（裁定 130、P7a）。"""
+    ``lifecycle.fallback_generations`` 代（预测层开启的会话一支至少保留 ``FEEDBACK_REPLAY_DAYS + 1`` 代备用表以支撑
+    24h 补证窗回放）。接了预测层的会话一支另接"说了"的流水与显式反馈审计流水（出口写、这里读），标出被提醒才做的（裁定 130、P7a）。"""
 
-    store = WeightStore(
-        scene_branch_root(config, lane), lane=lane, fallback_generations=config.lifecycle.fallback_generations
+    from habitus.runtime.generation_gate import FEEDBACK_REPLAY_DAYS
+
+    wired = foresight_wired(config, lane)
+    kept_fallback = (
+        max(config.lifecycle.fallback_generations, FEEDBACK_REPLAY_DAYS + 1)
+        if wired
+        else config.lifecycle.fallback_generations
     )
-    said = said_log_of(config, lane) if foresight_wired(config, lane) else None
+    store = WeightStore(scene_branch_root(config, lane), lane=lane, fallback_generations=kept_fallback)
+    said = said_log_of(config, lane) if wired else None
     feedback = FeedbackLog(said.root, lane=lane) if said is not None else None
     return LaneWeights(store, weights_config(config), said=said, feedback=feedback)
 

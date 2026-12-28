@@ -13,6 +13,7 @@ Windows 没有 ``dir_fd`` / ``*at()``、不能打开或 fsync 目录，所以这
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import sys
@@ -24,6 +25,7 @@ from habitus.infrastructure.store.filesystem import windows_api
 from habitus.infrastructure.store.filesystem.durable_io.common import (
     DurableDirectoryEntry,
     ImmutableArtifactConflictError,
+    _append_path_lock,
     _write_all,
     atomic_temporary_destination,
 )
@@ -192,11 +194,20 @@ def _write_owner_only_temporary(temporary: Path, encoded: bytes) -> None:
     """排他新建临时文件（出生即带仅本人 DACL），写字节并落盘；凭据字节从不出现在宽权限文件里。"""
 
     descriptor = windows_api.create_owner_only_file(_long(temporary))
+    closed = False
     try:
         _write_all(descriptor, encoded)
         os.fsync(descriptor)
-    finally:
+        closed = True
         os.close(descriptor)
+    except BaseException:
+        if not closed:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        _discard_temporary(temporary)
+        raise
 
 
 def _discard_temporary(temporary: Path) -> None:
@@ -253,9 +264,11 @@ def atomic_create_bytes(path: Path, encoded: bytes, *, artifact_root: str | Path
         raise ImmutableArtifactConflictError(str(exc)) from exc
     destination = parent / path.name
     temporary = parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
+    temporary_created = False
     try:
         if _lstat_or_none(destination) is None:
             _write_owner_only_temporary(temporary, encoded)
+            temporary_created = True
             try:
                 windows_api.move_file_write_through(_long(temporary), _long(destination), replace=False)
             except FileExistsError:
@@ -267,7 +280,8 @@ def atomic_create_bytes(path: Path, encoded: bytes, *, artifact_root: str | Path
             raise ImmutableArtifactConflictError("immutable artifact identity conflicts with different content")
         return False
     finally:
-        _discard_temporary(temporary)
+        if temporary_created:
+            _discard_temporary(temporary)
 
 
 def atomic_replace_bytes(
@@ -276,24 +290,78 @@ def atomic_replace_bytes(
     *,
     artifact_root: str | Path,
     restrict_existing_directories: bool = True,
+    short_temporary_name: bool = False,
 ) -> None:
     """原子创建或替换一个可变普通文件（仅本人可访问）。
 
     写进用户自己的目录（如配置所在目录）时传 ``restrict_existing_directories=False``：只有新建的目录收成
-    仅本人，已有目录的 DACL 不动。
+    仅本人，已有目录的 DACL 不动。目标文件名可能接近 255 限制且无需从临时名反推目标名时可传 ``short_temporary_name=True``。
     """
 
     parent = _control_parent(path, artifact_root, restrict_existing_directories=restrict_existing_directories)
     destination = parent / path.name
-    temporary = parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
+    temporary = parent / (
+        f".tmp.{uuid.uuid4().hex}.tmp" if short_temporary_name else f".{path.name}.{uuid.uuid4().hex}.tmp"
+    )
+    temporary_created = False
     try:
         existing = _lstat_or_none(destination)
         if existing is not None and (metadata_is_alias(existing) or not stat.S_ISREG(existing.st_mode)):
             raise DurablePathIntegrityError("mutable artifact destination is not a regular file")
         _write_owner_only_temporary(temporary, encoded)
+        temporary_created = True
         windows_api.move_file_write_through(_long(temporary), _long(destination), replace=True)
     finally:
-        _discard_temporary(temporary)
+        if temporary_created:
+            _discard_temporary(temporary)
+
+
+def append_regular_bytes(
+    path: Path,
+    encoded: bytes,
+    *,
+    artifact_root: str | Path,
+    max_file_bytes: int | None = None,
+    retry_short_writes: bool = True,
+    label: str = "durable append file",
+) -> bool:
+    """向可信根目录内的普通文件原子追加字节（仅本人 DACL，不 fsync）；支持可选字节上限判断。
+
+    底层通过 ``FILE_APPEND_DATA`` 句柄（不含 ``FILE_WRITE_DATA``）与进程内按路径互斥锁，消除 Windows UCRT
+    ``O_APPEND`` 多线程两步寻址覆写丢行。
+    """
+
+    candidate = require_safe_artifact_path(artifact_root, path, label=label)
+    with _append_path_lock(candidate):
+        parent = _control_parent(candidate, artifact_root)
+        destination = parent / candidate.name
+        existing = _lstat_or_none(destination)
+        if existing is not None and (metadata_is_alias(existing) or not stat.S_ISREG(existing.st_mode)):
+            raise DurablePathIntegrityError(f"{label} destination is not a regular file")
+        try:
+            descriptor = windows_api.open_regular_file_for_append(_long(destination))
+        except OSError as exc:
+            if exc.errno in {errno.ELOOP, errno.EISDIR}:
+                raise DurablePathIntegrityError(f"{label} destination is not a regular file") from exc
+            raise
+        try:
+            metadata = os.fstat(descriptor)
+            if metadata_is_alias(metadata) or not stat.S_ISREG(metadata.st_mode):
+                raise DurablePathIntegrityError(f"{label} destination is not a regular file")
+            if max_file_bytes is not None and metadata.st_size + len(encoded) > max_file_bytes:
+                return False
+            if encoded:
+                if retry_short_writes:
+                    _write_all(descriptor, encoded)
+                else:
+                    written = os.write(descriptor, encoded)
+                    if written < len(encoded):
+                        raise OSError(
+                            f"{label}: only {written} of {len(encoded)} bytes were written to {candidate.name}"
+                        )
+            return True
+        finally:
+            os.close(descriptor)
 
 
 def durable_unlink(path: Path, *, artifact_root: str | Path) -> bool:
@@ -461,6 +529,7 @@ def read_regular_bytes(
 __all__ = [
     "DurableDirectoryEntry",
     "ImmutableArtifactConflictError",
+    "append_regular_bytes",
     "atomic_create_bytes",
     "atomic_replace_bytes",
     "atomic_temporary_destination",

@@ -14,6 +14,7 @@ from typing import Any
 
 from habitus.behavior.fusion.errors import BehaviorFusionError
 from habitus.foundation.ids import canonical_path_identity
+from habitus.foundation.workspace import normalize_workspace_key
 
 #: 协议层为召回空轮补齐的轮界占位答复，仅满足保留层闭合，不代表真实助手执行或输出。
 EMPTY_TURN_COMPLETION = "[no visible assistant text]"
@@ -200,9 +201,11 @@ def _flag(raw: object) -> bool:
 
 
 def _workspace(raw: object) -> str | None:
-    if raw is not None and not isinstance(raw, str):
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
         raise TypeError("workspace must be text or null")
-    return raw
+    return normalize_workspace_key(raw)
 
 
 __all__ = [

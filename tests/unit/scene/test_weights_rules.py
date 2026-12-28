@@ -40,17 +40,12 @@ D1 = date(2026, 3, 2)  # 周一
 D0 = D1 - timedelta(days=1)
 DONE, NOT_DONE, UNKNOWN = Answer.DONE, Answer.NOT_DONE, Answer.UNKNOWN
 CONFIG = WeightsConfig(
-    step=0.1,
-    passes=10,
     merge_window_seconds=2700,
     gap_bands=(1, 8, 17, 33),
-    day_progress=True,
-    day_progress_quantiles=(0.5, 0.75, 0.9),
-    day_progress_min_days=14,
     learn_reminded=False,
 )
-#: 前一天（``D0``）自己做过一次时 D1 一天开始那几样。
-D1_OPENING = [("自己昨天做过",), ("自己离上次", "昨天"), ("周几", "周一"), ("日型", "工作日"), ("几号", "2")]
+#: 前一天（``D0``）自己做过一次时 D1 一天开始那几样（已移除高维稀疏特征「几号」）。
+D1_OPENING = [("自己昨天做过",), ("自己离上次", "昨天"), ("周几", "周一"), ("日型", "工作日")]
 REACHED = ("自己今天做过", "已经到了平时")
 
 
@@ -261,7 +256,6 @@ UNKNOWN_SECOND_SEGMENT_PRESENCE = {
     ("自己离上次", "昨天"): (1, 1),
     ("周几", "周一"): (1, 1),
     ("日型", "工作日"): (1, 1),
-    ("几号", "2"): (1, 1),
     ("自己今天做过", "已经到了平时"): (2, 0),
     ("今天做过", "B"): (1, 0),
 }
@@ -372,7 +366,6 @@ def test_no_segments_before_the_first_natural_occurrence() -> None:
         ("自己离上次", "昨天"),
         ("周几", "周四"),
         ("日型", "工作日"),
-        ("几号", "5"),
     ]
 
 
@@ -464,7 +457,6 @@ def test_an_unknown_day_type_leaves_out_the_day_type_signal() -> None:
         ("自己昨天做过",),
         ("自己离上次", "昨天"),
         ("周几", "周一"),
-        ("几号", "2"),
     ]
     assert day_calendar(D1, LocalCalendar()) == DayCalendar(day=D1, day_type=None)
 
@@ -565,13 +557,19 @@ def test_daytime_reading_uses_the_same_cut_and_skips_words_never_done_naturally(
     # 这一刻是 A 做完：新出现的只有"今天做过 A"，去掉它剩一天开始那几样
     entry = table.words["w"]
     assert reading is not None and reading.segment_number == 1 and reading.new == (("今天做过", "A"),)
-    assert reading.without_new == entry.confidence(reading.present[:-1])
-    assert reading.confidence == entry.confidence(reading.present)
-    # w 刚做完、开了第 2 段：这一段开头那一样是新的，去掉以后只剩常数项
+    assert reading.without_new == entry.confidence(
+        reading.present[:-1], at=reading.at, day=d2, segment_number=1, survival_beta=table.survival_beta
+    )
+    assert reading.confidence == entry.confidence(
+        reading.present, at=reading.at, day=d2, segment_number=1, survival_beta=table.survival_beta
+    )
+    # w 刚做完、开了第 2 段：这一段开头那一样是新的，去掉以后只剩常数项（及第 2 段该刻尾生存项）
     after = read_moment(table, history.events, today, CONFIG, "w")
     assert after is not None and after.segment_number == 2 and after.new == after.present
     assert after.present == (("自己今天做过", "已经到了平时"),)
-    assert after.without_new == entry.confidence(())
+    assert after.without_new == entry.confidence(
+        (), at=after.at, day=d2, segment_number=2, survival_beta=table.survival_beta
+    )
     # v 只被提醒做过：没自然发生过、今天也还没有，不出把握
     assert read_moment(table, history.events, today, CONFIG, "v") is None
     assert read_moment(table, history.events, today, CONFIG, "不在表里") is None
@@ -595,34 +593,38 @@ def test_a_table_never_looks_at_its_cutoff_day_or_later() -> None:
 
 def test_config_rejects_bad_values() -> None:
     for bad in (
-        {"step": 0.0},
-        {"passes": 0},
+        {"l2": 0.0},
+        {"bias_l2": -0.1},
+        {"decay_gamma": 0.0},
+        {"decay_gamma": 1.1},
+        {"ccd_sweeps": 0},
         {"merge_window_seconds": -1},
         {"gap_bands": ()},
         {"gap_bands": (2, 8)},
         {"gap_bands": (1, 8, 8)},
-        {"day_progress_quantiles": ()},
-        {"day_progress_quantiles": (0.5, 0.5)},
-        {"day_progress_quantiles": (0.75, 0.5)},
-        {"day_progress_quantiles": (-0.1, 0.5)},
-        {"day_progress_quantiles": (0.5, 1.1)},
-        {"day_progress_min_days": 0},
+        {"survival_buckets": 0},
+        {"survival_beta": -0.1},
+        {"survival_prior_strength": -0.1},
+        {"survival_dirichlet_eps": 0.0},
     ):
-        values = {
-            "step": 0.1,
-            "passes": 10,
+        values: dict[str, object] = {
+            "l2": 4.0,
+            "bias_l2": 0.25,
+            "decay_gamma": 0.93,
+            "ccd_sweeps": 30,
             "merge_window_seconds": 2700,
             "gap_bands": (1, 8, 17, 33),
-            "day_progress": True,
-            "day_progress_quantiles": (0.5, 0.75, 0.9),
-            "day_progress_min_days": 14,
+            "survival_buckets": 6,
+            "survival_beta": 0.6,
+            "survival_prior_strength": 5.0,
+            "survival_dirichlet_eps": 0.05,
             "learn_reminded": False,
         } | bad
         with pytest.raises(WeightsError):
             WeightsConfig(**values)  # type: ignore[arg-type]
-    other = replace(CONFIG, passes=1, merge_window_seconds=0, gap_bands=(1, 6, 7))
+    other = replace(CONFIG, ccd_sweeps=1, merge_window_seconds=0, gap_bands=(1, 6, 7))
     assert other.band_of(7) == "7 天"
-    assert replace(CONFIG, day_progress_quantiles=(0.0, 1.0)).day_progress_quantiles == (0.0, 1.0)
+    assert replace(CONFIG, survival_beta=0.0).survival_beta == 0.0
 
 
 # ── 因果切段（NoLeak_B）：零未来泄露、跨段陈旧交叠阻断、M0 兼容 ──
@@ -730,19 +732,20 @@ def test_overlapping_targets_close_a_zero_width_monotonic_segment() -> None:
     ]
 
 
-def test_m0_feature_set_and_finish_moments_export_remain_intact() -> None:
-    """保持现有 M0 特征体系完整（含 ``几号`` 等全部既有特征）及 ``finish_moments`` 公开导出向后兼容。"""
+def test_v3_feature_set_drops_day_of_month_and_keeps_finish_moments_export() -> None:
+    """v3 特征体系剔除高维稀疏特征「几号」与旧「今天过了」，保留全部有效特征与 ``finish_moments`` 公开导出。"""
 
     history = lane(did_before(E("A", "8:00", "8:05"), E("w", "9:00", "9:05"), E("B", "10:00", "10:05")))
     table = train_table(history, CONFIG, through=D1)
-    assert {signal[0] for signal in table.words["w"].presence} >= {
+    kinds = {signal[0] for signal in table.words["w"].presence}
+    assert kinds >= {
         "自己昨天做过",
         "自己离上次",
         "周几",
         "日型",
-        "几号",
         "今天做过",
         "自己今天做过",
     }
+    assert "几号" not in kinds and "今天过了" not in kinds
     ordered = merge_events(history.events, window_seconds=CONFIG.merge_window_seconds)
     assert len(finish_moments(ordered)) == len(ordered)

@@ -36,11 +36,18 @@ class ConversationIngressState(str, Enum):
 class ConversationIngressRequest:
     delivery_id: str
     request_digest: str
+    compatible_request_digests: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         for name, value in (("delivery_id", self.delivery_id), ("request_digest", self.request_digest)):
             if _SHA256.fullmatch(value) is None:
                 raise ConversationIngressError(f"{name} must be lowercase SHA-256 text")
+        for digest in self.compatible_request_digests:
+            if _SHA256.fullmatch(digest) is None:
+                raise ConversationIngressError("compatible_request_digests must contain lowercase SHA-256 text")
+
+    def matches_request_digest(self, digest: str) -> bool:
+        return digest == self.request_digest or digest in self.compatible_request_digests
 
 
 @dataclass(frozen=True)

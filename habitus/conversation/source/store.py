@@ -51,7 +51,10 @@ class ConversationSourceStore:
                 current = self.read(envelope.source_id)
             except Exception:
                 raise ConversationSourceError("source identity collides with an unreadable artifact") from exc
-            if current is None or current.source_payload_digest != envelope.source_payload_digest:
+            if (
+                current is None
+                or current.normalized_source_payload_digest() != envelope.normalized_source_payload_digest()
+            ):
                 raise ConversationSourceConflictError("source_id conflicts with different source payload") from exc
             return current
         stored = self.read(envelope.source_id)

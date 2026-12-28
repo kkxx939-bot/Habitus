@@ -119,9 +119,9 @@ def test_lines_made_with_another_gate_record_are_counted(tmp_path: Path) -> None
     site = DaytimeSite(tmp_path)
     try:
         site.table(entry(W, bias=1.0), entry(V, weights={(TODAY_DID, B): 1.0}))
-        site.gate(DAY - timedelta(days=2), 0.55)
+        site.gate(DAY - timedelta(days=2), 0.70)
         site.record(at("8:00"), at("8:10"), A)
-        site.gate(DAY - timedelta(days=1), 0.55)
+        site.gate(DAY - timedelta(days=1), 0.70)
         site.record(at("14:00"), at("14:10"), B)
         site.reduce()
         assert [(line["word"], line["gate_day"]) for line in site.lines()] == [

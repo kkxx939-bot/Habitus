@@ -8,7 +8,7 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 _fcntl: Any
@@ -56,8 +56,8 @@ def canonicalize_workspace(
     if resolve_git_root:
         root = _repo_root(resolved, home_dir)
         if root is not None and not _is_generic(root, home_dir):
-            return _key(root)
-    return _key(resolved)
+            return _validated_key(root)
+    return _validated_key(resolved)
 
 
 def canonicalize_strict_workspace(raw_cwd: str | None, *, home: Path | None = None) -> str | None:
@@ -78,7 +78,15 @@ def canonicalize_strict_workspace(raw_cwd: str | None, *, home: Path | None = No
         return None
     if _is_strict_temp(root, home_dir, custom_home=home is not None):
         return None
-    return _key(root)
+    return _validated_key(root)
+
+
+def _is_windows_drive(value: str) -> bool:
+    return len(value) >= 3 and value[0].isascii() and value[0].isalpha() and value[1] == ":" and value[2] in {"/", "\\"}
+
+
+def _is_unc(value: str) -> bool:
+    return value.startswith(("//", "\\\\"))
 
 
 def is_valid_card_scope(value: str | None) -> bool:
@@ -95,9 +103,62 @@ def is_valid_card_scope(value: str | None) -> bool:
     body = value[len(WORKSPACE_SCOPE_PREFIX) :]
     if not body or body != body.strip() or any(ch != " " and ch.isspace() for ch in body):
         return False
+    if _is_windows_drive(body):
+        norm = body.replace("\\", "/")
+        if not re.match(r"^[A-Za-z]:/[^/].*", norm):
+            return False
+        parts = norm[3:].split("/")
+        return all(part not in {".", ".."} for part in parts) and any(parts)
+    if _is_unc(body):
+        # UNC 必须统一分隔符（纯 // 或纯 \\），拒绝混合分隔符以及 \\?\ / //?/ / \\.\ / //./ 设备前缀
+        if body.startswith("//") and "\\" in body:
+            return False
+        if body.startswith("\\\\") and "/" in body:
+            return False
+        norm = body.replace("\\", "/")
+        if norm.startswith(("//?/", "//./")):
+            return False
+        rest = norm[2:]
+        if not rest or rest.startswith("/") or "//" in rest:
+            return False
+        parts = rest.split("/")
+        return len(parts) >= 2 and all(part and part not in {".", ".."} for part in parts) and parts[0] != "?"
     if body.startswith("/"):
-        return len(body) > 1 and ".." not in Path(body).parts
-    return bool(re.match(r"^[A-Za-z]:[\\/].+", body)) and ".." not in Path(body).parts
+        # POSIX 单斜杠路径保留目录名里的反斜杠（如 /a\b 或 /\?/repo），只按 '/' 切段
+        parts = body[1:].split("/")
+        return len(body) > 1 and all(part not in {".", ".."} for part in parts) and any(parts)
+    return False
+
+
+def normalize_workspace_key(value: str) -> str:
+    """仅对通过作用域校验的 Windows 盘符与纯分隔符 UNC 路径归一为 POSIX 正斜杠与大写盘符；POSIX 与非法路径保持原样。"""
+
+    if not is_valid_card_scope(format_workspace_scope(value)):
+        return value
+    if _is_windows_drive(value):
+        key = value.replace("\\", "/")
+        return key[0].upper() + key[1:]
+    if value.startswith("\\\\"):
+        return value.replace("\\", "/")
+    return value
+
+
+def _to_legacy_windows_backslash(value: str, *, lower_drive: bool = False) -> str:
+    if _is_windows_drive(value):
+        converted = value.replace("/", "\\")
+        drive = converted[0].lower() if lower_drive else converted[0].upper()
+        return drive + converted[1:]
+    if _is_unc(value):
+        return value.replace("/", "\\")
+    return value
+
+
+def normalize_card_scope(value: str) -> str:
+    """将卡片 scope 统一为可比规范形式（``global`` 原样，``workspace:...`` 仅归一 Windows 盘符与 UNC）。"""
+
+    if value.startswith(WORKSPACE_SCOPE_PREFIX):
+        return format_workspace_scope(normalize_workspace_key(value[len(WORKSPACE_SCOPE_PREFIX) :]))
+    return value
 
 
 def format_workspace_scope(workspace: str) -> str:
@@ -112,6 +173,10 @@ class ScopePolicy:
     workspace: str | None = None
     include_profile: bool = True
     exclude_tools: bool = False
+
+    def __post_init__(self) -> None:
+        if self.workspace is not None:
+            object.__setattr__(self, "workspace", normalize_workspace_key(self.workspace))
 
     @classmethod
     def unscoped(cls, *, include_profile: bool = True) -> ScopePolicy:
@@ -160,11 +225,16 @@ class ScopePolicy:
             return self.include_profile
         if kind_name == "tool":
             return not self.exclude_tools
-        if not is_valid_card_scope(scope_value):
+        if not is_valid_card_scope(scope_value) or scope_value is None:
             return False
         if scope_value == GLOBAL_SCOPE:
             return True
-        return self.mode is WorkspaceScopeMode.STRICT_WORKSPACE and scope_value == self.workspace_scope_tag
+        return (
+            self.mode is WorkspaceScopeMode.STRICT_WORKSPACE
+            and self.workspace_scope_tag is not None
+            and is_valid_card_scope(self.workspace_scope_tag)
+            and normalize_card_scope(scope_value) == normalize_card_scope(self.workspace_scope_tag)
+        )
 
 
 @dataclass(frozen=True)
@@ -223,6 +293,47 @@ class BatchWorkspaceRecord:
         if self.messages:
             data["messages"] = [item.to_dict() for item in self.messages]
         return data
+
+    def normalized(self) -> BatchWorkspaceRecord:
+        """返回将 Windows 盘符/UNC 归一到正斜杠与大写盘符的等价记录（POSIX 路径保持原样）。"""
+
+        bw = None if self.batch_workspace is None else normalize_workspace_key(self.batch_workspace)
+        msgs = tuple(
+            MessageWorkspaceAssignment(
+                item.logical_message_id,
+                item.state,
+                None if item.workspace is None else normalize_workspace_key(item.workspace),
+            )
+            for item in self.messages
+        )
+        return BatchWorkspaceRecord(batch_state=self.batch_state, batch_workspace=bw, messages=msgs)
+
+    def legacy_windows_variants(self) -> tuple[BatchWorkspaceRecord, ...]:
+        """构造历史 Windows 反斜杠编码变体（用于升级后重投同一 delivery_id 的摘要等价核验；纯 POSIX 记录返回空）。"""
+
+        variants: list[BatchWorkspaceRecord] = []
+        seen: set[BatchWorkspaceRecord] = {self}
+        for lower_drive in (False, True):
+            bw = (
+                None
+                if self.batch_workspace is None
+                else _to_legacy_windows_backslash(self.batch_workspace, lower_drive=lower_drive)
+            )
+            msgs = tuple(
+                MessageWorkspaceAssignment(
+                    item.logical_message_id,
+                    item.state,
+                    None
+                    if item.workspace is None
+                    else _to_legacy_windows_backslash(item.workspace, lower_drive=lower_drive),
+                )
+                for item in self.messages
+            )
+            candidate = BatchWorkspaceRecord(batch_state=self.batch_state, batch_workspace=bw, messages=msgs)
+            if candidate not in seen:
+                seen.add(candidate)
+                variants.append(candidate)
+        return tuple(variants)
 
 
 def decode_batch_workspace_record(raw: Mapping[str, Any]) -> BatchWorkspaceRecord | None:
@@ -306,8 +417,22 @@ def _resolve_candidate(raw_cwd: str | None, *, home: Path | None) -> tuple[Path 
     return resolved, home_dir
 
 
-def _key(path: Path) -> str:
-    return str(path) if os.name == "nt" else path.as_posix()
+def _key(path: PurePath) -> str:
+    """跨平台统一以 POSIX 正斜杠表示工作区键；Windows 剥去 ``\\\\?\\`` 扩展前缀并将盘符统一大写。"""
+
+    key = path.as_posix()
+    if key.startswith("//?/UNC/"):
+        key = "//" + key[len("//?/UNC/") :]
+    elif key.startswith("//?/") and len(key) >= 7 and key[5] == ":" and key[6] == "/":
+        key = key[len("//?/") :]
+    if len(key) >= 3 and key[1] == ":" and key[2] == "/" and "a" <= key[0] <= "z":
+        key = key[0].upper() + key[1:]
+    return key
+
+
+def _validated_key(path: Path) -> str | None:
+    key = _key(path)
+    return key if is_valid_card_scope(format_workspace_scope(key)) else None
 
 
 def _real_case_path(path: Path) -> Path:
@@ -427,4 +552,6 @@ __all__ = [
     "decode_batch_workspace_record",
     "format_workspace_scope",
     "is_valid_card_scope",
+    "normalize_card_scope",
+    "normalize_workspace_key",
 ]

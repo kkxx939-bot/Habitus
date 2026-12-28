@@ -228,3 +228,21 @@ def test_candidate_prompt_preserves_source_language_and_terms() -> None:
     assert "记忆卡片的名称、摘要与正文语言必须与对话原文主体语言一致" in system_prompt
     assert "原样保留原文中的专名、术语、代码报错词与别名" in system_prompt
     assert "不得把非中文对话强行翻译成中文" in system_prompt
+
+
+def test_workspace_active_prompt_keeps_scope_guards_without_aggressive_m2v3_list() -> None:
+    from datetime import UTC
+
+    from habitus.memory.editor.extraction.prompt import MemoryExtractionPromptBuilder
+    from tests.helpers import segment
+
+    builder = MemoryExtractionPromptBuilder(MemoryExtractionConfig(), zone=UTC)
+    request = builder.candidate_request(segment(), None, active_workspace="/repos/demo")
+    system_prompt = request.messages[0].content
+    # 已回退无单变量实证支撑的 M2-V3 积极工程习惯提取列表
+    assert "本仓专属的长期工程习惯、构建/测试/CI 命令" not in system_prompt
+    # 完整保留全部已验证有效的 scope 分类、防兄弟仓抢注、防提权与防工具污染守卫
+    assert "workspace_context.scope_tag" in system_prompt
+    assert "严禁抢注兄弟仓实体" in system_prompt
+    assert "严禁把已有 workspace:* 卡片放宽为 global" in system_prompt
+    assert "严禁向共享 tools/ 写入当前仓库私有路径、私有命令或密钥" in system_prompt

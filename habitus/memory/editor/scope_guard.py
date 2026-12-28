@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
-from habitus.foundation.workspace import GLOBAL_SCOPE, WORKSPACE_SCOPE_PREFIX, format_workspace_scope
+from habitus.foundation.workspace import (
+    GLOBAL_SCOPE,
+    WORKSPACE_SCOPE_PREFIX,
+    _is_unc,
+    _is_windows_drive,
+    format_workspace_scope,
+    is_valid_card_scope,
+    normalize_card_scope,
+)
 from habitus.memory.conversation import ConversationAddress, ConversationWorkspaceStore
 from habitus.memory.document import MemoryDocument
 from habitus.memory.editor.candidate import (
@@ -61,7 +68,16 @@ def document_visible_for_workspace(document: MemoryDocument, active_workspace: s
     scope = document.fields.get("scope")
     if active_workspace is None:
         return not (type(scope) is str and scope.startswith(WORKSPACE_SCOPE_PREFIX))
-    return scope == GLOBAL_SCOPE or scope == format_workspace_scope(active_workspace)
+    if scope == GLOBAL_SCOPE:
+        return True
+    if type(scope) is str and scope.startswith(WORKSPACE_SCOPE_PREFIX):
+        expected = format_workspace_scope(active_workspace)
+        return (
+            is_valid_card_scope(scope)
+            and is_valid_card_scope(expected)
+            and (normalize_card_scope(scope) == normalize_card_scope(expected))
+        )
+    return False
 
 
 def uri_visible_for_workspace(tree: MemoryTree, uri: MemoryURI, active_workspace: str | None) -> bool:
@@ -132,7 +148,7 @@ def _old_node_scopes(context: MemoryExtractionContext) -> dict[int, str | None]:
         if snap is None or snap.value is None:
             continue
         raw_scope = snap.value.fields.get("scope")
-        result[page_id] = raw_scope if type(raw_scope) is str else None
+        result[page_id] = normalize_card_scope(raw_scope) if type(raw_scope) is str else None
     return result
 
 
@@ -143,7 +159,7 @@ def _candidate_effective_scopes(
     for candidate in candidates.iter_candidates():
         raw_scope = candidate.fields.get("scope")
         if type(raw_scope) is str:
-            scopes[candidate.page_id] = raw_scope
+            scopes[candidate.page_id] = normalize_card_scope(raw_scope)
         elif candidate.page_id not in scopes:
             scopes[candidate.page_id] = None
     return scopes
@@ -159,6 +175,7 @@ def _candidate_violation_reason(
     expected_tag = None if active_workspace is None else format_workspace_scope(active_workspace)
     new_scope = candidate.fields.get("scope")
     new_scope_str = new_scope if type(new_scope) is str else None
+    new_scope_norm = None if new_scope_str is None else normalize_card_scope(new_scope_str)
 
     if candidate.page_id <= EXISTING_PAGE_ID_MAX:
         old_scope = old_scopes.get(candidate.page_id)
@@ -167,7 +184,7 @@ def _candidate_violation_reason(
                 return f"cannot modify foreign workspace card ({old_scope})"
             if new_scope_str == GLOBAL_SCOPE:
                 return f"cannot widen workspace card ({old_scope}) to global"
-            if new_scope_str is not None and new_scope_str != old_scope:
+            if new_scope_norm is not None and new_scope_norm != old_scope:
                 return f"cannot retag workspace card from {old_scope} to {new_scope_str}"
         elif old_scope == GLOBAL_SCOPE:
             if new_scope_str is not None and new_scope_str != GLOBAL_SCOPE:
@@ -183,8 +200,10 @@ def _candidate_violation_reason(
             return "cannot assign a workspace scope without a confirmed single active workspace"
         return None
 
-    if new_scope_str is not None and new_scope_str.startswith(WORKSPACE_SCOPE_PREFIX) and new_scope_str != expected_tag:
-        return f"cannot assign foreign workspace scope {new_scope_str} from active workspace {active_workspace}"
+    if new_scope_str is not None and new_scope_str.startswith(WORKSPACE_SCOPE_PREFIX):
+        comparable = new_scope_norm if candidate.page_id <= EXISTING_PAGE_ID_MAX else new_scope_str
+        if comparable != expected_tag:
+            return f"cannot assign foreign workspace scope {new_scope_str} from active workspace {active_workspace}"
 
     if (
         candidate.page_id > EXISTING_PAGE_ID_MAX
@@ -247,6 +266,12 @@ def _norm_slug(text: str) -> str:
     return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "-", text.casefold()).strip("-")
 
 
+def _workspace_basename(workspace: str) -> str:
+    if _is_windows_drive(workspace) or _is_unc(workspace):
+        return workspace.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    return workspace.rstrip("/").rsplit("/", 1)[-1]
+
+
 def _steals_sibling_repo_entity(
     candidate: MemoryCandidate, active_workspace: str, known_workspaces: frozenset[str]
 ) -> bool:
@@ -257,13 +282,13 @@ def _steals_sibling_repo_entity(
     name_slug = _norm_slug(name_raw)
     if not name_slug:
         return False
-    active_slug = _norm_slug(Path(active_workspace).name)
+    active_slug = _norm_slug(_workspace_basename(active_workspace))
     if name_slug == active_slug:
         return False
     is_project_cat = type(cat_raw) is str and cat_raw.strip().casefold() in _PROJECT_CATEGORIES
     padded_name = f"-{name_slug}-"
     for ws in known_workspaces:
-        other_slug = _norm_slug(Path(ws).name)
+        other_slug = _norm_slug(_workspace_basename(ws))
         if not other_slug or other_slug == active_slug:
             continue
         if name_slug == other_slug:
@@ -283,13 +308,16 @@ def _pollutes_shared_tool(
     cmd_text = "\n".join(str(candidate.fields[k]) for k in _COMMAND_FIELDS if type(candidate.fields.get(k)) is str)
     if cmd_text and _REPO_LOCAL_CMD.search(cmd_text):
         return True
+    joined_norm = joined.replace("\\", "/")
     workspaces = known_workspaces if active_workspace is None else (*known_workspaces, active_workspace)
     for ws in workspaces:
-        lowered = ws.casefold()
-        if lowered in joined:
+        is_win = _is_windows_drive(ws) or _is_unc(ws)
+        haystack = joined_norm if is_win else joined
+        lowered = (ws.replace("\\", "/") if is_win else ws).casefold()
+        if lowered in haystack:
             return True
-        base = Path(ws).name.casefold()
-        if len(base) >= 2 and (f"/{base}" in joined or f"{base}/" in joined):
+        base = _workspace_basename(ws).casefold()
+        if len(base) >= 2 and (f"/{base}" in haystack or f"{base}/" in haystack):
             return True
     return False
 

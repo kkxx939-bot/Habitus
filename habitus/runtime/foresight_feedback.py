@@ -254,11 +254,12 @@ class ClaimBook:
         if not claim.unsettled():
             return True
         try:
-            if claim.asked is not None and not claim.asked.said_projected:
-                self._project_said(claim)
+            # 先写审计反馈再补"说了"流水：防止换代并发读到 said 时同批已就绪的 feedback 尚未落盘
             if claim.pending_events:
                 self.feedback[claim.request.lane].append_missing(claim.pending_events)
                 claim.pending_events = []
+            if claim.asked is not None and not claim.asked.said_projected:
+                self._project_said(claim)
         except _IO_ERRORS as exc:
             self.write(claim)
             self.observe(ObservationStatus.FAILURE, "settle", {"error": type(exc).__name__})

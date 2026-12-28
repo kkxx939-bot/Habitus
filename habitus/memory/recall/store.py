@@ -18,7 +18,9 @@ from habitus.infrastructure.store.filesystem import ensure_owner_directory, rest
 from habitus.memory.recall.state import (
     MemoryRecallLifecycleConfig,
     MemoryRecallLifecycleError,
+    MemoryRecallRetiredError,
     MemoryRecallState,
+    MemoryRecallStorageError,
     MemoryRecallTarget,
 )
 from habitus.memory.uri import MemoryURI, decode_memory_uri
@@ -150,7 +152,7 @@ class SQLiteMemoryRecallLifecycleStore:
                 )
             revised = current.document_revision != target.document_revision
             if current.retired_at is not None and not revised:
-                raise MemoryRecallLifecycleError("cannot record use for a retiring memory")
+                raise MemoryRecallRetiredError("cannot record use for a retiring memory")
             return MemoryRecallState(
                 uri=target.uri,
                 document_revision=target.document_revision,
@@ -310,8 +312,7 @@ class SQLiteMemoryRecallLifecycleStore:
             connection.commit()
             return deleted
         except Exception as exc:
-            if connection.in_transaction:
-                connection.rollback()
+            _rollback(connection)
             raise MemoryRecallLifecycleError("failed to delete memory recall lifecycle state") from exc
         finally:
             connection.close()
@@ -337,12 +338,13 @@ class SQLiteMemoryRecallLifecycleStore:
             connection.commit()
             return tuple(result)
         except MemoryRecallLifecycleError:
-            if connection.in_transaction:
-                connection.rollback()
+            _rollback(connection)
             raise
+        except (sqlite3.Error, OSError) as exc:
+            _rollback(connection)
+            raise MemoryRecallStorageError(f"failed to {operation}") from exc
         except Exception as exc:
-            if connection.in_transaction:
-                connection.rollback()
+            _rollback(connection)
             raise MemoryRecallLifecycleError(f"failed to {operation}") from exc
         finally:
             connection.close()
@@ -514,6 +516,11 @@ def _is_stale(state: MemoryRecallState, target: MemoryRecallTarget) -> bool:
     return state.document_created_at > target.document_created_at or (
         state.document_created_at == target.document_created_at and state.document_revision > target.document_revision
     )
+
+
+def _rollback(connection: sqlite3.Connection) -> None:
+    if connection.in_transaction:
+        connection.rollback()
 
 
 def _timestamp(value: datetime) -> datetime:

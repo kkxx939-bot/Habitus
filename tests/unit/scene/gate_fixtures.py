@@ -1,4 +1,4 @@
-"""门禁测试共用的造段和离线重放：白天逐段判、判为"说"就当立刻被取走，晚上拿"说了"的事实算账（规格 3.1 末段、3.4）。
+"""极简门禁（v2）测试共用的造段和离线重放：白天逐段判、判为"说"就当立刻被取走，晚上拿"说了"的事实算账。
 
 离线重放只给测试用，不进产品代码。
 """
@@ -17,7 +17,6 @@ from habitus.scene.weights.gate_model import (
     GateRules,
     GateSegment,
     GateTable,
-    Mode,
     SegmentAccount,
     Verdict,
     WordGate,
@@ -28,21 +27,18 @@ CST = timezone(timedelta(hours=8))
 BASE = datetime(2026, 3, 2, tzinfo=CST)
 D, E, F = date(2026, 3, 2), date(2026, 3, 3), date(2026, 3, 4)
 DONE, NOT_DONE, UNKNOWN = Answer.DONE, Answer.NOT_DONE, Answer.UNKNOWN
-REMIND, SILENT = Mode.REMIND, Mode.SILENT
 
 
 def rules(**changes: Any) -> GateRules:
-    """定稿的规矩（门槛 5、目标 0.20、起步 0.55、0.50–0.95、步子 0.02、连错 2、连对 2、一天最多说 1 次），可以改几样。"""
+    """定稿的极简门禁规矩（门槛 5、目标 0.20→基准 0.70、上限 0.95、偏移步长 0.08、偏移上限 0.30、负反馈冷却 7 天、一天最多 1 次）。"""
 
     values: dict[str, Any] = {
         "min_occurrences": 5,
         "target": 0.20,
-        "start": 0.55,
-        "floor": 0.50,
         "ceiling": 0.95,
-        "step": 0.02,
-        "misses_to_silence": 2,
-        "hits_to_resume": 2,
+        "offset_step": 0.08,
+        "offset_cap": 0.30,
+        "reject_cooldown_days": 7,
         "daily_limit": 1,
     }
     values.update(changes)
@@ -90,12 +86,13 @@ def seg(
     )
 
 
-def table(line: float = 0.55, target: float = 0.20, **words: WordGate) -> GateTable:
-    return GateTable(target=target, line=line, words=words)
+def table(line: float = 0.70, target: float | None = None, **words: WordGate) -> GateTable:
+    resolved = round(0.90 - line, 10) if target is None else target
+    return GateTable(target=resolved, line=line, words=words)
 
 
-def gate(mode: Mode = REMIND, misses: int = 0, hits: int = 0) -> WordGate:
-    return WordGate(mode=mode, misses=misses, hits=hits)
+def gate(offset: float = 0.0, muted_until: date | None = None) -> WordGate:
+    return WordGate(offset=offset, muted_until=muted_until)
 
 
 @dataclass(frozen=True)
@@ -127,13 +124,20 @@ def replay_day(
         verdict = None
         if switch and not never_open(segment):
             verdict = judge_open_segment(
-                gate_rules, last_night, segment.word, segment.natural_count, segment.moments, taken.get(segment.word, 0)
+                gate_rules,
+                last_night,
+                segment.word,
+                segment.natural_count,
+                segment.moments,
+                taken.get(segment.word, 0),
+                day=segment.day,
             )
         said = verdict is not None and verdict.verdict is Verdict.SAY
         taken[segment.word] = taken.get(segment.word, 0) + int(said)
         verdicts.append(verdict)
         with_said.append(replace(segment, said=said))
-    night = settle_gate_day(gate_rules, last_night, with_said)
+    day = ordered[0].day if ordered else None
+    night = settle_gate_day(gate_rules, last_night, with_said, day=day)
     return [Replayed(verdict, account) for verdict, account in zip(verdicts, night.accounts, strict=True)], night.table
 
 
@@ -147,7 +151,7 @@ def replay_day_by_key(
 def replay(
     gate_rules: GateRules, segments: Iterable[GateSegment], switch: bool = True
 ) -> tuple[list[Replayed], dict[date, float], dict[date, Mapping[str, WordGate]]]:
-    """从起步的表一天一天走（只走有段的日子）：每一段的记录、每天白天用的线、每天结束时每件事的状态。"""
+    """从起步的表一天一天走（只走有段的日子）：每一段的记录、每天白天用的基准线、每天结束时每件事的状态。"""
 
     by_day: dict[date, list[GateSegment]] = {}
     for segment in segments:
@@ -165,13 +169,14 @@ def replay(
 
 
 def table_to_plain(gate_table: GateTable) -> dict[str, Any]:
-    """表 → 只含普通值的字典（第 2 步落盘时的样子由那一步定，这里只为证明表能完整地读回）。"""
-
     return {
         "target": gate_table.target,
         "line": gate_table.line,
         "words": {
-            word: {"mode": item.mode.value, "misses": item.misses, "hits": item.hits}
+            word: {
+                "offset": item.offset,
+                "muted_until": None if item.muted_until is None else item.muted_until.isoformat(),
+            }
             for word, item in gate_table.words.items()
         },
     }
@@ -182,7 +187,10 @@ def table_from_plain(plain: Mapping[str, Any]) -> GateTable:
         target=plain["target"],
         line=plain["line"],
         words={
-            word: WordGate(mode=Mode(item["mode"]), misses=item["misses"], hits=item["hits"])
+            word: WordGate(
+                offset=item["offset"],
+                muted_until=None if item["muted_until"] is None else date.fromisoformat(item["muted_until"]),
+            )
             for word, item in plain["words"].items()
         },
     )

@@ -15,6 +15,7 @@ from pathlib import Path
 from habitus.infrastructure.store.filesystem.durable_io.common import (
     DurableDirectoryEntry,
     ImmutableArtifactConflictError,
+    _append_path_lock,
     _write_all,
     atomic_temporary_destination,
 )
@@ -200,9 +201,11 @@ def atomic_create_bytes(path: Path, encoded: bytes, *, artifact_root: str | Path
     except DurablePathIntegrityError as exc:
         raise ImmutableArtifactConflictError(str(exc)) from exc
     temporary_name = f".{path.name}.{uuid.uuid4().hex}.tmp"
+    temporary_created = False
     try:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         descriptor = os.open(temporary_name, flags, 0o600, dir_fd=parent_descriptor)
+        temporary_created = True
         try:
             _write_all(descriptor, encoded)
             os.fsync(descriptor)
@@ -226,11 +229,14 @@ def atomic_create_bytes(path: Path, encoded: bytes, *, artifact_root: str | Path
         return True
     finally:
         try:
-            os.unlink(temporary_name, dir_fd=parent_descriptor)
-        except FileNotFoundError:
-            # 临时文件已被换到目标位置（或从未建出），没有可清理的。
-            pass
-        os.close(parent_descriptor)
+            if temporary_created:
+                try:
+                    os.unlink(temporary_name, dir_fd=parent_descriptor)
+                except FileNotFoundError:
+                    # 临时文件已被换到目标位置（或已被清理），没有可删的。
+                    pass
+        finally:
+            os.close(parent_descriptor)
 
 
 def atomic_replace_bytes(
@@ -239,11 +245,13 @@ def atomic_replace_bytes(
     *,
     artifact_root: str | Path,
     restrict_existing_directories: bool = True,
+    short_temporary_name: bool = False,
 ) -> None:
     """原子创建或替换一个可变普通文件（0600）。
 
     写进用户自己的目录（如配置所在目录）时传 ``restrict_existing_directories=False``：只有新建的目录是 0700，
-    已有目录的权限不动。
+    已有目录的权限不动。目标文件名可能接近文件系统 255 字节上限（如 240B 会话身份 + ``.json``）且调用方不依赖
+    从临时名反推目标名时，可传 ``short_temporary_name=True`` 使用定长短临时名。
     """
 
     parent_descriptor = _open_control_parent(
@@ -251,7 +259,8 @@ def atomic_replace_bytes(
         artifact_root,
         restrict_existing_directories=restrict_existing_directories,
     )
-    temporary_name = f".{path.name}.{uuid.uuid4().hex}.tmp"
+    temporary_name = f".tmp.{uuid.uuid4().hex}.tmp" if short_temporary_name else f".{path.name}.{uuid.uuid4().hex}.tmp"
+    temporary_created = False
     try:
         try:
             existing = os.stat(path.name, dir_fd=parent_descriptor, follow_symlinks=False)
@@ -264,6 +273,7 @@ def atomic_replace_bytes(
 
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         descriptor = os.open(temporary_name, flags, 0o600, dir_fd=parent_descriptor)
+        temporary_created = True
         try:
             _write_all(descriptor, encoded)
             os.fsync(descriptor)
@@ -279,11 +289,63 @@ def atomic_replace_bytes(
         os.fsync(parent_descriptor)
     finally:
         try:
-            os.unlink(temporary_name, dir_fd=parent_descriptor)
-        except FileNotFoundError:
-            # 临时文件已被换到目标位置（或从未建出），没有可清理的。
-            pass
-        os.close(parent_descriptor)
+            if temporary_created:
+                try:
+                    os.unlink(temporary_name, dir_fd=parent_descriptor)
+                except FileNotFoundError:
+                    # 临时文件已被换到目标位置，没有可清理的。
+                    pass
+        finally:
+            os.close(parent_descriptor)
+
+
+def append_regular_bytes(
+    path: Path,
+    encoded: bytes,
+    *,
+    artifact_root: str | Path,
+    max_file_bytes: int | None = None,
+    retry_short_writes: bool = True,
+    label: str = "durable append file",
+) -> bool:
+    """向可信根目录内的普通文件原子追加字节（0600，不 fsync）；支持可选字节上限判断。
+
+    ``encoded`` 为空字节串时若目标不存在则建空文件、已存在则不动任何字节。超出 ``max_file_bytes`` 时不写并返回 ``False``。
+    """
+
+    candidate = require_safe_artifact_path(artifact_root, path, label=label)
+    with _append_path_lock(candidate):
+        parent_descriptor = _open_control_parent(candidate, artifact_root)
+        try:
+            try:
+                existing = os.stat(candidate.name, dir_fd=parent_descriptor, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                if not stat.S_ISREG(existing.st_mode):
+                    raise DurablePathIntegrityError(f"{label} destination is not a regular file")
+            flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+            descriptor = os.open(candidate.name, flags, 0o600, dir_fd=parent_descriptor)
+            try:
+                metadata = os.fstat(descriptor)
+                if not stat.S_ISREG(metadata.st_mode):
+                    raise DurablePathIntegrityError(f"{label} destination is not a regular file")
+                if max_file_bytes is not None and metadata.st_size + len(encoded) > max_file_bytes:
+                    return False
+                if encoded:
+                    if retry_short_writes:
+                        _write_all(descriptor, encoded)
+                    else:
+                        written = os.write(descriptor, encoded)
+                        if written < len(encoded):
+                            raise OSError(
+                                f"{label}: only {written} of {len(encoded)} bytes were written to {candidate.name}"
+                            )
+                return True
+            finally:
+                os.close(descriptor)
+        finally:
+            os.close(parent_descriptor)
 
 
 def durable_unlink(path: Path, *, artifact_root: str | Path) -> bool:
@@ -490,6 +552,7 @@ def read_regular_bytes(
 __all__ = [
     "DurableDirectoryEntry",
     "ImmutableArtifactConflictError",
+    "append_regular_bytes",
     "atomic_create_bytes",
     "atomic_replace_bytes",
     "atomic_temporary_destination",

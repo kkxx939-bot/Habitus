@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from collections.abc import Sequence
 from datetime import date, timedelta, tzinfo
 from pathlib import Path
 
 from habitus.foundation.observability import ObservationStatus, Observer, record_observation
-from habitus.infrastructure.store.filesystem import ensure_real_directory, require_safe_artifact_path
+from habitus.infrastructure.store.filesystem import append_regular_bytes
 from habitus.runtime.dated_files import prune_dated
 from habitus.runtime.generation_marks import GenerationMarkError, GenerationMarks
 from habitus.runtime.generation_summary import reason_code
@@ -56,18 +55,15 @@ class QueueJournal:
             "detail": dict(result.detail),
             "signals": list(signals[:_SIGNALS_KEPT]),
         }
-        line = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str) + "\n"
-        ensure_real_directory(self.root, artifact_root=self.artifact_root)
+        encoded = (json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str) + "\n").encode("utf-8")
         target = self.path(result.started_at.astimezone(self.zone).date())
-        path = require_safe_artifact_path(self.artifact_root, target, label="model queue journal")
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(path, flags, 0o600)
-        try:
-            if os.fstat(descriptor).st_size + len(line) > _MAX_JOURNAL_BYTES:
-                return
-            os.write(descriptor, line.encode("utf-8"))
-        finally:
-            os.close(descriptor)
+        append_regular_bytes(
+            target,
+            encoded,
+            artifact_root=self.artifact_root,
+            max_file_bytes=_MAX_JOURNAL_BYTES,
+            label="model queue journal",
+        )
 
     def prune(self, newest: date, kept_days: int) -> int:
         if not self.root.is_dir():

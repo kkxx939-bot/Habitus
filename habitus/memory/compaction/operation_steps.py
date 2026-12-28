@@ -201,25 +201,41 @@ class MemoryRestoreSteps(_OperationSteps):
         current: MemoryLifecycleOperation,
         now: datetime,
     ) -> MemoryLifecycleOperation:
-        snapshot = await asyncio.to_thread(self.snapshot_reader.read, current.uri)
-        state = await asyncio.to_thread(self._state_for, current.uri)
-        if not matches_operation_source(snapshot, current):
-            if not matches_planned_target(snapshot, current):
-                raise RuntimeError("restore source changed before L2 CAS")
-        else:
-            if (0 if state is None else state.version) != current.expected_state_version:
-                raise RuntimeError("lifecycle state changed before COLD_2 restore")
-            assert current.planned_fields is not None
-            await asyncio.to_thread(self.committer.replace_fields, snapshot, current.planned_fields)
-            snapshot = await asyncio.to_thread(self.snapshot_reader.read, current.uri)
-        return await asyncio.to_thread(
-            self.operation_store.advance,
-            current,
-            MemoryLifecycleOperationPhase.L2_COMMITTED,
-            updated_at=now,
-            target_revision=snapshot.revision,
-            target_digest=snapshot.source_digest,
-        )
+        return await asyncio.to_thread(self._resume_restore_prepared_locked, current, now)
+
+    def _resume_restore_prepared_locked(
+        self,
+        current: MemoryLifecycleOperation,
+        now: datetime,
+    ) -> MemoryLifecycleOperation:
+        """在 Tier-1 URI operation 锁内原子校验、写盘 L2（内层 Tier-2 锁）并推进相位，防止取消清理与后台写盘竞态。"""
+
+        with self.operation_store.acquire(current.uri, wait_timeout_seconds=5.0):
+            live = self.operation_store.try_read(current.uri)
+            if (
+                live is None
+                or live.operation_id != current.operation_id
+                or live.phase is not MemoryLifecycleOperationPhase.PREPARED
+            ):
+                raise RuntimeError("restore operation disappeared or changed before L2 CAS")
+            snapshot = self.snapshot_reader.read(live.uri)
+            state = self._state_for(live.uri)
+            if not matches_operation_source(snapshot, live):
+                if not matches_planned_target(snapshot, live):
+                    raise RuntimeError("restore source changed before L2 CAS")
+            else:
+                if (0 if state is None else state.version) != live.expected_state_version:
+                    raise RuntimeError("lifecycle state changed before COLD_2 restore")
+                assert live.planned_fields is not None
+                self.committer.replace_fields(snapshot, live.planned_fields)
+                snapshot = self.snapshot_reader.read(live.uri)
+            return self.operation_store.advance_owned(
+                live,
+                MemoryLifecycleOperationPhase.L2_COMMITTED,
+                updated_at=now,
+                target_revision=snapshot.revision,
+                target_digest=snapshot.source_digest,
+            )
 
     async def _restore_l2_committed(
         self,

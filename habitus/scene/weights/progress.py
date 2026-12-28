@@ -1,10 +1,10 @@
-"""今天过了多少：三样信息"今天过了一半 / 四分之三 / 九成"的边界和钟点（裁定 125）。
+"""日内钟点、分桶与经验贝叶斯尾生存曲线纯算术。
 
-- 边界：截止日（含）以前这一支没并的每一条事（含没选上词的）"做完的钟点"的几个分位；有事的日子不到
-  ``day_progress_min_days`` 个、或开关关掉时没有边界。做完的钟点 = 原样的最后所见离这一条自己那天零点几小时，零点按最后所见
-  自带的偏移取（跨午夜的后半截按它自己的日子，小于 24）。
-- 一段里的时刻：钟点 = 这一刻离这一段那天零点几小时（可以大于 24）；到此为止各时刻钟点的最大值不低于某条边界，那样信息就在
-  这一刻新出现（``moments._DayCutter.see``）。
+- ``hour_of``：某一刻离 ``day`` 那天零点几小时（零点按该时刻自带偏移取，跨午夜后可大于 24）。
+- ``hour_bucket``：把一天 24 小时均匀切成 ``n_buckets`` 个桶（默认 6 桶、每桶 4 小时），``< 0`` 夹到 ``0``、``>= n_buckets``
+  夹到最后一桶。
+- ``tail_survival``：由分桶概率分布 ``pmf`` 自右向左累加得到单调非增尾生存曲线 ``R[b] = max(sum(pmf[b:]), SURVIVAL_FLOOR)``，
+  值域落在 ``[1e-8, 1.0]``。
 """
 
 from __future__ import annotations
@@ -12,25 +12,28 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta
+from typing import TYPE_CHECKING
 
-from habitus.scene.weights.config import WeightsConfig
-from habitus.scene.weights.model import DayProgressBounds, Event, Signal, WeightsError
+if TYPE_CHECKING:
+    from habitus.scene.weights.model import Event
 
-DAY_PASSED = "今天过了"
-_NAMES = {0.5: "一半", 0.75: "四分之三", 0.9: "九成"}
+#: 尾生存曲线的对数下界，防止 ``math.log(0)``。
+SURVIVAL_FLOOR = 1e-8
 _HOUR = timedelta(hours=1)
+_MICROSECOND = timedelta(microseconds=1)
+_DAY_MICROSECONDS = 86_400 * 1_000_000
 
 
-def progress_signal(fraction: float) -> Signal:
-    """分位 → 信息：0.5、0.75、0.9 是 一半 / 四分之三 / 九成，别的分位用数字本身。"""
-
-    return (DAY_PASSED, _NAMES.get(fraction, f"{fraction:g}"))
+def _elapsed(moment: datetime, day: date) -> timedelta:
+    if moment.utcoffset() is None:
+        raise ValueError("moment must carry its local offset")
+    return moment - datetime.combine(day, time(), tzinfo=moment.tzinfo)
 
 
 def hour_of(moment: datetime, day: date) -> float:
     """``moment`` 离 ``day`` 那天零点几小时；零点按 ``moment`` 自带的偏移取。"""
 
-    return (moment - datetime.combine(day, time(), tzinfo=moment.tzinfo)) / _HOUR
+    return _elapsed(moment, day) / _HOUR
 
 
 def finish_hour(event: Event) -> float:
@@ -39,35 +42,36 @@ def finish_hour(event: Event) -> float:
     return hour_of(event.last_seen, event.day)
 
 
-def quantile(values: Sequence[float], fraction: float) -> float:
-    """线性插值的分位，浮点运算的次序和 ``numpy.quantile`` 默认逐位相同。"""
+def hour_bucket(moment: datetime, day: date, n_buckets: int = 6) -> int:
+    """把 ``moment`` 相对 ``day`` 零点（按该时刻自带偏移）的日内微秒数按整数算术映射到 ``[0, n_buckets - 1]`` 的等宽时段桶。"""
 
-    ordered = sorted(values)
-    count = len(ordered)
-    if not count:
-        raise WeightsError("a quantile needs at least one value")
-    position = (count - 1) * fraction
-    if position >= count - 1:
-        return ordered[-1]
-    index = math.floor(position)
-    share = position - index
-    low, high = ordered[index], ordered[index + 1]
-    gap = high - low
-    return low + gap * share if share < 0.5 else high - gap * (1 - share)
+    if n_buckets < 1:
+        raise ValueError("n_buckets must be a positive integer")
+    elapsed_us = _elapsed(moment, day) // _MICROSECOND
+    if elapsed_us <= 0:
+        return 0
+    index = (elapsed_us * n_buckets) // _DAY_MICROSECONDS
+    return n_buckets - 1 if index >= n_buckets else index
 
 
-def day_progress_bounds(events: Sequence[Event], through: date, config: WeightsConfig) -> DayProgressBounds | None:
-    """截止日 ``through`` 那一代的边界，按分位从小到大；没有边界是 ``None``。"""
+def tail_survival(pmf: Sequence[float]) -> tuple[float, ...]:
+    """由分桶概率质量 ``pmf`` 自右向左累加得到单调非增尾生存曲线 ``R[b] = sum(pmf[b:])``，夹在 ``[1e-8, 1.0]``。"""
 
-    if not config.day_progress:
-        return None
-    kept = [event for event in events if event.day <= through]
-    if len({event.day for event in kept}) < config.day_progress_min_days:
-        return None
-    finished = [finish_hour(event) for event in kept]
-    return tuple(
-        (progress_signal(fraction), quantile(finished, fraction)) for fraction in config.day_progress_quantiles
-    )
+    if not pmf:
+        raise ValueError("pmf must be non-empty")
+    values: list[float] = []
+    for item in pmf:
+        value = float(item)
+        if not math.isfinite(value) or value < 0.0:
+            raise ValueError("pmf values must be finite non-negative numbers")
+        values.append(value)
+    out = [0.0] * len(values)
+    acc = 0.0
+    for index in range(len(values) - 1, -1, -1):
+        acc += values[index]
+        clamped = acc if acc > SURVIVAL_FLOOR else SURVIVAL_FLOOR
+        out[index] = 1.0 if clamped > 1.0 else clamped
+    return tuple(out)
 
 
-__all__ = ["DAY_PASSED", "day_progress_bounds", "finish_hour", "hour_of", "progress_signal", "quantile"]
+__all__ = ["SURVIVAL_FLOOR", "finish_hour", "hour_bucket", "hour_of", "tail_survival"]

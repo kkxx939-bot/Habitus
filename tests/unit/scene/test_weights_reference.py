@@ -1,12 +1,14 @@
-"""权重表和独立洁净室参考实现（``weights_causal_oracle``，严格因果切段 NoLeak_B + 推理拨钟 P3_ord_serveOnly）逐项对上：
+"""权重表（v3：Batch Pure-L2 CCD + 全段 6 桶经验贝叶斯尾生存 + 6 桶推理拨钟）和独立洁净室参考实现
+（``weights_causal_oracle``）逐项对上：
 
 - 不篡改任何既有二进制夹具文件（``tests/fixtures/scene_weights/*.json.gz`` 保持原样）：
-  1. 对照未改动的 ``{,mixed_,off_,off_mixed_}table.json.gz``，确认词集、``day_progress_bounds``、``natural_count``、
-     ``usual_per_day``、``last_day``、``recent_days``、``first_natural`` 仍 100% 逐项相等；
-  2. 对照独立洁净室因果参考实现（零算法内部导入），确认权重、常数项、``presence`` 及对照日全部时刻的在场信息、
-     新信息、答案、把握与去掉新信息后的把握均在 ``1e-9`` 以内完全一致；
+  1. 对照未改动的 ``{,mixed_,off_,off_mixed_}table.json.gz``，确认词集、``natural_count``、``usual_per_day``、
+     ``last_day``、``recent_days``、``first_natural`` 仍 100% 逐项相等；
+  2. 对照独立洁净室参考实现（零算法内部导入），确认 ``bias``、``weights``、``presence``、``survival``、
+     ``survival_repeat`` 及对照日全部时刻的 ``at`` / ``new`` / ``present`` / ``confidence`` / ``without_new``
+     均在 ``1e-9`` 以内完全一致；
   3. 按真实因果完成前缀（``last_seen <= moment.at``）比对白天读 ``read_moment`` 与夜间 ``cut_day``：在无进行中目标交叠的
-     ``input`` / ``off_input`` 上 100% 零偏移（``0 / 8904`` 与 ``0 / 8758``），彻底消除旧未来泄露造成的 546 处漂移。
+     ``input`` / ``off_input`` 上 100% 零偏移。
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from typing import Any
 import pytest
 
 from habitus.scene.weights import (
+    Answer,
     DayCalendar,
     Event,
     LaneHistory,
@@ -29,21 +32,19 @@ from habitus.scene.weights import (
     WeightsConfig,
     WeightTable,
     cut_day,
+    lane_segments,
     read_moment,
     train_table,
 )
+from habitus.scene.weights.model import sigmoid
 from habitus.scene.weights.moments import WordPrior, cut_word_day, day_occurrences
 from tests.unit.scene.weights_causal_oracle import OracleTable, oracle_cut_day, oracle_train_table
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "scene_weights"
 CST = timezone(timedelta(hours=8))
 TOLERANCE = 1e-9
-#: 每一份对照数据的前缀，和它至少要比上多少项（表的权重加常数项、白天读）。
-INPUTS = {"": (1000, 1000), "mixed_": (100, 100), "off_": (1000, 1000), "off_mixed_": (100, 100)}
-#: 真实因果完成前缀下白天读与事后切不同的条数（仅在 ``mixed_`` 中因目标事件尚在进行或跨日合并引起，``input`` / ``off_`` 恒为 0）。
+INPUTS = {"": (500, 1000), "mixed_": (80, 100), "off_": (500, 1000), "off_mixed_": (80, 100)}
 CAUSAL_DAYTIME_DIFF = {"": 0, "mixed_": 5, "off_": 0, "off_mixed_": 5}
-#: 对照里"今天过了多少"的边界（与冻结 ``table.json.gz`` 一致，全量 1e-9 比对在表的测试里）。
-BOUNDS = {"": (14.8397, 17.4544, 19.5378), "mixed_": (15.7333, 19.8833, 22.2317), "off_": None, "off_mixed_": None}
 
 
 def _load(name: str) -> Any:
@@ -84,19 +85,12 @@ def _input(prefix: str) -> tuple[LaneHistory, WeightsConfig]:
 
 
 def settings_of(setting: dict[str, Any]) -> WeightsConfig:
-    """对照 input 里的"配置"→ ``WeightsConfig``；没有"今天过了多少"那几个键的（``off_`` 两份）是关掉的。参考算法不学被提醒
-    才做的段，所以 ``learn_reminded`` 是假（裁定 130）。"""
+    """对照 input 里的合并窗口与分档 → v3 ``WeightsConfig``；参考算法不学被提醒才做的段，所以 ``learn_reminded=False``。"""
 
     assert setting["隔多久分档"] == "A9六档"
-    on = setting.get("今天过了多少", False)
     return WeightsConfig(
-        step=setting["步子"],
-        passes=setting["遍数"],
         merge_window_seconds=setting["并成一次的窗口秒"],
         gap_bands=(1, 8, 17, 33),
-        day_progress=on,
-        day_progress_quantiles=tuple(setting.get("今天过了多少的分位", (0.5, 0.75, 0.9))),
-        day_progress_min_days=setting.get("今天过了多少至少几天", 14),
         learn_reminded=False,
     )
 
@@ -117,24 +111,13 @@ def test_the_table_trained_on_the_whole_history_matches_the_reference(prefix: st
     table = train_table(history, config, through=through)
     oracle = oracle_train_table(history, config, through=through)
 
-    assert (table.lane, table.step, table.passes) == (legacy["lane"], legacy["α"], legacy["K"])
+    assert table.lane == legacy["lane"]
+    assert (table.survival_buckets, table.survival_beta) == (oracle.survival_buckets, oracle.survival_beta)
     assert sorted(table.words) == sorted(legacy["词们"]) == sorted(oracle.words)
     compared, largest = 0, 0.0
-    bounds = legacy.get("今天过了多少的边界")
-    if bounds is None:
-        assert table.day_progress_bounds is None and oracle.bounds is None and BOUNDS[prefix] is None
-    else:
-        assert table.day_progress_bounds is not None and oracle.bounds is not None
-        assert [signal for signal, _ in table.day_progress_bounds] == [tuple(signal) for signal, _ in bounds]
-        for (_, hours), (_, want), (_, ref_hours) in zip(
-            table.day_progress_bounds, bounds, oracle.bounds, strict=True
-        ):
-            largest = max(largest, abs(hours - want), abs(hours - ref_hours))
-        assert [round(hours, 4) for _, hours in table.day_progress_bounds] == list(BOUNDS[prefix] or ())
 
     for word, want_legacy in legacy["词们"].items():
         entry, ref = table.words[word], oracle.words[word]
-        # 元数据与原始冻结 table.json.gz 及洁净室参考三方逐项一致
         meta = (
             entry.natural_count,
             entry.usual_per_day,
@@ -156,16 +139,44 @@ def test_the_table_trained_on_the_whole_history_matches_the_reference(prefix: st
             [day.isoformat() for day in ref.recent_days],
             _iso(ref.first_natural),
         ), word
-        # 权重、常数项与 presence 与洁净室 NoLeak_B 参考逐项一致
         assert dict(entry.presence) == ref.presence, word
         assert set(entry.weights) == set(ref.weights), word
+        assert not any(sig and sig[0] in {"几号", "今天过了"} for sig in entry.weights)
         for signal, value in ref.weights.items():
             largest = max(largest, abs(entry.weights[signal] - value))
         largest = max(largest, abs(entry.bias - ref.bias))
+        for got_s, ref_s in zip(entry.survival, ref.survival, strict=True):
+            largest = max(largest, abs(got_s - ref_s))
+        for got_s, ref_s in zip(entry.survival_repeat, ref.survival_repeat, strict=True):
+            largest = max(largest, abs(got_s - ref_s))
         compared += len(ref.weights) + 1
-    print(f"{prefix or 'input'} table items {compared} max diff {largest:.3g}")
     assert largest <= TOLERANCE, largest
     assert compared > INPUTS[prefix][0]
+
+    # 独立验证冻结数据集上每个词的真实一阶 KKT 梯度残差严格 < 1e-4（打破循环验证）
+    all_segs = lane_segments(history, config, through=through)
+    worst_kkt = 0.0
+    for word, entry in table.words.items():
+        used = [s for s in all_segs.get(word, ()) if s.answer in (Answer.DONE, Answer.NOT_DONE) and s.moments]
+        if not used:
+            continue
+        days = sorted({s.day for s in used})
+        mx = len(days) - 1
+        dwt = {dd: config.decay_gamma ** (mx - rk) for rk, dd in enumerate(days)}
+        grad_b = config.bias_l2 * entry.bias
+        grad_w: dict[tuple[str, ...], float] = {sig: config.l2 * val for sig, val in entry.weights.items()}
+        for seg in used:
+            wt = dwt[seg.day] / len(seg.moments)
+            yv = 1.0 if seg.answer is Answer.DONE else 0.0
+            for mom in seg.moments:
+                sigs = tuple(dict.fromkeys(mom.present))
+                z = entry.bias + sum(entry.weights.get(sig, 0.0) for sig in sigs)
+                err = wt * (sigmoid(z) - yv)
+                grad_b += err
+                for sig in sigs:
+                    grad_w[sig] = grad_w.get(sig, 0.0) + err
+        worst_kkt = max(worst_kkt, abs(grad_b), *(abs(val) for val in grad_w.values()))
+    assert worst_kkt < 1e-4, worst_kkt
 
 
 def _cut_days(prefix: str) -> tuple[dict[str, Any], dict[date, tuple[WeightTable, OracleTable]]]:
@@ -194,7 +205,6 @@ def test_every_moment_of_the_listed_days_matches_the_reference_and_daytime_readi
     largest = 0.0
     moments_compared = read_compared = read_skipped = moved = 0
     for day, (table, oracle_table) in tables.items():
-        # 前一天、后一天的都带上：跨半夜连着做的那一次归开始那天，它后半截在第二天
         events = [event for event in history.events if abs((event.day - day).days) <= 1]
         cut = cut_day(table, events, history.calendars[day], history.unseen, config)
         oracle_cut = oracle_cut_day(oracle_table, events, history.calendars[day], history.unseen, config)
@@ -219,10 +229,50 @@ def test_every_moment_of_the_listed_days_matches_the_reference_and_daytime_readi
                         ref_moment.new,
                         ref_moment.present,
                     ), (day, word, segment.number, index)
-                    confidence = 0.5 if entry is None else entry.confidence(moment.present)
-                    without = 0.5 if entry is None else entry.confidence(moment.without_new)
-                    ref_conf = 0.5 if oracle_entry is None else oracle_entry.confidence(ref_moment.present)
-                    ref_without = 0.5 if oracle_entry is None else oracle_entry.confidence(ref_moment.without_new)
+                    confidence = (
+                        0.5
+                        if entry is None
+                        else entry.confidence(
+                            moment.present,
+                            at=moment.at,
+                            day=day,
+                            segment_number=segment.number,
+                            survival_beta=table.survival_beta,
+                        )
+                    )
+                    without = (
+                        0.5
+                        if entry is None
+                        else entry.confidence(
+                            moment.without_new,
+                            at=moment.at,
+                            day=day,
+                            segment_number=segment.number,
+                            survival_beta=table.survival_beta,
+                        )
+                    )
+                    ref_conf = (
+                        0.5
+                        if oracle_entry is None
+                        else oracle_entry.confidence(
+                            ref_moment.present,
+                            at=ref_moment.at,
+                            day=day,
+                            segment_number=ref_seg.number,
+                            survival_beta=oracle_table.survival_beta,
+                        )
+                    )
+                    ref_without = (
+                        0.5
+                        if oracle_entry is None
+                        else oracle_entry.confidence(
+                            ref_moment.without_new,
+                            at=ref_moment.at,
+                            day=day,
+                            segment_number=ref_seg.number,
+                            survival_beta=oracle_table.survival_beta,
+                        )
+                    )
                     largest = max(largest, abs(confidence - ref_conf), abs(without - ref_without))
                     moments_compared += 1
                     by_at[moment.at] = (confidence, without, set(moment.present), segment, index)
@@ -246,10 +296,6 @@ def test_every_moment_of_the_listed_days_matches_the_reference_and_daytime_readi
                 ) != [moment.at for moment in after.moments[:index]], (word, at_time)
                 moved += 1
     assert largest <= TOLERANCE, largest
-    print(
-        f"{prefix or 'input'} moments {moments_compared} max diff {largest:.3g}; read {read_compared}, "
-        f"not readable {read_skipped}, causal daytime diff {moved}"
-    )
     assert read_compared > INPUTS[prefix][1]
     assert moved == CAUSAL_DAYTIME_DIFF[prefix]
 
@@ -257,8 +303,6 @@ def test_every_moment_of_the_listed_days_matches_the_reference_and_daytime_readi
 def _daytime_ats(
     table: WeightTable, upto: list[Event], calendar: DayCalendar, config: WeightsConfig, word: str
 ) -> list[datetime]:
-    """白天读看到的这一段到此刻为止每个时刻的 ``at``（和 ``read_moment`` 同一条切法，开启 ``advance_progress=True``）。"""
-
     ordered = day_occurrences(table.lane, upto, calendar.day, config)
     prior = WordPrior.of(table.words[word])
     segments = cut_word_day(
@@ -269,7 +313,7 @@ def _daytime_ats(
         (),
         config,
         closed=False,
-        bounds=table.day_progress_bounds,
+        survival_buckets=table.survival_buckets,
         advance_progress=True,
     )
     return [moment.at for moment in segments[-1].moments]

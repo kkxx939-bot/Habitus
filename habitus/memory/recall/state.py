@@ -17,6 +17,14 @@ class MemoryRecallLifecycleError(RuntimeError):
     """召回生命周期状态无法安全读取或更新。"""
 
 
+class MemoryRecallRetiredError(MemoryRecallLifecycleError):
+    """目标卡片已进入退休态，拒绝再计使用。"""
+
+
+class MemoryRecallStorageError(MemoryRecallLifecycleError):
+    """召回生命周期底层 SQLite/磁盘存储暂时性错误。"""
+
+
 class MemoryTemperature(str, Enum):
     COLD_2 = "cold_2"
     COLD_1 = "cold_1"
@@ -552,11 +560,7 @@ def _document_uri(value: MemoryURI | str) -> MemoryURI:
     return parsed
 
 
-def _document_uris(
-    values: tuple[MemoryURI, ...],
-    *,
-    maximum: int,
-) -> tuple[MemoryURI, ...]:
+def _document_uris(values: tuple[MemoryURI, ...], *, maximum: int) -> tuple[MemoryURI, ...]:
     if len(values) > maximum:
         raise ValueError("memory recall lifecycle URIs exceed max_batch_size")
     parsed = tuple(_document_uri(value) for value in values)
@@ -583,6 +587,8 @@ __all__ = [
     "MemoryRecallLifecycle",
     "MemoryRecallLifecycleConfig",
     "MemoryRecallLifecycleError",
+    "MemoryRecallRetiredError",
+    "MemoryRecallStorageError",
     "MemoryRecallRanking",
     "MemoryRecallState",
     "MemoryRecallStateStore",

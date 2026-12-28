@@ -387,10 +387,13 @@ def test_phase2b_same_turn_accepted_reminder_splits_and_yields_gate_right(tmp_pa
     table = WeightTable(
         lane="session",
         through=DAY - timedelta(days=1),
-        step=0.1,
-        passes=1,
+        l2=4.0,
+        bias_l2=0.25,
+        decay_gamma=0.93,
+        ccd_sweeps=30,
+        survival_buckets=6,
+        survival_beta=0.6,
         words={"s-01": entry},
-        day_progress_bounds=None,
     )
     seg_split = Segment(
         word="s-01",
@@ -404,13 +407,11 @@ def test_phase2b_same_turn_accepted_reminder_splits_and_yields_gate_right(tmp_pa
     )
     rules = GateRules(
         target=0.20,
-        start=0.5,
-        floor=0.3,
-        ceiling=0.9,
-        step=0.05,
+        ceiling=0.95,
+        offset_step=0.08,
+        offset_cap=0.30,
+        reject_cooldown_days=7,
         min_occurrences=1,
-        misses_to_silence=3,
-        hits_to_resume=2,
         daily_limit=1,
     )
     facts_split = gate_facts_of_day(

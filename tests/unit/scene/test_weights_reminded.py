@@ -1,5 +1,5 @@
 """哪一次算"被提醒才做的"（裁定 130）：一件事某一天的每条"说了"（到线、取走）按到线时刻落到段上，落法和晚上算账同一个
-（``gate_facts.place_said``）；落进的那一段如果被这个词自己直接的一次（并好的一次）结束、取走早于这一次开始，这一次就是被
+（``gate_facts.place_said_indexed``）；落进的那一段如果被这个词自己直接的一次（并好的一次）结束、取走早于这一次开始，这一次就是被
 提醒才做的，标在并好的那一次的第一条上。
 
 - 两个方向和晚上算账是同一次：随机造一批日子（固定种子），经真的 ``cut_day`` + ``gate_facts_of_day``。
@@ -42,13 +42,8 @@ from habitus.series.model import EventSeries, SeriesRecord
 CST = timezone(timedelta(hours=8))
 LANE = "session"
 CONFIG = WeightsConfig(
-    step=0.1,
-    passes=3,
     merge_window_seconds=2700,
     gap_bands=(1, 8, 17, 33),
-    day_progress=False,
-    day_progress_quantiles=(0.5, 0.75, 0.9),
-    day_progress_min_days=14,
     learn_reminded=True,
 )
 OFF = replace(CONFIG, learn_reminded=False)
@@ -362,17 +357,21 @@ def _days(reminded_on: set[tuple[int, int]]) -> list[Event]:
     return events
 
 
-def test_with_the_switch_on_the_table_equals_the_all_natural_one_except_the_natural_count() -> None:
-    """每个词第一次自然发生都早于它任何一次被提醒：权重、常数项、在场过几段都和"全都没被提醒"的逐个相同，只有自然做过几次
-    不同。"""
+def test_with_the_switch_on_the_table_equals_the_all_natural_one_except_the_natural_count_and_survival() -> None:
+    """每个词第一次自然发生都早于它任何一次被提醒：CCD 权重、常数项、在场过几段都和"全都没被提醒"的逐个相同；
+    同时 ``natural_count`` 与自然尾生存曲线（``survival`` / ``survival_repeat``）严格只统计未被提醒的自然发生，阻断反馈环。"""
 
     through = D0 + timedelta(days=5)
     reminded = train_table(_history(_days({(1, 0), (3, 1), (4, 0), (5, 1)})), CONFIG, through=through)
     natural = train_table(_history(_days(set())), CONFIG, through=through)
     left, right = reminded.words["W"], natural.words["W"]
     assert (left.natural_count, right.natural_count) == (8, 12)
-    assert replace(left, natural_count=0) == replace(right, natural_count=0)
-    assert reminded.words["O"] == natural.words["O"]
+    assert replace(left, natural_count=0, survival=(), survival_repeat=()) == replace(
+        right, natural_count=0, survival=(), survival_repeat=()
+    )
+    assert replace(reminded.words["O"], survival=(), survival_repeat=()) == replace(
+        natural.words["O"], survival=(), survival_repeat=()
+    )
     # 开关关着时被提醒的段不学：权重就不一样了
     skipped = train_table(_history(_days({(1, 0), (3, 1), (4, 0), (5, 1)})), OFF, through=through)
     assert skipped.words["W"].bias != right.bias

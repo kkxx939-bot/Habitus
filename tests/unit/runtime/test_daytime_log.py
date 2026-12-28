@@ -78,7 +78,7 @@ def segment(
 
 def day_of(*segments: GateEntry, through: date = DAY - timedelta(1), previous: date | None = PREVIOUS) -> GateDay:
     ordered = tuple(sorted(segments, key=lambda item: (item.word, item.number)))
-    return GateDay("session", DAY, through, previous, 0.55, ordered, GateTable(0.2, 0.55))
+    return GateDay("session", DAY, through, previous, 0.70, ordered, GateTable(0.2, 0.70))
 
 
 # ── 文件 ─────────────────────────────────────────────────────────────────────
@@ -281,8 +281,6 @@ def test_a_large_file_is_still_appended_to(tmp_path: Path, monkeypatch: pytest.M
 
     import os
 
-    from habitus.runtime import daytime_log
-
     real = os.fstat
 
     def huge(descriptor: int) -> object:
@@ -291,8 +289,30 @@ def test_a_large_file_is_still_appended_to(tmp_path: Path, monkeypatch: pytest.M
 
     log = DaytimeLog(tmp_path / "root", lane="session")
     log.append(a_line(segment=1))
-    monkeypatch.setattr(daytime_log.os, "fstat", huge)
+    monkeypatch.setattr(os, "fstat", huge)
     log.append(a_line(segment=2))
     monkeypatch.undo()
 
     assert [line.segment for line in log.read(DAY).lines] == [1, 2]
+
+
+def test_overflow_recursion_and_out_of_range_confidence_lines_are_counted_unreadable(tmp_path: Path) -> None:
+    """回归 Codex P1-7 / Helium：超大整数溢出、深层嵌套 JSON、NaN/Inf/越界置信度、负段号均记 unreadable，绝不崩读盘。"""
+
+    log = DaytimeLog(tmp_path / "root", lane="session")
+    log.append(a_line(segment=1))
+    good = log.path(DAY).read_text(encoding="utf-8").splitlines()[0]
+    bad_rows = [
+        good.replace('"confidence": 0.7', f'"confidence": {10**400}'),
+        good.replace('"confidence": 0.7', '"confidence": NaN'),
+        good.replace('"confidence": 0.7', '"confidence": Infinity'),
+        json.dumps({**json.loads(good), "confidence": 2.0}, sort_keys=True),
+        json.dumps({**json.loads(good), "confidence": -0.1}, sort_keys=True),
+        json.dumps({**json.loads(good), "segment": -1}, sort_keys=True),
+        "[" * 10000 + "]" * 10000,
+    ]
+    with log.path(DAY).open("a", encoding="utf-8") as handle:
+        for row in bad_rows:
+            handle.write(row + "\n")
+    read = log.read(DAY)
+    assert read.lines == (a_line(segment=1),) and read.unreadable == len(bad_rows)

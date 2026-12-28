@@ -1631,3 +1631,347 @@ def test_mf1_and_mf2_half_failure_preserves_baseline_and_probe_preserves_new_bac
     )
     _relation_only_rebinder(value.recovery_store, recall)(snap_a, snap_a_rev3)
     assert called == [3]
+
+
+def test_atomic_record_context_use_with_neighbor_fences_and_mixed_cold_batch(tmp_path) -> None:
+    """S3 原子记账围栏回归：
+    1) 一跳只读邻居漂移时 atomic 批记账原子拒收全部主卡且不涨主卡热度；
+    2) 邻居未漂移（哪怕只读邻居为缺失恢复基线的 COLD_2）时主卡正常记账、邻居不记账；
+    3) COLD_2 + 普通卡混合原子批中冷卡恢复失败时，普通卡不被提前记账且双双拒收；
+    4) COLD_2 + 普通卡混合原子批均健康时，冷卡恢复 + 普通卡记账均成功、邻居仍为 0 次。
+    """
+
+    value, recall, current, _refreshed = manager(
+        tmp_path,
+        [
+            {"operations": [{"field": "content", "operation": "update", "content": "- 冷卡摘要"}]},
+            {"operations": [{"field": "content", "operation": "update", "content": "- 邻居摘要"}]},
+        ],
+    )
+    main_doc = document(
+        MemoryKind.PREFERENCE,
+        fields={"topic": "主卡偏好", "content": "- 保持简洁"},
+        timestamp=NOW,
+    )
+    cold_doc = document(
+        MemoryKind.PREFERENCE,
+        fields={"topic": "冷卡偏好", "content": "- 冷卡完整细节 A\n- 冷卡完整细节 B\n- 冷卡完整细节 C"},
+        timestamp=NOW - timedelta(days=10),
+    )
+    neighbor_doc = document(
+        MemoryKind.PREFERENCE,
+        fields={"topic": "邻居偏好", "content": "- 邻居完整细节 A\n- 邻居完整细节 B\n- 邻居完整细节 C"},
+        timestamp=NOW - timedelta(days=10),
+    )
+    value.tree.write(main_doc)
+    value.tree.write(cold_doc)
+    value.tree.write(neighbor_doc)
+
+    # 压缩 cold_doc 与 neighbor_doc 为 COLD_2；删除只读邻居的恢复基线以验证只读围栏不误杀 COLD_2 邻居
+    asyncio.run(value.maintain())
+    cold_compacted = value.tree.read(cold_doc.address)
+    neighbor_compacted = value.tree.read(neighbor_doc.address)
+    assert cold_compacted.metadata.revision == 2
+    assert neighbor_compacted.metadata.revision == 2
+    neighbor_uri = MemoryURI.from_address(neighbor_doc.address)
+    main_uri = MemoryURI.from_address(main_doc.address)
+    cold_uri = MemoryURI.from_address(cold_doc.address)
+    value.recovery_store.delete(neighbor_uri)
+
+    # 1) 邻居版本漂移：stale fence (rev=1) 必须原子拒收 main_doc 且不涨热度
+    stale_neighbor_fence = value._target(neighbor_doc)  # rev=1, 盘上已是 rev=2
+    current[0] = NOW + timedelta(hours=1)
+    rejected_ack = asyncio.run(
+        value.record_context_use(
+            (value._target(main_doc),),
+            used_at=current[0],
+            atomic=True,
+            fence_targets=(stale_neighbor_fence,),
+        )
+    )
+    assert rejected_ack.documents == ()
+    assert rejected_ack.rejected_uris == (main_uri,)
+    assert recall.store.read_many((main_uri,)) == ()
+
+    # 2) 混合 COLD_2 + 普通卡原子批：若冷卡恢复中途抛错，普通卡不得被提前记账、两者均拒收，且无残留操作供维护误补记
+    fresh_neighbor_fence = value._target(neighbor_compacted)
+    orig_replace = value.operation_runner.restore_steps.committer.replace_fields
+
+    def boom_replace(*_a, **_kw):
+        raise RuntimeError("simulated cold restore failure")
+
+    value.operation_runner.restore_steps.committer.replace_fields = boom_replace  # type: ignore[method-assign]
+    failed_mix = asyncio.run(
+        value.record_context_use(
+            (value._target(cold_compacted), value._target(main_doc)),
+            used_at=current[0],
+            atomic=True,
+            fence_targets=(fresh_neighbor_fence,),
+        )
+    )
+    value.operation_runner.restore_steps.committer.replace_fields = orig_replace  # type: ignore[method-assign]
+    assert failed_mix.documents == ()
+    assert failed_mix.rejected_uris == (cold_uri, main_uri)
+    assert recall.store.read_many((main_uri,)) == ()
+    assert value.operation_store.try_read(cold_uri) is None
+
+    # 2b) Codex P0-2: 编辑器持 memory-document 锁时，原子批记账等待超时必须整批拒收而非绕过围栏提交
+    from habitus.memory.tree.lock_key import MemoryDocumentLockKeyspace
+
+    doc_keys = MemoryDocumentLockKeyspace(value.tree.root)
+    with value.operation_store.path_lock.acquire(doc_keys.key(main_uri), ttl_seconds=10):
+        locked_ack = asyncio.run(
+            value.record_context_use(
+                (value._target(main_doc),),
+                used_at=current[0],
+                lock_wait_seconds=0.05,
+                atomic=True,
+                fence_targets=(fresh_neighbor_fence,),
+            )
+        )
+    assert locked_ack.documents == ()
+    assert locked_ack.rejected_uris == (main_uri,)
+    assert locked_ack.skipped_uris == ()
+    assert recall.store.read_many((main_uri,)) == ()
+
+    # 2c) Codex P0-3 + Carbon P1-3: SQLite record_use 抛出退休拒收时绝不归入 skipped，必须原子拒收
+    from habitus.memory.recall import MemoryRecallRetiredError
+
+    orig_record_use = recall.record_use
+
+    def retiring_record_use(*_a, **_kw):
+        raise MemoryRecallRetiredError("cannot record use for a retiring memory")
+
+    recall.record_use = retiring_record_use  # type: ignore[method-assign]
+    retiring_ack = asyncio.run(
+        value.record_context_use(
+            (value._target(main_doc),),
+            used_at=current[0],
+            atomic=True,
+            fence_targets=(fresh_neighbor_fence,),
+        )
+    )
+    recall.record_use = orig_record_use  # type: ignore[method-assign]
+    assert retiring_ack.documents == ()
+    assert retiring_ack.rejected_uris == (main_uri,)
+    assert retiring_ack.skipped_uris == ()
+
+    # 3) 邻居未漂移（哪怕只读 COLD_2 邻居无恢复基线）：冷卡恢复 + 普通卡记账双双成功，邻居热度保持 0
+    current[0] = NOW + timedelta(hours=2)
+    ok_mix = asyncio.run(
+        value.record_context_use(
+            (value._target(cold_compacted), value._target(main_doc)),
+            used_at=current[0],
+            atomic=True,
+            fence_targets=(fresh_neighbor_fence,),
+        )
+    )
+    assert ok_mix.rejected_uris == ()
+    assert ok_mix.skipped_uris == ()
+    assert {MemoryURI.from_address(d.address) for d in ok_mix.documents} == {cold_uri, main_uri}
+    assert recall.store.read_many((main_uri,))[0].useful_recall_count == 1
+    assert recall.store.read_many((cold_uri,))[0].useful_recall_count == 1
+    assert recall.store.read_many((neighbor_uri,))[0].useful_recall_count == 0
+
+
+def test_atomic_batch_r2_codex_p1_2pc_abort_sqlite_stale_retire_and_error_classification(tmp_path) -> None:
+    """Codex R2/R3 + Carbon R3 专项回归：
+    1) 混合 COLD_2 + 普通卡 Phase 2 普通卡锁超时时，双卡热度均为 0，且冷卡停在 DERIVED_PENDING；
+       随后维护任务运行会触发 derived_refresh 刷新 .overview.md 并收尾操作，但仍不误补记热度（Carbon R3 P1-1 & Codex R3 P1-1）；
+    2) CancelledError 清理未写盘 PREPARED 操作；若 L2 已写入 rev+1 后 advance_owned 抛 OSError，则保留 PREPARED 供维护续跑；
+    3) 真实 SQLiteLockStore 下清理过期 RETIRE 操作不发生 fenced BEGIN IMMEDIATE 自阻塞；
+    4) 底层 store._write 抛意外 RuntimeError 包装为普通 MemoryRecallLifecycleError 并在 atomic=True 下拒收，
+       仅底层 sqlite3.OperationalError（MemoryRecallStorageError）才记 skipped 且保留真实错误名。
+    """
+    import sqlite3
+
+    from habitus.infrastructure.store.sqlite import SQLiteLockStore
+    from habitus.memory.recall import MemoryRecallTarget
+    from habitus.memory.tree.lock_key import MemoryDocumentLockKeyspace
+
+    # 1) 混合 COLD_2 + 普通卡 2PC：Phase 1 写 L2 并直接推至 DERIVED_PENDING，Phase 2 锁超时拒收 ->
+    #    双卡热度均为 0，且 maintain() 刷新派生层(.overview.md)后收尾 op，依然不误涨热度！
+    val1, rec1, cur1, refreshed1 = manager(
+        tmp_path / "p1_2pc",
+        [{"operations": [{"field": "content", "operation": "update", "content": "- 冷摘要"}]}],
+    )
+    cold1 = document(MemoryKind.PREFERENCE, fields={"topic": "c1", "content": "- 完整A\n- 完整B\n- 完整C"}, timestamp=NOW - timedelta(days=10))
+    reg1 = document(MemoryKind.PREFERENCE, fields={"topic": "r1", "content": "- 普通"}, timestamp=NOW)
+    val1.tree.write(cold1)
+    val1.tree.write(reg1)
+    asyncio.run(val1.maintain())
+    refreshed1.clear()
+    cold1_c = val1.tree.read(cold1.address)
+    cold1_uri, reg1_uri = MemoryURI.from_address(cold1.address), MemoryURI.from_address(reg1.address)
+    doc_keys1 = MemoryDocumentLockKeyspace(val1.tree.root)
+    orig_dp1 = val1.operation_store.record_derived_pending_owned
+    held_cm: list[object] = []
+
+    def dp_then_lock_reg(*args, **kwargs):
+        out = orig_dp1(*args, **kwargs)
+        cm = val1.operation_store.path_lock.acquire(doc_keys1.key(reg1_uri), ttl_seconds=10)
+        cm.__enter__()
+        held_cm.append(cm)
+        return out
+
+    val1.operation_store.record_derived_pending_owned = dp_then_lock_reg  # type: ignore[method-assign]
+    cur1[0] = NOW + timedelta(hours=1)
+    try:
+        res_2pc = asyncio.run(
+            val1.record_context_use(
+                (val1._target(cold1_c), val1._target(reg1)), used_at=cur1[0], lock_wait_seconds=0.05, atomic=True
+            )
+        )
+    finally:
+        val1.operation_store.record_derived_pending_owned = orig_dp1  # type: ignore[method-assign]
+        for cm in held_cm:
+            cm.__exit__(None, None, None)  # type: ignore[attr-defined]
+    assert res_2pc.documents == () and res_2pc.rejected_uris == (cold1_uri, reg1_uri)
+    assert rec1.store.read_many((cold1_uri,))[0].useful_recall_count == 0
+    assert rec1.store.read_many((reg1_uri,)) == ()
+    aborted_op = val1.operation_store.try_read(cold1_uri)
+    assert aborted_op is not None and aborted_op.phase is MemoryLifecycleOperationPhase.DERIVED_PENDING
+    # Carbon R3 P1-1 + Codex R3 P1-1: 随后 maintain() 刷新派生层(.overview.md)并完成 op，但绝不补记被拒收的使用！
+    asyncio.run(val1.maintain())
+    assert val1.operation_store.try_read(cold1_uri) is None
+    assert (cold1_uri,) in refreshed1
+    assert rec1.store.read_many((cold1_uri,))[0].useful_recall_count == 0
+
+    # 2) Codex R4 P1-1 & P1-2: 2PC record_derived_pending_owned 抛 OSError 后无 PREPARED 残留、maintain() 不误加计数；
+    #    非原子路径 prepare 后 CancelledError 仍能按 (uri, rev, created_at) 精确清理 PREPARED 操作
+    val2, rec2, cur2, _ = manager(
+        tmp_path / "p2_abort",
+        [{"operations": [{"field": "content", "operation": "update", "content": "- 冷摘要2"}]}],
+    )
+    cold2 = document(MemoryKind.PREFERENCE, fields={"topic": "c2", "content": "- 详1\n- 详2\n- 详3"}, timestamp=NOW - timedelta(days=10))
+    val2.tree.write(cold2)
+    asyncio.run(val2.maintain())
+    cold2_c = val2.tree.read(cold2.address)
+    cold2_uri = MemoryURI.from_address(cold2.address)
+    cur2[0] = NOW + timedelta(hours=1)
+    orig_dp2 = val2.operation_store.record_derived_pending_owned
+    val2.operation_store.record_derived_pending_owned = lambda *_a, **_kw: (_ for _ in ()).throw(OSError("disk full"))  # type: ignore[method-assign]
+    res_dp_err = asyncio.run(val2.record_context_use((val2._target(cold2_c),), used_at=cur2[0], atomic=True))
+    val2.operation_store.record_derived_pending_owned = orig_dp2  # type: ignore[method-assign]
+    assert res_dp_err.documents == () and val2.operation_store.try_read(cold2_uri) is None
+    asyncio.run(val2.maintain())
+    assert rec2.store.read_many((cold2_uri,))[0].useful_recall_count == 0
+
+    # 非原子路径：prepare 工作线程在拿锁前被取消，abort_prepared_restore 先返回后工作线程恢复也不得再写入 PREPARED
+    val2b, rec2b, cur2b, _ = manager(
+        tmp_path / "p2b_cancel",
+        [{"operations": [{"field": "content", "operation": "update", "content": "- 冷摘要2b"}]}],
+    )
+    cold2b = document(MemoryKind.PREFERENCE, fields={"topic": "c2b", "content": "- 详1\n- 详2\n- 详3"}, timestamp=NOW - timedelta(days=10))
+    val2b.tree.write(cold2b)
+    asyncio.run(val2b.maintain())
+    cold2b_c = val2b.tree.read(cold2b.address)
+    cold2b_uri = MemoryURI.from_address(cold2b.address)
+    cur2b[0] = NOW + timedelta(hours=1)
+    orig_acquire = val2b.operation_store.acquire
+    worker_paused = threading.Event()
+    worker_release = threading.Event()
+    worker_done = threading.Event()
+    acq_calls = 0
+
+    def acquire_pause_second(uri, *, wait_timeout_seconds: float = 0.0):
+        nonlocal acq_calls
+        acq_calls += 1
+        # 第 1 次是 _prepare_context_use，第 2 次是 _prepare_restore_cancellable 工作线程拿锁前
+        if acq_calls == 2:
+            worker_paused.set()
+            assert worker_release.wait(timeout=3.0)
+            try:
+                return orig_acquire(uri, wait_timeout_seconds=wait_timeout_seconds)
+            finally:
+                worker_done.set()
+        return orig_acquire(uri, wait_timeout_seconds=wait_timeout_seconds)
+
+    val2b.operation_store.acquire = acquire_pause_second  # type: ignore[method-assign]
+
+    async def cancel_before_prepare_lock() -> None:
+        task = asyncio.create_task(val2b.record_context_use((val2b._target(cold2b_c),), used_at=cur2b[0], atomic=False))
+        assert await asyncio.to_thread(worker_paused.wait, 3.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert val2b.operation_store.try_read(cold2b_uri) is None
+        worker_release.set()
+        assert await asyncio.to_thread(worker_done.wait, 3.0)
+        # 再进一次锁确保工作线程已完全退出 with 块
+        with orig_acquire(cold2b_uri, wait_timeout_seconds=3.0):
+            assert val2b.operation_store.try_read(cold2b_uri) is None
+
+    asyncio.run(cancel_before_prepare_lock())
+    val2b.operation_store.acquire = orig_acquire  # type: ignore[method-assign]
+    asyncio.run(val2b.maintain())
+    assert rec2b.store.read_many((cold2b_uri,))[0].useful_recall_count == 0
+
+    # 且若在 prepare_owned 写盘之后、resume 之前取消，abort_prepared_restore 仍准确撤回 PREPARED
+    orig_prep_owned = val2b.operation_store.prepare_owned
+
+    def prep_owned_then_cancel(*args, **kwargs):
+        op = orig_prep_owned(*args, **kwargs)
+        raise asyncio.CancelledError() if op else RuntimeError("unreachable")
+
+    val2b.operation_store.prepare_owned = prep_owned_then_cancel  # type: ignore[method-assign]
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(val2b.record_context_use((val2b._target(cold2b_c),), used_at=cur2b[0], atomic=False))
+    val2b.operation_store.prepare_owned = orig_prep_owned  # type: ignore[method-assign]
+    assert val2b.operation_store.try_read(cold2b_uri) is None
+    asyncio.run(val2b.maintain())
+    assert rec2b.store.read_many((cold2b_uri,))[0].useful_recall_count == 0
+
+    # 3) 真实 SQLiteLockStore 下清理过期 RETIRE 不发生 fenced 自阻塞；且 scan_store.clear_failure 抛 OSError 不反悔已提交批次
+    sql_root = tmp_path / "p3_sqlite_lock"
+    tree3 = MemoryTree(sql_root / "memory", document_codec=codec())
+    reader3 = MemorySnapshotReader(tree3)
+    lock3 = PathLock(SQLiteLockStore(sql_root / "locks.sqlite3"))
+    wf3 = sql_root / "workflow"
+    writer3 = MemoryCommitWriter(tree3, reader3, lock3, clock=lambda: NOW)
+    cfg3 = MemoryRecallLifecycleConfig(preference_half_life_days=1, preference_retire_days=30, retire_candidate_grace_days=1)
+    rec3 = MemoryRecallLifecycle(SQLiteMemoryRecallLifecycleStore(wf3 / "recall.sqlite3", config=cfg3), config=cfg3)
+    op_store3 = MemoryLifecycleOperationStore(tree3, lock3, wf3)
+    scan_store3 = MemoryLifecycleScanStore(tree3, lock3, wf3)
+    val3 = MemoryLifecycleManager(
+        tree3, reader3, rec3, MemoryFieldCompactor(structured(RecordingProvider([]))),
+        MemoryRecoveryStore(tree3, wf3), MemoryLifecycleCommitter(writer3, reader3),
+        op_store3, scan_store3, clock=lambda: NOW,
+    )
+    doc3_v1 = document(MemoryKind.PREFERENCE, fields={"topic": "s3", "content": "- 旧版"}, timestamp=NOW)
+    tree3.write(doc3_v1)
+    uri3 = MemoryURI.from_address(doc3_v1.address)
+    op_store3.prepare(MemoryLifecycleOperationKind.RETIRE, reader3.read(uri3), planned_fields=None, expected_state_version=0, prepared_at=NOW)
+    scan_store3.record_failure(uri3, RuntimeError("old failure"), failed_at=NOW)
+    doc3_v2 = document(MemoryKind.PREFERENCE, fields={"topic": "s3", "content": "- 新版"}, timestamp=NOW)
+    doc3_v2 = doc3_v2.__class__(doc3_v2.kind, doc3_v2.address, DocumentMetadata(revision=2, created_at=NOW, updated_at=NOW + timedelta(seconds=1)), doc3_v2.fields, doc3_v2.markdown_body)
+    tree3.write(doc3_v2)
+    orig_clear3 = scan_store3.clear_failure
+    scan_store3.clear_failure = lambda *_a, **_kw: (_ for _ in ()).throw(OSError("scan cleanup failed"))  # type: ignore[method-assign]
+    ack3 = asyncio.run(val3.record_context_use((val3._target(doc3_v2),), used_at=NOW + timedelta(hours=1), atomic=True))
+    scan_store3.clear_failure = orig_clear3  # type: ignore[method-assign]
+    assert ack3.rejected_uris == () and ack3.skipped_uris == () and len(ack3.documents) == 1
+    assert op_store3.try_read(uri3) is None
+
+    # 3b) Codex R4 P1-1: 多卡批中 SQLite 已有更新版本状态时预检整批拒收，不得出现部分提交
+    doc3_peer = document(MemoryKind.PREFERENCE, fields={"topic": "s3_peer", "content": "- 伴卡"}, timestamp=NOW)
+    tree3.write(doc3_peer)
+    peer_uri = MemoryURI.from_address(doc3_peer.address)
+    rec3.record_use((MemoryRecallTarget(peer_uri, 9, NOW),), used_at=NOW + timedelta(minutes=1))
+    before_u3 = rec3.store.read_many((uri3,))[0].useful_recall_count
+    ack_stale_sql = asyncio.run(
+        val3.record_context_use((val3._target(doc3_v2), val3._target(doc3_peer)), used_at=NOW + timedelta(hours=2), atomic=True)
+    )
+    assert ack_stale_sql.documents == () and ack_stale_sql.rejected_uris == (uri3, peer_uri)
+    assert rec3.store.read_many((uri3,))[0].useful_recall_count == before_u3
+
+    # 4) Codex R3 P1-4: 底层 store._write 抛意外 RuntimeError 经 _update_targets 包装后在 atomic=True 下仍必须拒收；
+    #    底层 sqlite3.OperationalError（转为 MemoryRecallStorageError）才记 skipped 且保留真实错误名！
+    orig_write3 = rec3.store._write
+    rec3.store._write = lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("unexpected write invariant bug"))  # type: ignore[method-assign]
+    ack_bug = asyncio.run(val3.record_context_use((val3._target(doc3_v2),), used_at=NOW + timedelta(hours=2), atomic=True))
+    assert ack_bug.documents == () and ack_bug.rejected_uris == (uri3,) and ack_bug.skipped_uris == ()
+    rec3.store._write = lambda *_a, **_kw: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked"))  # type: ignore[method-assign]
+    ack_busy = asyncio.run(val3.record_context_use((val3._target(doc3_v2),), used_at=NOW + timedelta(hours=2), atomic=True))
+    rec3.store._write = orig_write3  # type: ignore[method-assign]
+    assert len(ack_busy.documents) == 1 and ack_busy.skipped_uris == (uri3,) and ack_busy.skipped_error_type == "MemoryRecallStorageError"

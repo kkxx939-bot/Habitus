@@ -8,10 +8,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 
+from habitus.memory.compaction.context_use_atomic import (
+    RevisionFenceLostError as _RevisionFenceLostError,
+)
+from habitus.memory.compaction.context_use_atomic import (
+    abort_prepared_restore,
+    acknowledge_atomic_batch,
+    preflight_targets,
+)
 from habitus.memory.compaction.lifecycle_fences import (
     lifecycle_state,
     lifecycle_timestamp,
@@ -28,15 +37,17 @@ from habitus.memory.compaction.operation_runner import MemoryLifecycleOperationR
 from habitus.memory.compaction.recovery import MemoryRecoveryStore
 from habitus.memory.compaction.scan import MemoryLifecycleScanStore
 from habitus.memory.document import MemoryDocument
-from habitus.memory.recall import MemoryRecallLifecycle, MemoryRecallState, MemoryRecallTarget
+from habitus.memory.recall import (
+    MemoryRecallLifecycle,
+    MemoryRecallRetiredError,
+    MemoryRecallState,
+    MemoryRecallStorageError,
+    MemoryRecallTarget,
+)
 from habitus.memory.snapshot import MemorySnapshot, MemorySnapshotReader
 from habitus.memory.uri import MemoryURI
 
 _LOGGER = logging.getLogger(__name__)
-
-
-class _RevisionFenceLostError(RuntimeError):
-    """L2 文档版本或创建时间围栏在记账前已漂移。"""
 
 
 class _RecordUseStorageError(RuntimeError):
@@ -56,6 +67,7 @@ class MemoryContextUseResult:
     documents: tuple[MemoryDocument, ...]
     rejected_uris: tuple[MemoryURI, ...]
     skipped_uris: tuple[MemoryURI, ...] = ()
+    skipped_error_type: str | None = None
 
 
 class MemoryContextUseAcknowledger:
@@ -87,19 +99,32 @@ class MemoryContextUseAcknowledger:
         used_at: datetime | None = None,
         lock_wait_seconds: float = 5.0,
         atomic: bool = False,
+        fence_targets: tuple[MemoryRecallTarget, ...] = (),
     ) -> MemoryContextUseResult:
         """最终模型可见 Context 的 L2 才计成功；COLD_2 必须先同步恢复。拿不到锁的跳过这一次记账。"""
 
         if len({item.uri for item in targets}) != len(targets):
             raise ValueError("context use targets must be unique")
         timestamp = lifecycle_timestamp(self.clock() if used_at is None else used_at)
+        unique_fences = tuple(
+            {item.uri: item for item in fence_targets if item.uri not in {t.uri for t in targets}}.values()
+        )
+        if atomic and (targets or unique_fences):
+            failed_main = await asyncio.to_thread(preflight_targets, self, targets, require_cold_baseline=True)
+            failed_fences = await asyncio.to_thread(preflight_targets, self, unique_fences, require_cold_baseline=False)
+            if failed_main or failed_fences:
+                return MemoryContextUseResult((), tuple(t.uri for t in targets), ())
         if atomic and targets:
-            failed = await asyncio.to_thread(_preflight_targets, self, targets)
-            if failed:
-                return MemoryContextUseResult((), failed, ())
+            return await acknowledge_atomic_batch(self, targets, unique_fences, timestamp, lock_wait_seconds)
         documents: list[MemoryDocument] = []
         rejected: list[MemoryURI] = []
         skipped: list[MemoryURI] = []
+        skipped_err: str | None = None
+        if unique_fences:
+            failed_non_atomic_fences = await asyncio.to_thread(
+                preflight_targets, self, unique_fences, require_cold_baseline=False
+            )
+            rejected.extend(failed_non_atomic_fences)
         for target in targets:
             try:
                 documents.append(await self._acknowledge(target, timestamp, lock_wait_seconds))
@@ -108,11 +133,13 @@ class MemoryContextUseAcknowledger:
             except _RecordUseStorageError as exc:
                 documents.append(exc.document)
                 skipped.append(target.uri)
+                skipped_err = skipped_err or type(exc.cause).__name__
             except TimeoutError:
                 skipped.append(target.uri)
+                skipped_err = skipped_err or "TimeoutError"
             except Exception:
                 rejected.append(target.uri)
-        return MemoryContextUseResult(tuple(documents), tuple(rejected), tuple(skipped))
+        return MemoryContextUseResult(tuple(documents), tuple(dict.fromkeys(rejected)), tuple(skipped), skipped_err)
 
     async def _acknowledge(
         self, target: MemoryRecallTarget, timestamp: datetime, lock_wait_seconds: float
@@ -126,25 +153,15 @@ class MemoryContextUseAcknowledger:
         if detailed is None:
             assert isinstance(snapshot.value, MemoryDocument)
             return snapshot.value
-        operation = await asyncio.to_thread(
-            self.operation_store.prepare,
-            MemoryLifecycleOperationKind.RESTORE,
+        return await _restore_cold_non_atomic(
+            self,
+            target,
             snapshot,
-            planned_fields=detailed.fields,
-            expected_state_version=0 if state is None else state.version,
-            prepared_at=timestamp,
+            state,
+            detailed,
+            timestamp,
+            lock_wait_seconds,
         )
-        await self.operation_runner.resume(operation, finish_derived=False)
-        current = await asyncio.to_thread(self.snapshot_reader.read, target.uri)
-        if not current.exists or current.value is None:
-            raise RuntimeError("restored final Context memory disappeared")
-        if (
-            current.value.metadata.created_at != target.document_created_at
-            or current.value.metadata.revision != target.document_revision + 1
-            or current.value.fields != detailed.fields
-        ):
-            raise _RevisionFenceLostError("restored final Context memory changed concurrently")
-        return current.value
 
     def _prepare_context_use(
         self,
@@ -214,7 +231,9 @@ class MemoryContextUseAcknowledger:
             self._record_use(target, timestamp)
         except (_RevisionFenceLostError, TimeoutError):
             raise
-        except Exception as exc:
+        except MemoryRecallRetiredError as exc:
+            raise _RevisionFenceLostError("final Context target entered retirement") from exc
+        except (MemoryRecallStorageError, OSError) as exc:
             raise _RecordUseStorageError(snapshot.value, exc) from exc
         if not allowed_pending_restore:
             self.recovery_store.delete(target.uri)
@@ -280,47 +299,83 @@ class MemoryContextUseAcknowledger:
         return lifecycle_state(self.recall_lifecycle, uri)
 
 
-def _preflight_targets(
-    acknowledger: MemoryContextUseAcknowledger, targets: tuple[MemoryRecallTarget, ...]
-) -> tuple[MemoryURI, ...]:
-    """原子批记账前先只读预检全部目标的版本围栏、生命周期挂起操作、退休态与 COLD_2 基线，避免前卡先记账、后卡拒收。"""
+def _prepare_restore_cancellable(
+    operation_store: MemoryLifecycleOperationStore,
+    uri: MemoryURI,
+    snapshot: MemorySnapshot,
+    *,
+    planned_fields: Mapping[str, object],
+    expected_state_version: int,
+    prepared_at: datetime,
+    lock_wait_seconds: float,
+    cancelled: threading.Event,
+) -> MemoryLifecycleOperation | None:
+    """在 Tier-1 锁内协调取消信号与 PREPARED 落盘，杜绝取消清理返回后工作线程仍写入 PREPARED。"""
 
-    failed: list[MemoryURI] = []
-    for target in targets:
-        snapshot = acknowledger.snapshot_reader.read(target.uri)
-        if not matches_target(snapshot, target):
-            failed.append(target.uri)
-            continue
-        pending = acknowledger.operation_store.try_read(target.uri)
-        if pending is not None:
-            is_stale_retire = pending.kind is MemoryLifecycleOperationKind.RETIRE and not matches_operation_source(
-                snapshot, pending
-            )
-            is_derived_restore = (
-                pending.kind is MemoryLifecycleOperationKind.RESTORE
-                and pending.phase is MemoryLifecycleOperationPhase.DERIVED_PENDING
-            )
-            if not is_stale_retire and not is_derived_restore:
-                failed.append(target.uri)
-                continue
-        state = acknowledger._state_for(target.uri)
-        same_doc = (
-            state is not None
-            and state.document_revision == target.document_revision
-            and state.document_created_at == target.document_created_at
+    with operation_store.acquire(uri, wait_timeout_seconds=lock_wait_seconds):
+        if cancelled.is_set():
+            return None
+        existed = operation_store.try_read(uri) is not None
+        operation = operation_store.prepare_owned(
+            MemoryLifecycleOperationKind.RESTORE,
+            snapshot,
+            planned_fields=planned_fields,
+            expected_state_version=expected_state_version,
+            prepared_at=prepared_at,
         )
-        active_recovery = acknowledger.recovery_store.for_compacted(snapshot)
-        if (
-            state is not None
-            and state.document_created_at == target.document_created_at
-            and state.retired_at is not None
-            and (same_doc or active_recovery is not None)
-        ):
-            failed.append(target.uri)
-            continue
-        if state is not None and same_doc and state.compacted_at is not None and active_recovery is None:
-            failed.append(target.uri)
-    return tuple(failed)
+        if cancelled.is_set() and not existed:
+            operation_store.complete_owned(operation)
+            return None
+        return operation
+
+
+async def _restore_cold_non_atomic(
+    ack: MemoryContextUseAcknowledger,
+    target: MemoryRecallTarget,
+    snapshot: MemorySnapshot,
+    state: MemoryRecallState | None,
+    detailed: MemoryDocument,
+    timestamp: datetime,
+    lock_wait_seconds: float,
+) -> MemoryDocument:
+    cancelled = threading.Event()
+    operation: MemoryLifecycleOperation | None = None
+    try:
+        operation = await asyncio.to_thread(
+            _prepare_restore_cancellable,
+            ack.operation_store,
+            target.uri,
+            snapshot,
+            planned_fields=detailed.fields,
+            expected_state_version=0 if state is None else state.version,
+            prepared_at=timestamp,
+            lock_wait_seconds=lock_wait_seconds,
+            cancelled=cancelled,
+        )
+        if operation is None:
+            raise asyncio.CancelledError()
+        await ack.operation_runner.resume(operation, finish_derived=False)
+    except BaseException:
+        cancelled.set()
+        abort_prepared_restore(
+            ack.snapshot_reader,
+            ack.operation_store,
+            target.uri,
+            source_revision=target.document_revision,
+            source_created_at=target.document_created_at,
+            operation=operation,
+        )
+        raise
+    current = await asyncio.to_thread(ack.snapshot_reader.read, target.uri)
+    if not current.exists or current.value is None:
+        raise RuntimeError("restored final Context memory disappeared")
+    if (
+        current.value.metadata.created_at != target.document_created_at
+        or current.value.metadata.revision != target.document_revision + 1
+        or current.value.fields != detailed.fields
+    ):
+        raise _RevisionFenceLostError("restored final Context memory changed concurrently")
+    return current.value
 
 
 __all__ = ["MemoryContextUseAcknowledger", "MemoryContextUseResult"]

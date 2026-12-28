@@ -28,6 +28,7 @@ from habitus.behavior.kinds.config import BehaviorKindConfig
 from habitus.behavior.kinds.ids import ClassId
 from habitus.behavior.kinds.model import Vocabulary
 from habitus.behavior.kinds.pick.excerpt import format_d2_current, smart_clean_excerpt
+from habitus.foundation.workspace import normalize_workspace_key
 
 logger = logging.getLogger("habitus.cross_session")
 
@@ -193,11 +194,11 @@ def thread_id_for(turn_id: str) -> str:
 
 
 def workspace_label(workspace: str | None) -> str:
-    """给判同器看的工作区：只给末段目录名，不给完整路径。"""
+    """给判同器看的工作区：只给末段目录名，不给完整路径（保留 POSIX 目录名里的反斜杠）。"""
 
     if not workspace:
         return "（无）"
-    name = workspace.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    name = normalize_workspace_key(workspace).rstrip("/").rsplit("/", 1)[-1]
     return name or "（无）"
 
 

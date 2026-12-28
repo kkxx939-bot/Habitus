@@ -216,43 +216,50 @@ class MemoryLifecycleOperationStore:
         expected_state_version: int,
         prepared_at: datetime,
     ) -> MemoryLifecycleOperation:
-        if not snapshot.exists or snapshot.value is None:
-            raise ValueError("memory lifecycle operation requires an existing source snapshot")
-        uri = MemoryURI.parse(snapshot.identity)
-        uri.to_address()
-        if snapshot.revision is None or snapshot.source_digest is None:
-            raise ValueError("memory lifecycle source snapshot lacks a fingerprint")
-        timestamp = _timestamp(prepared_at)
-        operation_id = _operation_id(kind, uri, snapshot.revision, snapshot.source_digest)
-        operation = MemoryLifecycleOperation(
-            operation_id=operation_id,
-            kind=kind,
-            uri=uri,
-            source_revision=snapshot.revision,
-            source_digest=snapshot.source_digest,
-            source_created_at=snapshot.value.metadata.created_at,
-            expected_state_version=expected_state_version,
+        operation = _build_prepared_operation(
+            kind,
+            snapshot,
             planned_fields=planned_fields,
-            phase=MemoryLifecycleOperationPhase.PREPARED,
-            target_revision=None,
-            target_digest=None,
-            prepared_at=timestamp,
-            updated_at=timestamp,
+            expected_state_version=expected_state_version,
+            prepared_at=prepared_at,
         )
-        with self._guard(uri):
-            current = self.try_read(uri)
-            if current is not None:
-                if current == operation:
-                    return current
-                if (
-                    current.operation_id == operation.operation_id
-                    and current.kind is operation.kind
-                    and current.planned_fields == operation.planned_fields
-                ):
-                    return current
-                raise MemoryLifecycleOperationError("another unfinished lifecycle operation already owns this memory")
-            self._write(operation)
-            return self.read(uri)
+        with self._guard(operation.uri):
+            return self._prepare_built_owned(operation)
+
+    def prepare_owned(
+        self,
+        kind: MemoryLifecycleOperationKind,
+        snapshot: MemorySnapshot,
+        *,
+        planned_fields: Mapping[str, Any] | None,
+        expected_state_version: int,
+        prepared_at: datetime,
+    ) -> MemoryLifecycleOperation:
+        """在调用方已持 Tier-1 URI 锁时落盘 PREPARED 操作。"""
+
+        operation = _build_prepared_operation(
+            kind,
+            snapshot,
+            planned_fields=planned_fields,
+            expected_state_version=expected_state_version,
+            prepared_at=prepared_at,
+        )
+        return self._prepare_built_owned(operation)
+
+    def _prepare_built_owned(self, operation: MemoryLifecycleOperation) -> MemoryLifecycleOperation:
+        current = self.try_read(operation.uri)
+        if current is not None:
+            if current == operation:
+                return current
+            if (
+                current.operation_id == operation.operation_id
+                and current.kind is operation.kind
+                and current.planned_fields == operation.planned_fields
+            ):
+                return current
+            raise MemoryLifecycleOperationError("another unfinished lifecycle operation already owns this memory")
+        self._write(operation)
+        return self.read(operation.uri)
 
     def advance(
         self,
@@ -385,6 +392,15 @@ class MemoryLifecycleOperationStore:
             raise MemoryLifecycleOperationError("memory lifecycle operation ownership changed")
         return durable_unlink(self._path(operation.uri), artifact_root=self.root)
 
+    def record_derived_pending_owned(
+        self, kind: MemoryLifecycleOperationKind, source: MemorySnapshot, target: MemorySnapshot, *,
+        planned_fields: Mapping[str, Any] | None, expected_state_version: int, prepared_at: datetime,
+    ) -> MemoryLifecycleOperation:  # fmt: skip
+        """在调用方已持 Tier-1 URI 锁时直接落盘 DERIVED_PENDING 操作（跳过 PREPARED/L2_COMMITTED）。"""
+        operation = _build_derived_pending(kind, source, target, planned_fields, expected_state_version, prepared_at)
+        self._write(operation)
+        return self.read(operation.uri)
+
     def _write(self, operation: MemoryLifecycleOperation) -> None:
         encoded = self._encode(operation)
         if len(encoded) > self.max_file_bytes:
@@ -406,6 +422,70 @@ class MemoryLifecycleOperationStore:
     @staticmethod
     def _encode(operation: MemoryLifecycleOperation) -> bytes:
         return (canonical_json(operation.to_dict()) + "\n").encode("utf-8")
+
+
+def _build_prepared_operation(
+    kind: MemoryLifecycleOperationKind,
+    snapshot: MemorySnapshot,
+    *,
+    planned_fields: Mapping[str, Any] | None,
+    expected_state_version: int,
+    prepared_at: datetime,
+) -> MemoryLifecycleOperation:
+    if not snapshot.exists or snapshot.value is None:
+        raise ValueError("memory lifecycle operation requires an existing source snapshot")
+    uri = MemoryURI.parse(snapshot.identity)
+    uri.to_address()
+    if snapshot.revision is None or snapshot.source_digest is None:
+        raise ValueError("memory lifecycle source snapshot lacks a fingerprint")
+    timestamp = _timestamp(prepared_at)
+    return MemoryLifecycleOperation(
+        operation_id=_operation_id(kind, uri, snapshot.revision, snapshot.source_digest),
+        kind=kind,
+        uri=uri,
+        source_revision=snapshot.revision,
+        source_digest=snapshot.source_digest,
+        source_created_at=snapshot.value.metadata.created_at,
+        expected_state_version=expected_state_version,
+        planned_fields=planned_fields,
+        phase=MemoryLifecycleOperationPhase.PREPARED,
+        target_revision=None,
+        target_digest=None,
+        prepared_at=timestamp,
+        updated_at=timestamp,
+    )
+
+
+def _build_derived_pending(
+    kind: MemoryLifecycleOperationKind,
+    source: MemorySnapshot,
+    target: MemorySnapshot,
+    planned_fields: Mapping[str, Any] | None,
+    expected_state_version: int,
+    prepared_at: datetime,
+) -> MemoryLifecycleOperation:
+    if not source.exists or source.value is None or source.revision is None or source.source_digest is None:
+        raise ValueError("memory lifecycle operation requires a fingerprinted source snapshot")
+    if not target.exists or target.revision is None or target.source_digest is None:
+        raise ValueError("memory lifecycle DERIVED_PENDING requires a fingerprinted target snapshot")
+    uri = MemoryURI.parse(source.identity)
+    uri.to_address()
+    ts = _timestamp(prepared_at)
+    return MemoryLifecycleOperation(
+        operation_id=_operation_id(kind, uri, source.revision, source.source_digest),
+        kind=kind,
+        uri=uri,
+        source_revision=source.revision,
+        source_digest=source.source_digest,
+        source_created_at=source.value.metadata.created_at,
+        expected_state_version=expected_state_version,
+        planned_fields=planned_fields,
+        phase=MemoryLifecycleOperationPhase.DERIVED_PENDING,
+        target_revision=target.revision,
+        target_digest=target.source_digest,
+        prepared_at=ts,
+        updated_at=ts,
+    )
 
 
 def _operation_id(

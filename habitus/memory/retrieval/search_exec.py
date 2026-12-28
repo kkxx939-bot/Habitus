@@ -6,7 +6,7 @@ import asyncio
 import inspect
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, tzinfo
 from typing import Any, Protocol
 
@@ -45,10 +45,10 @@ from habitus.memory.retrieval.records import (
 from habitus.memory.retrieval.relations import RelationExpander
 from habitus.memory.retrieval.scoping import (
     classify_search_outcome,
+    collect_fence_neighbors,
     pin_neighbor_targets,
-    read_neighbor_targets,
+    verify_disk_memories,
     verify_l2_document,
-    verify_post_accounting_memories,
     verify_relations_scoped,
 )
 from habitus.memory.retrieval.steps import SearchPlan, SourceQuery
@@ -417,65 +417,61 @@ async def hand_over_result(
         found.neighbor_targets.update(pin_neighbor_targets(memories))
     if fail_closed and found.read_degraded:
         return _degraded_result(query, kinds, found)
-    assembly, accounting = await assemble_and_account(
-        memories,
-        records=records,
-        summaries=summaries,
-        notes=tuple(found.notes),
-        assembler=deps.assembler,
-        targets=found.card_targets,
-        used_at=now,
-        seconds=max(0.0, deadline - time.monotonic() - 0.05),
-        recall_lifecycle=deps.recall_lifecycle,
-        expander=deps.cold_probe_expander,
-        atomic=fail_closed,
-    )
-    if accounting.rejected:
-        found.degrade(MemorySearchDegradationStage.VERIFICATION, "RevisionFenceLost")
-    assembly = await _verify_accounting_assembly(deps, assembly, found, policy=policy, now=now, fail_closed=fail_closed)
+    pre = deps.assembler.assemble(memories, records=records, summaries=summaries, notes=tuple(found.notes), now=now)
+    orig_related = {m.uri: len(m.related) for m in memories}
+    trimmed_rel_uris = frozenset(m.uri for m in pre.memories if len(m.related) < orig_related.get(m.uri, 0))
+    memories_trimmed = len(pre.memories) < len(memories)
+    memories = await _verify_memories(deps, pre.memories, found, policy=policy, fail_closed=fail_closed)
     if fail_closed and found.read_degraded:
         return _degraded_result(query, kinds, found)
-    if accounting.skipped:
-        found.degrade(
-            MemorySearchDegradationStage.RECALL_LIFECYCLE,
-            accounting.error_type or "TimeoutError",
-            read_stage=False,
-        )
-        deps.observer.record(skipped_accounting_event(accounting.skipped, accounting.error_type))
+    assembly, accounting = await assemble_and_account(
+        memories, records=records, summaries=summaries, notes=tuple(found.notes), assembler=deps.assembler,
+        targets=found.card_targets, used_at=now, seconds=max(0.0, deadline - time.monotonic() - 0.05),
+        recall_lifecycle=deps.recall_lifecycle, expander=deps.cold_probe_expander, atomic=fail_closed or policy.is_scoped,
+        fence_targets=collect_fence_neighbors(memories, found.neighbor_targets),
+        snapshot_reader=deps.snapshot_reader if (fail_closed or policy.is_scoped) else None,
+        policy=policy if policy.is_scoped else None,
+    )  # fmt: skip
+    assembly = await _finalize_assembly(deps, assembly, accounting, found, policy=policy, now=now, fail_closed=fail_closed, memories_trimmed=memories_trimmed, trimmed_rel_uris=trimmed_rel_uris)  # fmt: skip
+    if fail_closed and found.read_degraded:
+        return _degraded_result(query, kinds, found)
     await _record_summary_use(
-        deps.summary_use_recorder,
-        assembly.summaries,
-        now,
-        deadline,
-        lambda stage, err: found.degrade(stage, err, read_stage=False),
-    )
+        deps.summary_use_recorder, assembly.summaries, now, deadline, lambda stage, err: found.degrade(stage, err, read_stage=False),
+    )  # fmt: skip
     return _final_result(query, kinds, assembly, found, fail_closed=fail_closed)
 
 
-async def _verify_accounting_assembly(
-    deps: SearchExecDeps, assembly, found: SearchFindings, *, policy: ScopePolicy, now: datetime, fail_closed: bool
-):
-    disk_neighbors: dict[MemoryURI, MemoryRecallTarget] | None = None
-    neighbor_failed = False
-    if policy.is_scoped or fail_closed:
-        disk_neighbors, neighbor_err = await asyncio.to_thread(
-            read_neighbor_targets, deps.snapshot_reader, assembly.memories
-        )
-        if neighbor_err is not None:
-            found.degrade(MemorySearchDegradationStage.VERIFICATION, neighbor_err)
-            neighbor_failed = True
-    verified_memories, post_error = verify_post_accounting_memories(
-        assembly.memories, found.card_targets, found.card_temperatures, policy,
-        fail_closed=fail_closed, expected_fields=found.card_fields,
-        pinned_neighbors=found.neighbor_targets, disk_neighbors=disk_neighbors,
-        drop_all_neighbors=neighbor_failed,
-    )  # fmt: skip
-    if post_error is not None:
-        found.degrade(MemorySearchDegradationStage.VERIFICATION, post_error)
-    if verified_memories == assembly.memories:
-        return assembly
-    return deps.assembler.assemble(
-        verified_memories, records=assembly.records, summaries=assembly.summaries, notes=tuple(found.notes), now=now,
+async def _finalize_assembly(
+    deps: SearchExecDeps, assembly, accounting, found: SearchFindings, *, policy: ScopePolicy, now: datetime,
+    fail_closed: bool, memories_trimmed: bool, trimmed_rel_uris: frozenset[MemoryURI] = frozenset(),
+):  # fmt: skip
+    if accounting.rejected:
+        found.degrade(MemorySearchDegradationStage.VERIFICATION, "RevisionFenceLost")
+    verified = await _verify_memories(deps, assembly.memories, found, policy=policy, fail_closed=fail_closed)
+    if verified != assembly.memories:
+        assembly = deps.assembler.assemble(verified, records=assembly.records, summaries=assembly.summaries, notes=tuple(found.notes), now=now)  # fmt: skip
+    if (
+        memories_trimmed or any(m.uri in trimmed_rel_uris for m in assembly.memories)
+    ) and not assembly.budget_exhausted:
+        assembly = replace(assembly, budget_exhausted=True)
+    if not (fail_closed and found.read_degraded) and accounting.skipped:
+        found.degrade(MemorySearchDegradationStage.RECALL_LIFECYCLE, accounting.error_type or "TimeoutError", read_stage=False)  # fmt: skip
+        deps.observer.record(skipped_accounting_event(accounting.skipped, accounting.error_type))
+    return assembly
+
+
+async def _verify_memories(
+    deps: SearchExecDeps,
+    memories: tuple[MemoryMatchedMemory, ...],
+    found: SearchFindings,
+    *,
+    policy: ScopePolicy,
+    fail_closed: bool,
+) -> tuple[MemoryMatchedMemory, ...]:
+    return await verify_disk_memories(
+        deps.snapshot_reader, memories, card_targets=found.card_targets, card_temperatures=found.card_temperatures,
+        card_fields=found.card_fields, neighbor_targets=found.neighbor_targets, degrade=found.degrade,
+        policy=policy, fail_closed=fail_closed,
     )  # fmt: skip
 
 

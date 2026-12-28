@@ -192,24 +192,37 @@ def test_c3c_two_interleaved_picks_on_one_picker_each_return_their_own_continued
         router.picks.insert(0, Continue(said=target))
         return original_pick(text)
 
+    both_entered: asyncio.Event | None = None
+    b_finished: asyncio.Event | None = None
+
     async def interleaved(prepared):  # type: ignore[no-untyped-def]
         nonlocal in_flight, peak
+        assert both_entered is not None and b_finished is not None
         text = "\n".join(message.content or "" for message in prepared.request.messages)
         first = "接着改方案" in text
         in_flight += 1
         peak = max(peak, in_flight)
+        if in_flight == 2:
+            both_entered.set()
         try:
-            await asyncio.sleep(0.05 if first else 0)  # 先问的那一轮后答
+            await asyncio.wait_for(both_entered.wait(), timeout=5.0)
+            if first:
+                await asyncio.wait_for(b_finished.wait(), timeout=5.0)  # 先问的那一轮等后问的完成后再答
             return await original_complete(prepared)
         finally:
             in_flight -= 1
             finished.append("a" if first else "b")
+            if not first:
+                b_finished.set()
 
     monkeypatch.setattr(router, "_pick", by_turn)
     monkeypatch.setattr(router, "complete_async", interleaved)
     picker = site.session.picker
 
     async def both() -> list[TurnPickResult]:
+        nonlocal both_entered, b_finished
+        both_entered = asyncio.Event()
+        b_finished = asyncio.Event()
         return list(
             await asyncio.gather(
                 picker.pick_turn_with_continued(conversation="conv-a", at=at(DAY, 9, 30), material="他说：接着改方案"),

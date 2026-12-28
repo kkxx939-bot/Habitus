@@ -1,6 +1,6 @@
 """白天判（裁定 128、129）：每记下一轮，对表里每个词看它还开着的那一段此刻在不在线上（他正在做的不看）；在线上就用门禁判（第 1 → 2 → 4
 → 3 关），这一段今天还没记过就落一行（带判定）；判成"说"的整份写进出口（这一支此刻该挂着的全部，没有也发一份空的）。线和
-状态取日子早于那一天的最晚一份提醒表记录，没有就用起步的线 0.55、全是"提醒"；"今天已经占了几次"数"说了"的流水。
+状态取日子早于那一天的最晚一份提醒表记录，没有就用起步表（校准基准线 0.70、零偏移、无冷却）；"今天已经占了几次"数"说了"的流水。
 表手工造，钟点是那一天的本地时刻；z = 1.0 时把握约 0.731，z = 0 时 0.5，z = −1 时约 0.269。"""
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from habitus.scene.concepts.model import ConceptDefinition, ConceptOrigin, Conce
 from habitus.scene.concepts.store import SYNCED_FILENAME
 from habitus.scene.weights import WeightTable, WordEntry
 from habitus.scene.weights.document import encode_table
-from habitus.scene.weights.gate_model import Mode, WordGate
+from habitus.scene.weights.gate_model import WordGate
 from tests.unit.runtime.daytime_site import (
     DAY,
     HOST,
@@ -92,7 +92,7 @@ def test_a_word_at_the_line_from_the_start_of_the_day(site: DaytimeSite) -> None
 
 
 def test_without_a_gate_record_the_starting_line_is_used(site: DaytimeSite) -> None:
-    site.table(entry(W, bias=0.25), entry(V, bias=0.15))  # 0.562 / 0.537
+    site.table(entry(W, bias=0.95), entry(V, bias=0.80))  # 0.721 / 0.690
 
     site.record(at("8:00"), at("8:05"), A)
 
@@ -100,8 +100,8 @@ def test_without_a_gate_record_the_starting_line_is_used(site: DaytimeSite) -> N
 
 
 def test_the_line_of_the_record_of_the_day_before_is_used(site: DaytimeSite) -> None:
-    site.table(entry(W, bias=0.25), entry(V, bias=0.15))
-    site.gate(YESTERDAY, 0.52)
+    site.table(entry(W, bias=0.95), entry(V, bias=0.80))
+    site.gate(YESTERDAY, 0.65)
 
     site.record(at("8:00"), at("8:05"), A)
 
@@ -112,9 +112,9 @@ def test_the_line_of_the_record_of_the_day_before_is_used(site: DaytimeSite) -> 
 
 
 def test_a_record_not_earlier_than_the_day_is_not_used(site: DaytimeSite) -> None:
-    site.table(entry(W, bias=0.3))  # 0.574
-    site.gate(YESTERDAY, 0.5)
-    site.gate(DAY, 0.6)  # 算完这一天以后的线：不能拿来判这一天
+    site.table(entry(W, bias=0.95))  # 0.721
+    site.gate(YESTERDAY, 0.65)
+    site.gate(DAY, 0.75)  # 算完这一天以后的线：不能拿来判这一天
 
     site.record(at("8:00"), at("8:05"), A)
 
@@ -122,23 +122,23 @@ def test_a_record_not_earlier_than_the_day_is_not_used(site: DaytimeSite) -> Non
 
 
 def test_a_new_record_written_by_the_generation_changes_the_line_on_the_next_turn(site: DaytimeSite) -> None:
-    site.table(entry(W, bias=0.25), entry(V, bias=0.15))
+    site.table(entry(W, bias=0.95), entry(V, bias=0.80))
     site.record(at("8:00"), at("8:05"), A)
     assert [line["word"] for line in site.lines()] == [W]
 
-    site.gate(YESTERDAY, 0.52)  # 换代下午才跑，写出昨天那份
+    site.gate(YESTERDAY, 0.65)  # 换代下午才跑，写出昨天那份
     site.record(at("14:00"), at("14:05"), B)
 
     assert [(line["word"], line["gate_day"]) for line in site.of(V)] == [(V, YESTERDAY.isoformat())]
 
 
 def test_the_cache_follows_the_day_so_a_late_turn_uses_the_record_before_its_own_day(site: DaytimeSite) -> None:
-    site.table(entry(W, bias=0.3))  # 0.574
-    site.gate(YESTERDAY, 0.5)
-    site.gate(DAY, 0.6)
+    site.table(entry(W, bias=0.95))  # 0.721
+    site.gate(YESTERDAY, 0.65)
+    site.gate(DAY, 0.75)
     tomorrow = DAY + timedelta(days=1)
     site.record(at("9:00", tomorrow), at("9:05", tomorrow), A, conversation="conv-t")
-    assert site.lines(tomorrow) == []  # 第二天用记录(DAY) 的线 0.6
+    assert site.lines(tomorrow) == []  # 第二天用记录(DAY) 的线 0.75
 
     site.record(at("10:00"), at("10:05"), B, conversation="conv-late")  # 晚到的、开口在 DAY 的一轮
 
@@ -263,7 +263,7 @@ def test_at_the_daily_limit_a_later_segment_is_recorded_and_not_published(site: 
 
 
 def test_a_word_silent_last_night_is_held_back_by_the_third_gate(site: DaytimeSite) -> None:
-    site.gate(YESTERDAY, 0.55, {W: WordGate(Mode.SILENT, 2, 0)})
+    site.gate(YESTERDAY, 0.70, {W: WordGate(muted_until=DAY)})
 
     _say(site)
 
@@ -337,7 +337,7 @@ def test_when_the_new_record_raises_the_line_an_unclaimed_request_is_taken_back(
     _say(site)  # 起步的线 0.55：把握 0.731 → 说
     assert [row["request_id"] for row in site.rows()] == [ID1]
 
-    site.gate(YESTERDAY, 0.8)  # 那一天的换代跑完，写出昨晚那份：线 0.8
+    site.gate(YESTERDAY, 0.75)  # 那一天的换代跑完，写出昨晚那份：基准线 0.75（target=0.15）
     site.record(at("9:00"), at("9:05"), B)
 
     assert site.rows() == []  # 到不了新线：这一轮不该挂它
@@ -348,7 +348,7 @@ def test_when_the_new_record_silences_the_word_an_unclaimed_request_is_taken_bac
     _say(site)
     assert [row["request_id"] for row in site.rows()] == [ID1]
 
-    site.gate(YESTERDAY, 0.55, {W: WordGate(Mode.SILENT, 2, 0)})  # 新表里这件事静默
+    site.gate(YESTERDAY, 0.70, {W: WordGate(muted_until=DAY)})  # 新表里这件事处于负反馈冷却期
     site.record(at("9:00"), at("9:05"), B)
 
     assert site.rows() == []  # 第3关
@@ -762,16 +762,16 @@ def test_same_day_rewrites_of_weights_gate_and_concepts_invalidate_cache_immedia
     assert [row["kind_token"] for row in site.rows()] == [W]
 
     # 2. 同日重写提醒表（同一 day=YESTERDAY，抬高门禁线）
-    site.gate(YESTERDAY, 0.50)
+    site.gate(YESTERDAY, 0.65)
     site.record(at("8:20"), at("8:25"), C)
     assert [row["kind_token"] for row in site.rows()] == [W]
 
-    site.gate(YESTERDAY, 0.95)
+    site.gate(YESTERDAY, 0.75)
     site.record(at("8:30"), at("8:35"), C)
     assert site.rows() == []
 
     # 3. 恢复门禁线并先写入无上下级关系的两个概念，再同日覆写 W 的概念把 A 纳入下级并更新词表版本
-    site.gate(YESTERDAY, 0.50)
+    site.gate(YESTERDAY, 0.65)
     site.hook.concepts.write(
         ConceptDefinition(
             name=A,
@@ -845,7 +845,7 @@ def test_rewriting_the_weight_table_fallen_back_to_invalidates_the_cache(site: D
     site.record(at("8:00"), at("8:05"), A)
     assert site.rows() == []
 
-    rewritten = WeightTable("session", older, 0.1, 10, {W: flat(1.0, older)}, None)
+    rewritten = WeightTable("session", older, 4.0, 0.25, 0.93, 30, 6, 0.6, {W: flat(1.0, older)})
     store.path(older).write_text(encode_table(rewritten), encoding="utf-8")  # 退到的那一张被重写
     site.record(at("8:10"), at("8:15"), B)
 
@@ -855,13 +855,13 @@ def test_rewriting_the_weight_table_fallen_back_to_invalidates_the_cache(site: D
 def test_rewriting_the_gate_record_fallen_back_to_invalidates_the_cache(site: DaytimeSite) -> None:
     older = YESTERDAY - timedelta(days=1)
     site.table(entry(W, bias=1.0))  # 把握约 0.731
-    site.gate(older, 0.95)
-    site.gate(YESTERDAY, 0.5)
+    site.gate(older, 0.75)
+    site.gate(YESTERDAY, 0.65)
     site.hook.gate.path(YESTERDAY).write_text("{broken", encoding="utf-8")  # 最新一份坏了：退到前一份
     site.record(at("8:00"), at("8:05"), A)
     assert site.rows() == []
 
-    site.gate(older, 0.5)  # 退到的那一份被重写
+    site.gate(older, 0.65)  # 退到的那一份被重写
     site.record(at("8:10"), at("8:15"), B)
 
     assert [row["kind_token"] for row in site.rows()] == [W]
@@ -908,7 +908,7 @@ def test_a_table_file_that_cannot_be_stat_is_read_again_on_every_turn(
     site: DaytimeSite, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     site.table(entry(W, bias=1.0))
-    site.gate(YESTERDAY, 0.5)
+    site.gate(YESTERDAY, 0.65)
     hook = site.hook
     reads = {"weights": 0, "gate": 0}
     weights_latest, gate_latest = hook.weights.latest, hook.gate.latest
@@ -1340,15 +1340,22 @@ def test_two_conversations_arriving_together_write_whole_lines_once(site: Daytim
 
 
 def test_appends_from_many_threads_stay_whole_lines(site: DaytimeSite) -> None:
-    log = site.hook.log
+    from concurrent.futures import ThreadPoolExecutor
+
+    from habitus.runtime.daytime_log import DaytimeLog
     from tests.unit.runtime.test_daytime_log import a_line
 
-    threads = [threading.Thread(target=log.append, args=(a_line(segment=index),)) for index in range(40)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    log = site.hook.log
 
+    # 多实例 + 多线程同时追加同一日文件，并用 Future.result() 严格回收工作线程异常
+    logs = [DaytimeLog(log.root, lane=log.lane) for _ in range(4)]
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        futures = [pool.submit(logs[index % len(logs)].append, a_line(segment=index)) for index in range(40)]
+        for future in futures:
+            future.result()
+
+    raw_lines = [line for line in log.path(DAY).read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(raw_lines) == 40
     read = log.read(DAY)
     assert read.unreadable == 0 and sorted(line.segment for line in read.lines) == list(range(40))
 
@@ -1571,7 +1578,7 @@ def test_slight_future_clock_skew_within_60s_is_accepted_and_clamped_while_over_
 def test_p6_higher_frozen_confidence_outranks_lexicographically_smaller_word_id(site: DaytimeSite) -> None:
     """同 deadline 多个词过线时按冻结把握降序排队，高分大词号（s-k0005）优先于低分小词号（s-k0002），消除词号饥饿。"""
 
-    low_a = entry(A, bias=0.3)  # sigmoid(0.3) ≈ 0.574
+    low_a = entry(A, bias=1.0)  # sigmoid(1.0) ≈ 0.731 > 0.70
     high_w = entry(W, bias=2.0)  # sigmoid(2.0) ≈ 0.881
     site.table(low_a, high_w)
 
@@ -1580,7 +1587,7 @@ def test_p6_higher_frozen_confidence_outranks_lexicographically_smaller_word_id(
     rows = site.rows()
     assert [row["kind_token"] for row in rows] == [W, A]
     assert rows[0]["confidence"] == pytest.approx(1 / (1 + math.exp(-2.0)))
-    assert rows[1]["confidence"] == pytest.approx(1 / (1 + math.exp(-0.3)))
+    assert rows[1]["confidence"] == pytest.approx(1 / (1 + math.exp(-1.0)))
     site.outlet.clock = lambda: at("8:10")
     (first,) = site.outlet.claim(HOST, "c1", at("8:10"), 1)
     assert first.request_id == ID1
@@ -1589,13 +1596,13 @@ def test_p6_higher_frozen_confidence_outranks_lexicographically_smaller_word_id(
 def test_p6_score_fluctuation_across_turns_causes_zero_head_flips(site: DaytimeSite) -> None:
     """首次到线后冻结 confidence 与 formed_at：后续轮次 live score 倒挂时队首 0% 翻转，且重启后仍保锚。"""
 
-    # Turn 1 (8:05, C)：W z=2.0 (~0.881) > V z=0.5 (~0.622)；
-    # Turn 2 (9:05, B)：W live 降到 z=0.4 (~0.599)，V live 升到 z=3.0 (~0.953)，两者均仍过线 0.55。
+    # Turn 1 (8:05, C)：W z=2.0 (~0.881) > V z=1.0 (~0.731)；
+    # Turn 2 (9:05, B)：W live 降到 z=1.0 (~0.731)，V live 升到 z=3.0 (~0.953)，两者均仍过线 0.70。
     w_init = 1 / (1 + math.exp(-2.0))
-    v_init = 1 / (1 + math.exp(-0.5))
+    v_init = 1 / (1 + math.exp(-1.0))
     site.table(
-        entry(W, bias=2.0, weights={(TODAY_DID, B): -1.6}),
-        entry(V, bias=0.5, weights={(TODAY_DID, B): 2.5}),
+        entry(W, bias=2.0, weights={(TODAY_DID, B): -1.0}),
+        entry(V, bias=1.0, weights={(TODAY_DID, B): 2.0}),
     )
 
     site.record(at("8:00"), at("8:05"), C)
@@ -1617,7 +1624,7 @@ def test_p6_frozen_anchor_survives_restart_while_unclaimed(tmp_path: Path) -> No
 
     w_init = 1 / (1 + math.exp(-2.0))
     first = DaytimeSite(tmp_path)
-    first.table(entry(W, bias=2.0, weights={(TODAY_DID, B): -1.6}))
+    first.table(entry(W, bias=2.0, weights={(TODAY_DID, B): -1.0}))
     first.record(at("8:00"), at("8:05"), C)
     before = first.rows()
     assert before[0]["confidence"] == pytest.approx(w_init)
@@ -1629,3 +1636,118 @@ def test_p6_frozen_anchor_survives_restart_while_unclaimed(tmp_path: Path) -> No
         assert again.rows() == before
     finally:
         again.close()
+
+
+def test_p0_1_live_survival_decays_across_bucket_on_non_event_and_withdraws_stale_opportunity(site: DaytimeSite) -> None:
+    """回归 Codex P0-1：11:55 事件（桶 2，R=1.0，p=0.731）挂出提醒后，12:10 收到不产生新事件的「非事件」或「续话」回调进入桶 3（R=0.1，p=0.406），
+    必须按此刻真实本地时间重算尾生存并撤回过时提醒，绝不能用 11:55 过期概率继续挂出。"""
+
+    w_surv = WordEntry(
+        W,
+        1.0,
+        {},
+        {},
+        20,
+        1.0,
+        YESTERDAY,
+        (YESTERDAY,),
+        YESTERDAY - timedelta(30),
+        survival=(1.0, 1.0, 1.0, 0.1, 0.1, 0.1),
+        survival_repeat=(1.0, 1.0, 1.0, 0.1, 0.1, 0.1),
+    )
+    site.table(w_surv)
+    site.record(at("11:50"), at("11:55"), A)
+    assert [row["kind_token"] for row in site.rows()] == [W]
+
+    # 12:10 跨入桶 3，收到「非事件」回调：无新事件推进时刻，但按 12:10 真实时刻 p ≈ 0.406 < 0.70 → 立即撤回
+    site.record(at("12:08"), at("12:10"), NONE, conversation="conv-noon")
+    assert site.rows() == []
+
+    # 再来一次 12:15 的「续话」回调：仍然不发出过时提醒
+    site.record(at("12:14"), at("12:15"), Continue(A), conversation="conv-cont")
+    assert site.rows() == []
+
+
+def test_p0_1_future_completion_event_does_not_leak_future_reached_at(site: DaytimeSite) -> None:
+    """回归 Codex P0-1：盘上已有未来完成时刻（09:05）的事件，在 08:30 刷新时绝不偷看未来信号或产出未来 reached_at。"""
+
+    site.table(entry(W, bias=-1.0, weights={(TODAY_DID, A): 2.0}))
+    site.record(at("8:00"), at("8:05"), B)
+    assert site.rows() == []
+
+    # 模拟 09:00–09:05 的 A 已先落盘，随后一轮晚到的 08:25–08:30 回调以 clock=08:30:30 刷新
+    site.record(at("9:00"), at("9:05"), A, conversation="conv-later")
+    assert [row["kind_token"] for row in site.rows()] == [W]
+
+    site.record(at("8:25"), at("8:30"), NONE, conversation="conv-earlier", seen_at=at("8:30"))
+    assert site.rows() == []
+
+
+def test_word_soft_offset_and_expired_muted_until_and_legacy_files_on_disk(site: DaytimeSite) -> None:
+    """覆盖 Pro 测试盲点：词级软偏移生效门槛、到期冷却自动解冻、盘上旧版 v2 权重表 / v1 门禁记录安全跳过。"""
+
+    # W 把握 0.731（< 0.78 被 offset=0.08 拦住），V 把握 0.881（>= 0.78 放行），C 冷却已于昨天到期自动解冻
+    site.table(entry(W, bias=1.0), entry(V, bias=2.0), entry(C, bias=1.0))
+    site.gate(
+        YESTERDAY,
+        0.70,
+        {
+            W: WordGate(offset=0.08),
+            V: WordGate(offset=0.08),
+            C: WordGate(offset=0.0, muted_until=YESTERDAY),
+        },
+    )
+    site.record(at("8:00"), at("8:05"), A)
+    assert sorted(row["kind_token"] for row in site.rows()) == sorted([C, V])
+
+    # 盘上出现 v1 旧版门禁记录：自动跳过并回退到合法 v2 记录（若无则起步表）
+    old_gate_day = YESTERDAY - timedelta(days=1)
+    site.hook.gate.path(YESTERDAY).write_text('{"schema":"habitus.scene.gate/v1"}', encoding="utf-8")
+    assert not site.hook.gate.path(old_gate_day).exists()
+    site.record(at("9:00"), at("9:05"), B)
+    # 回退起步表（基准 0.70、零偏移）：W / V / C 全部放行
+    assert sorted(row["kind_token"] for row in site.rows()) == sorted([C, V, W])
+
+
+def test_clock_skew_within_slack_blocks_immediate_self_reminder_and_midnight_late_turn_keeps_bucket(
+    site: DaytimeSite,
+) -> None:
+    """回归 Helium + Hydrogen P1：<=60s 轻微正向时钟抖动下，刚做完 W 立刻被 doing_now 拦截不误提醒、触发词 A 正常触发；
+    跨午夜晚到旧轮保持 last.at 所在桶而不被次日钟压到最后一桶。"""
+
+    w_surv = WordEntry(
+        W,
+        1.0,
+        {},
+        {},
+        20,
+        1.0,
+        YESTERDAY - timedelta(days=1),
+        (YESTERDAY - timedelta(days=1),),
+        YESTERDAY - timedelta(30),
+        survival=(1.0, 1.0, 1.0, 0.9, 0.8, 0.1),
+        survival_repeat=(1.0, 1.0, 1.0, 0.9, 0.8, 0.1),
+    )
+    site.table(w_surv, through=YESTERDAY - timedelta(days=1))
+    # 1. 宿主钟快于服务端 4 秒：W 刚在 10:00:05-10:00:06 做完，clock=10:00:02 → doing_now 必须拦截 W，不挂出提醒
+    site.record(at("9:00"), at("9:05"), A)
+    assert [row["kind_token"] for row in site.rows()] == [W]
+    site.record(
+        at("10:00") + timedelta(seconds=5),
+        at("10:00") + timedelta(seconds=6),
+        W,
+        conversation="conv-skew",
+        seen_at=at("10:00") + timedelta(seconds=2),
+    )
+    assert site.rows() == []
+
+    # 2. 跨午夜晚到旧轮（YESTERDAY 10:00 桶 2，R=1.0→p=0.731；若误按次日 00:05 压到桶 5 则 R=0.1→p=0.406 < 0.70 丢行）
+    site.record(
+        at("10:00", YESTERDAY),
+        at("10:05", YESTERDAY),
+        A,
+        conversation="conv-late-surv",
+        seen_at=at("0:05", DAY),
+    )
+    (late_line,) = site.lines(YESTERDAY)
+    assert late_line["word"] == W and late_line["confidence"] == pytest.approx(HIGH)

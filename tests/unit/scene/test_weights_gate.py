@@ -1,8 +1,10 @@
-"""门禁（裁定 127）：白天判一段还开着的段能不能说，晚上拿当天每一段的事实记账、走每件事的状态、一起挪线。
-
-造的小例子：开段 = 第一个时刻 = 100·段号 秒，第 k 个时刻再加 k 秒；结束默认是最后一个时刻之后 1 秒。没特别写的规矩是定稿的
-（门槛 5、目标 0.20、起步 0.55、0.50–0.95、步子 0.02、连错 2、连对 2、一件事一天最多说 1 次）；"一段一次" = 一天不限次数。
-离线一天 = 白天逐段判，判为"说"就当立刻被取走；晚上算账（``gate_fixtures.replay_day``）。
+"""极简门禁（v2，G7_Fixed70_SoftOff + P7a「负」独立冷却）单元测试：
+- 校准基准门槛 ``base = 0.90 - target``（0.15→0.75、0.20→0.70、0.25→0.65），无全局棘轮、词间零串联污染；
+- 逐词行为软偏移 ``offset ∈ [0, offset_cap]``：说了且说错加 ``offset_step``（上限 ``offset_cap``，生效门槛 ``min(ceiling, line + offset)``）；
+  说了且说对或未说但自然事前预测达基准线（``first_reach(moments, base) < ended_at``）减 ``offset_step`` 回落，永不锁死；
+- 未说段 ``NOT_DONE`` / ``UNKNOWN`` 绝不抬高任何词的软偏移；
+- 显式 P7a「负」独立冷却 ``muted_until = day + reject_cooldown_days``：冷却期内白天判第 3 关、自然完成绝不缩短冷却也不削减
+  ``offset``，冷却期满当晚自动清除过期 ``muted_until``；撞车与「已做」不算、不动任何状态。
 """
 
 from __future__ import annotations
@@ -11,8 +13,9 @@ import json
 import math
 import random
 from dataclasses import FrozenInstanceError, replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -20,23 +23,22 @@ from habitus.scene.weights import WeightsError
 from habitus.scene.weights.gate import judge_open_segment, settle_gate_day
 from habitus.scene.weights.gate_model import (
     Bucket,
+    GateSegment,
     GateTable,
     Result,
     SaidFeedback,
     Verdict,
     WordGate,
+    base_threshold_for,
     resolve_feedback,
     starting_table,
 )
 from tests.unit.scene.gate_fixtures import (
     DONE,
     NOT_DONE,
-    REMIND,
-    SILENT,
     UNKNOWN,
     D,
     E,
-    F,
     at,
     gate,
     never_open,
@@ -54,387 +56,273 @@ FINAL = rules()
 EACH = rules(daily_limit=None)
 
 
-def _walk(start: WordGate, segments: list[Any], gate_rules: Any = EACH, line: float = 0.55) -> tuple[Any, WordGate]:
+def _walk(start: WordGate, segments: list[Any], gate_rules: Any = EACH, line: float = 0.70) -> tuple[Any, WordGate]:
     records, tonight = replay_day_by_key(gate_rules, table(line, a=start), segments)
-    return records, tonight.words["a"]
+    return records, tonight.gate_of("a")
 
 
-def _night(gate_rules: Any, last_night: GateTable, segments: list[Any]) -> tuple[dict[tuple[str, int], Any], GateTable]:
-    result = settle_gate_day(gate_rules, last_night, segments)
+def _night(gate_rules: Any, last_night: GateTable, segments: list[Any], *, day: date | None = None) -> tuple[dict[tuple[str, int], Any], GateTable]:
+    result = settle_gate_day(gate_rules, last_night, segments, day=day)
     return {(item.word, item.number): item for item in result.accounts}, result.table
 
 
-def _line(start: float, done: list[bool], target: float = 0.20, step: float = 0.02) -> float:
-    value = start
-    for item in done:
-        value = value + step * ((0.0 if item else 1.0) - target)
-    return value
+# ---- 校准基准线与逐词软偏移 ----
 
 
-# ---- 转移表：早上的状态 × 这一段的结果（晚上走） ----
+def test_calibrated_base_threshold_maps_all_three_targets() -> None:
+    assert (base_threshold_for(0.15), base_threshold_for(0.20), base_threshold_for(0.25)) == (0.75, 0.70, 0.65)
+    assert starting_table(rules(target=0.15)) == GateTable(target=0.15, line=0.75, words={})
+    assert starting_table(rules(target=0.20)) == GateTable(target=0.20, line=0.70, words={})
+    assert starting_table(rules(target=0.25)) == GateTable(target=0.25, line=0.65, words={})
 
 
-def test_remind_said_right_clears_misses() -> None:
-    records, after = _walk(gate(REMIND, 1), [seg(D, "a", 1, DONE, [0.3, 0.6])])
-    item = records["a", 1]
-    assert item.verdict is Verdict.SAY
-    assert (item.account.said, item.account.result, item.account.before, item.account.counted) == (
-        True,
-        Result.RIGHT,
-        True,
-        True,
-    )
-    assert after == gate(REMIND, 0)
-
-
-def test_remind_said_wrong_once_stays_remind() -> None:
-    records, after = _walk(gate(REMIND), [seg(D, "a", 1, NOT_DONE, [0.6])])
-    assert records["a", 1].account.result is Result.WRONG
-    assert after == gate(REMIND, 1)
-
-
-def test_remind_two_wrongs_in_a_row_go_silent_and_keep_misses() -> None:
-    _, after = _walk(gate(REMIND, 1), [seg(D, "a", 1, NOT_DONE, [0.6])])
-    assert after == gate(SILENT, 2, 0)
-
-
-def test_remind_wrong_right_wrong_leaves_one_miss() -> None:
-    _, after = _walk(gate(REMIND), [seg(D, "a", 1, NOT_DONE, [0.6]), seg(D, "a", 2, DONE, [0.6])])
-    assert after == gate(REMIND, 0)
-    _, after = _walk(gate(REMIND, 1), [seg(E, "a", 1, DONE, [0.6])])
-    _, after = _walk(after, [seg(F, "a", 1, NOT_DONE, [0.6])])
-    assert after == gate(REMIND, 1)
-
-
-def test_remind_reached_at_the_moment_he_starts_is_said_and_right() -> None:
-    records, after = _walk(gate(REMIND, 1), [seg(D, "a", 1, DONE, [0.3, 0.6], reach_at=1)])
-    item = records["a", 1]
-    assert (item.verdict, item.account.result, item.account.before) == (Verdict.SAY, Result.RIGHT, False)
-    assert after == gate(REMIND, 0)
-
-
-def test_silent_one_prediction_right() -> None:
-    records, after = _walk(gate(SILENT, 2, 0), [seg(D, "a", 1, DONE, [0.6])])
-    item = records["a", 1]
-    assert item.verdict is Verdict.SILENT
-    assert (item.account.said, item.account.bucket, item.account.result, item.account.counted) == (
-        False,
-        Bucket.SILENT,
-        Result.PREDICTED,
-        True,
-    )
-    assert after == gate(SILENT, 2, 1)
-
-
-def test_silent_two_predictions_right_resume_and_clear() -> None:
-    _, after = _walk(gate(SILENT, 2, 1), [seg(D, "a", 1, DONE, [0.6])])
-    assert after == gate(REMIND, 0, 0)
-
-
-def test_silent_prediction_wrong_restarts_hits() -> None:
-    records, after = _walk(gate(SILENT, 2, 1), [seg(D, "a", 1, NOT_DONE, [0.6])])
-    assert (records["a", 1].account.result, after) == (Result.MISPREDICTED, gate(SILENT, 2, 0))
-
-
-def test_silent_reached_when_he_starts_is_uncounted_and_off_the_line() -> None:
-    """BUG-17 ②：未说段答案为 DONE 但到线不早于行为开始（``not before``）时，不算且不进线（不拉低 ``line``）。"""
-
+def test_said_wrong_raises_word_offset_only_and_caps_at_offset_cap() -> None:
+    # a 说错 1 次：offset 0 -> 0.08；b 完全不受影响
     records, tonight = replay_day_by_key(
-        EACH, table(0.55, a=gate(SILENT, 2, 1)), [seg(D, "a", 1, DONE, [0.3, 0.6], reach_at=1)]
+        FINAL, starting_table(FINAL), [seg(D, "a", 1, NOT_DONE, [0.75]), seg(D, "b", 1, DONE, [0.75])]
     )
-    account = records["a", 1].account
-    assert (account.result, account.before, account.counted, tonight.words["a"], tonight.line) == (
-        Result.UNCOUNTED,
-        False,
-        False,
-        gate(SILENT, 2, 1),
-        0.55,
-    )
-
-
-def test_unsaid_done_reached_at_or_after_start_stays_off_the_line_for_all_unsaid_buckets() -> None:
-    """BUG-17 ②：``NOT_TAKEN`` / ``SILENT`` / ``AFTER_RESUME`` 三类未说段在 ``DONE`` 且 ``not before`` 时 ``counted=False``；
-    ``NOT_DONE`` 照常 ``counted=True`` 推高 ``line``。"""
-
-    # NOT_TAKEN + DONE + not before -> off the line
-    accounts, tonight = _night(FINAL, table(0.55), [seg(D, "a", 1, DONE, [0.3, 0.6], reach_at=1, said=False)])
-    assert (accounts["a", 1].bucket, accounts["a", 1].before, accounts["a", 1].counted, tonight.line) == (
-        Bucket.NOT_TAKEN,
-        False,
-        False,
-        0.55,
-    )
-    # AFTER_RESUME + DONE + not before -> off the line; NOT_DONE -> on the line
-    accounts, tonight = _night(
-        EACH,
-        table(0.55, a=gate(SILENT, 2, 1)),
-        [
-            seg(D, "a", 1, DONE, [0.6], said=False),  # resumes -> counted=True (line down)
-            seg(D, "a", 2, DONE, [0.3, 0.6], reach_at=1, said=False),  # AFTER_RESUME + not before -> off the line
-            seg(D, "a", 3, NOT_DONE, [0.6], said=False),  # AFTER_RESUME + NOT_DONE -> on the line (line up)
-        ],
-    )
-    assert (accounts["a", 2].bucket, accounts["a", 2].before, accounts["a", 2].counted) == (
-        Bucket.AFTER_RESUME,
-        False,
-        False,
-    )
-    assert (accounts["a", 3].bucket, accounts["a", 3].counted) == (Bucket.AFTER_RESUME, True)
-    assert tonight.line == _line(0.55, [True, False])
-
-
-def test_silent_unknown_answer_is_uncounted_and_off_the_line() -> None:
-    records, after = _walk(gate(SILENT, 2, 1), [seg(D, "a", 1, UNKNOWN, [0.6])])
-    account = records["a", 1].account
-    assert (account.result, account.counted, after) == (Result.UNCOUNTED, False, gate(SILENT, 2, 1))
-
-
-def test_silent_below_the_line_does_not_count() -> None:
-    records, after = _walk(gate(SILENT, 2, 1), [seg(D, "a", 1, NOT_DONE, [0.5])])
-    item = records["a", 1]
-    assert (item.verdict, item.account.bucket, item.account.result, after) == (
-        Verdict.BELOW_LINE,
-        Bucket.BELOW_LINE,
-        None,
-        gate(SILENT, 2, 1),
-    )
-
-
-def test_gate_one_or_two_leave_the_state_alone() -> None:
-    records, after = _walk(
-        gate(REMIND, 1), [seg(D, "a", 1, NOT_DONE, [0.9], natural=4), seg(D, "a", 2, NOT_DONE, [0.54])]
-    )
-    assert (records["a", 1].verdict, records["a", 2].verdict, after) == (
-        Verdict.TOO_FEW,
-        Verdict.BELOW_LINE,
-        gate(REMIND, 1),
-    )
-
-
-# ---- 状态只在晚上变 ----
-
-
-def test_daytime_uses_last_nights_state_whatever_happened_earlier_today() -> None:
-    records, tonight = replay_day_by_key(
-        EACH, starting_table(EACH), [seg(D, "a", k, NOT_DONE if k < 3 else DONE, [0.6]) for k in (1, 2, 3)]
-    )
-    assert [records["a", k].verdict for k in (1, 2, 3)] == [Verdict.SAY] * 3
-    # 晚上按先后：错 1、错 2 进静默、对 只把连错清零、不恢复。
-    assert tonight.words["a"] == gate(SILENT, 0, 0)
-    _, tonight = replay_day_by_key(EACH, starting_table(EACH), [seg(D, "a", k, NOT_DONE, [0.6]) for k in (1, 2)])
-    assert tonight.words["a"] == gate(SILENT, 2, 0)
-
-
-def test_silent_resumes_tonight_and_later_segments_that_day_move_the_line_but_their_result_is_uncounted() -> None:
-    """静默里连对两次当晚恢复：恢复以后那天的段结果不算（``UNCOUNTED``），进线照上（``counted`` 仍为真）。"""
-
-    last_night = table(a=gate(SILENT, 2, 0))
-    segments = [seg(D, "a", 1, DONE, [0.6]), seg(D, "a", 2, DONE, [0.6]), seg(D, "a", 3, NOT_DONE, [0.6])]
-    records, tonight = replay_day_by_key(FINAL, last_night, segments)
-    assert [records["a", k].verdict for k in (1, 2, 3)] == [Verdict.SILENT] * 3
-    assert [records["a", k].account.bucket for k in (1, 2, 3)] == [Bucket.SILENT, Bucket.SILENT, Bucket.AFTER_RESUME]
-    assert [records["a", k].account.result for k in (1, 2, 3)] == [Result.PREDICTED, Result.PREDICTED, Result.UNCOUNTED]
-    assert [records["a", k].account.counted for k in (1, 2, 3)] == [True, True, True]
-    assert tonight.words["a"] == gate(REMIND, 0, 0)
-    assert tonight.line == _line(0.55, [True, True, False])
-
-
-def test_passed_the_gate_but_not_taken_is_uncounted_and_takes_no_slot() -> None:
-    accounts, tonight = _night(
-        FINAL,
-        table(a=gate(REMIND, 1)),
-        [seg(D, "a", 1, NOT_DONE, [0.6], said=False), seg(D, "a", 2, NOT_DONE, [0.6], said=True)],
-    )
-    assert (accounts["a", 1].bucket, accounts["a", 1].result, accounts["a", 1].counted) == (
-        Bucket.NOT_TAKEN,
-        Result.UNCOUNTED,
-        True,
-    )
-    assert (accounts["a", 2].bucket, accounts["a", 2].result) == (Bucket.SAID, Result.WRONG)
-    assert tonight.words["a"] == gate(SILENT, 2, 0)
-
-
-def test_unsaid_segments_after_a_said_one_hit_the_daily_limit_off_the_line() -> None:
-    accounts, tonight = _night(
-        FINAL,
-        starting_table(FINAL),
-        [seg(D, "a", 1, DONE, [0.6], said=True), seg(D, "a", 2, NOT_DONE, [0.6], said=False)],
-    )
-    assert (accounts["a", 2].bucket, accounts["a", 2].counted, accounts["a", 2].result) == (
-        Bucket.DAILY_LIMIT,
-        False,
-        None,
-    )
-    assert tonight.words["a"] == gate(REMIND, 0)
-
-
-def test_said_segments_go_by_the_fact_without_rejudging_the_gate() -> None:
-    accounts, tonight = _night(FINAL, starting_table(FINAL), [seg(D, "a", 1, NOT_DONE, [0.3], natural=0, said=True)])
-    assert (accounts["a", 1].bucket, accounts["a", 1].result, accounts["a", 1].counted) == (
-        Bucket.SAID,
+    assert (records["a", 1].verdict, records["a", 1].account.result, records["a", 1].account.counted) == (
+        Verdict.SAY,
         Result.WRONG,
         True,
     )
-    assert tonight.words["a"] == gate(REMIND, 1)
+    assert tonight.line == 0.70
+    assert tonight.gate_of("a") == gate(0.08)
+    assert "b" not in tonight.words  # 默认状态不占表项
+
+    # 连错 4 次封顶在 offset_cap=0.30（0 -> 0.08 -> 0.16 -> 0.24 -> 0.30），生效门槛夹在 ceiling=0.95
+    cur = starting_table(FINAL)
+    for k in range(5):
+        day = D + timedelta(days=k)
+        _, cur = replay_day_by_key(FINAL, cur, [seg(day, "a", 1, NOT_DONE, [0.96])])
+    assert cur.gate_of("a") == gate(0.30)
+    assert cur.threshold_of("a", ceiling=FINAL.ceiling) == 0.95
 
 
-def test_said_with_unknown_answer_takes_a_slot_but_neither_line_nor_state() -> None:
-    records, tonight = replay_day_by_key(
-        FINAL, table(a=gate(REMIND, 1)), [seg(D, "a", 1, UNKNOWN, [0.9]), seg(D, "a", 2, NOT_DONE, [0.6])]
-    )
-    first, second = records["a", 1], records["a", 2]
-    assert (first.verdict, first.account.said, first.account.result, first.account.counted) == (
-        Verdict.SAY,
-        True,
-        Result.UNCOUNTED,
-        False,
-    )
-    assert (second.verdict, second.account.bucket, second.account.counted) == (
-        Verdict.DAILY_LIMIT,
-        Bucket.DAILY_LIMIT,
-        False,
-    )
-    assert tonight == table(a=gate(REMIND, 1))
+def test_elevated_offset_filters_low_confidence_and_recovers_on_pre_action_natural_done() -> None:
+    # a 偏移 0.16 → 生效门槛 0.86：白天 0.78 不过第 2 关（不打扰），但 >= 基准线 0.70 且在动作前 → 晚上自动回调 0.16 -> 0.08
+    last = table(0.70, a=gate(0.16))
+    records, tonight = replay_day_by_key(FINAL, last, [seg(D, "a", 1, DONE, [0.50, 0.78])])
+    item = records["a", 1]
+    assert item.verdict is Verdict.BELOW_LINE
+    assert (item.account.bucket, item.account.said, item.account.counted) == (Bucket.BELOW_LINE, False, False)
+    assert tonight.gate_of("a") == gate(0.08)
+
+    # 再来一天事前自然命中 >= 0.70 → 回调到 0.0 并从 words 清理
+    _, tonight2 = replay_day_by_key(FINAL, tonight, [seg(E, "a", 1, DONE, [0.72])])
+    assert tonight2.gate_of("a") == gate(0.0) and "a" not in tonight2.words
 
 
-def test_switch_off_nobody_said_line_still_moves_nothing_goes_silent() -> None:
+def test_unsaid_done_reached_only_at_or_after_start_does_not_recover_offset() -> None:
+    last = table(0.70, a=gate(0.16))
+    _, tonight = replay_day_by_key(FINAL, last, [seg(D, "a", 1, DONE, [0.50, 0.78], reach_at=1)])
+    assert tonight.gate_of("a") == gate(0.16)
+
+
+def test_said_right_decays_offset_by_one_step() -> None:
+    records, after = _walk(gate(0.16), [seg(D, "a", 1, DONE, [0.88])])
+    assert records["a", 1].verdict is Verdict.SAY
+    assert records["a", 1].account.result is Result.RIGHT
+    assert after == gate(0.08)
+
+
+def test_unsaid_not_done_and_switch_off_never_pollute_offset_or_line() -> None:
+    # 开关关闭（全部未说）时，即使大量 NOT_DONE 过线也不抬高任何词的偏移或基准线
     records, tonight = replay_day_by_key(
         FINAL,
         starting_table(FINAL),
-        [seg(D, "a", 1, NOT_DONE, [0.6]), seg(D, "b", 1, DONE, [0.6]), seg(D, "b", 2, NOT_DONE, [0.7])],
+        [seg(D, "a", 1, NOT_DONE, [0.85]), seg(D, "b", 1, NOT_DONE, [0.90])],
         switch=False,
     )
-    assert all(item.daytime is None and not item.account.said for item in records.values())
-    assert [records[key].account.bucket for key in (("a", 1), ("b", 1), ("b", 2))] == [Bucket.NOT_TAKEN] * 3
-    assert tonight.words == {}
-    assert tonight.line == _line(0.55, [False, True, False])
+    assert all(item.account.bucket is Bucket.NOT_TAKEN and not item.account.counted for item in records.values())
+    assert tonight == starting_table(FINAL)
 
 
-# ---- 一天的上限 ----
-
-
-def test_one_word_reaching_the_line_three_times_in_a_day() -> None:
-    segments = [seg(D, "a", k, DONE, [0.6]) for k in (1, 2, 3)]
-    records, tonight = replay_day_by_key(FINAL, starting_table(FINAL), segments)
-    assert [records["a", k].verdict for k in (1, 2, 3)] == [Verdict.SAY] + [Verdict.DAILY_LIMIT] * 2
-    assert [records["a", k].account.counted for k in (1, 2, 3)] == [True, False, False]
-    assert tonight.line == 0.55 + 0.02 * (0.0 - 0.20)
-    records, tonight = replay_day_by_key(EACH, starting_table(EACH), segments)
+def test_daytime_uses_last_nights_offset_whatever_happened_earlier_today() -> None:
+    records, tonight = replay_day_by_key(
+        EACH, starting_table(EACH), [seg(D, "a", k, NOT_DONE, [0.75]) for k in (1, 2, 3)]
+    )
     assert [records["a", k].verdict for k in (1, 2, 3)] == [Verdict.SAY] * 3
-    assert tonight.line == _line(0.55, [True, True, True])
+    assert tonight.gate_of("a") == gate(0.24)
 
 
-def test_daily_limit_does_not_apply_while_silent() -> None:
-    records, _ = replay_day_by_key(
-        FINAL, table(a=gate(SILENT, 2, 0)), [seg(D, "a", 1, NOT_DONE, [0.6]), seg(D, "a", 2, NOT_DONE, [0.6])]
+# ---- P7a 显式反馈：独立 7 天「负」冷却、「已做」屏蔽、撞车最高优先 ----
+
+
+def test_p7a_reject_sets_independent_seven_day_cooldown_not_shortened_by_natural_done() -> None:
+    """点击 P7a「负」后，立即抬高 offset 一步并设置 muted_until = D + 7d；
+    第 D+1..D+7 天即便用户天天自然完成，也绝不缩短冷却或削减 offset；第 D+7 晚自动清除到期冷却，D+8 恢复可提醒。"""
+
+    # Day D: 说了 + 自然做了，但在动作前点了「负」→ WRONG, offset=0.08, muted_until=D+7
+    s_neg = replace(seg(D, "a", 1, DONE, [0.80], said=True), feedback=(SaidFeedback("负", "option", at(100.5)),))
+    accounts, cur = _night(FINAL, starting_table(FINAL), [s_neg], day=D)
+    assert (accounts["a", 1].result, accounts["a", 1].counted, accounts["a", 1].said_after_start) == (
+        Result.WRONG,
+        True,
+        False,
     )
-    assert [records["a", k].account.result for k in (1, 2)] == [Result.MISPREDICTED] * 2
-    assert [records["a", k].account.counted for k in (1, 2)] == [True, True]
+    until = D + timedelta(days=7)
+    assert cur.gate_of("a") == gate(0.08, until)
+
+    # Day D+1 .. D+6：天天自然完成（高置信 0.90），白天一律第 3 关（SILENT），晚上冷却与偏移纹丝不动
+    for offset_days in range(1, 7):
+        day = D + timedelta(days=offset_days)
+        recs, cur = replay_day_by_key(FINAL, cur, [seg(day, "a", 1, DONE, [0.90])])
+        assert recs["a", 1].verdict is Verdict.SILENT
+        assert recs["a", 1].account.bucket is Bucket.SILENT
+        assert recs["a", 1].account.result is Result.UNCOUNTED
+        assert cur.gate_of("a") == gate(0.08, until)
+
+    # Day D+7（muted_until 当日）：白天仍在冷却期（第 3 关）；当晚结算后 muted_until <= D+7 到期自动清零，保留 offset=0.08
+    recs7, cur7 = replay_day_by_key(FINAL, cur, [seg(until, "a", 1, DONE, [0.90])])
+    assert recs7["a", 1].verdict is Verdict.SILENT
+    assert cur7.gate_of("a") == gate(0.08, None)
+
+    # Day D+8：解冻！把握 0.78 >= 0.70 + 0.08 可正常 SAY
+    day8 = until + timedelta(days=1)
+    recs8, cur8 = replay_day_by_key(FINAL, cur7, [seg(day8, "a", 1, DONE, [0.80])])
+    assert recs8["a", 1].verdict is Verdict.SAY
+    assert recs8["a", 1].account.result is Result.RIGHT
+    assert cur8.gate_of("a") == gate(0.0, None)
 
 
-def test_unknown_answer_and_fewer_than_five_is_gate_one() -> None:
-    records, _ = replay_day_by_key(FINAL, starting_table(FINAL), [seg(D, "a", 1, UNKNOWN, [0.9], natural=3)])
-    assert records["a", 1].verdict is Verdict.TOO_FEW
+def test_p7a_reject_auto_expires_even_if_machine_was_off_for_ten_days() -> None:
+    """离线 10 天没有跑换代：手里还是 D 当晚的表（muted_until = D+7），D+10 白天直接判断 day <= muted_until 为假，自动解冻。"""
+
+    muted = table(0.70, a=gate(0.08, D + timedelta(days=7)))
+    assert judge_open_segment(FINAL, muted, "a", 10, ((at(1.0), 0.85),), 0, day=D + timedelta(days=7)).verdict is Verdict.SILENT
+    assert judge_open_segment(FINAL, muted, "a", 10, ((at(1.0), 0.85),), 0, day=D + timedelta(days=8)).verdict is Verdict.SAY
+    assert judge_open_segment(FINAL, muted, "a", 10, ((at(1.0), 0.85),), 0, day=D + timedelta(days=10)).verdict is Verdict.SAY
 
 
-# ---- 线 ----
+def test_p7a_already_done_and_collision_precedence() -> None:
+    """显式撞车 > 「负」/「已做」 > 行为答案；「已做」与撞车均不算、不动 offset 也不设冷却。"""
 
+    last = table(0.70, a=gate(0.08))
+    # 已做 + NOT_DONE → UNCOUNTED，不动 offset
+    already_miss = replace(seg(D, "a", 1, NOT_DONE, [0.85], said=True), feedback=(SaidFeedback("已做", "option", at(100.5)),))
+    acc, tonight = _night(FINAL, last, [already_miss], day=D)
+    assert (acc["a", 1].result, acc["a", 1].counted, acc["a", 1].said_after_start) == (Result.UNCOUNTED, False, False)
+    assert tonight.gate_of("a") == gate(0.08)
 
-def test_steps_at_target_020() -> None:
-    _, tonight = replay_day_by_key(FINAL, starting_table(FINAL), [seg(D, "a", 1, NOT_DONE, [0.6])])
-    assert tonight.line - 0.55 == pytest.approx(0.016, abs=1e-15)
-    _, tonight = replay_day_by_key(FINAL, starting_table(FINAL), [seg(D, "a", 1, DONE, [0.6])])
-    assert tonight.line - 0.55 == pytest.approx(-0.004, abs=1e-15)
-
-
-def test_clamped_exactly_at_the_ceiling() -> None:
-    high = rules(start=0.94, daily_limit=None)
-    _, tonight = replay_day_by_key(high, starting_table(high), [seg(D, "a", k, NOT_DONE, [0.95]) for k in (1, 2)])
-    assert tonight.line == 0.95
-    _, tonight = replay_day_by_key(high, tonight, [seg(E, "a", 1, NOT_DONE, [0.96])])
-    assert tonight.line == 0.95
-
-
-def test_clamped_exactly_at_the_floor() -> None:
-    low = rules(floor=0.50, start=0.504, daily_limit=None)
-    _, tonight = replay_day_by_key(low, starting_table(low), [seg(D, "a", k, DONE, [0.6]) for k in (1, 2)])
-    assert tonight.line == 0.50
-
-
-def test_clamped_once_after_the_whole_night_not_per_segment() -> None:
-    high = rules(start=0.95, daily_limit=None)
-    segments = [seg(D, "a", 1, NOT_DONE, [0.96])] + [seg(D, "b", k, DONE, [0.96]) for k in (1, 2, 3, 4, 5)]
-    _, tonight = replay_day_by_key(high, starting_table(high), segments)
-    assert tonight.line == _line(0.95, [False] + [True] * 5)  # 每段夹会是 0.93
-    assert tonight.line == pytest.approx(0.946, abs=1e-12)
-
-
-def test_the_line_adds_segment_by_segment_in_word_and_number_order() -> None:
-    """线按（词，段号）的先后一段一段加：起步 0.468、目标 0.20，a 没做、b 没做、c 做了，一路是 0.484、0.5、0.496，
-    都在 [0.40, 0.95] 里不会被夹。按这个次序加出 0.496；倒过来加、先加做了的再加没做的，都是 0.49600000000000005
-    （线跨过 0.5 时浮点的进位不同）。"""
-
-    low = rules(floor=0.40, start=0.468, daily_limit=None)
-    segments = [seg(D, "c", 1, DONE, [0.6]), seg(D, "b", 1, NOT_DONE, [0.6]), seg(D, "a", 1, NOT_DONE, [0.6])]
-    records, tonight = replay_day_by_key(low, starting_table(low), segments)
-    assert [records[word, 1].account.counted for word in "abc"] == [True, True, True]
-    assert tonight.line == 0.496
-    assert _line(0.468, [True, False, False]) == 0.49600000000000005  # 例子真能分出次序
-
-
-def test_daytime_uses_the_line_fixed_for_the_day() -> None:
-    segments = [seg(D, "a", 1, NOT_DONE, [0.56]), seg(D, "b", 1, NOT_DONE, [0.56])]
-    records, tonight = replay_day_by_key(FINAL, starting_table(FINAL), segments)
-    assert (records["a", 1].verdict, records["b", 1].verdict) == (Verdict.SAY, Verdict.SAY)
-    records, _ = replay_day_by_key(FINAL, tonight, [seg(E, "a", 1, NOT_DONE, [0.56])])
-    assert records["a", 1].verdict is Verdict.BELOW_LINE
-
-
-def test_segments_failing_gate_one_stay_off_the_line() -> None:
-    _, tonight = replay_day_by_key(FINAL, starting_table(FINAL), [seg(D, "a", 1, NOT_DONE, [0.9], natural=4)])
-    assert tonight.line == 0.55
-
-
-def test_a_night_with_nothing_on_the_line_keeps_the_line() -> None:
-    last_night = table(line=0.61)
-    _, tonight = replay_day_by_key(
-        FINAL, last_night, [seg(D, "a", 1, NOT_DONE, [0.6]), seg(D, "b", 1, DONE, [0.9], natural=0)]
+    # 撞车 + 负 → 撞车优先，UNCOUNTED 且显式 said_after_start=True，不设冷却、不抬 offset
+    collision = replace(
+        seg(D, "a", 1, DONE, [0.85], said=True),
+        said_after_start=True,
+        feedback=(SaidFeedback("负", "option", at(100.5)),),
     )
-    assert tonight.line == 0.61
+    acc2, tonight2 = _night(FINAL, last, [collision], day=D)
+    assert (acc2["a", 1].result, acc2["a", 1].counted, acc2["a", 1].said_after_start) == (Result.UNCOUNTED, False, True)
+    assert tonight2.gate_of("a") == gate(0.08, None)
+
+    # 晚于行为开始的「负」被忽略，按 DONE 算 RIGHT
+    late_neg = replace(seg(D, "a", 1, DONE, [0.85], said=True), feedback=(SaidFeedback("负", "option", at(105.0)),))
+    acc3, tonight3 = _night(FINAL, last, [late_neg], day=D)
+    assert (acc3["a", 1].result, acc3["a", 1].counted) == (Result.RIGHT, True)
+    assert tonight3.gate_of("a") == gate(0.0, None)
 
 
-# ---- 几件事、开头的日子 ----
+def test_p7a_reject_with_zero_cooldown_raises_offset_without_muting() -> None:
+    no_cd = rules(reject_cooldown_days=0)
+    s_neg = replace(seg(D, "a", 1, DONE, [0.80], said=True), feedback=(SaidFeedback("负", "option", at(100.5)),))
+    _, tonight = _night(no_cd, starting_table(no_cd), [s_neg], day=D)
+    assert tonight.gate_of("a") == gate(0.08, None)
 
 
-def test_three_words_reaching_the_line_together_are_independent_of_order() -> None:
-    segments = [seg(D, word, 1, answer, [0.6]) for word, answer in (("c", NOT_DONE), ("a", DONE), ("b", NOT_DONE))]
+# ---- 一天上限、开段就结束、事实优先、边界与序列化 ----
+
+
+def test_daily_limit_and_never_open_segments() -> None:
+    segments = [seg(D, "a", 1, DONE, [0.95], zero=True), seg(D, "a", 2, DONE, [0.80]), seg(D, "a", 3, NOT_DONE, [0.80])]
     records, tonight = replay_day_by_key(FINAL, starting_table(FINAL), segments)
-    assert {records[word, 1].verdict for word in "abc"} == {Verdict.SAY}
-    shuffler = random.Random(3)
-    for _ in range(5):
-        shuffler.shuffle(segments)
-        assert replay_day_by_key(FINAL, starting_table(FINAL), segments) == (records, tonight)
-    assert tonight.words == {"a": gate(REMIND, 0), "b": gate(REMIND, 1), "c": gate(REMIND, 1)}
+    assert records["a", 1].daytime is None and records["a", 1].account.bucket is Bucket.NEVER_OPEN
+    assert records["a", 2].verdict is Verdict.SAY and records["a", 2].account.result is Result.RIGHT
+    assert records["a", 3].verdict is Verdict.DAILY_LIMIT and records["a", 3].account.bucket is Bucket.DAILY_LIMIT
+    assert tonight.gate_of("a") == gate(0.0)
 
 
-def test_the_day_the_word_reaches_five() -> None:
-    every = [seg(D, "a", 1, DONE, [0.9], natural=4), seg(E, "a", 1, NOT_DONE, [0.9], natural=5)]
-    records, lines, states = replay(FINAL, every)
-    assert [item.verdict for item in records] == [Verdict.TOO_FEW, Verdict.SAY]
-    assert lines == {D: 0.55, E: 0.55}
-    assert (states[D], states[E]) == ({}, {"a": gate(REMIND, 1)})
+def test_muted_in_morning_but_said_goes_by_fact_and_keeps_active_cooldown() -> None:
+    until = D + timedelta(days=5)
+    last = table(0.70, a=gate(0.08, until))
+    # 说了但行为 DONE：不削减 offset，不打破冷却
+    acc_r, t_r = _night(FINAL, last, [seg(D, "a", 1, DONE, [0.85], said=True)], day=D)
+    assert acc_r["a", 1].result is Result.RIGHT and t_r.gate_of("a") == gate(0.08, until)
+    # 说了但行为 NOT_DONE：照常抬 offset，保留冷却
+    acc_w, t_w = _night(FINAL, last, [seg(D, "a", 1, NOT_DONE, [0.85], said=True)], day=D)
+    assert acc_w["a", 1].result is Result.WRONG and t_w.gate_of("a") == gate(0.16, until)
+
+
+def test_daytime_checks_in_the_order_one_two_four_three() -> None:
+    muted = table(0.70, a=gate(0.08, D + timedelta(days=3)))
+    # a 生效门槛 = 0.78
+    assert judge_open_segment(FINAL, muted, "a", 4, ((at(1.0), 0.90),), 1, day=D).verdict is Verdict.TOO_FEW
+    assert judge_open_segment(FINAL, muted, "a", 5, ((at(1.0), 0.75),), 1, day=D).verdict is Verdict.BELOW_LINE
+    limited = judge_open_segment(FINAL, muted, "a", 5, ((at(1.0), 0.78),), 1, day=D)
+    assert (limited.verdict, limited.reached_at, limited.confidence) == (Verdict.DAILY_LIMIT, at(1.0), 0.78)
+    assert judge_open_segment(FINAL, muted, "a", 5, ((at(1.0), 0.78),), 0, day=D).verdict is Verdict.SILENT
+    assert judge_open_segment(FINAL, muted, "b", 5, ((at(1.0), 0.70),), 0, day=D).verdict is Verdict.SAY
+
+
+def test_target_change_takes_effect_in_tonights_table() -> None:
+    strict = rules(target=0.15)
+    _, tonight = replay_day_by_key(strict, starting_table(FINAL), [seg(D, "a", 1, DONE, [0.72])])
+    assert (tonight.target, tonight.line) == (0.15, 0.75)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"target": 0.30},
+        {"target": math.nan},
+        {"ceiling": 0.69},
+        {"ceiling": 1.0},
+        {"offset_step": -0.01},
+        {"offset_step": 1.0},
+        {"offset_cap": -0.01},
+        {"offset_cap": 1.0},
+        {"min_occurrences": -1},
+        {"reject_cooldown_days": -1},
+        {"daily_limit": 0},
+    ],
+)
+def test_bad_rules_are_refused(bad: dict[str, Any]) -> None:
+    with pytest.raises(WeightsError):
+        rules(**bad)
+
+
+def test_empty_duplicate_multi_day_and_immutability() -> None:
+    start = starting_table(FINAL)
+    assert judge_open_segment(FINAL, start, "a", 10, (), 0, day=D).verdict is Verdict.BELOW_LINE
+    night = settle_gate_day(FINAL, start, [], day=D)
+    assert (night.accounts, night.table) == ((), start)
+    with pytest.raises(WeightsError):
+        settle_gate_day(FINAL, start, [seg(D, "a", 1, DONE, [0.8]), seg(D, "a", 1, NOT_DONE, [0.8])])
+    with pytest.raises(WeightsError):
+        settle_gate_day(FINAL, start, [seg(D, "a", 1, DONE, [0.8]), seg(E, "b", 1, NOT_DONE, [0.8])])
+    with pytest.raises(FrozenInstanceError):
+        start.line = 0.8  # type: ignore[misc]
+
+
+def test_resolve_feedback_priority_and_cutoff() -> None:
+    t1, t2, t3 = at(10), at(20), at(30)
+    assert resolve_feedback([SaidFeedback("中", "option", t1)], behavior_done=NOT_DONE, ended_at=t3) is None
+    picked = resolve_feedback(
+        [SaidFeedback("正", "model", t1), SaidFeedback("负", "option", t2)], behavior_done=NOT_DONE, ended_at=t3
+    )
+    assert picked is not None and picked.polarity == "负" and picked.source == "option"
+    assert resolve_feedback([SaidFeedback("负", "option", t3)], behavior_done=DONE, ended_at=t3) is None
 
 
 def _random_history() -> list[Any]:
     rnd = random.Random(7)
     every = []
-    for offset in range(40):
+    for offset in range(30):
         day = date(2026, 1, 1) + timedelta(days=offset)
         for word in "abcd":
             count = rnd.randint(1, 3)
             for number in range(1, count + 1):
                 answer = rnd.choice([DONE, DONE, NOT_DONE, UNKNOWN]) if number == count else DONE
-                confidences = [round(rnd.uniform(0.3, 0.95), 3) for _ in range(rnd.randint(1, 4))]
+                confidences = [round(rnd.uniform(0.4, 0.96), 3) for _ in range(rnd.randint(1, 4))]
                 reach = len(confidences) - 1 if rnd.random() < 0.1 and answer is DONE else None
                 zero = number == 1 and answer is DONE and rnd.random() < 0.1
                 every.append(
@@ -445,13 +333,10 @@ def _random_history() -> list[Any]:
 
 @pytest.mark.parametrize(
     ("gate_rules", "switch"),
-    [(FINAL, True), (EACH, True), (rules(target=0.15, start=0.67), True), (FINAL, False)],
-    ids=["final", "each", "t015-s067", "off"],
+    [(FINAL, True), (EACH, True), (rules(target=0.15), True), (FINAL, False)],
+    ids=["final", "each", "t015", "off"],
 )
 def test_the_table_survives_a_round_trip_through_plain_dicts_every_night(gate_rules: Any, switch: bool) -> None:
-    """表每晚转成普通的字典、写成 JSON 再读回，第二天接着用，不丢东西：一天一天这样喂出来的每段结果和每晚的表，
-    和表一直留在内存里一口气走到底的相同（场景 n）。两边是同一套算法，所以它不证明算法对，只证明表经字典读回不变。"""
-
     every = _random_history()
     records, lines, states = replay(gate_rules, every, switch)
     by_day: dict[date, list[Any]] = {}
@@ -469,456 +354,141 @@ def test_the_table_survives_a_round_trip_through_plain_dicts_every_night(gate_ru
             verdict = None
             if switch and not never_open(item):
                 verdict = judge_open_segment(
-                    gate_rules, last_night, item.word, item.natural_count, item.moments, taken.get(item.word, 0)
+                    gate_rules,
+                    last_night,
+                    item.word,
+                    item.natural_count,
+                    item.moments,
+                    taken.get(item.word, 0),
+                    day=item.day,
                 )
             said = verdict is not None and verdict.verdict is Verdict.SAY
             taken[item.word] = taken.get(item.word, 0) + int(said)
             verdicts.append(verdict)
             with_said.append(replace(item, said=said))
-        night = settle_gate_day(gate_rules, last_night, with_said)
+        night = settle_gate_day(gate_rules, last_night, with_said, day=day)
         _, tonight = replay_day(gate_rules, last_night, by_day[day], switch)
         assert night.table == tonight
         assert night.table.words == states[day]
         again += [(verdict, account) for verdict, account in zip(verdicts, night.accounts, strict=True)]
         stored = json.dumps(table_to_plain(night.table))
     assert again == [(item.daytime, item.account) for item in records]
-    assert {item.account.bucket for item in records} >= (
-        {Bucket.NEVER_OPEN, Bucket.TOO_FEW, Bucket.BELOW_LINE}
-        | ({Bucket.SAID, Bucket.SILENT} if switch else {Bucket.NOT_TAKEN})
-        | ({Bucket.DAILY_LIMIT} if switch and gate_rules.daily_limit is not None else set())
-    )
 
 
-# ---- 一开段就结束的段 ----
+# ── 4 模型复核发现的门禁边界回归（Helium #2、Codex P0-2/P1-4/P1-5/P1-6、浮点漂移） ──
 
 
-def test_never_open_segments_are_not_judged_off_the_line_and_take_no_slot() -> None:
-    records, tonight = replay_day_by_key(
-        FINAL,
-        table(a=gate(REMIND, 1)),
-        [seg(D, "a", 1, DONE, [0.9], zero=True), seg(D, "a", 2, NOT_DONE, [0.6])],
-    )
-    first = records["a", 1]
-    assert (first.daytime, first.account.said, first.account.bucket, first.account.counted, first.account.result) == (
-        None,
-        False,
-        Bucket.NEVER_OPEN,
-        False,
-        None,
-    )
-    assert (records["a", 2].verdict, records["a", 2].account.result) == (Verdict.SAY, Result.WRONG)
-    assert tonight.words["a"] == gate(SILENT, 2, 0)
-    assert tonight.line == 0.55 + 0.02 * (1.0 - 0.20)
+def test_same_day_unsaid_done_never_cancels_same_day_said_wrong_or_reject() -> None:
+    """回归 Helium #2：同日第 1 段说错（或无冷却「负」）抬高 offset 后，第 2 段未说自然 DONE 绝不抵消当晚惩罚。"""
+
+    no_cd = rules(reject_cooldown_days=0)
+    s1_neg = replace(seg(D, "a", 1, DONE, [0.80], said=True), feedback=(SaidFeedback("负", "option", at(100.5)),))
+    s2_unsaid = seg(D, "a", 2, DONE, [0.85], said=False)
+    _, tonight = _night(no_cd, starting_table(no_cd), [s1_neg, s2_unsaid], day=D)
+    assert tonight.gate_of("a") == gate(0.08, None)
+
+    s1_miss = seg(D, "b", 1, NOT_DONE, [0.80], said=True)
+    s2_done = seg(D, "b", 2, DONE, [0.85], said=False)
+    _, tonight2 = _night(FINAL, starting_table(FINAL), [s1_miss, s2_done], day=D)
+    assert tonight2.gate_of("b") == gate(0.08, None)
 
 
-def test_never_open_segments_while_silent_do_not_count() -> None:
-    records, tonight = replay_day_by_key(FINAL, table(a=gate(SILENT, 2, 1)), [seg(D, "a", 1, DONE, [0.9], zero=True)])
-    assert (records["a", 1].account.bucket, tonight.words["a"], tonight.line) == (
-        Bucket.NEVER_OPEN,
-        gate(SILENT, 2, 1),
-        0.55,
-    )
+def test_g7_parity_behavioral_offset_requires_min_occurrences_and_pre_action_base_hit() -> None:
+    """回归 Codex P1-4：与 G7 实验一致，行为偏移更新要求自然次数达标且事前概率达基准线；显式「负」仍无条件生效。"""
+
+    last = table(0.70, a=gate(0.16), b=gate(0.16), c=gate(0.0))
+    # a: SAID + DONE 但夜间重建事前最高概率仅 0.50 < 0.70 → 记账 RIGHT，但不回调 offset
+    s_low = seg(D, "a", 1, DONE, [0.50], said=True)
+    # b: 自然次数 4 < 5，SAID + NOT_DONE → 记账 WRONG，但不抬高行为 offset
+    s_few = seg(D, "b", 1, NOT_DONE, [0.80], natural=4, said=True)
+    # c: 自然次数 4 < 5，但收到显式 P7a「负」→ 必须抬高 offset 并设 7 天冷却
+    s_neg = replace(seg(D, "c", 1, DONE, [0.50], natural=4, said=True), feedback=(SaidFeedback("负", "option", at(100.5)),))
+    acc, tonight = _night(FINAL, last, [s_low, s_few, s_neg], day=D)
+    assert (acc["a", 1].result, acc["b", 1].result, acc["c", 1].result) == (Result.RIGHT, Result.WRONG, Result.WRONG)
+    assert tonight.gate_of("a") == gate(0.16)
+    assert tonight.gate_of("b") == gate(0.16)
+    assert tonight.gate_of("c") == gate(0.08, D + timedelta(days=7))
 
 
-def test_never_open_segments_are_skipped_even_when_recorded_as_said() -> None:
-    accounts, tonight = _night(
+def test_unplaced_reject_feedback_still_applies_offset_and_cooldown() -> None:
+    """回归 Codex P0-2：未挂段（如 0 宽末段）的有效显式「负」反馈仍写入 offset 与 7 天冷却。"""
+
+    z_seg = seg(D, "a", 2, NOT_DONE, [0.80], zero=True, said=False)
+    night = settle_gate_day(
         FINAL,
         starting_table(FINAL),
-        [seg(D, "a", 1, NOT_DONE, [0.9], zero=True, said=True), seg(D, "a", 2, NOT_DONE, [0.6], said=True)],
+        [z_seg],
+        day=D,
+        unplaced_feedback=[("a", (SaidFeedback("负", "option", at(200.5)),))],
     )
-    assert (accounts["a", 1].bucket, accounts["a", 1].counted, accounts["a", 1].result) == (
-        Bucket.NEVER_OPEN,
-        False,
-        None,
+    assert night.accounts[0].bucket is Bucket.NEVER_OPEN
+    assert night.table.gate_of("a") == gate(0.08, D + timedelta(days=7))
+
+
+def test_shrinking_offset_cap_clamps_immediately_and_near_one_cap_never_overflows() -> None:
+    """回归 Helium + Codex P1-5：调小 ``offset_cap`` 当晚即夹紧历史偏移；接近 1 的步长/上限舍入绝不溢出至 1.0。"""
+
+    last = table(0.70, a=gate(0.16))
+    zero_cap = rules(offset_cap=0.0)
+    assert _night(zero_cap, last, [], day=D)[1].words == {}
+    assert _night(zero_cap, last, [seg(D, "a", 1, DONE, [0.85], said=True)], day=D)[1].words == {}
+    assert _night(zero_cap, last, [seg(D, "a", 1, NOT_DONE, [0.85], said=True)], day=D)[1].words == {}
+
+    near_one = rules(offset_step=0.99999999999, offset_cap=0.99999999999)
+    _, tonight = _night(near_one, starting_table(near_one), [seg(D, "a", 1, NOT_DONE, [0.80], said=True)], day=D)
+    assert tonight.gate_of("a").offset == 0.99999999999
+
+
+def test_threshold_of_avoids_ieee754_drift_and_reject_never_shortens_cooldown_and_dst_fallback_opens() -> None:
+    """回归浮点漂移（0.7+0.08==0.78）、SAID+UNKNOWN、重复「负」不缩短冷却、option 早于 model 及 DST 回拨段。"""
+
+    assert table(0.70, a=gate(0.08)).threshold_of("a") == 0.78
+    # SAID + UNKNOWN 不改 offset
+    acc_u, t_u = _night(FINAL, table(0.70, a=gate(0.08)), [seg(D, "a", 1, UNKNOWN, [0.80], said=True)], day=D)
+    assert (acc_u["a", 1].result, acc_u["a", 1].counted, t_u.gate_of("a")) == (Result.UNCOUNTED, False, gate(0.08))
+    # 已有更晚冷却截止日时，较短冷却天的「负」绝不缩短原冷却
+    far_until = D + timedelta(days=10)
+    short_cd = rules(reject_cooldown_days=3)
+    s_neg = replace(seg(D, "a", 1, DONE, [0.80], said=True), feedback=(SaidFeedback("负", "option", at(100.5)),))
+    _, t_keep = _night(short_cd, table(0.70, a=gate(0.08, far_until)), [s_neg], day=D)
+    assert t_keep.gate_of("a") == gate(0.16, far_until)
+    # option 早于 model 也按 option 胜出
+    picked = resolve_feedback(
+        [SaidFeedback("负", "option", at(10)), SaidFeedback("正", "model", at(20))], behavior_done=NOT_DONE, ended_at=at(30)
     )
-    assert (accounts["a", 2].bucket, accounts["a", 2].result) == (Bucket.SAID, Result.WRONG)
-    assert tonight.words == {"a": gate(REMIND, 1)}
-    accounts, tonight = _night(FINAL, starting_table(FINAL), [seg(D, "a", 1, NOT_DONE, [0.9], zero=True, said=True)])
-    assert (accounts["a", 1].bucket, accounts["a", 1].counted, tonight.words) == (Bucket.NEVER_OPEN, False, {})
-
-
-# ---- 被提醒才做的 ----
-
-
-def test_done_after_a_reminder_counts_as_right_when_said() -> None:
-    """门禁的"做了"不管有没有被提醒：调用方把被提醒才做的段给成做了，说了就算说对、线往下放。"""
-
-    records, tonight = replay_day_by_key(FINAL, table(a=gate(REMIND, 1)), [seg(D, "a", 1, DONE, [0.6])])
-    assert (records["a", 1].account.result, records["a", 1].account.counted, tonight.words["a"], tonight.line) == (
-        Result.RIGHT,
-        True,
-        gate(REMIND, 0),
-        0.55 + 0.02 * (0.0 - 0.20),
-    )
-
-
-# ---- 事实和重算对不上 ----
-
-
-def test_silent_in_the_morning_but_said_goes_by_the_fact_and_later_segments_hit_the_limit() -> None:
-    accounts, tonight = _night(
-        FINAL,
-        table(a=gate(SILENT, 2, 1)),
-        [seg(D, "a", 1, DONE, [0.6], said=True), seg(D, "a", 2, DONE, [0.6], said=False)],
-    )
-    assert (accounts["a", 1].bucket, accounts["a", 1].result, accounts["a", 1].counted) == (
-        Bucket.SAID,
-        Result.RIGHT,
-        True,
-    )
-    assert (accounts["a", 2].bucket, accounts["a", 2].counted) == (Bucket.DAILY_LIMIT, False)
-    assert tonight.words["a"] == gate(SILENT, 0, 1)
-
-
-def test_silent_in_the_morning_but_said_wrong_stays_silent() -> None:
-    accounts, tonight = _night(FINAL, table(a=gate(SILENT, 2, 1)), [seg(D, "a", 1, NOT_DONE, [0.6], said=True)])
-    assert (accounts["a", 1].result, tonight.words["a"]) == (Result.WRONG, gate(SILENT, 3, 1))
-
-
-def test_said_but_below_the_line_and_too_few_still_on_the_line() -> None:
-    accounts, tonight = _night(FINAL, starting_table(FINAL), [seg(D, "a", 1, DONE, [0.3], natural=0, said=True)])
-    assert (accounts["a", 1].result, accounts["a", 1].counted, accounts["a", 1].before) == (Result.RIGHT, True, None)
-    assert tonight.line == 0.55 + 0.02 * (0.0 - 0.20)
-
-
-# ---- 取走时他已经开口去做了（规格第 24a 条）：答案照实是做了，说了、占一次，结果不算、不进线、不动状态 ----
-
-
-def _after_start(segment: Any) -> Any:
-    return replace(segment, said=True, said_after_start=True)
-
-
-def test_said_but_taken_after_he_started_is_uncounted_off_the_line_and_takes_the_slot() -> None:
-    accounts, tonight = _night(
-        FINAL,
-        table(a=gate(REMIND, 1)),
-        [_after_start(seg(D, "a", 1, DONE, [0.6])), seg(D, "a", 2, NOT_DONE, [0.6])],
-    )
-    first, second = accounts["a", 1], accounts["a", 2]
-    assert (first.said, first.bucket, first.result, first.counted, first.before) == (
-        True,
-        Bucket.SAID,
-        Result.UNCOUNTED,
-        False,
-        True,
-    )
-    assert (second.bucket, second.counted, second.result) == (Bucket.DAILY_LIMIT, False, None)
-    assert tonight == table(a=gate(REMIND, 1))
-
-
-def test_said_and_taken_before_he_started_is_still_right() -> None:
-    """同一段不带这个事实（取走早于他开始做）：照旧说对、进线、连错清零。"""
-
-    accounts, tonight = _night(FINAL, table(a=gate(REMIND, 1)), [seg(D, "a", 1, DONE, [0.6], said=True)])
-    assert (accounts["a", 1].result, accounts["a", 1].counted) == (Result.RIGHT, True)
-    assert tonight == table(_line(0.55, [True]), a=gate(REMIND, 0))
-
-
-def test_taken_after_he_started_only_changes_a_done_answer() -> None:
-    """这一格只认答案是做了的段：带着这个事实的没做、不知道照"说了的段"原来那几行走。"""
-
-    wrong, tonight = _night(FINAL, table(a=gate(REMIND, 1)), [_after_start(seg(D, "a", 1, NOT_DONE, [0.6]))])
-    assert (wrong["a", 1].result, wrong["a", 1].counted, tonight.words["a"]) == (Result.WRONG, True, gate(SILENT, 2))
-    unknown, tonight = _night(FINAL, table(a=gate(REMIND, 1)), [_after_start(seg(D, "a", 1, UNKNOWN, [0.6]))])
-    assert (unknown["a", 1].result, unknown["a", 1].counted, tonight) == (
-        Result.UNCOUNTED,
-        False,
-        table(a=gate(REMIND, 1)),
-    )
-
-
-def test_silent_in_the_morning_but_said_after_he_started_takes_the_slot_and_nothing_else() -> None:
-    accounts, tonight = _night(
-        FINAL,
-        table(a=gate(SILENT, 2, 1)),
-        [_after_start(seg(D, "a", 1, DONE, [0.6])), seg(D, "a", 2, DONE, [0.6])],
-    )
-    assert (accounts["a", 1].bucket, accounts["a", 1].result, accounts["a", 1].counted) == (
-        Bucket.SAID,
-        Result.UNCOUNTED,
-        False,
-    )
-    assert (accounts["a", 2].bucket, accounts["a", 2].counted) == (Bucket.DAILY_LIMIT, False)
-    assert tonight == table(a=gate(SILENT, 2, 1))
-
-
-def test_the_fact_defaults_to_not_after_start() -> None:
-    assert seg(D, "a", 1, DONE, [0.6], said=True).said_after_start is False
-
-
-def test_remind_in_the_morning_not_taken_with_unknown_answer() -> None:
-    accounts, tonight = _night(FINAL, starting_table(FINAL), [seg(D, "a", 1, UNKNOWN, [0.6], said=False)])
-    assert (
-        accounts["a", 1].bucket,
-        accounts["a", 1].result,
-        accounts["a", 1].counted,
-        tonight.line,
-        tonight.words,
-    ) == (
-        Bucket.NOT_TAKEN,
-        Result.UNCOUNTED,
-        False,
-        0.55,
-        {},
-    )
-
-
-# ---- 规矩、边界、输入 ----
-
-
-@pytest.mark.parametrize(
-    "bad",
-    [
-        {"step": math.nan},
-        {"step": math.inf},
-        {"target": 0.30},
-        {"target": math.nan},
-        {"start": math.nan},
-        {"floor": -math.inf},
-        {"start": 0.40},
-        {"ceiling": 1.0},
-        {"floor": 0.0},
-        {"floor": 0.6, "start": 0.55},
-        {"start": 0.96},
-        {"step": -0.01},
-        {"min_occurrences": -1},
-        {"misses_to_silence": 0},
-        {"hits_to_resume": 0},
-        {"daily_limit": 0},
-    ],
-)
-def test_bad_rules_are_refused(bad: dict[str, Any]) -> None:
-    with pytest.raises(WeightsError):
-        rules(**bad)
-
-
-@pytest.mark.parametrize(
-    "good",
-    [
-        {"target": 0.15},
-        {"target": 0.25},
-        {"min_occurrences": 0},
-        {"misses_to_silence": 1},
-        {"hits_to_resume": 1},
-        {"daily_limit": 2},
-        {"daily_limit": None},
-        {"step": 0},
-        {"floor": 0.55, "start": 0.55, "ceiling": 0.55},
-    ],
-)
-def test_good_rules_are_accepted(good: dict[str, Any]) -> None:
-    rules(**good)
-
-
-def test_starting_table_records_the_target_and_starts_the_line() -> None:
-    assert starting_table(rules(target=0.25, start=0.67)) == GateTable(target=0.25, line=0.67, words={})
-
-
-def test_gate_zero_one_miss_one_hit_two_a_day() -> None:
-    loose = rules(min_occurrences=0, misses_to_silence=1, hits_to_resume=1, daily_limit=2)
-    segments = [seg(D, "a", k, DONE, [0.6], natural=0) for k in (1, 2, 3)] + [
-        seg(D, "b", 1, NOT_DONE, [0.6], natural=0)
-    ]
-    records, tonight = replay_day_by_key(loose, starting_table(loose), segments)
-    assert [records["a", k].verdict for k in (1, 2, 3)] == [Verdict.SAY, Verdict.SAY, Verdict.DAILY_LIMIT]
-    assert tonight.words["b"] == gate(SILENT, 1, 0)  # 一次说错就进静默
-    records, tonight = replay_day_by_key(loose, tonight, [seg(E, "b", 1, DONE, [0.6], natural=0)])
-    assert (records["b", 1].account.result, tonight.words["b"]) == (Result.PREDICTED, gate(REMIND, 0, 0))
-
-
-def test_empty_inputs() -> None:
-    start = starting_table(FINAL)
-    assert judge_open_segment(FINAL, start, "a", 10, (), 0).verdict is Verdict.BELOW_LINE
-    night = settle_gate_day(FINAL, start, [])
-    assert (night.accounts, night.table) == ((), start)
-    assert replay_day(FINAL, start, []) == ([], start)
-    assert replay(FINAL, []) == ([], {}, {})
-
-
-def test_confidence_equal_to_the_line_reaches_it_and_the_first_reach_wins() -> None:
-    moments = ((at(1.0), 0.54), (at(2.0), 0.55), (at(3.0), 0.9))
-    verdict = judge_open_segment(FINAL, starting_table(FINAL), "a", 10, moments, 0)
-    assert (verdict.verdict, verdict.reached_at, verdict.confidence) == (Verdict.SAY, at(2.0), 0.55)
-
-
-def test_the_account_carries_the_first_moment_at_or_above_last_nights_line() -> None:
-    """账里的到线时刻和把握 = 按上一晚的线第一个不低于它的时刻（正好等于线也算）；没到线都是 ``None``；一开段就结束的段照算。"""
-
-    segments = [
-        seg(D, "a", 1, DONE, [0.54, 0.55, 0.9]),
-        seg(D, "b", 1, NOT_DONE, [0.3, 0.7, 0.8], natural=2),
-        seg(D, "c", 1, DONE, [0.4, 0.5]),
-        seg(D, "d", 1, DONE, [0.6], zero=True),
-    ]
-    accounts, _ = _night(FINAL, table(0.55), segments)
-    first = accounts["a", 1]
-    assert (first.reached_at, first.confidence, first.before) == (at(101.0), 0.55, True)
-    assert (accounts["b", 1].reached_at, accounts["b", 1].confidence) == (at(101.0), 0.7)
-    assert accounts["b", 1].bucket is Bucket.TOO_FEW
-    assert (accounts["c", 1].reached_at, accounts["c", 1].confidence, accounts["c", 1].before) == (None, None, None)
-    assert (accounts["d", 1].reached_at, accounts["d", 1].confidence) == (at(100.0), 0.6)
-    assert accounts["d", 1].bucket is Bucket.NEVER_OPEN
-    higher, _ = _night(FINAL, table(0.85), segments)
-    assert (higher["a", 1].reached_at, higher["a", 1].confidence) == (at(102.0), 0.9)
-
-
-def test_daytime_checks_in_the_order_one_two_four_three() -> None:
-    silent = table(a=gate(SILENT, 2, 0))
-    moments = ((at(1.0), 0.6),)
-    assert judge_open_segment(FINAL, silent, "a", 4, moments, 1).verdict is Verdict.TOO_FEW
-    assert judge_open_segment(FINAL, silent, "a", 5, ((at(1.0), 0.5),), 1).verdict is Verdict.BELOW_LINE
-    limited = judge_open_segment(FINAL, silent, "a", 5, moments, 1)
-    assert (limited.verdict, limited.reached_at, limited.confidence) == (Verdict.DAILY_LIMIT, at(1.0), 0.6)
-    assert judge_open_segment(FINAL, silent, "a", 5, moments, 0).verdict is Verdict.SILENT
-    assert judge_open_segment(FINAL, silent, "b", 5, moments, 0).verdict is Verdict.SAY
-
-
-def test_segment_numbers_out_of_order_give_the_same_result() -> None:
-    segments = [seg(D, "a", k, DONE if k < 3 else NOT_DONE, [0.6]) for k in (1, 2, 3)]
-    assert replay_day_by_key(EACH, starting_table(EACH), segments) == replay_day_by_key(
-        EACH, starting_table(EACH), segments[::-1]
-    )
-
-
-def test_duplicate_word_and_number_in_a_day_is_refused() -> None:
-    with pytest.raises(WeightsError):
-        settle_gate_day(FINAL, starting_table(FINAL), [seg(D, "a", 1, DONE, [0.6]), seg(D, "a", 1, NOT_DONE, [0.6])])
-
-
-def test_segments_from_more_than_one_day_are_refused() -> None:
-    with pytest.raises(WeightsError):
-        settle_gate_day(FINAL, starting_table(FINAL), [seg(D, "a", 1, DONE, [0.6]), seg(E, "b", 1, NOT_DONE, [0.6])])
-
-
-def test_tonights_table_records_tonights_target_and_the_line_carries_on() -> None:
-    lower = rules(target=0.15)
-    _, tonight = replay_day_by_key(lower, starting_table(FINAL), [seg(D, "a", 1, NOT_DONE, [0.6])])
-    assert (tonight.target, tonight.line) == (0.15, 0.55 + 0.02 * (1.0 - 0.15))
-
-
-def test_settling_never_changes_what_it_was_given() -> None:
-    last_night = table(a=gate(REMIND, 1), b=gate(SILENT, 2, 1))
-    before = table_to_plain(last_night)
-    segments = [seg(D, "a", 1, NOT_DONE, [0.6], said=True), seg(D, "b", 1, DONE, [0.6])]
-    kept = list(segments)
-    night = settle_gate_day(FINAL, last_night, segments)
-    assert table_to_plain(last_night) == before
-    assert segments == kept
-    assert night.table.words["a"] == gate(SILENT, 2, 0)
-    with pytest.raises(FrozenInstanceError):
-        last_night.line = 0.9  # type: ignore[misc]
-    with pytest.raises(TypeError):
-        last_night.words["c"] = gate()  # type: ignore[index]
-
-
-def test_table_refuses_bad_values() -> None:
-    cases: list[dict[str, Any]] = [
-        {"target": 0.3, "line": 0.55, "words": {}},
-        {"target": 0.2, "line": math.nan, "words": {}},
-        {"target": 0.2, "line": 0.55, "words": {"": gate()}},
-    ]
-    for bad in cases:
-        with pytest.raises(WeightsError):
-            GateTable(**bad)
-    with pytest.raises(WeightsError):
-        WordGate(mode=REMIND, misses=-1, hits=0)
-
-
-def test_segment_moments_are_frozen_inside_too() -> None:
-    """时刻传进来是列表套列表也冻结成元组套元组：构造以后改不了把握。"""
-
-    raw: Any = [[at(100.0), 0.6]]
-    item = replace(seg(D, "a", 1, NOT_DONE, [0.6]), moments=raw)
-    assert item.moments == ((at(100.0), 0.6),)
-    with pytest.raises(TypeError):
-        item.moments[0][1] = 0.4  # type: ignore[index]
-    assert settle_gate_day(FINAL, starting_table(FINAL), [item]).accounts[0].bucket is Bucket.NOT_TAKEN
-
-
-# ---- P7a（D4_P7a_spec）：显式用户反馈解耦状态机 ----
-
-
-def test_p7a_ce1_explicit_reject_with_later_natural_done_is_wrong_and_raises_line() -> None:
-    """CE1：用户明确拒绝「负」后当天自然做了 → 门禁仍判 WRONG、推高 line、累加 misses，且非撞车。"""
-
-    s = replace(
-        seg(D, "a", 1, DONE, [0.6], starts=500.0, said=True),
-        feedback=(SaidFeedback("负", "option", at(105.0)),),
-    )
-    accounts, tonight = _night(FINAL, table(0.55, a=gate(REMIND, 1)), [s])
-    acc = accounts["a", 1]
-    assert (acc.result, acc.counted, acc.said_after_start) == (Result.WRONG, True, False)
-    assert tonight.line == pytest.approx(0.55 + 0.02 * (1.0 - 0.20))
-    assert tonight.words["a"] == gate(SILENT, 2, 0)
-
-
-def test_p7a_ce2_already_done_offline_is_uncounted_without_moving_line_or_flagging_collision() -> None:
-    """CE2：用户回应「已做」（无论行为侧 NOT_DONE 还是后续 DONE）→ UNCOUNTED、不动 line/misses、绝不记撞车。"""
-
-    for answer in (NOT_DONE, DONE):
-        s = replace(
-            seg(D, "a", 1, answer, [0.6], starts=500.0, said=True),
-            feedback=(SaidFeedback("已做", "option", at(105.0)),),
+    assert picked is not None and picked.source == "option" and picked.polarity == "负"
+
+    # DST 回拨小时（America/New_York 2026-11-01 01:40 fold=0 -> 01:10 fold=1，真实 30 分钟）：绝不误判为 NEVER_OPEN
+    ny = ZoneInfo("America/New_York")
+    fall_day = date(2026, 11, 1)
+    t0 = datetime(2026, 11, 1, 1, 40, tzinfo=ny, fold=0)
+    t1 = datetime(2026, 11, 1, 1, 10, tzinfo=ny, fold=1)
+    dst_seg = GateSegment("a", fall_day, 1, t0, t1, DONE, 10, ((t0, 0.80),), said=True)
+    acc_dst, _ = _night(FINAL, starting_table(FINAL), [dst_seg], day=fall_day)
+    assert (acc_dst["a", 1].bucket, acc_dst["a", 1].result) == (Bucket.SAID, Result.RIGHT)
+
+
+def test_two_pass_same_day_penalty_isolation_for_unplaced_reject_and_order_symmetry() -> None:
+    """回归 Helium + Hydrogen P0：未挂段 0 宽「负」与同日后段未说 DONE、以及前段未说 DONE + 后段 SAID+WRONG 均绝不抵消同日惩罚。"""
+
+    # 1. Seg 1 0 宽未挂段「负」+ Seg 2 未说 DONE（cd=0 与 cd=7）：0.16 → 0.24（不回落）
+    z1 = seg(D, "a", 1, UNKNOWN, [0.80], zero=True, said=False)
+    s2 = seg(D, "a", 2, DONE, [0.85], said=False)
+    for cd in (0, 7):
+        r = rules(reject_cooldown_days=cd)
+        night = settle_gate_day(
+            r, table(0.70, a=gate(0.16)), [z1, s2], day=D, unplaced_feedback=[("a", (SaidFeedback("负", "option", at(100.5)),))]
         )
-        accounts, tonight = _night(FINAL, table(0.55, a=gate(REMIND, 1)), [s])
-        acc = accounts["a", 1]
-        assert (acc.result, acc.counted, acc.said_after_start) == (Result.UNCOUNTED, False, False)
-        assert tonight.line == 0.55 and tonight.words["a"] == gate(REMIND, 1)
-
-
-def test_p7a_ce4_option_overrides_model_regardless_of_timestamp_order() -> None:
-    """CE4：固定选项 ``option`` 严格优先于模型判出 ``model``，忽略「中」，同档按 UTC 取最早。"""
-
-    # model="正" 更早 vs option="负" 更晚 -> option="负" 胜出（推高 line）
-    s1 = replace(
-        seg(D, "a", 1, DONE, [0.6], starts=500.0, said=True),
-        feedback=(SaidFeedback("正", "model", at(105.0)), SaidFeedback("负", "option", at(106.0))),
+        assert night.table.gate_of("a").offset == 0.24
+    # 即使已在 offset_cap=0.30 且后续有 2 段未说 DONE，也死守 0.30 不掉到 0.22
+    s3 = seg(D, "a", 3, DONE, [0.85], said=False)
+    at_cap = settle_gate_day(
+        FINAL, table(0.70, a=gate(0.30)), [z1, s2, s3], day=D, unplaced_feedback=[("a", (SaidFeedback("负", "option", at(100.5)),))]
     )
-    accounts, tonight = _night(FINAL, table(0.55), [s1])
-    assert accounts["a", 1].result is Result.WRONG and tonight.line > 0.55
+    assert at_cap.table.gate_of("a") == gate(0.30, D + timedelta(days=7))
 
-    # model="负" 更早 vs option="已做" 更晚 -> option="已做" 胜出（UNCOUNTED，不动 line）
-    s2 = replace(
-        seg(D, "a", 1, NOT_DONE, [0.6], starts=500.0, said=True),
-        feedback=(SaidFeedback("负", "model", at(105.0)), SaidFeedback("已做", "option", at(106.0))),
-    )
-    accounts, tonight = _night(FINAL, table(0.55), [s2])
-    assert accounts["a", 1].result is Result.UNCOUNTED and tonight.line == 0.55
-
-    # 「中」忽略；同档按最早时刻胜出
-    eff = resolve_feedback(
-        (
-            SaidFeedback("中", "option", at(101.0)),
-            SaidFeedback("正", "option", at(109.0)),
-            SaidFeedback("负", "option", at(104.0)),
-        ),
-        behavior_done=DONE,
-        ended_at=at(500.0),
-    )
-    assert eff is not None and (eff.source, eff.polarity, eff.at) == ("option", "负", at(104.0))
-
-
-def test_p7a_ce5_response_at_or_after_behavior_start_is_ignored_and_true_collision_is_explicit() -> None:
-    """CE5：DONE 行为开始及之后到达的晚回应被忽略（保持 timely RIGHT 降线）；真撞车显式记 ``said_after_start=True``。"""
-
-    for late_polarity in ("负", "已做"):
-        for late_at in (at(500.0), at(520.0)):
-            s = replace(
-                seg(D, "a", 1, DONE, [0.6], starts=500.0, said=True),
-                feedback=(SaidFeedback(late_polarity, "option", late_at),),
-            )
-            accounts, tonight = _night(FINAL, table(0.55, a=gate(REMIND, 1)), [s])
-            acc = accounts["a", 1]
-            assert (acc.result, acc.counted, acc.said_after_start) == (Result.RIGHT, True, False)
-            assert tonight.line < 0.55 and tonight.words["a"] == gate(REMIND, 0)
-
-    # 真撞车（即使带着晚回应）：UNCOUNTED、不动 line、显式 said_after_start=True
-    coll = replace(
-        seg(D, "a", 1, DONE, [0.6], starts=500.0, said=True),
-        said_after_start=True,
-        feedback=(SaidFeedback("负", "option", at(520.0)),),
-    )
-    accounts, tonight = _night(FINAL, table(0.55, a=gate(REMIND, 1)), [coll])
-    acc = accounts["a", 1]
-    assert (acc.result, acc.counted, acc.said_after_start) == (Result.UNCOUNTED, False, True)
-    assert tonight.line == 0.55 and tonight.words["a"] == gate(REMIND, 1)
+    # 2. Seg 1 未说 DONE + Seg 2 SAID+WRONG（与先错后未说对称）：0.16 → 0.24
+    u1 = seg(D, "a", 1, DONE, [0.85], said=False)
+    w2 = seg(D, "a", 2, NOT_DONE, [0.85], said=True)
+    _, tonight = _night(FINAL, table(0.70, a=gate(0.16)), [u1, w2], day=D)
+    assert tonight.gate_of("a") == gate(0.24)

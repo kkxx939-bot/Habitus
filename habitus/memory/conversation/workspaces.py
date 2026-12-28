@@ -34,15 +34,17 @@ from habitus.memory.conversation.workspace_ledger import (
     check_conflicts,
     decode_ledger,
     merge_intervals,
+    overflow_affects_policy,
     prune_ledger,
     resolve_batch_entries,
     single_workspace_for_range,
-    state_at_sequence,
+    verify_range_from_ledger,
 )
 from habitus.pre.conversation.messages.model import ConversationBatch
 
 _MAX_DELIVERY_IDS = 256
 _MAX_LEDGER_SCAN = 20_000
+_MIN_READ_ENVELOPE_BYTES = 1_024
 
 
 class ConversationWorkspaceStore:
@@ -60,6 +62,7 @@ class ConversationWorkspaceStore:
         self.layout = layout
         self.path_lock = path_lock
         self.max_file_bytes = max_file_bytes
+        self._read_max_bytes = max(max_file_bytes, _MIN_READ_ENVELOPE_BYTES)
         self.lock_ttl_seconds = lock_ttl_seconds
         self.lock_wait_timeout_seconds = lock_wait_timeout_seconds
 
@@ -81,7 +84,7 @@ class ConversationWorkspaceStore:
         if not regular_file_exists(path, artifact_root=self.layout.root):
             return None
         try:
-            encoded = read_regular_bytes(path, artifact_root=self.layout.root, max_bytes=self.max_file_bytes)
+            encoded = read_regular_bytes(path, artifact_root=self.layout.root, max_bytes=self._read_max_bytes)
         except (OSError, DurablePathIntegrityError, ValueError) as exc:
             raise ConversationWorkspaceError(f"cannot read workspace ledger: {exc}") from exc
         return decode_ledger(encoded, expected=address)
@@ -133,6 +136,7 @@ class ConversationWorkspaceStore:
             merge_intervals([*current.intervals, *additions]),
             known_hist,
             current.retired_had_foreign_or_unscoped,
+            current.known_workspaces_truncated,
         )
         return self._write_bounded(address, updated)
 
@@ -184,13 +188,7 @@ class ConversationWorkspaceStore:
             return RangeScopeVerdict(False, None, 0, True)
         if ledger is None:
             return RangeScopeVerdict(False, None, 0, False)
-        if ledger.overflowed:
-            return RangeScopeVerdict(False, None, ledger.revision, True)
-        if any(state_at_sequence(ledger, seq) is None for seq in range(start_seq, end_seq + 1)):
-            return RangeScopeVerdict(False, None, ledger.revision, True)
-        ws = single_workspace_for_range(ledger, start_seq, end_seq)
-        allowed = ws is not None and ws == policy.workspace
-        return RangeScopeVerdict(allowed, ws if allowed else None, ledger.revision, False)
+        return verify_range_from_ledger(ledger, start_seq, end_seq, policy)
 
     def resolve_range_workspace(self, address: ConversationAddress, start_seq: int, end_seq: int) -> str | None:
         try:
@@ -206,9 +204,12 @@ class ConversationWorkspaceStore:
             return (), False
         matched: list[ConversationAddress] = []
         degraded = False
-        for ledger in _iter_ledgers(self.workspaces_root(), self.layout.root, self.max_file_bytes, before_date=None):
-            if ledger is None or ledger.overflowed:
+        for ledger in _iter_ledgers(self.workspaces_root(), self.layout.root, self._read_max_bytes, before_date=None):
+            if ledger is None:
                 degraded = True
+            elif ledger.overflowed:
+                if overflow_affects_policy(ledger, policy):
+                    degraded = True
             elif policy.workspace in ledger.known_workspaces():
                 matched.append(ConversationAddress(ledger.conversation_id, ledger.started_on))
         return tuple(matched), degraded
@@ -221,20 +222,24 @@ class ConversationWorkspaceStore:
     ) -> tuple[bool, bool]:
         if policy.mode is not WorkspaceScopeMode.STRICT_WORKSPACE or policy.workspace is None:
             return False, False
+        found = False
         degraded = False
         for ledger in _iter_ledgers(
-            self.workspaces_root(), self.layout.root, self.max_file_bytes, before_date=cutoff_date
+            self.workspaces_root(), self.layout.root, self._read_max_bytes, before_date=cutoff_date
         ):
-            if ledger is None or ledger.overflowed:
+            if ledger is None:
                 degraded = True
-            elif policy.workspace in ledger.known_workspaces():
+            elif ledger.overflowed:
+                if overflow_affects_policy(ledger, policy):
+                    degraded = True
+            elif not found and policy.workspace in ledger.known_workspaces():
                 if has_summary_files(ConversationAddress(ledger.conversation_id, ledger.started_on)):
-                    return True, degraded
-        return False, degraded
+                    found = True
+        return found, degraded
 
     def known_workspaces(self) -> frozenset[str]:
         found: set[str] = set()
-        for ledger in _iter_ledgers(self.workspaces_root(), self.layout.root, self.max_file_bytes, before_date=None):
+        for ledger in _iter_ledgers(self.workspaces_root(), self.layout.root, self._read_max_bytes, before_date=None):
             if ledger is not None:
                 found.update(ledger.known_workspaces())
         return frozenset(found)
@@ -242,27 +247,71 @@ class ConversationWorkspaceStore:
     def _write_bounded(
         self, address: ConversationAddress, ledger: ConversationWorkspaceLedger
     ) -> ConversationWorkspaceLedger:
-        encoded = (canonical_json(ledger.to_dict()) + "\n").encode("utf-8")
-        if len(encoded) > self.max_file_bytes:
-            tail_state, tail_ws = ledger.tail_state()
-            ledger = ConversationWorkspaceLedger(
-                ledger.conversation_id,
-                ledger.started_on,
-                ledger.revision,
-                tail_state,
-                tail_ws,
-                ledger.intervals[-1].end_sequence if ledger.intervals else ledger.pruned_through_sequence,
-                True,
-                ledger.delivery_ids[-32:],
-                (),
-                tuple(sorted(ledger.known_workspaces())),
-                True,
-            )
-            encoded = (canonical_json(ledger.to_dict()) + "\n").encode("utf-8")
+        ledger, encoded = _bound_ledger_bytes(ledger, max_file_bytes=self.max_file_bytes)
         path = self.workspace_path(address)
         ensure_real_directory(path.parent, artifact_root=self.layout.root)
-        atomic_replace_bytes(path, encoded, artifact_root=self.layout.root)
+        atomic_replace_bytes(path, encoded, artifact_root=self.layout.root, short_temporary_name=True)
         return ledger
+
+
+def _bound_ledger_bytes(
+    ledger: ConversationWorkspaceLedger, *, max_file_bytes: int
+) -> tuple[ConversationWorkspaceLedger, bytes]:
+    """按优先级分级压缩溢出账本：去重尾仓后尽量保留完整仓名表，再按前缀尽力保留仓名供 scope_guard 使用。"""
+
+    encoded = (canonical_json(ledger.to_dict()) + "\n").encode("utf-8")
+    if len(encoded) <= max_file_bytes:
+        return ledger, encoded
+    tail_state, tail_ws = ledger.tail_state()
+    pruned_seq = ledger.intervals[-1].end_sequence if ledger.intervals else ledger.pruned_through_sequence
+    # known_workspaces() 已并入 carry_workspace，这里去掉尾仓避免同一长路径双份编码
+    extra_ws = tuple(sorted(ledger.known_workspaces() - ({tail_ws} if tail_ws else set())))
+
+    def _pack(
+        c_state: WorkspaceEntryState,
+        c_ws: str | None,
+        c_dels: tuple[str, ...],
+        c_known: tuple[str, ...],
+        c_trunc: bool,
+    ) -> tuple[ConversationWorkspaceLedger, bytes]:
+        cand = ConversationWorkspaceLedger(
+            ledger.conversation_id,
+            ledger.started_on,
+            ledger.revision,
+            c_state,
+            c_ws,
+            pruned_seq,
+            True,
+            c_dels,
+            (),
+            c_known,
+            True,
+            c_trunc,
+        )
+        return cand, (canonical_json(cand.to_dict()) + "\n").encode("utf-8")
+
+    for c_dels in (ledger.delivery_ids[-32:], ledger.delivery_ids[-8:], ()):
+        cand, raw = _pack(tail_state, tail_ws, c_dels, extra_ws, ledger.known_workspaces_truncated)
+        if len(raw) <= max_file_bytes:
+            return cand, raw
+    # 仓名表自身超限：二分保留尽量多的仓名前缀并标记 known_workspaces_truncated=True
+    if extra_ws:
+        lo, hi = 0, len(extra_ws)
+        best: tuple[ConversationWorkspaceLedger, bytes] | None = None
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand, raw = _pack(tail_state, tail_ws, (), extra_ws[:mid], True)
+            if len(raw) <= max_file_bytes:
+                best = (cand, raw)
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        if best is not None:
+            return best
+    cand, raw = _pack(tail_state, tail_ws, (), (), True)
+    if len(raw) <= max_file_bytes:
+        return cand, raw
+    return _pack(WorkspaceEntryState.EXPLICIT_UNSCOPED, None, (), (), True)
 
 
 def _iter_ledgers(

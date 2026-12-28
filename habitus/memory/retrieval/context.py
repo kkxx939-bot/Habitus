@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -17,6 +17,11 @@ from habitus.memory.conversation import (
 from habitus.memory.conversation.compaction import SummarySource
 from habitus.memory.conversation.interruption import is_interruption_message
 from habitus.memory.conversation.summary_reference import ConversationSummaryReference, summary_reference
+from habitus.memory.conversation.workspace_ledger import (
+    ConversationWorkspaceLedger,
+    RangeScopeVerdict,
+    verify_range_from_ledger,
+)
 from habitus.memory.retrieval.model import MemorySearchError, MemorySearchServiceConfig
 from habitus.pre.conversation import ConversationMessage, ConversationMessageRole
 
@@ -179,9 +184,10 @@ def _filter_scoped_context(
 ) -> tuple[tuple[SummarySource, ...], tuple[ConversationMessage, ...]]:
     if workspace_store is None:
         raise MemorySearchError("workspace store is required for scoped Conversation context verification")
+    verify_fn = _context_range_verifier(address, workspace_store, policy)
     kept_summaries: list[SummarySource] = []
     for summary in active:
-        verdict = workspace_store.verify_range(address, summary.start_sequence, summary.end_sequence, policy)
+        verdict = verify_fn(summary.start_sequence, summary.end_sequence)
         if verdict.degraded:
             raise MemorySearchError("workspace ledger verification degraded for Conversation summary context")
         if verdict.allowed:
@@ -189,21 +195,50 @@ def _filter_scoped_context(
     kept_messages: list[ConversationMessage] = []
     if live_messages:
         # 先按整段校验，若包含混合消息则逐条过滤，保证不把异仓 live 消息带入当前上下文
-        span_verdict = workspace_store.verify_range(
-            address, live_messages[0].sequence, live_messages[-1].sequence, policy
-        )
+        span_verdict = verify_fn(live_messages[0].sequence, live_messages[-1].sequence)
         if span_verdict.degraded:
             raise MemorySearchError("workspace ledger verification degraded for Conversation live messages")
         if span_verdict.allowed:
             kept_messages = list(live_messages)
         else:
             for msg in live_messages:
-                item_verdict = workspace_store.verify_range(address, msg.sequence, msg.sequence, policy)
+                item_verdict = verify_fn(msg.sequence, msg.sequence)
                 if item_verdict.degraded:
                     raise MemorySearchError("workspace ledger verification degraded for Conversation live message")
                 if item_verdict.allowed:
                     kept_messages.append(msg)
     return tuple(kept_summaries), tuple(kept_messages)
+
+
+def _context_range_verifier(
+    address: ConversationAddress,
+    workspace_store: ConversationWorkspaceStore,
+    policy: ScopePolicy,
+) -> Callable[[int, int], RangeScopeVerdict]:
+    """优先读取单份不可变账本快照做 O(1) 盘读一致性核验；无 read 接口的替身回退到带 revision 漂移守卫的 verify_range。"""
+
+    read_fn = getattr(workspace_store, "read", None)
+    if callable(read_fn):
+        try:
+            ledger = read_fn(address)
+        except Exception as exc:
+            raise MemorySearchError("workspace ledger read failed during Conversation context verification") from exc
+        if ledger is None:
+            return lambda _s, _e: RangeScopeVerdict(False, None, 0, False)
+        if isinstance(ledger, ConversationWorkspaceLedger):
+            return lambda start, end: verify_range_from_ledger(ledger, start, end, policy)
+    seen_revision: int | None = None
+
+    def _checked(start: int, end: int) -> RangeScopeVerdict:
+        nonlocal seen_revision
+        verdict = workspace_store.verify_range(address, start, end, policy)
+        if seen_revision is None:
+            seen_revision = verdict.revision
+        elif verdict.revision != seen_revision:
+            raise MemorySearchError("workspace ledger revision drifted during Conversation context verification")
+        return verdict
+
+    return _checked
 
 
 def _truncate(value: str, maximum: int) -> str:

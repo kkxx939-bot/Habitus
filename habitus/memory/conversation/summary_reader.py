@@ -431,11 +431,35 @@ def _bounded(value: str, maximum: int) -> str:
     return value[: maximum - 3].rstrip() + "..."
 
 
+def is_summary_truncated(match: ConversationSummaryMatch, *, max_chars: int | None = None) -> bool:
+    """判断摘要展示文本是否被预算裁剪（含优先字段截断、极短前缀切分或过程条目省略），供 HotDirect 完备性精确判定。"""
+
+    full = _render_full(match.summary)
+    if match.content == full:
+        return False
+    if max_chars is not None and len(full) > max_chars:
+        return True
+    if match.content and len(match.content) <= 3 and len(match.content) < len(full) and full.startswith(match.content):
+        return True
+    if "\nchronology:\n" in full and "\nchronology:\n" not in match.content and "\nending_state:" in match.content:
+        return True
+    if _OMISSION_PREFIX in match.content and _OMISSION_PREFIX not in full:
+        return True
+    if match.content.rstrip().endswith("...") and not full.rstrip().endswith("..."):
+        return True
+    return any(
+        line.rstrip().endswith("...") and line not in full
+        for line in match.content.splitlines()
+        if line.rstrip().endswith("...")
+    )
+
+
 __all__ = [
     "ConversationSummaryReader",
     "ConversationSummaryReaderConfig",
     "ConversationSummaryRetirementFilter",
     "focus_summary_match",
+    "is_summary_truncated",
     "render_summary",
     "strip_summary_chrome",
     "summary_search_text",

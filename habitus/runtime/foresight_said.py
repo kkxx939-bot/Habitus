@@ -19,7 +19,7 @@ from typing import Any
 
 from habitus.config import HabitusConfig
 from habitus.foresight.errors import ForesightError
-from habitus.infrastructure.store.filesystem import ensure_real_directory, require_safe_artifact_path
+from habitus.infrastructure.store.filesystem import append_regular_bytes
 
 SAID_SCHEMA = "habitus.said/v1"
 SAID_DIRECTORY = "said"
@@ -97,19 +97,9 @@ class SaidLog:
 
 
 def append_line(root: Path, path: Path, data: bytes, *, label: str) -> None:
-    """往 ``root`` 下的一个只追加文件里一次写一行（``O_APPEND``、不 fsync）；只写进半行时抛 ``OSError``。"""
+    """往 ``root`` 下的一个只追加文件里一次写一行（不 fsync）；只写进半行时抛 ``OSError``。"""
 
-    root.mkdir(parents=True, exist_ok=True)
-    ensure_real_directory(path.parent, artifact_root=root)
-    target = require_safe_artifact_path(root, path, label=label)
-    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(target, flags, 0o600)
-    try:
-        written = os.write(descriptor, data)
-    finally:
-        os.close(descriptor)
-    if written < len(data):
-        raise OSError(f"{label}: only {written} of {len(data)} bytes were written to {path.name}")
+    append_regular_bytes(path, data, artifact_root=root, retry_short_writes=False, label=label)
 
 
 def said_log_of(config: HabitusConfig, lane: str) -> SaidLog:

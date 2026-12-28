@@ -16,7 +16,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import stat
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
@@ -25,12 +24,13 @@ from pathlib import Path
 from typing import Any
 
 from habitus.behavior.kinds.pick.cross_session import CrossSessionAudit, ThreadCandidate, ThreadMutation
+from habitus.foundation.workspace import normalize_workspace_key
 from habitus.infrastructure.store.filesystem import (
+    append_regular_bytes,
     atomic_replace_bytes,
     durable_unlink,
     ensure_real_directory,
     read_regular_bytes,
-    require_safe_artifact_path,
 )
 from habitus.runtime.dated_files import prune_dated
 
@@ -105,11 +105,12 @@ def _decode_mutation(payload: object) -> ThreadMutation | None:
         return None
     if workspace is not None and not isinstance(workspace, str):
         return None
+    norm_workspace = None if workspace is None else normalize_workspace_key(workspace)
     text = {name: str(payload[name]) for name in _TEXT_FIELDS}
     kind: Any = text["kind"]
     return ThreadMutation(
         text["turn_id"], text["conversation"], at, completed, kind, text["thread_id"], text["word_token"],
-        workspace, text["first_excerpt"], text["latest_excerpt"],
+        norm_workspace, text["first_excerpt"], text["latest_excerpt"],
     )  # fmt: skip
 
 
@@ -190,15 +191,8 @@ class D2ThreadStore:
         ensure_real_directory(directory, artifact_root=self.root)
 
     def _append(self, directory: Path, day: date, row: Mapping[str, object]) -> None:
-        self._ensure(directory)
-        path = require_safe_artifact_path(self.root, directory / f"{day.isoformat()}{_SUFFIX}", label="d2 lines")
         data = (json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        try:
-            while data:
-                data = data[os.write(descriptor, data) :]
-        finally:
-            os.close(descriptor)
+        append_regular_bytes(directory / f"{day.isoformat()}{_SUFFIX}", data, artifact_root=self.root, label="d2 lines")
 
     def _prune(self, directory: Path, day: date) -> None:
         try:
@@ -270,6 +264,7 @@ class D2ThreadStore:
         这场对话）的线程：词换算后相同的按上次做完从新到旧最多 5 条，词不同的只数个数。"""
 
         today, cutoff, word = at.astimezone(self.zone).date(), at.timestamp(), resolve_token(word_token)
+        norm_workspace = normalize_workspace_key(workspace)
         events = tuple(self._events(at))
         in_flight = {
             event.thread_id
@@ -284,7 +279,7 @@ class D2ThreadStore:
             gap = cutoff - thread.last_completed_at.timestamp()
             if (
                 thread.thread_id in in_flight
-                or thread.workspace != workspace
+                or thread.workspace != norm_workspace
                 or thread.founding_at.astimezone(self.zone).date() != today
                 or not 0 < gap <= window_minutes * 60
                 or conversation == thread.founding_conversation

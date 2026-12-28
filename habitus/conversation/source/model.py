@@ -158,6 +158,36 @@ def conversation_source_request_digest(
     return canonical_digest(payload)
 
 
+def equivalent_request_digests(
+    *,
+    conversation_id: str,
+    started_on: date,
+    protocol: str,
+    batch: ConversationBatch,
+    after_turn: bool,
+    omit_tool_call_ids: frozenset[str],
+    batch_workspaces: BatchWorkspaceRecord | None = None,
+) -> frozenset[str]:
+    """返回同一请求在规范形式与历史 Windows 反斜杠编码下的全部等价 ``request_digest``（纯 POSIX 仅含自身）。"""
+
+    if batch_workspaces is None:
+        return frozenset()
+    normalized = batch_workspaces.normalized()
+    candidates = {batch_workspaces, normalized, *normalized.legacy_windows_variants()}
+    return frozenset(
+        conversation_source_request_digest(
+            conversation_id=conversation_id,
+            started_on=started_on,
+            protocol=protocol,
+            batch=batch,
+            after_turn=after_turn,
+            omit_tool_call_ids=omit_tool_call_ids,
+            batch_workspaces=candidate,
+        )
+        for candidate in candidates
+    )
+
+
 def _source_payload(
     *,
     source_id: str,
@@ -326,6 +356,51 @@ class ConversationSourceEnvelope:
             omit_tool_call_ids=self.omit_tool_call_ids,
             delivery_id=self.delivery_id,
             request_digest=self.request_digest,
+            batch_workspaces=self.batch_workspaces,
+        )
+
+    def normalized_source_payload_digest(self) -> str:
+        """按 Windows 盘符/UNC 归一后的工作区计算规范载荷摘要（不改变落盘信封自身摘要，仅用于升级重投等价比对）。"""
+
+        if self.batch_workspaces is None:
+            return self.source_payload_digest
+        normalized_ws = self.batch_workspaces.normalized()
+        if normalized_ws == self.batch_workspaces:
+            return self.source_payload_digest
+        normalized_req = conversation_source_request_digest(
+            conversation_id=self.conversation_id,
+            started_on=self.started_on,
+            protocol=self.protocol,
+            batch=self.batch,
+            after_turn=self.after_turn,
+            omit_tool_call_ids=self.omit_tool_call_ids,
+            batch_workspaces=normalized_ws,
+        )
+        return canonical_digest(
+            _source_payload(
+                source_id=self.source_id,
+                conversation_id=self.conversation_id,
+                started_on=self.started_on,
+                protocol=self.protocol,
+                batch=self.batch,
+                after_turn=self.after_turn,
+                omit_tool_call_ids=self.omit_tool_call_ids,
+                delivery_id=self.delivery_id,
+                request_digest=normalized_req,
+                batch_workspaces=normalized_ws,
+            )
+        )
+
+    def compatible_request_digests(self) -> frozenset[str]:
+        """返回与本信封等价的 ``request_digest`` 集合（兼容升级前按 Windows 反斜杠写下的历史回执）。"""
+
+        return equivalent_request_digests(
+            conversation_id=self.conversation_id,
+            started_on=self.started_on,
+            protocol=self.protocol,
+            batch=self.batch,
+            after_turn=self.after_turn,
+            omit_tool_call_ids=self.omit_tool_call_ids,
             batch_workspaces=self.batch_workspaces,
         )
 

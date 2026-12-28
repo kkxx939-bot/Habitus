@@ -98,7 +98,14 @@ def _prompts(batch: ConversationBatch) -> tuple[int, ...]:
     return tuple(item.sequence for item in batch.messages if item.role is ConversationMessageRole.PROMPT)
 
 
-def _align(batch: ConversationBatch, spoken: Sequence[_Spoken], session: str | None, explicit: bool) -> BatchWorkspaces:
+def _align(
+    batch: ConversationBatch,
+    spoken: Sequence[_Spoken],
+    session: str | None,
+    explicit: bool,
+    *,
+    batch_cwds: set[str | None] | None = None,
+) -> BatchWorkspaces:
     """把收成人话的记录按先后配到批里各句人话上；数对不上时整批目录一致才照配，否则整批明确记成认不出的目录。"""
 
     sequences = _prompts(batch)
@@ -106,6 +113,8 @@ def _align(batch: ConversationBatch, spoken: Sequence[_Spoken], session: str | N
         pairs = tuple((seq, cwd, given) for seq, (cwd, given) in zip(sequences, spoken, strict=True))
     else:
         seen = {cwd for cwd, given in spoken if given}
+        if batch_cwds:
+            seen |= batch_cwds
         only = next(iter(seen)) if len(seen) == 1 else None
         pairs = tuple((seq, only, bool(seen)) for seq in sequences)
     return BatchWorkspaces(session, pairs, explicit)
@@ -243,7 +252,13 @@ def _claude(records: tuple[Mapping[str, object], ...], payload: object, batch: C
         if not spoken:
             continue
         spoken_list.append((path, True) if given else _nearby_assistant_path(rows, index))
-    return _align(batch, spoken_list, session, False)
+    return _align(
+        batch,
+        spoken_list,
+        session,
+        False,
+        batch_cwds={path for _role_name, path, given, _spoken in rows if given},
+    )
 
 
 def _claude_user_spoken(record: Mapping[str, object], content: object) -> bool:
@@ -252,7 +267,14 @@ def _claude_user_spoken(record: Mapping[str, object], content: object) -> bool:
     if isinstance(content, str):
         return bool(content.strip())
     blocks = content if isinstance(content, Sequence) else ()
-    return any(isinstance(block, Mapping) and block.get("type") == "text" for block in blocks)
+    return any(
+        isinstance(block, Mapping)
+        and isinstance(block.get("type"), str)
+        and block["type"].strip() == "text"
+        and isinstance(block.get("text"), str)
+        and bool(block["text"].strip())
+        for block in blocks
+    )
 
 
 def _opencode_path(info: Mapping[str, object]) -> tuple[str | None, bool]:

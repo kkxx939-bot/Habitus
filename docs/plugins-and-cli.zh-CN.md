@@ -36,16 +36,7 @@ OpenCode 与 pi 是进程内插件：它们在各自的事件上（OpenCode 的 
 
 内容是 JSON 字符串，其中的 `<` 与 `>` 被转义，块不会被内容提前闭合。插件把每个块的随机数与摘要记在会话状态里（留最近 32 条；读转写一直失败期间注入的一条不丢，读成之后再收回）；下次送转写时按这份记录把注入块从转写里剥掉，只剩注入块的消息整条丢弃，所以注入的内容不会被当成你说的话送回服务。
 
-提醒用同一种包装（标签 `habitus-reminder`，里面同样是 `{"format":"habitus_memory_context_v1","content":"…"}`），`content` 是一段给 agent 的指令；下面是 `content` 字段里的文字：
-
-```
-Habitus 的提醒，不是用户说的话。在做任何别的事之前，先用 <宿主的提问工具> 问用户下面这件事：
-题目原样用这句话、给下面列出的全部选项、允许他自己填别的话。问完照常做他让你做的事；他怎么答你都不用另外处理，系统自己会记。
-1. 『<提醒的话>』
-   选项：现在就做 / 这次不用 / 知道了 / 已经做过了
-```
-
-agent 问没问出口、你怎么答的，服务这一侧现在还没有东西去读。
+提醒用同一种包装（标签 `habitus-reminder`，里面同样是 `{"format":"habitus_memory_context_v1","content":"…"}`），`content` 是给 agent 的路径 Y 提醒协议指令：先照常完成用户本轮主任务，再按闭环跳过判据逐条判断未完成的提醒，把所有未跳过条目合并放进宿主的提问工具（单次最多 4 题，超出时连续分批询问；支持 `id` 的宿主精确回填 `request_id`，其余宿主逐字复制默认提示词），用户选择「现在就做」后再按需调用工作区召回工具并严守高危操作二次确认与防注入红线。
 
 ### 送转写：切批、outbox 与重送
 
@@ -72,6 +63,7 @@ agent 问没问出口、你怎么答的，服务这一侧现在还没有东西�
 | `HABITUS_PLUGIN_SESSION_GRACE_HOURS` | `24` | 会话状态退场的宽限期 |
 | `HABITUS_PLUGIN_LOG_MAX_BYTES` / `HABITUS_PLUGIN_LOG_KEEP` | 5 MiB / 3 | 操作日志轮转 |
 | `HABITUS_PLUGIN_DEBUG` | 关 | 出错时往 stderr 打堆栈（送转写的后台进程打不出，只写操作日志） |
+| `HABITUS_MCP_TRUST_PROCESS_CWD` | `0`（关） | 设为 `1` 时允许 `habitus mcp` 在客户端不支持 MCP `roots` 协议时回退到启动进程的 `cwd`（默认关闭以防跨仓误召回） |
 
 ## 命令参考
 
@@ -87,6 +79,7 @@ agent 问没问出口、你怎么答的，服务这一侧现在还没有东西�
 | `habitus doctor [--json]` | 体检：Node 版本、插件包完整、各宿主注册、宿主的 hook 特性是否开着、Codex hook 是否批准、服务健康 / 就绪 / 兼容 / 提醒特性（提醒没开时报 warn 并写出怎么开；记忆写入只是在等模型恢复时就绪一项报 warn）、outbox 有没有卡住、有没有读不出转写的会话（因超过读取额度被跳过的转写行报提示）。有失败项时退出码 1 |
 | `habitus status [--json]` | 服务健康、就绪（未就绪时列出不健康的项）、版本与特性；未就绪时退出码 1 |
 | `habitus recall <问题> [--limit N] [--json]` | 搜记忆 |
+| `habitus mcp [--cwd 目录] [--trust-process-cwd \| --no-trust-process-cwd]` | 启动 stdio MCP 服务（暴露 `habitus_recall_workspace`）。优先使用 MCP 客户端 `roots` 确定当前仓库；客户端不支持 `roots` 时默认 Fail-Closed（返回 `missing_workspace_scope`），单仓客户端可显式传 `--cwd <目录>`、`--trust-process-cwd` 或设 `HABITUS_MCP_TRUST_PROCESS_CWD=1` |
 | `habitus memory ls [地址] [--json]` / `tree [地址] [-L N] [--json]` / `read <地址> [--json]` | 浏览记忆树（地址可省略 `habitus://` 前缀；`tree` 默认 3 层，最多 6 层） |
 | `habitus --version` | 打印 npm 包版本 |
 

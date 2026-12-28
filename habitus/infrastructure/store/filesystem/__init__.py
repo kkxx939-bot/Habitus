@@ -3,6 +3,7 @@
 from habitus.infrastructure.store.filesystem.durable_io import (
     DurableDirectoryEntry,
     ImmutableArtifactConflictError,
+    append_regular_bytes,
     atomic_create_bytes,
     atomic_replace_bytes,
     atomic_temporary_destination,
@@ -32,6 +33,7 @@ __all__ = [
     "DurableDirectoryEntry",
     "DurablePathIntegrityError",
     "ImmutableArtifactConflictError",
+    "append_regular_bytes",
     "atomic_create_bytes",
     "atomic_replace_bytes",
     "atomic_temporary_destination",

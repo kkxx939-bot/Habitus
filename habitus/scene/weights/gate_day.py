@@ -1,12 +1,13 @@
-"""一天的提醒表（裁定 128，纯函数）：某一天完整的事 + 那一天用的权重表 + 上一晚的表 → 当天每一段的账和今晚的表；报告里的数。
+"""一天的提醒表（v2，纯函数）：某一天完整的事 + 那一天用的权重表 + 上一晚的表 → 当天每一段的账和今晚的表；报告里的数。
 
-- 切段用 ``cut_day``，转成门禁的事实只经 ``gate_facts``，算账只经 ``settle_gate_day``；到线的时刻和把握由账带出来，不另找。
-- 记录：这一天白天判用的线（= 上一晚的线）、接的是哪一天的那份表、用的权重表的截止日、表里有的词每一段的账、当晚算出的表。
+- 切段用 ``cut_day``，转成门禁的事实只经 ``gate_facts``，算账只经 ``settle_gate_day``；到门槛的时刻和把握由账带出来，不另找。
+- 记录：这一天白天判用的基准线（= 上一晚的 ``line``）、接的是哪一天的那份表、用的权重表的截止日、表里有的词每一段的账、
+  当晚算出的表（基准线与每件事的独立软偏移及冷却截止日）。
 - "说了"对不上：挂不到段上的（``unplaced``，见 ``gate_facts``）；挂上了、但按规矩重算这一段不会"说"的（``mismatched``）；
-  挂上了、但落进来的那条的到线时刻和晚上这一段按上一晚的线算出的不一样（含晚上没到线）的（``shifted``）。
+  挂上了、但落进来的那条的到线时刻和晚上这一段按上一晚该词生效门槛算出的不一样（含晚上没到门槛）的（``shifted``）。
 - 说了、做了、但取走时他已经开始做了的段数（``after_start``，裁定 129）从记录里数。
-- loss：到了当天的线、答案是做了或没做的段，做了 −ln p、没做 −ln(1−p)，p 是到线那一刻的把握、先夹在 [0.0001, 0.9999]；
-  不知道的没有 loss，一开段就结束的段不算。
+- loss：到了该词当天生效门槛、答案是做了或没做的段，做了 −ln p、没做 −ln(1−p)，p 是到门槛那一刻的把握、先夹在
+  [0.0001, 0.9999]；不知道的没有 loss，一开段就结束的段不算。
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from habitus.scene.weights.config import WeightsConfig
@@ -31,7 +32,7 @@ from habitus.scene.weights.gate_model import (
     SegmentAccount,
     Verdict,
 )
-from habitus.scene.weights.model import Answer, DayCalendar, Event, Unseen, WeightsError, WeightTable
+from habitus.scene.weights.model import Answer, DayCalendar, Event, Unseen, WeightsError, WeightTable, require_aware
 from habitus.scene.weights.moments import cut_day
 
 _FLOOR, _CEILING = 0.0001, 0.9999
@@ -45,20 +46,17 @@ BUCKET_CODES = {
     Bucket.DAILY_LIMIT: "daily_limit",
     Bucket.NOT_TAKEN: "not_taken",
     Bucket.SILENT: "silent",
-    Bucket.AFTER_RESUME: "after_resume",
 }
 RESULT_CODES = {
     Result.RIGHT: "right",
     Result.WRONG: "wrong",
-    Result.PREDICTED: "predicted",
-    Result.MISPREDICTED: "mispredicted",
     Result.UNCOUNTED: "uncounted",
 }
 
 
 @dataclass(frozen=True)
 class GateEntry:
-    """记录里的一段：开段、结束、答案、白天有没有说，和它的账（归类、进线、结果、到线的那一刻与把握、到线在不在他做之前）。"""
+    """记录里的一段：开段、结束、答案、白天有没有说，和它的账（归类、是否有效计分、结果、到门槛的那一刻与把握、到门槛在不在他做之前）。"""
 
     word: str
     number: int
@@ -74,10 +72,27 @@ class GateEntry:
     before: bool | None
     said_after_start: bool = False
 
+    def __post_init__(self) -> None:
+        if not self.word:
+            raise WeightsError("word must be non-empty text")
+        if self.number < 1:
+            raise WeightsError("segment number must be a positive integer")
+        require_aware("opened_at", self.opened_at)
+        require_aware("ended_at", self.ended_at)
+        if self.reached_at is not None:
+            require_aware("reached_at", self.reached_at)
+        if self.confidence is not None:
+            conf = float(self.confidence)
+            if not math.isfinite(conf) or not 0.0 <= conf <= 1.0:
+                raise WeightsError("confidence must be a finite number in [0, 1]")
+            object.__setattr__(self, "confidence", 0.0 if conf == 0.0 else conf)
+        if self.said_after_start and (not self.said or self.answer is not Answer.DONE):
+            raise WeightsError("said_after_start requires said=True and answer=DONE")
+
 
 @dataclass(frozen=True)
 class GateDay:
-    """一条 lane 一天的提醒表记录。``line`` 是这一天白天判用的线；``previous`` 是接的那份表的日子（起步表是 ``None``）；
+    """一条 lane 一天的提醒表记录。``line`` 是这一天白天判用的基准线；``previous`` 是接的那份表的日子（起步表是 ``None``）；
     ``table`` 是当晚算出的表（明天白天用）。段按 (词, 段号) 排、不重。"""
 
     lane: str
@@ -90,8 +105,14 @@ class GateDay:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "segments", tuple(self.segments))
+        if not self.lane:
+            raise WeightsError("lane must be non-empty text")
+        if not math.isfinite(self.line) or not 0.0 < float(self.line) < 1.0:
+            raise WeightsError("line must be a finite number in (0, 1)")
         if self.table_through >= self.day:
             raise WeightsError("a day is settled with a table that ends before it")
+        if self.previous is not None and self.previous >= self.day:
+            raise WeightsError("previous gate day must precede the settled day")
         keys = [(item.word, item.number) for item in self.segments]
         if any(later <= earlier for earlier, later in zip(keys, keys[1:], strict=False)):
             raise WeightsError("a record holds each (word, segment number) once, in order")
@@ -137,7 +158,7 @@ def _mismatched(rules: GateRules, last_night: GateTable, segments: Sequence[Gate
             continue
         before = taken.get(segment.word, 0)
         verdict = judge_open_segment(
-            rules, last_night, segment.word, segment.natural_count, segment.moments, before
+            rules, last_night, segment.word, segment.natural_count, segment.moments, before, day=segment.day
         ).verdict
         found += int(verdict is not Verdict.SAY)
         taken[segment.word] = before + 1
@@ -163,7 +184,9 @@ def settle_day(
 
     cut = cut_day(table, events, calendar, unseen, config)
     facts = gate_facts_of_day(table, cut, said, feedback=feedback)
-    night = settle_gate_day(rules, last_night, facts.segments)
+    night = settle_gate_day(
+        rules, last_night, facts.segments, day=calendar.day, unplaced_feedback=facts.unplaced_feedback
+    )
     record = GateDay(
         lane=table.lane,
         day=calendar.day,
@@ -177,13 +200,21 @@ def settle_day(
     )
     mismatched = _mismatched(rules, last_night, facts.segments)
     shifted = sum(
-        1 for item in record.segments if item.said and facts.reached.get((item.word, item.number)) != item.reached_at
+        1
+        for item in record.segments
+        if item.said and not _same_instant(facts.reached.get((item.word, item.number)), item.reached_at)
     )
     return SettledDay(record, unlisted=facts.unlisted, unplaced=facts.unplaced, mismatched=mismatched, shifted=shifted)
 
 
+def _same_instant(left: datetime | None, right: datetime | None) -> bool:
+    if left is None or right is None:
+        return left is right
+    return left.astimezone(UTC) == right.astimezone(UTC)
+
+
 def _loss(item: GateEntry) -> float | None:
-    if item.confidence is None or item.opened_at >= item.ended_at:
+    if item.confidence is None or item.opened_at.astimezone(UTC) >= item.ended_at.astimezone(UTC):
         return None
     p = min(max(item.confidence, _FLOOR), _CEILING)
     if item.answer is Answer.DONE:

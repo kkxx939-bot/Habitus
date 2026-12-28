@@ -9,23 +9,21 @@
   - 非目标事件在真实完成（最后所见）落入本段 ``[段起, 段止)``（最后一段闭区间 ``[段起, 段止]``，``closed=False`` 为
     ``[段起, +∞)``）时推进时刻，按 ``(最后所见, 开始时刻, 词)`` 升序严格单调处理。只有开始时刻不早于本段起点的非目标有词
     事件才注入"今天做过"（早于本段起点的跨段陈旧交叠完成事件绝不注入"今天做过"，避免污染跨段权重）。
-- 一天开始那一刻（当天第一件事的开始）开第 1 段，在场的是一天开始就有的那几样；不是这个词的事做完，"今天做过它"在这一段
-  第一次出现；这个词自然做完，这一段做了；被提醒才做的，开关 ``learn_reminded`` 开着是做了、关着是不知道（段上的事实
-  ``reminded`` 都为真，裁定 130）；下级做了，这一段不知道；几种都在做完那一刻开下一段，新段只有"自己今天做过"那一样。
-  当天结束是全部的事最后所见里最晚的那一刻，最后一段到这时还没做就是没做（扣掉看不到的时段以后一点在场的时间都不剩是
-  不知道）。
+- 一天开始那一刻（当天第一件事的开始）开第 1 段，在场的是一天开始就有的那几样（昨天/前2–7天/离上次分档/周几/日型；
+  已移除高维噪声特征"几号"与旧"今天过了"特征）；不是这个词的事做完，"今天做过它"在这一段第一次出现；这个词自然做完，这一段
+  做了；被提醒才做的，开关 ``learn_reminded`` 开着是做了、关着是不知道（段上的事实 ``reminded`` 都为真，裁定 130）；下级
+  做了，这一段不知道；几种都在做完那一刻开下一段，新段只有"自己今天做过"那一样。当天结束是全部的事最后所见里最晚的那一刻，
+  最后一段到这时还没做就是没做（扣掉看不到的时段以后一点在场的时间都不剩是不知道）。
 - 一个词第一次自然发生的那天之前不切段；那一天到第一次自然做完为止的段也不要（被提醒才做的不算；留下的段号、"今天已经
   做了几次"不重排）。
-- 没选上词的事不切段、不当"今天做过"信息，算进一天开始、当天结束；开启推理拨钟时也参与推进钟点。
-- 今天过了多少（``progress``，裁定 125）：给了这一代的边界时，一段里到此为止各时刻钟点的最大值不低于某条边界，"今天过了 …"
-  就在这一刻新出现（排在这一刻原有的新信息后面），每段从头判，边界只从调用方给的那一份来。训练端（``advance_progress=False``）
-  只挂在已有时刻上、不新开纯时间刻；日间推理与夜间结算（``advance_progress=True``）在重复旧词、没选上词的事或跨段陈旧事件
-  完成并跨过尚未出现的边界时，于完成时刻补记一条只带新"今天过了 …"信息的时刻，日夜严格同构。
+- 没选上词的事不切段、不当"今天做过"信息，算进一天开始、当天结束；开启推理拨钟时也参与推进生存桶。
+- 日夜同构生存桶拨钟（``survival_buckets``）：训练端（``advance_progress=False``）绝不补记纯时钟时刻；日间推理与夜间结算
+  （``advance_progress=True``）在重复旧词、没选上词的事或跨段陈旧事件完成并跨入更晚的生存时段桶时，于完成时刻补记一条
+  ``new=()``、``present`` 不变的纯时钟时刻，使全段尾生存曲线在日间与夜间逐刻同构生效。
 """
 
 from __future__ import annotations
 
-import math
 import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -36,7 +34,6 @@ from habitus.scene.weights.config import WeightsConfig
 from habitus.scene.weights.model import (
     Answer,
     DayCalendar,
-    DayProgressBounds,
     Event,
     Moment,
     Segment,
@@ -46,7 +43,7 @@ from habitus.scene.weights.model import (
     WeightTable,
     WordEntry,
 )
-from habitus.scene.weights.progress import hour_of
+from habitus.scene.weights.progress import hour_bucket
 from habitus.temporal import merge_starts
 
 TODAY_DID = "今天做过"
@@ -55,7 +52,6 @@ SELF_DAYS_2_TO_7 = "自己前2–7天做过"
 SELF_SINCE = "自己离上次"
 WEEKDAY = "周几"
 DAY_TYPE = "日型"
-DAY_OF_MONTH = "几号"
 SELF_TODAY = "自己今天做过"
 BELOW_USUAL = "还没到平时"
 REACHED_USUAL = "已经到了平时"
@@ -105,7 +101,7 @@ def merge_events(events: Sequence[Event], *, window_seconds: int) -> tuple[Occur
         groups.setdefault(event.word, []).append(event)
     found: list[Occurrence] = []
     for word, items in groups.items():
-        items.sort(key=lambda item: (item.started_at, item.last_seen))
+        items.sort(key=lambda item: (_utc(item.started_at), _utc(item.last_seen)))
         if word is None:
             found.extend(Occurrence(None, e.day, e.started_at, e.last_seen, False, ()) for e in items)
             continue
@@ -115,7 +111,7 @@ def merge_events(events: Sequence[Event], *, window_seconds: int) -> tuple[Occur
             for member in members:
                 parents.extend(parent for parent in member.parents if parent not in parents)
             first = members[0]
-            last_seen = max(member.last_seen for member in members)
+            last_seen = max((member.last_seen for member in members), key=_utc)
             raw = tuple(
                 Occurrence(word, first.day, member.started_at, member.last_seen, member.reminded, tuple(parents))
                 for member in members
@@ -125,9 +121,9 @@ def merge_events(events: Sequence[Event], *, window_seconds: int) -> tuple[Occur
 
 
 def day_order(occurrences: Sequence[Occurrence]) -> tuple[Occurrence, ...]:
-    """当天的事按开始时刻排（同一刻再按最后所见、词）。"""
+    """当天的事按真实开始时刻排（同一刻再按真实最后所见、词）。"""
 
-    return tuple(sorted(occurrences, key=lambda item: (item.started_at, item.last_seen, item.word or "")))
+    return tuple(sorted(occurrences, key=lambda item: (_utc(item.started_at), _utc(item.last_seen), item.word or "")))
 
 
 def day_occurrences(lane: str, events: Sequence[Event], day: date, config: WeightsConfig) -> tuple[Occurrence, ...]:
@@ -148,11 +144,11 @@ def word_day(word: str, ordered: Sequence[Occurrence]) -> tuple[Occurrence, ...]
 
 
 def finish_moments(ordered: Sequence[Occurrence]) -> tuple[datetime, ...]:
-    """每一件做完的那一刻；晚于下一件的开始时取它自己的开始。"""
+    """保留兼容的旧辅助函数（生产切段 ``NoLeak_B`` 已改用真实 ``last_seen``，不再回退到 ``started_at``）。"""
 
     found = []
     for index, item in enumerate(ordered):
-        overlapped = index + 1 < len(ordered) and item.last_seen > ordered[index + 1].started_at
+        overlapped = index + 1 < len(ordered) and _utc(item.last_seen) > _utc(ordered[index + 1].started_at)
         found.append(item.started_at if overlapped else item.last_seen)
     return tuple(found)
 
@@ -165,7 +161,7 @@ def usual_count(counts: Sequence[int]) -> float:
 
 
 def opening_signals(prior: WordPrior, calendar: DayCalendar, config: WeightsConfig) -> list[Signal]:
-    """一天开始就有的那几样：自己昨天、前 2–7 天做过，离上次隔多久，周几、日型、几号。"""
+    """一天开始就有的那几样：自己昨天、前 2–7 天做过，离上次隔多久，周几、日型（不含高维稀疏特征「几号」）。"""
 
     today = calendar.day
     if prior.last_day is not None and prior.last_day >= today:
@@ -181,34 +177,32 @@ def opening_signals(prior: WordPrior, calendar: DayCalendar, config: WeightsConf
     found.append((WEEKDAY, WEEKDAY_NAMES[today.weekday()]))
     if calendar.day_type is not None:
         found.append((DAY_TYPE, calendar.day_type))
-    found.append((DAY_OF_MONTH, str(today.day)))
     return found
 
 
 class _DayCutter:
     """一个词一天的段，边看边记。"""
 
-    def __init__(self, word: str, day: date, usual: float, bounds: DayProgressBounds | None) -> None:
-        self.word, self.day, self.usual, self.bounds = word, day, usual, bounds or ()
+    def __init__(self, word: str, day: date, usual: float, survival_buckets: int) -> None:
+        self.word, self.day, self.usual, self.survival_buckets = word, day, usual, survival_buckets
         self.done: list[Segment] = []
         self.count = 0
         self.started_at: datetime | None = None
         self.moments: list[Moment] = []
-        self.latest_hour = -math.inf
+        self.current_bucket = -1
 
     def open(self, at: datetime, source: datetime, opening: list[Signal] | None) -> None:
-        self.started_at, self.moments, self.latest_hour = at, [], -math.inf
+        self.started_at, self.moments, self.current_bucket = at, [], -1
         if opening is None:
             opening = [(SELF_TODAY, BELOW_USUAL if self.count < self.usual else REACHED_USUAL)]
         self.see(at, opening, source)
 
     def see(self, at: datetime, signals: list[Signal], source: datetime) -> None:
-        """记一个时刻；这一段到此为止各时刻钟点的最大值过了哪几条边界，那几样"今天过了 …"也算进来（只加不减）。"""
+        """记一个时刻，并记录最后时刻所在生存桶（跟踪当前桶而非历史高水位，避免夏令时回拨或跨时区偏移下降后漏拨钟）。"""
 
         present = self.moments[-1].present if self.moments else ()
-        if self.bounds:
-            self.latest_hour = max(self.latest_hour, hour_of(at, self.day))
-            signals = signals + [signal for signal, hours in self.bounds if self.latest_hour >= hours]
+        if self.survival_buckets > 0:
+            self.current_bucket = hour_bucket(at, self.day, self.survival_buckets)
         new = tuple(signal for signal in dict.fromkeys(signals) if signal not in present)
         self.moments.append(Moment(at=at, new=new, present=present + new, source_started_at=source))
 
@@ -216,17 +210,13 @@ class _DayCutter:
         return bool(self.moments) and signal in self.moments[-1].present
 
     def advance_clock(self, at: datetime, source: datetime) -> None:
-        """无新事件信号时的推理拨钟：跨过至少一条尚未出现的进度边界才补记一条纯进度时刻，否则只推进钟点。"""
+        """无新事件信号时的推理拨钟：相对最后一个时刻跨入严格更晚的生存时段桶才补记一条纯时钟时刻（``new=()``）。"""
 
-        if not self.bounds:
+        if self.survival_buckets <= 0:
             return
-        hour = hour_of(at, self.day)
-        if hour <= self.latest_hour:
-            return
-        if any(hour >= limit and not self.seen(signal) for signal, limit in self.bounds):
+        bucket = hour_bucket(at, self.day, self.survival_buckets)
+        if bucket > self.current_bucket:
             self.see(at, [], source)
-        else:
-            self.latest_hour = hour
 
     def close(self, at: datetime | None, answer: Answer | None, reminded: bool = False) -> None:
         assert self.started_at is not None
@@ -362,12 +352,12 @@ def cut_word_day(
     config: WeightsConfig,
     *,
     closed: bool,
-    bounds: DayProgressBounds | None,
+    survival_buckets: int = 0,
     advance_progress: bool = False,
 ) -> tuple[Segment, ...]:
     """``ordered``：这条 lane 这一天（到此刻为止）并好的事，已按当天的顺序排。``closed`` 为假时最后一段不结束（白天读）。
-    ``bounds``：这一天用的那张表的"今天过了多少"边界（训练时是正在训练的那张），``None`` 时不加那几样。
-    ``advance_progress``：是否允许重复旧词、没选上词的事及跨段陈旧完成事件在跨过新进度边界时补记纯时间刻（训练关闭、推理与夜间开启）。
+    ``survival_buckets``：推理与夜间拨钟所用的生存桶数（``<= 0`` 或 ``advance_progress=False`` 时不补纯时钟刻）。
+    ``advance_progress``：是否允许重复旧词、没选上词的事及跨段陈旧完成事件在跨入新生存桶时补记纯时钟时刻（训练关闭、推理与夜间开启）。
 
     今天是这个词第一次自然发生的那天（``prior`` 里还没有）时，到第一次自然做完为止的段不要。
     """
@@ -387,9 +377,10 @@ def cut_word_day(
     non_targets = [item for item in chain if item.word is None or not ends_segment(word, item)]
     day_start = min(chain, key=lambda item: _utc(item.started_at)).started_at
     day_end = max(chain, key=lambda item: _utc(item.last_seen)).last_seen
-    cutter = _DayCutter(word, calendar.day, prior.usual_per_day, bounds)
+    buckets = survival_buckets if advance_progress and survival_buckets > 0 else 0
+    cutter = _DayCutter(word, calendar.day, prior.usual_per_day, buckets)
     opening = opening_signals(prior, calendar, config)
-    advance_clock = advance_progress and bool(bounds)
+    advance_clock = buckets > 0
     for index, span in enumerate(_segment_spans(targets, day_start, day_end, closed=closed)):
         cutter.open(span.started_at, span.source_started_at, opening if index == 0 else None)
         seg_events = _segment_events(span, non_targets, advance_clock=advance_clock)
@@ -406,10 +397,11 @@ def cut_word_day(
 def _unfinished_answer(start: datetime, end: datetime, unseen: Sequence[Unseen]) -> Answer:
     """最后一段到当天结束都没做：段里没有看不到的时段是没做；有，扣完还剩在场的时间是没做，一点不剩是不知道。"""
 
+    start_utc, end_utc = _utc(start), _utc(end)
     pieces = sorted(
-        (max(start, span.started_at), min(end, span.ended_at))
+        (max(start_utc, _utc(span.started_at)), min(end_utc, _utc(span.ended_at)))
         for span in unseen
-        if min(end, span.ended_at) > max(start, span.started_at)
+        if min(end_utc, _utc(span.ended_at)) > max(start_utc, _utc(span.started_at))
     )
     if not pieces:
         return Answer.NOT_DONE
@@ -422,7 +414,7 @@ def _unfinished_answer(start: datetime, end: datetime, unseen: Sequence[Unseen])
         else:
             high = max(high, finish)
     covered += high - low
-    return Answer.NOT_DONE if end - start > covered else Answer.UNKNOWN
+    return Answer.NOT_DONE if end_utc - start_utc > covered else Answer.UNKNOWN
 
 
 def cut_day(
@@ -434,7 +426,7 @@ def cut_day(
     *,
     advance_progress: bool = True,
 ) -> Mapping[str, tuple[Segment, ...]]:
-    """某一天完整的事 → 每个词这一天的段（切不了段的词不出现）。历史和"今天过了多少"的边界取自 ``table``（截止日早于这一天）。
+    """某一天完整的事 → 每个词这一天的段（切不了段的词不出现）。历史和生存桶数取自 ``table``（截止日早于这一天）。
 
     ``events`` 是这条 lane 的事，可以带前后一天的（跨午夜并成一次要用）；只切开始在这一天的那些次。
     默认开启推理拨钟（``advance_progress=True``），与白天读 ``open_segments`` / ``read_moment`` 严格同构。
@@ -457,7 +449,7 @@ def cut_day(
             spans,
             config,
             closed=True,
-            bounds=table.day_progress_bounds,
+            survival_buckets=table.survival_buckets if table.survival_beta > 0.0 else 0,
             advance_progress=advance_progress,
         )
         if segments:
@@ -467,7 +459,6 @@ def cut_day(
 
 __all__ = [
     "BELOW_USUAL",
-    "DAY_OF_MONTH",
     "DAY_TYPE",
     "REACHED_USUAL",
     "SELF_DAYS_2_TO_7",

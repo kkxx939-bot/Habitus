@@ -2,8 +2,8 @@
 词到此刻为止还开着的那一段（``open_segments``，白天找第一次到线用）。
 
 和换代用同一套切段（``moments.cut_word_day``），只是最后一段不结束并开启推理拨钟（``advance_progress=True``，与夜间
-``cut_day`` 严格同构）；"今天过了多少"的边界只从表里取，不看配置的开关、不现算。"这一刻"是今天到此刻为止的最后一个时刻；
-刚开了一段（一天开始，或这个词 / 它的下级刚做完）时，这一段开头那几样都是新的，去掉以后只剩常数项。
+``cut_day`` 严格同构）；生存桶数与缩放系数 β 只从表里取，不看配置的开关、不现算。"这一刻"是今天到此刻为止的最后一个时刻；
+刚开了一段（一天开始，或这个词 / 它的下级刚做完）时，这一段开头那几样都是新的，去掉以后只剩常数项（及该刻尾生存项）。
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ def read_moment(
         (),
         config,
         closed=False,
-        bounds=table.day_progress_bounds,
+        survival_buckets=table.survival_buckets if table.survival_beta > 0.0 else 0,
         advance_progress=True,
     )
     if not segments:
@@ -49,8 +49,20 @@ def read_moment(
     return Reading(
         word=word,
         at=moment.at,
-        confidence=entry.confidence(moment.present),
-        without_new=entry.confidence(moment.without_new),
+        confidence=entry.confidence(
+            moment.present,
+            at=moment.at,
+            day=calendar.day,
+            segment_number=segment.number,
+            survival_beta=table.survival_beta,
+        ),
+        without_new=entry.confidence(
+            moment.without_new,
+            at=moment.at,
+            day=calendar.day,
+            segment_number=segment.number,
+            survival_beta=table.survival_beta,
+        ),
         new=moment.new,
         present=moment.present,
         segment_number=segment.number,
@@ -79,7 +91,7 @@ def open_segments(
             (),
             config,
             closed=False,
-            bounds=table.day_progress_bounds,
+            survival_buckets=table.survival_buckets if table.survival_beta > 0.0 else 0,
             advance_progress=True,
         )
         if segments:

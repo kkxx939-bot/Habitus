@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import stat
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
@@ -26,8 +25,8 @@ from typing import Any, Protocol
 
 from habitus.foundation.ids import canonical_path_identity
 from habitus.foundation.workspace import _walk_real_case as _walk_real_case
-from habitus.foundation.workspace import canonicalize_workspace
-from habitus.infrastructure.store.filesystem import ensure_real_directory, require_safe_artifact_path
+from habitus.foundation.workspace import canonicalize_workspace, normalize_workspace_key
+from habitus.infrastructure.store.filesystem import append_regular_bytes
 from habitus.pre.conversation import ConversationBatch
 from habitus.pre.conversation.workspaces import BatchWorkspaces, extract_batch_workspaces
 from habitus.runtime.dated_files import prune_dated
@@ -180,16 +179,7 @@ class WorkspaceLog:
         return at
 
     def _append(self, day: date, data: bytes) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
-        ensure_real_directory(self.directory, artifact_root=self.root)
-        path = require_safe_artifact_path(self.root, self.path(day), label="pick workspace lines")
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(path, flags, 0o600)
-        try:
-            while data:
-                data = data[os.write(descriptor, data) :]
-        finally:
-            os.close(descriptor)
+        append_regular_bytes(self.path(day), data, artifact_root=self.root, label="pick workspace lines")
 
     def resolve_for_turn(self, conversation: str, *, start_sequence: int, at: datetime) -> str | None:
         """这场对话开口序号不晚于 ``start_sequence`` 的最近一次明确目录（会话头算序号 0）；明确是认不出的目录、或保留期里
@@ -275,8 +265,9 @@ def _decode(raw: bytes) -> _Row | _Revoke | None:
             return None
         if ws is not None and not isinstance(ws, str):
             return None
-        decoded.append((seq, ws, given))
-    return _Row(source_id, conversation, session, explicit, tuple(decoded))
+        decoded.append((seq, None if ws is None else normalize_workspace_key(ws), given))
+    norm_session = None if session is None else normalize_workspace_key(session)
+    return _Row(source_id, conversation, norm_session, explicit, tuple(decoded))
 
 
 class _SessionConsumer(Protocol):

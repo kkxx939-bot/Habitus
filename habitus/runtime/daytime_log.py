@@ -9,7 +9,7 @@ v1 的旧行读成"读不出"，不迁移。
 from __future__ import annotations
 
 import json
-import os
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from habitus.config import HabitusConfig
-from habitus.infrastructure.store.filesystem import ensure_real_directory, require_safe_artifact_path
+from habitus.infrastructure.store.filesystem import append_regular_bytes
 from habitus.runtime.dated_files import prune_dated
 from habitus.scene.weights.daytime import DaytimeLine
 from habitus.scene.weights.gate_model import Verdict
@@ -74,16 +74,7 @@ class DaytimeLog:
         self._write(line.day, text.encode("utf-8"))
 
     def _write(self, day: date, data: bytes) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
-        ensure_real_directory(self.directory, artifact_root=self.root)
-        path = require_safe_artifact_path(self.root, self.path(day), label="daytime gate lines")
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(path, flags, 0o600)
-        try:
-            if data:
-                os.write(descriptor, data)
-        finally:
-            os.close(descriptor)
+        append_regular_bytes(self.path(day), data, artifact_root=self.root, label="daytime gate lines")
 
     def read(self, day: date) -> DaytimeRead:
         try:
@@ -148,16 +139,21 @@ def _shaped(payload: object) -> bool:
 
 
 def _decode(raw: str) -> DaytimeLine | None:
-    """一行读回成一条；形状、版本、时刻任何一样不对是 None。"""
+    """一行读回成一条；形状、版本、时刻、数值范围任何一样不对是 None。"""
 
     try:
         payload: Any = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not _shaped(payload):
         return None
     try:
         seen_at, reached_at = datetime.fromisoformat(payload["seen_at"]), datetime.fromisoformat(payload["reached_at"])
+        confidence = float(payload["confidence"])
+        if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
+            return None
+        if payload["segment"] < 0 or not payload["key"] or not payload["judgement_id"] or not payload["word"]:
+            return None
         line = DaytimeLine(
             seen_at=seen_at,
             key=payload["key"],
@@ -166,12 +162,12 @@ def _decode(raw: str) -> DaytimeLine | None:
             day=date.fromisoformat(payload["day"]),
             segment=payload["segment"],
             reached_at=reached_at,
-            confidence=float(payload["confidence"]),
+            confidence=0.0 if confidence == 0.0 else confidence,
             verdict=Verdict(payload["verdict"]),
             table_through=date.fromisoformat(payload["table_through"]),
             gate_day=None if payload["gate_day"] is None else date.fromisoformat(payload["gate_day"]),
         )
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
     return line if seen_at.utcoffset() is not None and reached_at.utcoffset() is not None else None
 

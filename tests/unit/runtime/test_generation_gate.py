@@ -10,8 +10,8 @@
 - 换代里这一步：排在算权重表之后、关系卡片之前；第一代跳过、写明原因；序列为空不跑；语义树没交出概念集降级；出错降级，
   后面的步和完成标记照常；报告里只有数。
 
-造的历史：每天 8:00 看邮件（10 分钟）、10:00 写周报。表里看邮件的把握 0.731（不低于起步的线 0.55）、写周报 0.5。看邮件第 1 段
-开段就结束（8:00 是这一天看到的第一刻），第 2 段 8:10 起到一天结束没做、到了线、进线：线每晚 +0.016，看得出一晚接一晚。
+造的历史：每天 8:00 看邮件（10 分钟）、10:00 写周报。表里看邮件的把握 0.731（不低于基准线 0.70）、写周报 0.5。看邮件第 1 段
+开段就结束（8:00 是这一天看到的第一刻），第 2 段 8:10 起到一天结束没做、到了线；极简门禁下未说段不污染基准线或词级偏移。
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ from habitus.runtime.generation_weights import LaneWeights
 from habitus.scene.concepts.model import ConceptSet
 from habitus.scene.weights import Answer, WeightsConfig, day_calendar, events_of, unseen_of
 from habitus.scene.weights.gate_day import GateDay, SettledDay, settle_day, tally
-from habitus.scene.weights.gate_model import Bucket, GateRules, GateTable, Mode, Result, WordGate, starting_table
+from habitus.scene.weights.gate_model import Bucket, GateRules, GateTable, Result, WordGate, starting_table
 from habitus.scene.weights.gate_store import GateStore
 from habitus.scene.weights.store import WeightStore
 from habitus.series.model import EventSeries
@@ -58,18 +58,12 @@ from tests.unit.scene.test_gate_facts import CALENDAR, D1, E, T, entry, table
 from tests.unit.temporal.fixtures import LANE, at, record, series
 
 CONFIG = WeightsConfig(
-    step=0.1,
-    passes=10,
     merge_window_seconds=2700,
     gap_bands=(1, 8, 17, 33),
-    day_progress=True,
-    day_progress_quantiles=(0.5, 0.75, 0.9),
-    day_progress_min_days=14,
     learn_reminded=True,
 )
 RULES = rules()
 DAY1 = date(2026, 3, 2)
-RISE = 0.02 * (1.0 - 0.2)  # 一段没做进线，线挪的量
 
 
 def day(number: int) -> date:
@@ -150,7 +144,7 @@ def direct(
     )
 
 
-def plant(store: GateStore, number: int, *, line: float = 0.55, target: float = 0.2) -> GateDay:
+def plant(store: GateStore, number: int, *, line: float = 0.70, target: float = 0.2) -> GateDay:
     """手工放一份某一天的记录（空账）。"""
 
     record_of = GateDay(store.lane, day(number), day(number - 1), None, line, (), GateTable(target, line))
@@ -168,9 +162,9 @@ def test_the_first_record_starts_from_the_starting_table(tmp_path: Path) -> None
     run = refresh(lane, 2, 2)
     assert [item.record.day for item in run.days] == [day(2)]
     record_of = store.read(day(2))
-    assert record_of.table_through == day(1) and record_of.previous is None and record_of.line == 0.55
+    assert record_of.table_through == day(1) and record_of.previous is None and record_of.line == 0.70
     assert record_of == direct(weights, 2, 2, starting_table(RULES), None).record == run.days[0].record
-    assert record_of.table.line == pytest.approx(0.55 + RISE)
+    assert record_of.table.line == 0.70
     assert run.no_table_days == () and run.earlier_table_days == ()
 
 
@@ -200,7 +194,7 @@ def test_three_missed_days_chain_one_after_another_on_the_earlier_table(tmp_path
     for number in range(3, 7):
         record_of, before = store.read(day(number)), store.read(day(number - 1))
         assert record_of.previous == day(number - 1) and record_of.line == before.table.line
-        assert record_of.table.line == pytest.approx(before.table.line + RISE)
+        assert record_of.table.line == 0.70
     report = run.report()
     assert report["days"] == {"count": 4, "first": day(3).isoformat(), "last": day(6).isoformat()}
     assert (report["no_table_days"], report["earlier_table_days"]) == (0, 3)
@@ -288,14 +282,14 @@ def test_a_day_that_keeps_failing_is_skipped_once_its_table_is_gone(
     assert store.read(day(4)).previous == day(2)
 
 
-def test_a_new_target_takes_effect_on_the_next_night_and_the_line_carries_on(tmp_path: Path) -> None:
+def test_a_new_target_takes_effect_on_the_next_night_and_updates_the_base_line(tmp_path: Path) -> None:
     weights, store, lane = parts(tmp_path, gate_rules=rules(target=0.25))
     stored_table(weights, day(1))
-    planted = plant(store, 2, line=0.62, target=0.2)
+    planted = plant(store, 2, line=0.70, target=0.2)
     run = refresh(lane, 3, 3)
     record_of = store.read(day(3))
-    assert record_of.table.target == 0.25 and record_of.line == 0.62
-    assert record_of.table.line == pytest.approx(0.62 + 0.02 * (1.0 - 0.25))
+    assert record_of.table.target == 0.25 and record_of.line == 0.70
+    assert record_of.table.line == 0.65
     assert record_of == direct(weights, 3, 3, planted.table, day(2), rules(target=0.25)).record
     assert run.report()["target"] == 0.25
 
@@ -582,11 +576,11 @@ def test_unreadable_lines_on_days_not_settled_are_not_counted_by_the_gate(tmp_pa
 
 
 def test_said_moments_land_on_segments_and_mismatches_are_counted() -> None:
-    """直接调纯函数：落在 w 第 1 段里的一条、早于任何一段的一条、落进 w 一开段就结束的第 2 段的一条、早上静默的 v 一条。"""
+    """直接调纯函数：落在 w 第 1 段里的一条、早于任何一段的一条、落进 w 一开段就结束的第 2 段的一条、早上冷却期的 v 一条。"""
 
     events = [E("A", "8:00"), E("w", "9:00"), E("c", "9:00", "9:10", parents=("w",)), E("B", "10:20")]
     weights = table(entry("w", bias=1.0), entry("v", bias=1.0))
-    last = GateTable(target=0.2, line=0.55, words={"v": WordGate(Mode.SILENT, 2, 0)})
+    last = GateTable(target=0.2, line=0.70, words={"v": WordGate(muted_until=D1 + timedelta(days=3))})
     said = {
         "w": [(T("8:30"), T("8:30")), (T("7:00"), T("7:00")), (T("9:05"), T("9:05"))],
         "v": [(T("9:00"), T("9:00"))],
@@ -605,13 +599,13 @@ def test_the_two_lanes_keep_their_own_records_and_lines(tmp_path: Path) -> None:
         dataclasses.replace(a_line(), day=day(2), seen_at=datetime.combine(day(2), a_line().seen_at.timetz()))
     )
     session_weights, session, session_lane = parts(tmp_path, daytime=daytime)
-    physical_weights, physical, physical_lane = parts(tmp_path, lane="physical", gate_rules=rules(start=0.6))
+    physical_weights, physical, physical_lane = parts(tmp_path, lane="physical", gate_rules=rules(target=0.15))
     for weights in (session_weights, physical_weights):
         stored_table(weights, day(1))
     session_run, physical_run = refresh(session_lane, 2, 2), refresh(physical_lane, 2, 2)
     assert session.directory == tmp_path / "scene" / LANE / "gate" / LANE
     assert physical.directory == tmp_path / "scene" / "physical" / "gate" / "physical"
-    assert (session.read(day(2)).line, physical.read(day(2)).line) == (0.55, 0.6)
+    assert (session.read(day(2)).line, physical.read(day(2)).line) == (0.70, 0.75)
     assert session_run.report()["daytime"] == session_run.daytime and session_run.daytime["recorded"] == 1
     assert all(value == 0 for value in flatten(physical_run.daytime).values())
 
@@ -627,7 +621,7 @@ def test_old_records_are_pruned_but_the_latest_readable_one_is_kept_and_said_lin
     for back in (400, 367, 366, 0):
         planted = day(1) + timedelta(days=400 - back)
         planted_days.append(planted.isoformat())
-        store.write(GateDay(LANE, planted, planted - timedelta(days=1), None, 0.55, (), GateTable(0.2, 0.55)))
+        store.write(GateDay(LANE, planted, planted - timedelta(days=1), None, 0.70, (), GateTable(0.2, 0.70)))
         daytime.start(planted)
         said.append(SaidLine("e1", "mail", planted, at(planted, 8), at(planted, 9)))
     lane.prune(newest, 366)
@@ -640,7 +634,7 @@ def test_old_records_are_pruned_but_the_latest_readable_one_is_kept_and_said_lin
     store.path(newest).unlink()
     store.path(newest - timedelta(days=366)).unlink()
     for planted in (day(1) - timedelta(days=10), day(1)):
-        store.write(GateDay(LANE, planted, planted - timedelta(days=1), None, 0.55, (), GateTable(0.2, 0.55)))
+        store.write(GateDay(LANE, planted, planted - timedelta(days=1), None, 0.70, (), GateTable(0.2, 0.70)))
     lane.prune(newest, 366)  # 最晚一份就在 400 天前：留着，更早的照删
     assert store.days() == (day(1),)
 
@@ -775,19 +769,19 @@ def test_lane_gate_p7a_end_to_end_feedback_decoupling(tmp_path: Path) -> None:
     weights, store, lane = parts(tmp_path, said=log, feedback=fb)
     stored_table(weights, day(1))
 
-    # Day 2 (CE1): weekly 10:00 自然做了，但 9:10 收到 option="负" -> WRONG、推高 line、misses=1、非撞车
+    # Day 2 (CE1): weekly 10:00 自然做了，但 9:10 收到 option="负" -> WRONG、offset=0.08、冷却 7 天、非撞车
     w2 = say(log, "weekly", 2, (9, 0), (9, 5))
     _append_fb(fb, w2, polarity="负", source="option", occurred=(9, 10))
-    # Day 3 (CE2): mail 第 2 段未做 + weekly 第 1 段做了，两者 9:10 均收到 option="已做" -> UNCOUNTED、不动 line、0 撞车
+    # Day 3 (CE2): mail 第 2 段未做 + weekly 第 1 段做了，两者 9:10 均收到 option="已做" -> UNCOUNTED、不动状态、0 撞车
     m3 = say(log, "mail", 3, (8, 10), (8, 12))
     w3 = say(log, "weekly", 3, (9, 0), (9, 5))
     _append_fb(fb, m3, polarity="已做", source="option", occurred=(8, 15))
     _append_fb(fb, w3, polarity="已做", source="option", occurred=(9, 10))
-    # Day 4 (CE4): weekly 收到 model="正"(9:06) + option="负"(9:08) -> option 覆盖 model，WRONG 且累计第 2 次错转 SILENT
+    # Day 4 (CE4): weekly 收到 model="正"(9:06) + option="负"(9:08) -> option 覆盖 model，WRONG、offset=0.16、续期 7 天冷却
     w4 = say(log, "weekly", 4, (9, 0), (9, 5))
     _append_fb(fb, w4, polarity="正", source="model", occurred=(9, 6))
     _append_fb(fb, w4, polarity="负", source="option", occurred=(9, 8))
-    # Day 5 (CE5a): weekly 10:00 做了，10:15 才收到晚回应 option="负" -> 忽略晚回应，保持 RIGHT 降线
+    # Day 5 (CE5a): weekly 10:00 做了，10:15 才收到晚回应 option="负" -> 忽略晚回应，保持 RIGHT（冷却期内不动 offset）
     w5 = say(log, "weekly", 5, (9, 0), (9, 5))
     _append_fb(fb, w5, polarity="负", source="option", occurred=(10, 15))
     # Day 6 (CE5c): weekly 10:00 做了，10:05 才取走（真撞车）+ 10:10 收到 option="负" -> UNCOUNTED 且显式 said_after_start=True
@@ -803,24 +797,123 @@ def test_lane_gate_p7a_end_to_end_feedback_decoupling(tmp_path: Path) -> None:
         if n == 2:
             w = by_key[("weekly", 1)]
             assert (w.answer, w.result, w.counted, w.said_after_start) == (Answer.DONE, Result.WRONG, True, False)
-            assert rec.table.words["weekly"] == WordGate(Mode.REMIND, 1, 0)
+            assert rec.table.gate_of("weekly") == WordGate(offset=0.08, muted_until=day(2) + timedelta(days=7))
             assert run.report()["said"]["after_start"] == 0  # type: ignore[index]
         elif n == 3:
             m, w = by_key[("mail", 2)], by_key[("weekly", 1)]
             assert (m.result, m.counted, m.said_after_start) == (Result.UNCOUNTED, False, False)
             assert (w.answer, w.result, w.counted, w.said_after_start) == (Answer.DONE, Result.UNCOUNTED, False, False)
-            assert rec.table.line == rec.line  # 两段都 UNCOUNTED，线不动
-            assert rec.table.words["weekly"] == WordGate(Mode.REMIND, 1, 0)
+            assert rec.table.gate_of("weekly") == WordGate(offset=0.08, muted_until=day(2) + timedelta(days=7))
             assert run.report()["said"]["after_start"] == 0  # type: ignore[index]
         elif n == 4:
             w = by_key[("weekly", 1)]
             assert (w.result, w.counted, w.said_after_start) == (Result.WRONG, True, False)
-            assert rec.table.words["weekly"] == WordGate(Mode.SILENT, 2, 0)
+            assert rec.table.gate_of("weekly") == WordGate(offset=0.16, muted_until=day(4) + timedelta(days=7))
         elif n == 5:
             w = by_key[("weekly", 1)]
             assert (w.result, w.counted, w.said_after_start) == (Result.RIGHT, True, False)
-            assert rec.table.words["weekly"] == WordGate(Mode.SILENT, 0, 0)
+            # 仍在独立冷却期内：自然/说对绝不缩短冷却也不削减软偏移
+            assert rec.table.gate_of("weekly") == WordGate(offset=0.16, muted_until=day(4) + timedelta(days=7))
         elif n == 6:
             w = by_key[("weekly", 1)]
             assert (w.result, w.counted, w.said_after_start) == (Result.UNCOUNTED, False, True)
             assert run.report()["said"]["after_start"] == 1  # type: ignore[index]
+
+
+def test_p0_3_late_arriving_feedback_replays_settled_day_and_propagates_cooldown(tmp_path: Path) -> None:
+    """回归 Codex P0-3：Day 2 结算时晚到「负」尚未投影，随后在 24h 补证窗内落盘；Day 3 换代自动检测并顺推重算 Day 2→Day 3，
+    绝不永久丢失 7 天冷却；无新反馈的普通夜晚仍只重算昨天。"""
+
+    log = said_log(tmp_path)
+    fb = FeedbackLog(log.root, lane=LANE)
+    weights, store, lane = parts(tmp_path, said=log, feedback=fb)
+    stored_table(weights, day(1))
+    w2 = say(log, "weekly", 2, (9, 0), (9, 5))
+
+    # 首次结算 Day 2：此时 feedback 尚未落盘 → 暂时按行为 DONE 记 RIGHT，offset=0、muted_until=None
+    first_run = refresh(lane, 2, 2)
+    assert [item.record.day for item in first_run.days] == [day(2)]
+    assert store.read(day(2)).table.gate_of("weekly") == WordGate(0.0, None)
+
+    # 补证窗内晚到反馈落盘（option="负" 发生在 9:10 < 10:00 行为开始）
+    _append_fb(fb, w2, polarity="负", source="option", occurred=(9, 10))
+
+    # Day 3 换代：检测到 Day 2 反馈变化，自动从 Day 2 回放至 Day 3，把 offset=0.08 与 muted_until=day(2)+7 顺推传播到 Day 3
+    stored_table(weights, day(2))
+    replay_run = refresh(lane, 3, 3)
+    assert [item.record.day for item in replay_run.days] == [day(2), day(3)]
+    expected_gate = WordGate(offset=0.08, muted_until=day(2) + timedelta(days=7))
+    assert store.read(day(2)).table.gate_of("weekly") == expected_gate
+    assert store.read(day(3)).table.gate_of("weekly") == expected_gate
+
+    # Day 4 普通夜晚（无新反馈变化）：只写 Day 4，不重复重写 Day 2/Day 3
+    stored_table(weights, day(3))
+    normal_run = refresh(lane, 4, 4)
+    assert [item.record.day for item in normal_run.days] == [day(4)]
+    assert store.read(day(4)).table.gate_of("weekly") == expected_gate
+
+
+def test_p0_3_unreadable_feedback_file_is_reported_as_failed_day(tmp_path: Path) -> None:
+    """回归 Codex P0-3：反馈文件读盘 OSError（非 FileNotFoundError）必须记入 said.failed_days，不静默吞错。"""
+
+    log = said_log(tmp_path)
+    fb = FeedbackLog(log.root, lane=LANE)
+    weights, _store, lane = parts(tmp_path, said=log, feedback=fb)
+    stored_table(weights, day(1))
+    say(log, "weekly", 2, (9, 0), (9, 5))
+    # 把 feedback/<day(2)>.jsonl 替换成目录触发 IsADirectoryError (OSError)
+    fb.path(day(2)).mkdir(parents=True)
+    run = refresh(lane, 2, 2)
+    assert run.said_failed_days == 1 and run.report()["said"]["failed_days"] == 1  # type: ignore[index]
+
+
+def test_p0_3_replay_guards_rule_changes_non_closing_feedback_and_probe_oserror(tmp_path: Path) -> None:
+    """回归 Helium + Hydrogen P0/P1：
+    1. 改 rules（offset_step/target）或仅有非终结「中」反馈，绝不误重写已结算日；
+    2. 回望窗内探测到的 feedback OSError 必须上报 said_failed_days，且重放经过该日时保留旧记录不以空反馈覆写；
+    3. 保留 3 代备用权重表（lane_weights 开预测层默认保底）可完整覆盖 yesterday-2 外缘日回放。"""
+
+    log = said_log(tmp_path)
+    fb = FeedbackLog(log.root, lane=LANE)
+    root = tmp_path / "scene" / LANE
+    weights = WeightStore(root, lane=LANE, fallback_generations=3)
+    store = GateStore(root, lane=LANE)
+    lane = LaneGate(weights, store, CONFIG, RULES, said=log, feedback=fb)
+
+    # Day 2 有「负」、Day 3 仅有非终结「中」、Day 4 正常
+    stored_table(weights, day(1))
+    w2 = say(log, "weekly", 2, (9, 0), (9, 5))
+    _append_fb(fb, w2, polarity="负", source="option", occurred=(9, 10))
+    refresh(lane, 2, 2)
+    stored_table(weights, day(2))
+    w3 = say(log, "weekly", 3, (9, 0), (9, 5))
+    _append_fb(fb, w3, polarity="中", source="option", occurred=(9, 10))
+    refresh(lane, 3, 3)
+    orig_d2 = store.read(day(2))
+    orig_d3 = store.read(day(3))
+
+    # 1. 调大 offset_step 并切换 target，但无新反馈：Day 4 换代绝不误重写 Day 2 / Day 3
+    stored_table(weights, day(3))
+    changed_lane = LaneGate(weights, store, CONFIG, rules(target=0.25, offset_step=0.12), said=log, feedback=fb)
+    run4 = refresh(changed_lane, 4, 4)
+    assert [item.record.day for item in run4.days] == [day(4)]
+    assert store.read(day(2)) == orig_d2 and store.read(day(3)) == orig_d3
+
+    # 2. Day 5 探测窗内 Day 4 的反馈文件变成目录触发 OSError：上报 said_failed_days == 1 且不破坏既有记录
+    stored_table(weights, day(4))
+    w4 = say(log, "weekly", 4, (9, 0), (9, 5))
+    _append_fb(fb, w4, polarity="负", source="option", occurred=(9, 10))
+    refresh(lane, 4, 4)
+    before_d4 = store.read(day(4))
+    assert before_d4.table.gate_of("weekly").muted_until == day(4) + timedelta(days=7)
+
+    # 在 Day 5（yesterday=day(5)）上：Day 3 补落晚到「负」触发从 Day 3 回放，同时 Day 4 反馈文件 OSError
+    _append_fb(fb, w3, polarity="负", source="option", occurred=(9, 12), suffix="late")
+    fb.path(day(4)).unlink()
+    fb.path(day(4)).mkdir()
+    stored_table(weights, day(5))
+    run5 = refresh(lane, 5, 5)
+    assert run5.said_failed_days >= 1
+    # Day 4 因 OSError 保留原记录，绝不被空反馈擦掉它的 muted_until=day(4)+7
+    assert store.read(day(4)) == before_d4
+    assert store.read(day(5)).table.gate_of("weekly").muted_until == day(4) + timedelta(days=7)

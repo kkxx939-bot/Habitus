@@ -2,7 +2,7 @@
 
 每一代在算完权重表之后（``runtime.generation_steps.relation_cards_step``）拿这一代的表把这一支的卡片整份对一遍：表里自己做过
 至少一次的词各写一张（内容挑法在 ``scene.weights.cards``，字段没变不写），不在这个集合里的卡片删掉。文件名用词的编号，名字
-写在卡片里；"今天做过 X"的 X 也写成名字，词表里查不到的写编号；"今天过了一半"这几样连着写。
+写在卡片里；"今天做过 X"的 X 也写成名字，词表里查不到的写编号。
 
 目录里只认"文件名是这一支的词的编号"的 ``.md`` 文件；别的条目（子目录、别的文件）不读、不删、不报。
 要改写的旧卡片先全部读一遍再动手：有一张读不出（手改过、写坏了）这一步就报错，一张都不改。
@@ -20,14 +20,30 @@ from habitus.behavior.kinds.ids import ClassId, KindIdError
 from habitus.behavior.kinds.model import Vocabulary
 from habitus.infrastructure.tree.files import TreeFiles
 from habitus.infrastructure.tree.layout import RELATION_CARDS_DIRECTORY
-from habitus.runtime.record_files import RecordFiles
+from habitus.runtime.record_files import RecordFileError, RecordFiles, StoredRecord
 from habitus.scene.weights.cards import CardSignal, WordCard, carded_words, word_card
 from habitus.scene.weights.model import WeightTable
 from habitus.scene.weights.moments import TODAY_DID
-from habitus.scene.weights.progress import DAY_PASSED
 
 RELATION_TYPE = "relation"
 _KEYS = frozenset(
+    {
+        "id",
+        "name",
+        "natural_count",
+        "usual_per_day",
+        "last_day",
+        "baseline_percent",
+        "min_segments",
+        "raising",
+        "lowering",
+        "l2",
+        "decay_gamma",
+        "survival_buckets",
+        "survival_beta",
+    }
+)
+_LEGACY_KEYS = frozenset(
     {
         "id",
         "name",
@@ -52,9 +68,7 @@ class RelationSync:
     deleted: int
 
 
-def render_relation(fields: Mapping[str, Any]) -> str:
-    """卡片正文：全部由字段拼出。"""
-
+def _render_body(fields: Mapping[str, Any]) -> list[str]:
     last = fields["last_day"] or "还没有"
     lines = [
         f"# {fields['name']}",
@@ -73,6 +87,25 @@ def render_relation(fields: Mapping[str, Any]) -> str:
             lines.append(
                 f"- {item['signal']}：权重 {item['weight']:g}；出现过 {item['segments']} 段，其中做了 {item['done']} 段（{share}%）"
             )
+    return lines
+
+
+def render_relation(fields: Mapping[str, Any]) -> str:
+    """卡片正文：全部由字段拼出。"""
+
+    lines = _render_body(fields)
+    lines += [
+        "",
+        f"这一代用的正则 L2 {fields['l2']:g}、衰减 γ {fields['decay_gamma']:g}、"
+        f"时段生存 {fields['survival_buckets']} 桶（β {fields['survival_beta']:g}）",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _render_legacy_relation(fields: Mapping[str, Any]) -> str:
+    """升级前 v1/v2 关系卡片正文（仅用于严格校验未手改的存量旧卡片以便平滑原地升级）。"""
+
+    lines = _render_body(fields)
     lines += ["", f"这一代用的步子 α {fields['step']:g}、遍数 K {fields['passes']}"]
     return "\n".join(lines) + "\n"
 
@@ -98,11 +131,30 @@ class RelationCards:
             max_children=max_children,
             max_bytes=max_bytes,
         )
+        self._legacy_files = RecordFiles(
+            tree_root,
+            kind=RELATION_TYPE,
+            keys=_LEGACY_KEYS,
+            render=_render_legacy_relation,
+            max_children=max_children,
+            max_bytes=max_bytes,
+        )
         self.lane, self.signals, self.min_segments = lane, signals, min_segments
 
     @property
     def directory(self) -> Path:
         return self.files.root / RELATION_CARDS_DIRECTORY / self.lane
+
+    def _read_existing(self, path: Path) -> StoredRecord | None:
+        """读盘上旧卡片：当前格式直接读；严格逐字节合法的未手改旧版（step/passes）也允许原地升级；手改或损坏的照旧报原错。"""
+
+        try:
+            return self.files.read(path)
+        except RecordFileError as exc:
+            try:
+                return self._legacy_files.read(path)
+            except RecordFileError:
+                raise exc from None
 
     def sync(self, table: WeightTable, vocabulary: Vocabulary, *, now: datetime) -> RelationSync:
         if table.lane != self.lane or vocabulary.lane.value != self.lane:
@@ -116,7 +168,7 @@ class RelationCards:
         for word in chosen:
             card = word_card(table, word, signals=self.signals, min_segments=self.min_segments)
             path = self._path(word)
-            planned.append((path, self._fields(card, names), self.files.read(path)))
+            planned.append((path, self._fields(card, names), self._read_existing(path)))
         deleted = sum(tree.unlink(self._path(name)) for name in stored if name not in chosen)
         written = sum(self.files.write(path, fields, old=old, now=now) for path, fields, old in planned)
         return RelationSync(written, deleted)
@@ -153,8 +205,10 @@ class RelationCards:
             "min_segments": self.min_segments,
             "raising": [_signal(item, names) for item in card.raising],
             "lowering": [_signal(item, names) for item in card.lowering],
-            "step": card.step,
-            "passes": card.passes,
+            "l2": card.l2,
+            "decay_gamma": card.decay_gamma,
+            "survival_buckets": card.survival_buckets,
+            "survival_beta": card.survival_beta,
         }
 
 
@@ -162,11 +216,10 @@ def _signal(item: CardSignal, names: Mapping[str, str]) -> dict[str, Any]:
     kind, *values = item.signal
     if kind == TODAY_DID:
         values = [names.get(value, value) for value in values]
-    # "今天过了"和取值连着读：今天过了一半 / 四分之三 / 九成
-    joiner = "" if kind == DAY_PASSED else " "
+    rounded = round(item.weight, 4)
     return {
-        "signal": joiner.join([kind, *values]),
-        "weight": round(item.weight, 4),
+        "signal": " ".join([kind, *values]),
+        "weight": 0.0 if rounded == 0.0 else rounded,
         "segments": item.segments,
         "done": item.done,
     }

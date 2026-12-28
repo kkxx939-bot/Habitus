@@ -148,6 +148,7 @@ def test_an_old_concept_file_with_a_situation_key_is_refused_and_names_the_field
             head + "HABITUS_CONCEPT\n" + json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             + "\n-->" + tail,
             encoding="utf-8",
+            newline="\n",
         )  # fmt: skip
         with pytest.raises(ConceptStoreError) as raised:
             scene.concepts.read_all()

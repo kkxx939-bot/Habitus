@@ -395,25 +395,26 @@ workflow:
 #   model_queue_shutdown_timeout_seconds: 30 # 停机时等模型队列当前这一项多久，超时取消（下次从盘上重新认出来）
 #   model_queue_backlog_warning_items: 50    # 欠账到这么多项，健康面报降级（non-critical；清完自动消掉）
 #   model_queue_backlog_warning_seconds: 21600 # ……或最老一项等了这么久（秒）
-#   weights:                             # 换代算权重表、写关系卡片（并成一次的窗口用 temporal.merge_window_minutes）
-#     step: 0.1                          # 每段更新的步子 α（第一版不挑，固定）
-#     passes: 10                         # 整份历史放几遍 K（整数）
+#   weights:                             # 换代算权重表（Batch Pure-L2 CCD + 全段 6 桶经验贝叶斯尾生存曲线）、写关系卡片（并成一次的窗口用 temporal.merge_window_minutes）
+#     l2: 4.0                            # 特征权重 L2 正则系数（大于 0，最大 1000）
+#     bias_l2: 0.25                      # 常数项 L2 正则系数（大于 0，最大 1000）
+#     decay_gamma: 0.93                  # 活跃日指数衰减系数 γ（0 < γ ≤ 1）
+#     ccd_sweeps: 30                     # 循环坐标下降最大扫数（正整数，1–1000）
 #     gap_bands: [1, 8, 17, 33]          # "自己离上次"分档的每档天数上界：昨天 / 2–8 天 / 9–17 天 / 18–33 天 / 更久
+#     survival_buckets: 6                # 全段日内尾生存曲线的时段桶数（1–48；6 桶 = 每桶 4 小时）
+#     survival_beta: 0.6                 # 对数尾生存缩放系数 β（0–10；0 = 停用时段生存项）
+#     survival_prior_strength: 5.0       # 词级时段分布向用户先验收缩的先验强度 α（0–1000）
+#     survival_dirichlet_eps: 0.05       # 用户共享时段先验的 Dirichlet 平滑 ε（大于 0，最大 10）
 #     card_signals: 5                    # 关系卡片上"更可能 / 更不可能发生"各列几样
 #     card_min_segments: 10              # 一样信息出现过的段数少于它就不列在关系卡片上
-#     day_progress: true                 # "今天过了一半 / 四分之三 / 九成"三样信息的总开关；关掉时表里没有边界、三样都不出现
-#     day_progress_quantiles: [0.5, 0.75, 0.9]  # 三条边界各取以往全部的事做完钟点的哪个分位（从小到大、不重复、都在 0 和 1 之间）
-#     day_progress_min_days: 14          # 截止日以前有事的日子不到这么多天时没有边界（正整数）
-#     learn_reminded: true               # 被提醒才做的那一段照常当"做了"学；false = 那一段"不知道"、不学（门禁的"做了"不受它影响）
-#   gate:                                # 门禁：每晚算一张提醒表（这个人的线、每件事提醒还是静默），白天从日子早于那一天的最晚一份取线和状态判能不能说（预测层开着时，能说的写进提醒出口）
+#     learn_reminded: true               # 被提醒才做的那一段照常当"做了"学；false = 那一段"不知道"、不学（自然生存曲线与门禁"做了"不受它影响）
+#   gate:                                # 极简门禁：校准基准门槛 + 逐词软阈值偏移 + P7a「负」独立冷却（白天从日子早于那一天的最晚一份取状态判能不能说）
 #     min_occurrences: 5                 # 这个词今天以前自然做过几次才过第 1 关（不小于 0 的整数，0 = 不设门槛）
-#     target: 0.2                        # 说错不超过几成，三档 0.15 / 0.2 / 0.25，手动换档改这里（重启后下一晚起用，线接着当前的值走）
-#     start: 0.55                        # 线的起步值（还没有提醒表时用它）
-#     floor: 0.5                         # 线的下限（0 < floor ≤ start ≤ ceiling < 1）
-#     ceiling: 0.95                      # 线的上限
-#     step: 0.02                         # 每进线一段线挪的步子（不小于 0）
-#     misses_to_silence: 2               # 说出口连错几次进静默（正整数）
-#     hits_to_resume: 2                  # 静默里连着预测对几次恢复提醒（正整数）
+#     target: 0.2                        # 目标误报率档位（0.15 / 0.2 / 0.25），对应校准基准门槛 0.90 - target（0.75 / 0.70 / 0.65）
+#     ceiling: 0.95                      # 词级生效门槛上限（base_threshold ≤ ceiling < 1）
+#     offset_step: 0.08                  # 逐词行为软偏移步长：说错加一步、事前预测对减一步回落（0 ≤ offset_step < 1）
+#     offset_cap: 0.3                    # 逐词行为软偏移上限（0 ≤ offset_cap < 1）
+#     reject_cooldown_days: 7            # 收到显式 P7a「负」反馈后的独立冷却天数（0–365，0 = 不冷却；自然完成不缩短冷却）
 #     daily_limit: 1                     # 一件事一天最多说几次；null = 不限
 
 # 读行为记录时间用的尺子（裁定 59），全系统只此一处：合并窗口给权重表、提醒表与复现用；槽宽、邻域、收缩与 recent_days 只进复现（习惯卡片上的数）。

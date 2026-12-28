@@ -35,8 +35,13 @@ _DACL_SECURITY_INFORMATION = 0x00000004
 _SDDL_REVISION_1 = 1
 _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 _GENERIC_WRITE = 0x40000000
+_FILE_APPEND_DATA = 0x00000004
+_FILE_READ_ATTRIBUTES = 0x00000080
+_SYNCHRONIZE = 0x00100000
 _FILE_SHARE_READ = 0x00000001
 _CREATE_NEW = 1
+_OPEN_ALWAYS = 4
+_FILE_ATTRIBUTE_DIRECTORY = 0x00000010
 _FILE_ATTRIBUTE_NORMAL = 0x00000080
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
 # 名字代理位：符号链接、目录联接、挂载点带它；云文件占位、去重不带（见 path_safety）。
@@ -283,6 +288,66 @@ def _file_identity(handle: int) -> tuple[int, int, int]:
     return int(info.dwVolumeSerialNumber), int(info.nFileIndexHigh), int(info.nFileIndexLow)
 
 
+def open_regular_file_for_append(path: str) -> int:
+    """以内核原子追加权限打开或新建普通文件（仅本人 DACL），返回无 ``O_APPEND`` 标志的 CRT 文件描述符。
+
+    权限只给 ``FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE``，绝不给 ``FILE_WRITE_DATA`` / ``GENERIC_WRITE``：
+    NTFS 内核在单次 ``WriteFile`` 上强制原子追加到真实 EOF，跨线程与跨进程均不会出现 UCRT ``_lseeki64(FILE_END)``
+    + ``WriteFile`` 的两步覆写丢行。同时拒绝目录与符号链接/联接等名字代理重解析点。
+    """
+
+    access = _FILE_APPEND_DATA | _FILE_READ_ATTRIBUTES | _SYNCHRONIZE
+    descriptor = _security_descriptor(owner_only_sddl(directory=False))
+    try:
+        attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
+        handle = _CreateFileW(
+            path,
+            access,
+            _FILE_SHARE_READ_WRITE_DELETE,
+            ctypes.addressof(attributes),
+            _OPEN_ALWAYS,
+            _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+        error = ctypes.get_last_error()  # 先存下来：随后的 LocalFree 不保证保留 last-error
+    finally:
+        _LocalFree(ctypes.cast(descriptor, wintypes.HLOCAL))
+    if handle is None or handle == _INVALID_HANDLE_VALUE:
+        raise ctypes.WinError(error)
+    try:
+        file_attributes, tag = _attribute_tag(handle)
+        if file_attributes & _FILE_ATTRIBUTE_DIRECTORY:
+            raise OSError(errno.EISDIR, "path is a directory", path)
+        if file_attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
+            if tag & _REPARSE_TAG_NAME_SURROGATE:
+                raise OSError(errno.ELOOP, "path is a symbolic link, junction or mount point", path)
+            followed = _require_handle(
+                _CreateFileW(
+                    path,
+                    access,
+                    _FILE_SHARE_READ_WRITE_DELETE,
+                    None,
+                    _OPEN_EXISTING,
+                    _FILE_ATTRIBUTE_NORMAL,
+                    None,
+                )
+            )
+            try:
+                same = _file_identity(followed) == _file_identity(handle)
+            except BaseException:
+                _CloseHandle(followed)
+                raise
+            if not same:
+                _CloseHandle(followed)
+                raise OSError(errno.ELOOP, "path changed while it was being opened", path)
+            _CloseHandle(handle)
+            handle = followed
+    except BaseException:
+        _CloseHandle(handle)
+        raise
+    return _descriptor_from_handle(handle, os.O_WRONLY)
+
+
 def create_owner_only_file(path: str) -> int:
     """排他新建一个文件（已存在抛 ``FileExistsError``），出生时就带仅本人 DACL，返回可写的 CRT 文件描述符。
 
@@ -504,6 +569,7 @@ __all__ = [
     "dacl_sddl",
     "extended_path",
     "move_file_write_through",
+    "open_regular_file_for_append",
     "open_regular_file_for_read",
     "owner_only_sddl",
     "rmdir_with_retry",

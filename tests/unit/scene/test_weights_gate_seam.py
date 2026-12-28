@@ -1,13 +1,7 @@
-"""比接缝（裁定 128 + L1b 因果切段/推理拨钟 + BUG-17 ②）：仓库自己切段、算把握、转成门禁"一段的事实"，再一天一天算账，
+"""比接缝（v3 预测层 + v2 极简门禁）：仓库自己切段、算把握（含全段 6 桶尾生存）、转成门禁"一段的事实"，再一天一天算账，
 和独立洁净室参考实现（``weights_causal_oracle``）在冻结输入 ``{,mixed_}input.json.gz`` 上逐段、逐晚比。
 
-- 原始冻结夹具（``tests/fixtures/scene_weights/*.json.gz``）一字不改；纯门禁单层对照仍由 ``test_weights_gate_reference.py``
-  继续钉死。
-- 每一天 d 用 d 以前的事现训一张截止 d−1 的表（第一天没有能训的，不算）。
-- 事实这一层：段号、开段、结束、自然做过几次、全量时刻（时刻相等、把握差不超过 ``1e-9``）、答案逐段相同；表里没有的词
-  仓库不列，只数段数。
-- 链这一层（两份输入 × 三套配置：开关关着 / 定稿 / 换配置）：从起步表起一天一天 ``settle_day``，每段的账、到线的时刻和
-  把握、记录里这一天的线、今晚的线（相等）、状态、目标逐晚与洁净室参考完全一致。
+- 原始冻结夹具（``tests/fixtures/scene_weights/*.json.gz``）一字不改；
 - 推到真实下游（无前缀、开关关着）：夹具的事转成序列记录，经真的 ``WeightStore``、``GateStore``、``LaneGate.refresh``
   一代一代跑，从盘上读回每天的记录，和直接一天一天调 ``settle_day`` 的逐项相同。
 """
@@ -39,11 +33,10 @@ from habitus.scene.weights import (
 )
 from habitus.scene.weights.gate_day import GateDay, settle_day
 from habitus.scene.weights.gate_facts import DayFacts, gate_facts_of_day
-from habitus.scene.weights.gate_model import GateTable, starting_table
+from habitus.scene.weights.gate_model import GateRules, GateTable, starting_table
 from habitus.scene.weights.gate_store import GateStore
 from habitus.scene.weights.store import WeightStore
 from habitus.series.model import EventSeries, SeriesRecord
-from tests.unit.scene.test_weights_gate_reference import _rules
 from tests.unit.scene.test_weights_reference import settings_of
 from tests.unit.scene.weights_causal_oracle import (
     OracleGateAccount,
@@ -105,8 +98,6 @@ def _config(prefix: str) -> WeightsConfig:
 
 @cache
 def _table(prefix: str, day: date) -> WeightTable | None:
-    """用 d 以前的事训一张截止 d−1 的表；d 以前一件事都没有时没有表。"""
-
     history = _history(prefix)
     events = tuple(event for event in history.events if event.day < day)
     if not events:
@@ -135,9 +126,22 @@ def _oracle_table(prefix: str, day: date) -> OracleTable | None:
     return oracle_train_table(before, _config(prefix), through=day - timedelta(days=1))
 
 
+@cache
+def _events_by_day(prefix: str) -> dict[date, tuple[Event, ...]]:
+    grouped: dict[date, list[Event]] = {}
+    for event in _history(prefix).events:
+        grouped.setdefault(event.day, []).append(event)
+    return {day: tuple(items) for day, items in grouped.items()}
+
+
 def _day_inputs(prefix: str, day: date) -> tuple[list[Event], DayCalendar, tuple[Unseen, ...]]:
     history = _history(prefix)
-    events = [event for event in history.events if abs((event.day - day).days) <= 1]
+    by_day = _events_by_day(prefix)
+    events = [
+        *by_day.get(day - timedelta(days=1), ()),
+        *by_day.get(day, ()),
+        *by_day.get(day + timedelta(days=1), ()),
+    ]
     return events, history.calendars[day], history.unseen
 
 
@@ -160,9 +164,6 @@ def _oracle_facts(prefix: str, day: date) -> tuple[tuple[OracleGateFact, ...], i
 def _fixture_days(prefix: str) -> list[date]:
     raw = _load(f"{prefix}gate_segments.json.gz")["段"]
     return sorted({date.fromisoformat(row["日子"]) for row in raw})
-
-
-# ── 事实这一层 ───────────────────────────────────────────────────────
 
 
 def _fact_mismatches(prefix: str, day: date) -> tuple[int, int, list[str]]:
@@ -209,15 +210,10 @@ def test_the_facts_match_the_reference_segment_by_segment(prefix: str) -> None:
         unlisted += day_unlisted
         wrong += day_wrong
     assert wrong == []
-    name = prefix or "input"
-    print(f"{name}: 比了 {compared} 段，表里没有 {unlisted} 段")
     if prefix == "":
         assert (compared, unlisted) == (7694, 74)
     else:
         assert compared == 643
-
-
-# ── 链这一层 ─────────────────────────────────────────────────────────
 
 
 def _segment_mismatches(
@@ -262,67 +258,65 @@ def _night_mismatches(day: date, settled: Any, ref_last: GateTable, ref_tonight:
     return wrong
 
 
-#: 每份对照的晚数、段数（第一天没有表，不算）。
 CHAIN_SIZES = {"": (72, 7694), "mixed_": (27, 643)}
+SEAM_CONFIGS = (
+    ("off", GateRules(target=0.20, daily_limit=1), False),
+    ("default", GateRules(target=0.20, daily_limit=1), True),
+    ("alt", GateRules(target=0.25, daily_limit=None), True),
+)
 
 
 @pytest.mark.parametrize("prefix", ["", "mixed_"])
-@pytest.mark.parametrize("name", ["gate_expected_off", "gate_expected", "gate_expected_alt"])
-def test_the_chain_matches_the_reference_night_by_night(prefix: str, name: str) -> None:
-    expected = _load(f"{prefix}{name}.json.gz")
-    rules = _rules(expected["配置"])
-    switch = bool(expected["开关"])
-    last, ref_last, previous = starting_table(rules), starting_table(rules), None
-    nights = segments = said_total = 0
-    wrong: list[str] = []
-    for day in _fixture_days(prefix):
-        table = _table(prefix, day)
-        if table is None:
-            assert day == FIRST_DAY
-            continue
-        ref_facts, _ = _oracle_facts(prefix, day)
-        ref_accounts, said, ref_tonight = oracle_replay_night(rules, ref_last, ref_facts, switch=switch)
-        said_total += sum(len(moments) for moments in said.values())
-        events, calendar, unseen = _day_inputs(prefix, day)
-        settled = settle_day(table, events, calendar, unseen, _config(prefix), rules, last, previous, said)
-        assert settled.record.previous == previous and settled.record.day == day
-        wrong += _segment_mismatches(day, settled, ref_accounts)
-        wrong += _night_mismatches(day, settled, ref_last, ref_tonight)
-        nights += 1
-        segments += len(settled.record.segments)
-        last, ref_last, previous = settled.record.table, ref_tonight, day
-    assert wrong == []
-    print(f"{prefix}{name}: 比了 {nights} 晚、{segments} 段，喂进去的说了 {said_total} 条")
-    assert (nights, segments) == CHAIN_SIZES[prefix]
-    if not switch:
-        assert said_total == 0
-    else:
-        assert said_total > 0
-
-
-# ── 推到真实下游：经 LaneGate.refresh 和真的存储 ──────────────────────
+def test_the_chain_matches_the_reference_night_by_night(prefix: str) -> None:
+    for _name, rules, switch in SEAM_CONFIGS:
+        last, ref_last, previous = starting_table(rules), starting_table(rules), None
+        nights = segments = said_total = 0
+        wrong: list[str] = []
+        for day in _fixture_days(prefix):
+            table = _table(prefix, day)
+            if table is None:
+                assert day == FIRST_DAY
+                continue
+            ref_facts, _ = _oracle_facts(prefix, day)
+            ref_accounts, said, ref_tonight = oracle_replay_night(rules, ref_last, ref_facts, switch=switch, day=day)
+            said_total += sum(len(moments) for moments in said.values())
+            events, calendar, unseen = _day_inputs(prefix, day)
+            settled = settle_day(table, events, calendar, unseen, _config(prefix), rules, last, previous, said)
+            assert settled.record.previous == previous and settled.record.day == day
+            wrong += _segment_mismatches(day, settled, ref_accounts)
+            wrong += _night_mismatches(day, settled, ref_last, ref_tonight)
+            nights += 1
+            segments += len(settled.record.segments)
+            last, ref_last, previous = settled.record.table, ref_tonight, day
+        assert wrong == []
+        assert (nights, segments) == CHAIN_SIZES[prefix]
+        if not switch:
+            assert said_total == 0
+        else:
+            assert said_total > 0
 
 
 def _every_day(prefix: str) -> list[date]:
-    """从第一天到最后一天的每一天，包括那一支一件事都没有的日子（换代照样算、照写一份空账）。"""
-
     days = _fixture_days(prefix)
     return [days[0] + timedelta(days=offset) for offset in range((days[-1] - days[0]).days + 1)]
 
 
-def _direct_records(name: str) -> dict[date, GateDay]:
-    """直接一天一天调 ``settle_day`` 的记录（开关关着那份：不给"说了"）；没有事的日子也算，和换代一样。"""
-
+def _direct_records(days: list[date]) -> dict[date, GateDay]:
     prefix = ""
-    rules = _rules(_load(f"{prefix}{name}.json.gz")["配置"])
+    rules = GateRules(target=0.20, daily_limit=1)
     last, previous = starting_table(rules), None
     found: dict[date, GateDay] = {}
-    for day in _every_day(prefix):
+    history = _history(prefix)
+    by_day = _events_by_day(prefix)
+    for day in days:
         table = _table(prefix, day)
         if table is None:
             continue
-        history = _history(prefix)
-        events = [event for event in history.events if abs((event.day - day).days) <= 1]
+        events = [
+            *by_day.get(day - timedelta(days=1), ()),
+            *by_day.get(day, ()),
+            *by_day.get(day + timedelta(days=1), ()),
+        ]
         calendar = DayCalendar(day=day, day_type=history.calendars[day].day_type if day in history.calendars else None)
         record = settle_day(table, events, calendar, history.unseen, _config(prefix), rules, last, previous, {}).record
         found[day] = record
@@ -331,8 +325,6 @@ def _direct_records(name: str) -> dict[date, GateDay]:
 
 
 class _FixtureCalendar:
-    """夹具里每一天的日型（"工作日" / "休息日"），只答 ``day_type``，给 ``day_calendar`` 取 ``value``。"""
-
     version = "fixture"
 
     def __init__(self, kinds: Mapping[date, str]) -> None:
@@ -344,8 +336,6 @@ class _FixtureCalendar:
 
 
 def _series(prefix: str) -> tuple[EventSeries, DayTypeCalendar]:
-    """夹具的事 → 按开始时刻和 uri 排好、uri 不重的序列记录（全部选上了词、没被提醒、没有上级）；日历 → 日型日历。"""
-
     raw = _load(f"{prefix}input.json.gz")
     assert not raw["看不到的时段"] and not any(item["上级"] or item["被提醒"] for item in raw["事"])
     records = [
@@ -371,23 +361,24 @@ def _series(prefix: str) -> tuple[EventSeries, DayTypeCalendar]:
 
 
 def test_the_lane_step_with_real_stores_writes_the_same_records_night_by_night(tmp_path: Path) -> None:
-    prefix, name = "", "gate_expected_off"
-    expected = _direct_records(name)
+    """真实落盘验证覆盖冷启动、连日推进、超出 ``fallback_generations=2`` 的淘汰与逐日读回一致（窗口取连续 15 天，全 72 天已在上方内存链路全量比对）。"""
+
+    prefix = ""
+    window = _every_day(prefix)[:15]
+    expected = _direct_records(window)
     series, calendar = _series(prefix)
     lane = _history(prefix).lane
     weights = WeightStore(tmp_path / "scene", lane=lane, fallback_generations=2)
     store = GateStore(tmp_path / "scene", lane=lane)
-    gate = LaneGate(weights, store, _config(prefix), _rules(_load(f"{prefix}{name}.json.gz")["配置"]))
+    gate = LaneGate(weights, store, _config(prefix), GateRules(target=0.20, daily_limit=1))
     written = 0
-    for today in (day + timedelta(days=1) for day in _every_day(prefix)):
+    for today in (day + timedelta(days=1) for day in window):
         table = _table(prefix, today)
         assert table is not None
         weights.write(table)
         run = gate.refresh(series, ConceptSet(()), calendar, yesterday=today - timedelta(days=1))
         written += len(run.days)
+    assert len(weights.days()) == 3
     assert store.days() == tuple(sorted(expected)) and written == len(expected)
     wrong = [day for day, record in expected.items() if store.read(day) != record]
     assert wrong == []
-    segment_days = set(_fixture_days(prefix)) - {FIRST_DAY}
-    assert len(segment_days) == 72 and segment_days <= set(expected)
-    assert all(not expected[day].segments for day in set(expected) - segment_days)

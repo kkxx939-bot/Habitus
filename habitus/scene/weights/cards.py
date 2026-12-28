@@ -4,7 +4,7 @@
 - 开头：自然做过几次、平时一天几次、最近一次是哪天；什么信息都没有时的把握（常数项换成的概率）。
 - "让它更可能发生的"（权重为正）和"让它更不可能发生的"（权重为负）各列至多 ``signals`` 样，按权重绝对值从大到小；
   出现过的段数少于 ``min_segments`` 的不列。每样带权重、出现过几段、其中做了几段。
-- 末尾：这一代用的步子与遍数。
+- 末尾：这一代用的正则 L2、活跃日衰减 γ、时段生存桶数与系数 β。
 """
 
 from __future__ import annotations
@@ -33,8 +33,10 @@ class WordCard:
     baseline: float
     raising: tuple[CardSignal, ...]
     lowering: tuple[CardSignal, ...]
-    step: float
-    passes: int
+    l2: float
+    decay_gamma: float
+    survival_buckets: int
+    survival_beta: float
 
 
 def carded_words(table: WeightTable) -> tuple[str, ...]:
@@ -62,8 +64,10 @@ def word_card(table: WeightTable, word: str, *, signals: int, min_segments: int)
         baseline=sigmoid(entry.bias),
         raising=tuple(raising[:signals]),
         lowering=tuple(lowering[:signals]),
-        step=table.step,
-        passes=table.passes,
+        l2=table.l2,
+        decay_gamma=table.decay_gamma,
+        survival_buckets=table.survival_buckets,
+        survival_beta=table.survival_beta,
     )
 
 

@@ -1,5 +1,6 @@
 """白天读的"每个词还开着的那一段"（片 4b，``open_segments``）：并成一次只做一遍、各词共用；交回的那一段和直接调
-``cut_word_day(..., closed=False, advance_progress=True)`` 取最后一段逐项相同，它最后一个时刻的把握和 ``read_moment`` 的相同。"""
+``cut_word_day(..., closed=False, survival_buckets=table.survival_buckets, advance_progress=True)`` 取最后一段逐项相同，
+它最后一个时刻的把握（含尾生存项）和 ``read_moment`` 的相同。"""
 
 from __future__ import annotations
 
@@ -14,16 +15,7 @@ from tests.unit.scene.test_weights_reference import INPUTS, _cut_days, _input
 
 CST = timezone(timedelta(hours=8))
 DAY = date(2026, 3, 2)
-CONFIG = WeightsConfig(
-    step=0.1,
-    passes=10,
-    merge_window_seconds=2700,
-    gap_bands=(1, 8, 17, 33),
-    day_progress=True,
-    day_progress_quantiles=(0.5, 0.75, 0.9),
-    day_progress_min_days=14,
-    learn_reminded=True,
-)
+CONFIG = WeightsConfig()
 
 
 @pytest.mark.parametrize("prefix", sorted(INPUTS))
@@ -41,9 +33,16 @@ def test_the_open_segment_equals_cutting_each_word_and_reads_like_read_moment(pr
             ordered = day_occurrences(table.lane, events, day, config)
             for word, entry in table.words.items():
                 prior = WordPrior.of(entry)
-                bounds = table.day_progress_bounds
                 segments = cut_word_day(
-                    word, ordered, prior, calendar, (), config, closed=False, bounds=bounds, advance_progress=True
+                    word,
+                    ordered,
+                    prior,
+                    calendar,
+                    (),
+                    config,
+                    closed=False,
+                    survival_buckets=table.survival_buckets,
+                    advance_progress=True,
                 )
                 reading = read_moment(table, events, calendar, config, word)
                 if not segments:
@@ -51,7 +50,14 @@ def test_the_open_segment_equals_cutting_each_word_and_reads_like_read_moment(pr
                     continue
                 assert found[word] == segments[-1]
                 assert reading is not None
-                confidence = entry.confidence(found[word].moments[-1].present)
+                last = found[word].moments[-1]
+                confidence = entry.confidence(
+                    last.present,
+                    at=last.at,
+                    day=day,
+                    segment_number=found[word].number,
+                    survival_beta=table.survival_beta,
+                )
                 largest = max(largest, abs(confidence - reading.confidence))
                 compared += 1
             assert set(found) <= set(table.words)
@@ -62,7 +68,7 @@ def test_the_open_segment_equals_cutting_each_word_and_reads_like_read_moment(pr
 
 def _table(*words: str, through: date = DAY - timedelta(days=1)) -> WeightTable:
     entries = {word: WordEntry(word, 1.0, {}, {}, 20, 1.0, through, (through,), through) for word in words}
-    return WeightTable("session", through, 0.1, 10, entries, None)
+    return WeightTable("session", through, 4.0, 0.25, 0.93, 30, 6, 0.6, entries)
 
 
 def _event(word: str | None, hour: int, minute: int) -> Event:

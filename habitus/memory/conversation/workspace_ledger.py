@@ -11,9 +11,12 @@ from typing import Any
 from habitus.foundation.ids import canonical_path_identity
 from habitus.foundation.workspace import (
     BatchWorkspaceRecord,
+    ScopePolicy,
     WorkspaceEntryState,
+    WorkspaceScopeMode,
     format_workspace_scope,
     is_valid_card_scope,
+    normalize_workspace_key,
 )
 from habitus.memory.conversation.layout import ConversationAddress
 from habitus.memory.conversation.messages import ConversationWriteConflictError
@@ -69,6 +72,7 @@ class ConversationWorkspaceLedger:
     intervals: tuple[WorkspaceInterval, ...]
     known_workspaces_history: tuple[str, ...] = ()
     retired_had_foreign_or_unscoped: bool = False
+    known_workspaces_truncated: bool = False
 
     def tail_state(self) -> tuple[WorkspaceEntryState, str | None]:
         if self.intervals:
@@ -102,6 +106,8 @@ class ConversationWorkspaceLedger:
             data["known_workspaces_history"] = list(self.known_workspaces_history)
         if self.retired_had_foreign_or_unscoped:
             data["retired_had_foreign_or_unscoped"] = True
+        if self.known_workspaces_truncated:
+            data["known_workspaces_truncated"] = True
         return data
 
 
@@ -118,7 +124,7 @@ def _decode_workspace(state: WorkspaceEntryState, value: object) -> str | None:
     if state is WorkspaceEntryState.EXPLICIT_WORKSPACE:
         if not isinstance(value, str) or not is_valid_card_scope(format_workspace_scope(value)):
             raise ConversationWorkspaceError("explicit workspace state requires canonical workspace path")
-        return value
+        return normalize_workspace_key(value)
     if value is not None:
         raise ConversationWorkspaceError("non-workspace state cannot carry workspace path")
     return None
@@ -189,6 +195,9 @@ def decode_ledger(encoded: bytes, *, expected: ConversationAddress | None = None
     retired_flag = raw.get("retired_had_foreign_or_unscoped", False)
     if not isinstance(retired_flag, bool):
         raise ConversationWorkspaceError("workspace ledger retired_had_foreign_or_unscoped must be boolean")
+    known_truncated = raw.get("known_workspaces_truncated", False)
+    if not isinstance(known_truncated, bool):
+        raise ConversationWorkspaceError("workspace ledger known_workspaces_truncated must be boolean")
     return ConversationWorkspaceLedger(
         conversation_id=cid,
         started_on=started_on,
@@ -199,8 +208,9 @@ def decode_ledger(encoded: bytes, *, expected: ConversationAddress | None = None
         overflowed=overflowed,
         delivery_ids=tuple(dids_raw),
         intervals=intervals,
-        known_workspaces_history=tuple(dict.fromkeys(hist_raw)),
+        known_workspaces_history=tuple(dict.fromkeys(normalize_workspace_key(x) for x in hist_raw)),
         retired_had_foreign_or_unscoped=retired_flag,
+        known_workspaces_truncated=known_truncated,
     )
 
 
@@ -260,8 +270,18 @@ def resolve_batch_entries(
     per_msg: dict[str, tuple[WorkspaceEntryState, str | None]] = {}
     if batch_workspaces is not None:
         if batch_workspaces.batch_state is not WorkspaceEntryState.INHERIT:
-            active_override = (batch_workspaces.batch_state, batch_workspaces.batch_workspace)
-        per_msg = {item.logical_message_id: (item.state, item.workspace) for item in batch_workspaces.messages}
+            bw = batch_workspaces.batch_workspace
+            active_override = (
+                batch_workspaces.batch_state,
+                None if bw is None else normalize_workspace_key(bw),
+            )
+        per_msg = {
+            item.logical_message_id: (
+                item.state,
+                None if item.workspace is None else normalize_workspace_key(item.workspace),
+            )
+            for item in batch_workspaces.messages
+        }
     resolved: list[tuple[int, WorkspaceEntryState, str | None]] = []
     prev_resolved: tuple[int, WorkspaceEntryState, str | None] | None = None
     for msg in fitted.messages:
@@ -293,9 +313,17 @@ def check_conflicts(
                 )
             continue
         if current.pruned_through_sequence is not None and seq <= current.pruned_through_sequence:
-            if seq == current.pruned_through_sequence and (state, ws) != (current.carry_state, current.carry_workspace):
+            if (
+                seq == current.pruned_through_sequence
+                and not current.known_workspaces_truncated
+                and (state, ws) != (current.carry_state, current.carry_workspace)
+            ):
                 raise ConversationWorkspaceConflictError(f"workspace conflict at pruned boundary sequence {seq}")
-            if state is WorkspaceEntryState.EXPLICIT_WORKSPACE and ws not in current.known_workspaces():
+            if (
+                not current.known_workspaces_truncated
+                and state is WorkspaceEntryState.EXPLICIT_WORKSPACE
+                and ws not in current.known_workspaces()
+            ):
                 raise ConversationWorkspaceConflictError(f"workspace conflict at pruned sequence {seq}")
             continue
         additions.append(WorkspaceInterval(seq, seq, state, ws))
@@ -342,6 +370,7 @@ def prune_ledger(current: ConversationWorkspaceLedger, min_alive_sequence: int) 
         intervals=tuple(kept),
         known_workspaces_history=tuple(sorted(retired_workspaces | {i.workspace for i in kept if i.workspace})),
         retired_had_foreign_or_unscoped=had_unscoped_or_multi,
+        known_workspaces_truncated=current.known_workspaces_truncated,
     )
 
 
@@ -367,6 +396,32 @@ def single_workspace_for_range(ledger: ConversationWorkspaceLedger, start_seq: i
     return None
 
 
+def overflow_affects_policy(ledger: ConversationWorkspaceLedger, policy: ScopePolicy) -> bool:
+    """溢出账本仅当仓名表自身已截断或包含当前策略仓库时才影响该仓；完整他仓溢出绝不连坐。"""
+
+    return ledger.known_workspaces_truncated or (
+        policy.workspace is not None and policy.workspace in ledger.known_workspaces()
+    )
+
+
+def verify_range_from_ledger(
+    ledger: ConversationWorkspaceLedger, start_seq: int, end_seq: int, policy: ScopePolicy
+) -> RangeScopeVerdict:
+    """基于单个不可变账本快照校验 ``[start_seq, end_seq]`` 作用域归属与降级状态。"""
+
+    if policy.mode is WorkspaceScopeMode.UNSCOPED:
+        return RangeScopeVerdict(True, None, ledger.revision, False)
+    if policy.mode is WorkspaceScopeMode.GLOBAL_ONLY:
+        return RangeScopeVerdict(False, None, ledger.revision, False)
+    if ledger.overflowed:
+        return RangeScopeVerdict(False, None, ledger.revision, overflow_affects_policy(ledger, policy))
+    if any(state_at_sequence(ledger, seq) is None for seq in range(start_seq, end_seq + 1)):
+        return RangeScopeVerdict(False, None, ledger.revision, True)
+    ws = single_workspace_for_range(ledger, start_seq, end_seq)
+    allowed = ws is not None and ws == policy.workspace
+    return RangeScopeVerdict(allowed, ws if allowed else None, ledger.revision, False)
+
+
 __all__ = [
     "ConversationWorkspaceConflictError",
     "ConversationWorkspaceError",
@@ -376,8 +431,10 @@ __all__ = [
     "check_conflicts",
     "decode_ledger",
     "merge_intervals",
+    "overflow_affects_policy",
     "prune_ledger",
     "resolve_batch_entries",
     "single_workspace_for_range",
     "state_at_sequence",
+    "verify_range_from_ledger",
 ]

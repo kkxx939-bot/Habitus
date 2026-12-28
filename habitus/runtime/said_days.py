@@ -24,13 +24,15 @@ _SOURCES = frozenset({"option", "model"})
 
 @dataclass(frozen=True)
 class SaidDays:
-    """读回的几天：``moments`` 只放读得出行的日子，``unreadable`` 只放有读不出的行的日子，``failed`` 是整份读不了的日子
-    和读的时候的错，``feedback`` 是按 ``request_id`` 与 ``moments`` 同下标对齐的显式用户反馈。"""
+    """读回的几天：``moments`` 只放读得出行的日子，``unreadable`` 只放有读不出的行的日子，``failed`` 是"说了"流水整份读不了的日子
+    和读的时候的错，``feedback`` 是按 ``request_id`` 与 ``moments`` 同下标对齐的显式用户反馈，``feedback_failed`` 是反馈流水
+    整份读盘失败（非缺失）的日子与错。"""
 
     moments: Mapping[date, Mapping[str, list[SaidMoment]]]
     unreadable: Mapping[date, int]
     failed: Mapping[date, OSError]
     feedback: Mapping[date, Mapping[str, list[tuple[SaidFeedback, ...]]]] = field(default_factory=dict)
+    feedback_failed: Mapping[date, OSError] = field(default_factory=dict)
 
     def of(self, day: date) -> Mapping[str, list[SaidMoment]]:
         """那一天的 ``{词: [(到线, 取走), …]}``；没有是空的。"""
@@ -57,7 +59,7 @@ def lane_days(series: EventSeries, lane: str) -> set[date]:
 def _decode_feedback_line(raw: str, *, lane: str, day_text: str) -> tuple[str | None, str, SaidFeedback] | None:
     try:
         payload: Any = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(payload, dict):
         return None
@@ -95,11 +97,13 @@ def _decode_feedback_line(raw: str, *, lane: str, day_text: str) -> tuple[str | 
     return key, request_id, SaidFeedback(polarity=polarity, source=source, at=at)
 
 
-def _read_feedback_day(log: FeedbackLog, day: date) -> dict[str, list[SaidFeedback]]:
+def _read_feedback_day(log: FeedbackLog, day: date) -> tuple[dict[str, list[SaidFeedback]], OSError | None]:
     try:
         text = log.path(day).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return {}
+    except FileNotFoundError:
+        return {}, None
+    except OSError as exc:
+        return {}, exc
     day_text = day.isoformat()
     seen: set[str] = set()
     found: dict[str, list[SaidFeedback]] = {}
@@ -115,7 +119,7 @@ def _read_feedback_day(log: FeedbackLog, day: date) -> dict[str, list[SaidFeedba
                 continue
             seen.add(event_id)
         found.setdefault(request_id, []).append(item)
-    return found
+    return found, None
 
 
 def read_feedback(log: FeedbackLog | None, days: Iterable[date]) -> dict[date, dict[str, list[SaidFeedback]]]:
@@ -125,7 +129,7 @@ def read_feedback(log: FeedbackLog | None, days: Iterable[date]) -> dict[date, d
         return {}
     found: dict[date, dict[str, list[SaidFeedback]]] = {}
     for day in sorted(set(days)):
-        items = _read_feedback_day(log, day)
+        items, _err = _read_feedback_day(log, day)
         if items:
             found[day] = items
     return found
@@ -140,20 +144,25 @@ def read_said(log: SaidLog | None, days: Iterable[date], feedback: FeedbackLog |
     attached: dict[date, dict[str, list[tuple[SaidFeedback, ...]]]] = {}
     unreadable: dict[date, int] = {}
     failed: dict[date, OSError] = {}
+    feedback_failed: dict[date, OSError] = {}
     for day in sorted(set(days)):
         try:
             read = log.read(day)
         except OSError as exc:
             failed[day] = exc
             continue
-        day_fb = _read_feedback_day(feedback, day) if feedback is not None and read.lines else {}
+        day_fb: dict[str, list[SaidFeedback]] = {}
+        if feedback is not None and read.lines:
+            day_fb, fb_err = _read_feedback_day(feedback, day)
+            if fb_err is not None:
+                feedback_failed[day] = fb_err
         for line in read.lines:
             moments.setdefault(day, {}).setdefault(line.word, []).append((line.reached_at, line.claimed_at))
             if feedback is not None:
                 attached.setdefault(day, {}).setdefault(line.word, []).append(tuple(day_fb.get(line.request_id, ())))
         if read.unreadable:
             unreadable[day] = read.unreadable
-    return SaidDays(moments, unreadable, failed, attached)
+    return SaidDays(moments, unreadable, failed, attached, feedback_failed)
 
 
 __all__ = ["SaidDays", "lane_days", "read_feedback", "read_said"]

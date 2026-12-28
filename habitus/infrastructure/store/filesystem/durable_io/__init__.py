@@ -14,6 +14,7 @@ from habitus.infrastructure.store.filesystem.durable_io.common import (
 
 if sys.platform == "win32":
     from habitus.infrastructure.store.filesystem.durable_io.windows_file import (
+        append_regular_bytes,
         atomic_create_bytes,
         atomic_replace_bytes,
         durable_rmdir,
@@ -26,6 +27,7 @@ if sys.platform == "win32":
     )
 else:
     from habitus.infrastructure.store.filesystem.durable_io.atomic_file import (
+        append_regular_bytes,
         atomic_create_bytes,
         atomic_replace_bytes,
         durable_rmdir,
@@ -40,6 +42,7 @@ else:
 __all__ = [
     "DurableDirectoryEntry",
     "ImmutableArtifactConflictError",
+    "append_regular_bytes",
     "atomic_create_bytes",
     "atomic_replace_bytes",
     "atomic_temporary_destination",

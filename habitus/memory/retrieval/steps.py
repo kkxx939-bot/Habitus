@@ -406,4 +406,45 @@ def _date(value: object, label: str) -> date | None:
         raise ValueError(f"{label} must be YYYY-MM-DD or null") from exc
 
 
-__all__ = ["SearchPlan", "SearchSteps", "SearchVerdict", "SourceQuery"]
+def judge_materials_truncated(
+    steps: SearchSteps,
+    *,
+    background: str,
+    query: str,
+    catalog: str,
+    context: ConversationSearchContext | None,
+    materials_with_status: Callable[[int], tuple[str, bool]],
+    last: bool,
+) -> bool:
+    """基于与 ``_fit_judge_inputs`` 完全一致的预算计算，显式判断本轮 judge 材料是否发生任何截断或因空间归零被丢弃。"""
+
+    raw_max, trunc_max = materials_with_status(steps.config.max_material_chars)
+    bounded = _truncate_text(raw_max, steps.config.max_material_chars, _MATERIALS_TRUNCATED_SUFFIX)
+    clipped_max = trunc_max or len(raw_max) > steps.config.max_material_chars
+    conversation = steps._conversation(context)
+    overhead = len(
+        _judge_payload(background=background, query=query, catalog="", conversation="", materials="", last=last)
+    )
+    room = steps.config.max_prompt_chars - overhead
+    if room <= 0:
+        return bool(raw_max) or clipped_max
+    if len(conversation) + len(catalog) + len(bounded) <= room:
+        return clipped_max
+    material_room = room - len(conversation) - len(catalog)
+    if material_room < min(len(bounded), room // 3):
+        material_floor = min(len(bounded), room // 2)
+        other_room = room - material_floor
+        if len(catalog) <= other_room:
+            conversation = steps._conversation(context, max_chars=other_room - len(catalog))
+        else:
+            conversation = steps._conversation(context, max_chars=min(len(conversation), other_room // 3))
+            catalog = _truncate_text(catalog, other_room - len(conversation), _CATALOG_TRUNCATED_SUFFIX)
+        material_room = room - len(conversation) - len(catalog)
+    target_room = min(steps.config.max_material_chars, material_room)
+    if target_room <= 0:
+        return bool(raw_max) or clipped_max
+    rendered, trunc_target = materials_with_status(target_room)
+    return trunc_target or len(rendered) > target_room
+
+
+__all__ = ["SearchPlan", "SearchSteps", "SearchVerdict", "SourceQuery", "judge_materials_truncated"]

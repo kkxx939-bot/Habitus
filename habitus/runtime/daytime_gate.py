@@ -10,12 +10,13 @@
 2. 读盘上最晚的一张权重表；没有，或者表的截止日不早于那一天：什么都不做（也不碰出口）。有表可用时，那一天的记录文件不存在
    就先建一个空的（口在跑、一条都没记到的日子，对账照样数得出晚上到线而白天没记到的段）。线和每件事的状态取日子早于那一天
    的最晚一份读得出的提醒表记录当晚算完的那张表（日子不早于那一天的那份是算完那一天以后的，不能拿来判那一天）；一份都没有
-   用起步的表（起步的线、全是"提醒"）。
+   用起步的表（校准基准线、零偏移、无冷却）。
 3. 拼出这一支那一天和前一天的事：先读还没落树的判断（桥 ``worded``），再读树（``SeriesReader.read_days``，不走缓存）；
    ``chain_digest`` 在树上已经有的判断丢掉（树上的为准），在转成序列记录之前丢。读的时候出错（正赶上归约在删判断）整个重来
    一次。上下级用盘上的概念集，和换代同一个 ``parents_of``（含还没有自己概念、只挂在上级 ``classes`` 里的下级），事件与
    续话活跃区间共用。一轮只取一次词表换算，树上的事、还没落树的判断和续话活跃区间共用。
-4. 每个词还开着的那一段（``scene.weights.open_segments``），每个时刻的把握和晚上同一个口（``gate_facts.gate_moments``）。此刻
+4. 每个词还开着的那一段（``scene.weights.open_segments``），按此刻真实本地时间经 ``entry.confidence`` 计算含全段尾生存的实时把握
+   （仅同日推进至 ``seen.at``，跨午夜晚到轮保持 ``last.at`` 所在桶，同时保留形成时刻 ``last.at`` 供出口锚定）。此刻
    在线上才算到线：只拿这一段最后一个时刻交给门禁的 ``first_reach``（第 1 关不过的段 ``judge_open_segment`` 不给到线时刻，所以
    先找），更早的时刻到过线不算；不在线上这个词什么都不做。他正在做的也什么都不做：这个词自己或它的下级在那两天的事或短期
    续话活跃区间里有一条已开始且最后所见在此刻往前 ``doing_now_seconds`` 秒之内（``gate.doing_now``，独立于历史合并窗口
@@ -68,7 +69,6 @@ from habitus.scene.concepts.store import SYNCED_FILENAME, ConceptStore
 from habitus.scene.weights import Event, Segment, WeightsConfig, WeightTable, day_calendar, events_of, open_segments
 from habitus.scene.weights.daytime import DaytimeLine
 from habitus.scene.weights.gate import ActiveSpan, doing_now, first_reach, judge_open_segment
-from habitus.scene.weights.gate_facts import gate_moments
 from habitus.scene.weights.gate_model import GateRules, GateTable, Verdict, starting_table
 from habitus.scene.weights.gate_store import GateStore
 from habitus.scene.weights.store import WeightStore
@@ -230,12 +230,21 @@ class DaytimeGate:
             # 一轮只取一次词表换算：树上的事、还没落树的判断和续话活跃区间对同一个词用同一版
             resolve = None if self.reader.kinds is None else self.reader.kinds()
             events = self._events(day, material.parents, resolve=resolve)
-            segments = open_segments(table, events, day_calendar(day, self.calendar), self.config)
-            said = self.said.read(day).lines
             # 读完表再看一次钟：读盘期间跨过午夜时按新的此刻判，不发前一天的清单
             seen = _Seen(key, judgement_id, day, self.clock())
+            # 切段只消费截至此刻（含 <=60s 轻微正向时钟抖动）已完成的事件，防止真正未来完成时刻进入 reached_at；
+            # doing_now 同时将轻微正向时钟抖动事件夹回 seen_utc 纳入活跃区间，避免刚做完该词就立即误提醒
+            if seen.at.utcoffset() is not None:
+                seen_utc = seen.at.astimezone(UTC)
+                slack_utc = seen_utc + _ACTIVE_FUTURE_SLACK
+                completed = tuple(event for event in events if event.last_seen.astimezone(UTC) <= slack_utc)
+                skewed = _skewed_active_spans(events, seen_utc, slack_utc)
+            else:
+                completed, skewed = events, ()
+            segments = open_segments(table, completed, day_calendar(day, self.calendar), self.config)
+            said = self.said.read(day).lines
             self._prune_active(seen.at)
-            active = _active_spans(self._active, material.parents, resolve=resolve, lane=self.said.lane)
+            active = (*_active_spans(self._active, material.parents, resolve=resolve, lane=self.said.lane), *skewed)
             says = self._judge(seen, table, material, segments, events, said, active, done)
             if seen.at.astimezone(self.zone).date() == day:
                 # 前一天晚到的一轮不发：整份重写会用前一天的段清掉今天挂着的
@@ -255,16 +264,24 @@ class DaytimeGate:
     ) -> list[_Say]:
         """逐个词看还开着的那一段：此刻在线上、他又没在做的用门禁判，这一段今天没记过就记一行；判成"说"、这一段还没说过的交回。"""
         says: list[_Say] = []
+        local_seen = seen.at.astimezone(self.zone)
+        local_seen_utc = local_seen.astimezone(UTC)
         for word in sorted(segments):
             segment, entry = segments[word], table.words[word]
-            # 此刻在线上才算到线：只看这一段最后一个时刻
-            moments = gate_moments(entry, segment)[-1:]
-            reached = first_reach(moments, material.gate.line)
+            last = segment.moments[-1]
+            local_last = last.at.astimezone(self.zone)
+            eval_at = local_seen if local_seen.date() == seen.day and local_seen_utc > last.at.astimezone(UTC) else local_last
+            live_confidence = entry.confidence(
+                last.present, at=eval_at, day=seen.day, segment_number=segment.number, survival_beta=table.survival_beta
+            )
+            moments = ((last.at, live_confidence),)
+            threshold = material.gate.threshold_of(word, ceiling=self.rules.ceiling)
+            reached = first_reach(moments, threshold)
             if reached is None or doing_now(events, word, seen.at, self.doing_now_seconds, active=active):
                 continue
             taken = [line for line in said if line.word == word]
             verdict = judge_open_segment(
-                self.rules, material.gate, word, entry.natural_count, moments, len(taken)
+                self.rules, material.gate, word, entry.natural_count, moments, len(taken), day=seen.day
             ).verdict
             if (word, segment.number) not in done:
                 self.log.append(
@@ -274,7 +291,7 @@ class DaytimeGate:
                     )
                 )  # fmt: skip
                 done.add((word, segment.number))
-            if verdict is Verdict.SAY and not any(line.reached_at >= segment.started_at for line in taken):
+            if verdict is Verdict.SAY and not any(line.reached_at.astimezone(UTC) >= segment.started_at.astimezone(UTC) for line in taken):
                 says.append(_Say(word, reached[0], segment.started_at, reached[1]))
         return says
 
@@ -456,6 +473,17 @@ def _remembered(active: Sequence[_ActiveRecord], record: _ActiveRecord) -> list[
 def _fresher(item: _ActiveRecord, held: _ActiveRecord) -> bool:
     seen, held_seen = item.last_seen.astimezone(UTC), held.last_seen.astimezone(UTC)
     return seen > held_seen if seen != held_seen else item.started_at.astimezone(UTC) < held.started_at.astimezone(UTC)
+
+
+def _skewed_active_spans(events: Sequence[Event], seen_utc: datetime, slack_utc: datetime) -> tuple[ActiveSpan, ...]:
+    """把落在 ``(seen_utc, seen_utc + 60s]`` 轻微正向时钟抖动内的有词事件夹回 ``seen_utc``，供 ``doing_now`` 拦截。"""
+    return tuple(
+        ActiveSpan(ev.word, seen_utc, seen_utc, ev.parents)
+        for ev in events
+        if ev.word is not None
+        and seen_utc < ev.started_at.astimezone(UTC) <= slack_utc
+        and ev.last_seen.astimezone(UTC) <= slack_utc
+    )
 
 
 def _active_spans(

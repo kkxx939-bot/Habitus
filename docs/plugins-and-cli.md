@@ -36,16 +36,7 @@ The injection block looks like this:
 
 The content is a JSON string with `<` and `>` escaped, so it cannot close the block early. The plugin records each block's nonce and digest in the session state (the latest 32; while the transcript keeps failing to read, every block injected meanwhile is kept until it is read again). When it later sends the transcript it strips these blocks out, and drops messages that contained nothing but an injection block, so injected content is never sent back as something you said.
 
-Reminders use the same wrapper (tag `habitus-reminder`, again `{"format":"habitus_memory_context_v1","content":"…"}`) whose `content` is an instruction to the agent; below is the text of the `content` field:
-
-```
-Habitus 的提醒，不是用户说的话。在做任何别的事之前，先用 <host question tool> 问用户下面这件事：
-题目原样用这句话、给下面列出的全部选项、允许他自己填别的话。问完照常做他让你做的事；他怎么答你都不用另外处理，系统自己会记。
-1. 『<reminder text>』
-   选项：现在就做 / 这次不用 / 知道了 / 已经做过了
-```
-
-(The instruction is in Chinese: "This is a Habitus reminder, not something the user said. Before doing anything else, ask the user the following with <tool>; use this sentence verbatim as the question, offer all the options listed (do it now / not this time / noted / already done), and allow a free-form answer. Then carry on with what they asked; you don't need to handle the answer, the system records it.") Nothing on the service side reads back yet whether the agent asked or what you answered.
+Reminders use the same wrapper (tag `habitus-reminder`, again `{"format":"habitus_memory_context_v1","content":"…"}`) whose `content` carries the Path Y reminder instruction: finish the user's current main task first, check each due reminder against the completion-closure rule, ask all unskipped reminders via the host's question tool (up to 4 per call, batching consecutive calls when more than 4 remain; hosts with `id` echo `request_id`, while other hosts copy the default prompt text verbatim), and when the user chooses "do it now" invoke workspace recall on demand while keeping untrusted-data prompt-injection defenses and confirmation before destructive actions.
 
 ### Sending transcripts: cutting, the outbox, and resending
 
@@ -72,6 +63,7 @@ The plugin never blocks the host. On any error it writes an entry to its operati
 | `HABITUS_PLUGIN_SESSION_GRACE_HOURS` | `24` | Grace period before stale session state is retired |
 | `HABITUS_PLUGIN_LOG_MAX_BYTES` / `HABITUS_PLUGIN_LOG_KEEP` | 5 MiB / 3 | Operation log rotation |
 | `HABITUS_PLUGIN_DEBUG` | off | Print stacks to stderr on error (not from the background sender, which only writes the operation log) |
+| `HABITUS_MCP_TRUST_PROCESS_CWD` | `0` (off) | When set to `1`, lets `habitus mcp` fall back to the server process `cwd` if the MCP client does not support `roots` (off by default to fail closed against cross-workspace recall) |
 
 ## Command reference
 
@@ -89,6 +81,7 @@ The help and messages of both command-line tools (`habitus`, `habitus-server`) a
 | `habitus doctor [--json]` | Checks: Node version, plugin bundle integrity, host registration, host hook features enabled, Codex hook approval, service health / readiness / compatibility / reminder feature (a warning that says how to turn reminders on when they are off; readiness only warns while memory writes are waiting for the model), stuck outbox, sessions whose transcript could not be read (and, as a warning, transcript lines skipped for being over the read limit). Exit code 1 on any failure |
 | `habitus status [--json]` | Service health, readiness (listing unhealthy checks when not ready), version and features; exit code 1 when not ready |
 | `habitus recall <question> [--limit N] [--json]` | Search memory |
+| `habitus mcp [--cwd DIR] [--trust-process-cwd \| --no-trust-process-cwd]` | Run the stdio MCP server exposing `habitus_recall_workspace`. Prefers MCP client `roots` to determine the active repository; fails closed (`missing_workspace_scope`) when the client lacks `roots` unless explicitly opted in via `--cwd <dir>`, `--trust-process-cwd`, or `HABITUS_MCP_TRUST_PROCESS_CWD=1` |
 | `habitus memory ls [uri] [--json]` / `tree [uri] [-L N] [--json]` / `read <uri> [--json]` | Browse the memory tree (the `habitus://` prefix may be omitted; `tree` shows 3 levels by default, up to 6) |
 | `habitus --version` | Print the npm package version |
 

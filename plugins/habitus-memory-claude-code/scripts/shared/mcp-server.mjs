@@ -2,8 +2,9 @@
 // 零依赖薄 stdio MCP Server（JSON-RPC 2.0）：
 // 向 Claude Code / Codex / ZCode / OpenCode / DSH 及任何支持 stdio MCP 的开源 Agent 暴露只读工具 habitus_recall_workspace。
 // - 工具入参严格只开放 { query }，绝不接受模型传入 cwd；
-// - 工作区根按宿主可信来源确定：优先单个 MCP roots/list 根目录（多根时 fail-closed 报 ambiguous_workspace_roots），
-//   否则在允许时回退进程启动目录 cwd，并以 scope_mode="strict_workspace" + fail_closed=true 查询本地 Habitus 服务。
+// - 工作区根按宿主可信来源确定：优先单个 MCP roots/list 根目录（多根时 fail-closed 报 ambiguous_workspace_roots）；
+//   客户端不支持 roots 时默认 Fail-Closed（绝不静默回落到可能串仓的长驻进程启动目录），仅当显式传入
+//   --trust-process-cwd / --cwd 或设置 HABITUS_MCP_TRUST_PROCESS_CWD=1 时才允许使用进程 cwd。
 
 import { fileURLToPath } from "node:url";
 import { loadPluginConfig } from "./config.mjs";
@@ -37,7 +38,7 @@ export function createMcpHandler({
   service,
   env = process.env,
   cwd = () => process.cwd(),
-  trustProcessCwd = true,
+  trustProcessCwd = false,
   requestClient = null,
 } = {}) {
   let clientSupportsRoots = false;
@@ -53,7 +54,14 @@ export function createMcpHandler({
   }
 
   async function resolveWorkspaceCwd() {
-    if (clientSupportsRoots && typeof requestClient === "function") {
+    if (clientSupportsRoots) {
+      if (typeof requestClient !== "function") {
+        return {
+          ok: false,
+          reason: "roots_unavailable",
+          detail: "MCP client advertised roots capability but requestClient is unavailable",
+        };
+      }
       for (let attempt = 0; attempt < 2; attempt += 1) {
         if (clientRootsListChanged && cachedRoots !== null && cachedGeneration === rootsGeneration) {
           return { ...cachedRoots, generation: cachedGeneration };
@@ -278,7 +286,7 @@ export function startMcpServer({
   service = undefined,
   env = process.env,
   cwd = () => process.cwd(),
-  trustProcessCwd = true,
+  trustProcessCwd = false,
 } = {}) {
   let framing = "ndjson";
   let nextOutgoingId = 1;
@@ -438,14 +446,21 @@ export function startMcpServer({
 
 export function parseMcpCliArgs(argv = [], env = process.env) {
   let cwd = null;
-  let trustProcessCwd = env.HABITUS_MCP_TRUST_PROCESS_CWD !== "0";
+  const envRaw = env.HABITUS_MCP_TRUST_PROCESS_CWD;
+  let trustProcessCwd = envRaw === "1";
+  let explicitFlag = envRaw === "0" || envRaw === "1";
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--cwd") {
       cwd = argv[++index];
       if (!cwd || cwd.startsWith("--")) throw new Error("--cwd requires a directory");
+      if (!explicitFlag) trustProcessCwd = true;
+    } else if (arg === "--trust-process-cwd") {
+      trustProcessCwd = true;
+      explicitFlag = true;
     } else if (arg === "--no-trust-process-cwd") {
       trustProcessCwd = false;
+      explicitFlag = true;
     } else {
       throw new Error(`unknown argument: ${arg}`);
     }

@@ -32,35 +32,36 @@ def scene_branch_root(config: HabitusConfig, lane: str) -> Path:
 
 
 def weights_config(config: HabitusConfig) -> WeightsConfig:
-    """算权重表的数：步子、遍数、分档、"今天过了多少"的三个键、被提醒才做的段学不学从 ``scene.weights`` 抄，并成一次的窗口
-    从 ``temporal`` 抄（和复现同一把尺子）。"""
+    """算权重表的数：L2 正则、衰减、CCD 扫数、分档、6 桶尾生存参数、被提醒才做的段学不学从 ``scene.weights`` 抄，
+    并成一次的窗口从 ``temporal`` 抄（和复现同一把尺子）。"""
 
     weights = config.scene.weights
     return WeightsConfig(
-        step=float(weights.step),
-        passes=weights.passes,
+        l2=float(weights.l2),
+        bias_l2=float(weights.bias_l2),
+        decay_gamma=float(weights.decay_gamma),
+        ccd_sweeps=weights.ccd_sweeps,
         merge_window_seconds=config.temporal.merge_window_seconds,
         gap_bands=weights.gap_bands,
-        day_progress=weights.day_progress,
-        day_progress_quantiles=weights.day_progress_quantiles,
-        day_progress_min_days=weights.day_progress_min_days,
+        survival_buckets=weights.survival_buckets,
+        survival_beta=float(weights.survival_beta),
+        survival_prior_strength=float(weights.survival_prior_strength),
+        survival_dirichlet_eps=float(weights.survival_dirichlet_eps),
         learn_reminded=weights.learn_reminded,
     )
 
 
 def gate_rules(config: HabitusConfig) -> GateRules:
-    """门禁的规矩（裁定 128）：九个数从 ``scene.gate`` 一一照抄。"""
+    """极简门禁的规矩（v2）：七个数从 ``scene.gate`` 一一照抄。"""
 
     gate = config.scene.gate
     return GateRules(
         min_occurrences=gate.min_occurrences,
         target=float(gate.target),
-        start=float(gate.start),
-        floor=float(gate.floor),
         ceiling=float(gate.ceiling),
-        step=float(gate.step),
-        misses_to_silence=gate.misses_to_silence,
-        hits_to_resume=gate.hits_to_resume,
+        offset_step=float(gate.offset_step),
+        offset_cap=float(gate.offset_cap),
+        reject_cooldown_days=gate.reject_cooldown_days,
         daily_limit=gate.daily_limit,
     )
 
@@ -134,7 +135,8 @@ class LaneWeights:
         table = train_table(history, self.config, through=through)
         self.store.write(table)
         reminded = sum(1 for event in history.events if event.reminded)
-        return WeightsRun(table, reminded, sum(said.unreadable.values()), len(said.failed), self.said is not None)
+        failed_days = len(set(said.failed) | set(said.feedback_failed))
+        return WeightsRun(table, reminded, sum(said.unreadable.values()), failed_days, self.said is not None)
 
 
 __all__ = ["LaneWeights", "WeightsRun", "gate_rules", "parents_of", "scene_branch_root", "weights_config"]

@@ -75,7 +75,11 @@ class MemoryConversationConsumer:
         lease: ConversationConsumerExecutionLease,
     ) -> ConversationConsumerRunResult:
         address = ConversationAddress(envelope.conversation_id, envelope.started_on)
-        ingress = ConversationIngressRequest(envelope.delivery_id, envelope.request_digest)
+        ingress = ConversationIngressRequest(
+            envelope.delivery_id,
+            envelope.request_digest,
+            compatible_request_digests=envelope.compatible_request_digests(),
+        )
         try:
             appended = await asyncio.to_thread(
                 self.enqueuer.append,

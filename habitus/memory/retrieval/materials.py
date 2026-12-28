@@ -13,6 +13,7 @@ from habitus.memory.uri import MemoryURI
 
 _TRUNCATED_SUFFIX = "\n（后面的材料超出上限，没有给出）"
 _ITEM_TRUNCATED_SUFFIX = "\n…（本条超出预算已截断）"
+_OMITTED_ITEMS_MARKER = "条超出预算已省略）"
 _MIN_ITEM_CHARS = 48
 
 
@@ -28,8 +29,30 @@ def render_judge_materials(
 ) -> str:
     """按卡片、记录、会话摘要、说明四桶公平分配 ``max_chars``，超预算时只裁超长桶，保住每类材料。"""
 
-    if max_chars <= 0:
-        return ""
+    rendered, _truncated = render_judge_materials_with_status(
+        cards=cards,
+        records=records,
+        full_records=full_records,
+        summaries=summaries,
+        notes=notes,
+        zone=zone,
+        max_chars=max_chars,
+    )
+    return rendered
+
+
+def render_judge_materials_with_status(
+    *,
+    cards: Mapping[str, MemoryDocument],
+    records: Mapping[str, BehaviorRecord],
+    full_records: set[str],
+    summaries: Mapping[str, ConversationSummaryMatch],
+    notes: list[str],
+    zone: tzinfo,
+    max_chars: int,
+) -> tuple[str, bool]:
+    """渲染 judge 材料并显式返回是否发生预算截断（含 ``max_chars <= 0`` 与 ``available <= 0`` 极窄预算）。"""
+
     buckets: dict[str, list[str]] = {}
     if cards:
         buckets["cards"] = [
@@ -51,14 +74,16 @@ def render_judge_materials(
     if notes:
         buckets["notes"] = ["说明：\n" + "\n".join(f"- {note}" for note in notes)]
     if not buckets:
-        return "（什么也没找到）"
+        return ("" if max_chars <= 0 else "（什么也没找到）"), False
+    if max_chars <= 0:
+        return "", True
 
     sections = {key: "\n\n".join(items) for key, items in buckets.items()}
     full = "\n\n".join(sections.values())
     if len(full) <= max_chars:
-        return full
+        return full, False
 
-    return _fit_buckets(buckets, sections, max_chars=max_chars)
+    return _fit_buckets(buckets, sections, max_chars=max_chars), True
 
 
 def _fit_buckets(
@@ -93,10 +118,13 @@ def _fit_section(items: list[str], full_text: str, budget: int) -> str:
     omission_reserve = 28
     max_items = max(1, (budget - omission_reserve + 2) // (_MIN_ITEM_CHARS + 2))
     if max_items < len(items):
-        if max_items == 1:
-            return _clip(items[0], budget)
         omitted = len(items) - max_items
         omission_note = f"\n…（其余 {omitted} 条超出预算已省略）"
+        if max_items == 1:
+            item_budget = max(0, budget - len(omission_note))
+            if item_budget >= 16:
+                return _clip(items[0], item_budget) + omission_note
+            return _clip(items[0], budget)
         kept_items = items[:max_items]
         sep_cost = 2 * (len(kept_items) - 1)
         available = max(0, budget - sep_cost - len(omission_note))
@@ -122,4 +150,4 @@ def _clip(text: str, budget: int) -> str:
     return text[:budget]
 
 
-__all__ = ["render_judge_materials"]
+__all__ = ["render_judge_materials", "render_judge_materials_with_status"]

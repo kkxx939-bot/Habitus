@@ -14,6 +14,7 @@ import pytest
 from habitus.behavior.kinds.ids import ClassId, Lane
 from habitus.behavior.kinds.model import Vocabulary, Word
 from habitus.conditions import LocalCalendar
+from habitus.infrastructure.store.filesystem.owner_access import restrict_file_to_owner
 from habitus.runtime.foresight_feedback import FEEDBACK_SCHEMA, FeedbackLog
 from habitus.runtime.foresight_said import SaidLine, SaidLog
 from habitus.runtime.generation_result import (
@@ -35,6 +36,7 @@ from habitus.scene.concepts.model import ConceptDefinition, ConceptOrigin, Conce
 from habitus.scene.weights import WeightsConfig
 from habitus.scene.weights.store import WeightStore
 from habitus.series import EventSeries
+from tests.platform_helpers import deny_all_access
 from tests.unit.runtime.test_generation import TODAY, assembled, generate, outcomes
 from tests.unit.runtime.test_scene_step import CLASSES, NOW, STEP_DAY, publish_step_day
 from tests.unit.temporal.fixtures import at, record, series
@@ -43,13 +45,8 @@ if TYPE_CHECKING:
     from habitus.runtime.generation_weights import WeightsRun
 
 CONFIG = WeightsConfig(
-    step=0.1,
-    passes=10,
     merge_window_seconds=2700,
     gap_bands=(1, 8, 17, 33),
-    day_progress=True,
-    day_progress_quantiles=(0.5, 0.75, 0.9),
-    day_progress_min_days=14,
     learn_reminded=True,
 )
 YESTERDAY = TODAY - timedelta(days=1)
@@ -237,9 +234,13 @@ def test_a_said_line_taken_before_he_starts_takes_one_off_the_natural_count(tmp_
     assert _lane_weights(tmp_path, log).store.read(_day(3)) == run.table  # 写盘的就是这一张
     plain = _refresh(_lane_weights(tmp_path / "plain", None))
     assert plain.table.words["weekly"].natural_count == 3
-    assert {word: replace(entry, natural_count=0) for word, entry in plain.table.words.items()} == {
-        word: replace(entry, natural_count=0) for word, entry in run.table.words.items()
-    }  # 开关开着：表只差"自然做过几次"
+    assert {
+        word: replace(entry, natural_count=0, survival=(), survival_repeat=())
+        for word, entry in plain.table.words.items()
+    } == {
+        word: replace(entry, natural_count=0, survival=(), survival_repeat=())
+        for word, entry in run.table.words.items()
+    }  # 开关开着：CCD 权重与在场计数一致，仅自然次数与自然生存曲线剔除被提醒项
 
 
 def test_without_a_said_log_or_without_files_it_is_as_if_nothing_was_said(tmp_path: Path) -> None:
@@ -260,18 +261,24 @@ def test_an_unreadable_day_file_counts_as_nothing_said_and_the_table_is_still_wr
 
     log = _said_log(tmp_path)
     _said(log, 2, (9, 0), (9, 30))
+    locked: Path | None = None
     if spoil == "no permission":
         _said(log, 3, (9, 0), (9, 30))
-        log.path(_day(3)).chmod(0)
+        locked = log.path(_day(3))
+        deny_all_access(locked)
     elif spoil == "directory":
         log.path(_day(3)).mkdir()
     else:
         log.path(_day(3)).symlink_to(tmp_path / "nowhere.jsonl")
-    lane = _lane_weights(tmp_path, log)
-    run = _refresh(lane)
-    assert run.table.words["weekly"].natural_count == 2  # 只有第 2 天那次被标
-    assert run.report() == {"reminded": 1, "said": {"unreadable": 0, "failed_days": 1}}
-    assert lane.store.read(_day(3)) == run.table
+    try:
+        lane = _lane_weights(tmp_path, log)
+        run = _refresh(lane)
+        assert run.table.words["weekly"].natural_count == 2  # 只有第 2 天那次被标
+        assert run.report() == {"reminded": 1, "said": {"unreadable": 0, "failed_days": 1}}
+        assert lane.store.read(_day(3)) == run.table
+    finally:
+        if locked is not None:
+            restrict_file_to_owner(locked)
 
 
 def test_unreadable_lines_are_counted_and_the_rest_still_marks(tmp_path: Path) -> None:

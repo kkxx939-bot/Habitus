@@ -773,7 +773,7 @@ class ConversationMessageJournal:
         if receipt.delivery_id != request.delivery_id:
             raise ConversationJournalError("ingress receipt identity changed unexpectedly")
         if (
-            receipt.request_digest != request.request_digest
+            not request.matches_request_digest(receipt.request_digest)
             or receipt.batch_digest != batch.digest
             or receipt.start_sequence != batch.start_sequence
             or receipt.end_sequence != batch.end_sequence

@@ -308,6 +308,65 @@ def test_2a_extract_batch_workspaces_for_all_six_hosts() -> None:
     claude_ws = extract_batch_workspaces("claude_code", claude_payload, claude_batch)
     assert claude_ws.prompt_cwds == ((4, "/work/claude-a", True), (6, "/work/claude-b", True))
 
+    # 2b) claude_code 回归：含纯空白 text 块的用户记录不产生 PROMPT，绝不导致多仓逐句工作区错位
+    claude_blank_payload = {
+        "records": [
+            {
+                "type": "user",
+                "cwd": "/work/claude-a",
+                "timestamp": "2026-04-13T01:00:00Z",
+                "message": {"role": "user", "content": [{"type": "text", "text": "   \n\t  "}]},
+                "origin": {"kind": "human"},
+            },
+            {
+                "type": "user",
+                "cwd": "/work/claude-a",
+                "timestamp": "2026-04-13T01:00:10Z",
+                "message": {"role": "user", "content": [{"type": "text", "text": "第一句真实提问"}]},
+                "origin": {"kind": "human"},
+            },
+            {
+                "type": "assistant",
+                "cwd": "/work/claude-a",
+                "timestamp": "2026-04-13T01:01:00Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "收到。"}]},
+            },
+            {
+                "type": "user",
+                "cwd": "/work/claude-b",
+                "timestamp": "2026-04-13T01:02:00Z",
+                "message": {"role": "user", "content": [{"type": "text", "text": "切到 B 仓干活"}]},
+                "origin": {"kind": "human"},
+            },
+        ]
+    }
+    claude_blank_batch = adapt("claude_code", claude_blank_payload, start_sequence=10)
+    claude_blank_ws = extract_batch_workspaces("claude_code", claude_blank_payload, claude_blank_batch)
+    assert claude_blank_ws.prompt_cwds == ((10, "/work/claude-a", True), (12, "/work/claude-b", True))
+
+    # 2c) claude_code 回归（Codex P0-1）：type 带空白（" text "）时与适配器 _clean_text 口径严格一致，绝不把 A 仓消息错归 B 仓
+    claude_padded_type_payload = {
+        "records": [
+            {
+                "type": "user",
+                "cwd": "/work/claude-a",
+                "timestamp": "2026-04-13T02:00:00Z",
+                "message": {"role": "user", "content": [{"type": " text ", "text": "A 仓原话"}]},
+                "origin": {"kind": "human"},
+            },
+            {
+                "type": "user",
+                "cwd": "/work/claude-b",
+                "timestamp": "2026-04-13T02:00:10Z",
+                "message": {"role": "user", "content": [{"type": "text", "text": "B 仓原话"}]},
+                "origin": {"kind": "human"},
+            },
+        ]
+    }
+    claude_padded_batch = adapt("claude_code", claude_padded_type_payload, start_sequence=10)
+    claude_padded_ws = extract_batch_workspaces("claude_code", claude_padded_type_payload, claude_padded_batch)
+    assert claude_padded_ws.prompt_cwds == ((10, "/work/claude-a", True), (11, "/work/claude-b", True))
+
     # 3) opencode: 优先 info.path.root，缺省回退紧邻助手消息的 info.path.cwd
     oc_payload = {
         "records": [

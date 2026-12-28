@@ -90,13 +90,16 @@ def _expected(runtime, today: date):  # type: ignore[no-untyped-def]
     calendar = runtime.components.pipeline("session").scene.calendar
     weights = config.scene.weights
     settings = WeightsConfig(
-        step=weights.step,
-        passes=weights.passes,
+        l2=weights.l2,
+        bias_l2=weights.bias_l2,
+        decay_gamma=weights.decay_gamma,
+        ccd_sweeps=weights.ccd_sweeps,
         merge_window_seconds=config.temporal.merge_window_seconds,
         gap_bands=weights.gap_bands,
-        day_progress=weights.day_progress,
-        day_progress_quantiles=weights.day_progress_quantiles,
-        day_progress_min_days=weights.day_progress_min_days,
+        survival_buckets=weights.survival_buckets,
+        survival_beta=weights.survival_beta,
+        survival_prior_strength=weights.survival_prior_strength,
+        survival_dirichlet_eps=weights.survival_dirichlet_eps,
         learn_reminded=weights.learn_reminded,
     )
     history = lane_history(

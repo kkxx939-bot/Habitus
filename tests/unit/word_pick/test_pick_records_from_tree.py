@@ -472,9 +472,13 @@ def test_r4_a_day_path_that_is_not_a_regular_file_is_refused_without_waiting(tmp
 
     log = _log(tmp_path)
     log.directory.mkdir(parents=True)
-    os.mkfifo(log.path(D12))
+    log.path(D12).mkdir()
     with pytest.raises(OSError):
         log.read(D12)
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(log.path(D13))
+        with pytest.raises(OSError):
+            log.read(D13)
 
 
 def test_r5_r6_bad_bytes_are_unreadable_and_u2028_stays_in_one_line(tmp_path: Path) -> None:

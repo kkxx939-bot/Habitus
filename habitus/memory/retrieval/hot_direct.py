@@ -16,17 +16,10 @@ from habitus.memory.conversation import (
     summary_reader,
 )
 from habitus.memory.retrieval.catalog import CatalogCard, MemoryCatalog
-from habitus.memory.retrieval.materials import _ITEM_TRUNCATED_SUFFIX, _TRUNCATED_SUFFIX
 from habitus.memory.retrieval.model import MemorySearchDegradationStage, MemorySearchServiceConfig
 from habitus.memory.retrieval.scoping import verify_summary_match_scoped
 from habitus.memory.retrieval.summaries import ConversationSummaryFallbackExpander, _expand_summary, _source_verifier
 from habitus.pre.conversation import ConversationRangeSummary
-
-_TRUNCATED_MARKERS = (
-    _TRUNCATED_SUFFIX.strip(),
-    _ITEM_TRUNCATED_SUFFIX.strip(),
-    "- ...（省略 ",
-)
 
 
 @dataclass(frozen=True)
@@ -68,7 +61,7 @@ async def run_hot_direct_preload(
     record_summary: Callable[[ConversationSummaryMatch], object],
     degrade: Callable[[MemorySearchDegradationStage, BaseException | str], None],
     is_read_degraded: Callable[[], bool],
-    materials_preview: Callable[[], str],
+    materials_truncated: Callable[[], bool],
     has_any_materials: Callable[[], bool],
 ) -> HotDirectPreload:
     """跳过 pick，预加载全部本仓/全局常规卡片与近期本仓摘要，并给出精确完备布尔 ``has_unfetched``。"""
@@ -88,11 +81,10 @@ async def run_hot_direct_preload(
         record_summary=record_summary,
         degrade=degrade,
     )
-    material_truncated = any(marker in materials_preview() for marker in _TRUNCATED_MARKERS)
     has_unfetched = (
         bool(catalog.cold or catalog.hidden or catalog.overview_omitted or catalog.notes)
         or has_unfetched_summaries
-        or material_truncated
+        or materials_truncated()
         or is_read_degraded()
     )
     return HotDirectPreload(
@@ -189,7 +181,7 @@ def _collect_scoped_summaries(
         focused = summary_reader.focus_summary_match(match, (), max_chars=max_chars)
         if summary_expander is not None:
             focused = _expand_summary(summary_expander, focused, max_chars, (), allowed_source=allowed_source)
-        if _summary_incomplete(focused):
+        if _summary_incomplete(focused, max_chars=max_chars):
             has_unfetched = True
         loaded.append(focused)
     return tuple(loaded), has_unfetched
@@ -207,8 +199,8 @@ def _read_active_safe(
         return None
 
 
-def _summary_incomplete(match: ConversationSummaryMatch) -> bool:
-    if any(marker in match.content for marker in _TRUNCATED_MARKERS):
+def _summary_incomplete(match: ConversationSummaryMatch, *, max_chars: int | None = None) -> bool:
+    if summary_reader.is_summary_truncated(match, max_chars=max_chars):
         return True
     if isinstance(match.summary, ConversationRangeSummary) and match.summary.source_refs:
         # Range/Archive 摘要在无关键词预加载下若存在子摘要，允许第 2 轮按关键词聚焦下钻

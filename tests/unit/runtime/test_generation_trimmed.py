@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
 from dataclasses import fields
@@ -360,7 +361,7 @@ def test_a_mark_has_only_its_own_fields_and_an_older_shape_is_refused_naming_the
         "problems": [],
     }
     marks.path(YESTERDAY).write_text(json.dumps(older), encoding="utf-8")
-    with pytest.raises(GenerationMarkError, match=str(marks.path(YESTERDAY))):
+    with pytest.raises(GenerationMarkError, match=re.escape(str(marks.path(YESTERDAY)))):
         marks.read(YESTERDAY)
 
 

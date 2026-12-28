@@ -1,7 +1,9 @@
-"""门禁（裁定 127）进来、出去的纯值：规矩、每晚一张的表、一段的事实，白天判和晚上算的结果。
+"""极简门禁（v2）进来、出去的纯值：规矩、每晚一张的表、一段的事实，白天判和晚上算的结果。
 
-表里没列的词当"提醒、连错 0、连对 0"。一段的答案用 ``Answer``，但"做了"不管有没有被提醒（被提醒才做的也是做了），
-所以它不是 ``Segment.answer``，由调用方另给。
+- 基准线由目标档位直接校准：``base_threshold = 0.90 - target``（0.15 → 0.75、0.20 → 0.70、0.25 → 0.65），不再使用全局单向棘轮。
+- 每个词独立维护行为软阈值偏移 ``offset ∈ [0, offset_cap]``（生效门槛 ``min(ceiling, line + offset)``）与显式「负」反馈冷却截止日
+  ``muted_until``（自然完成绝不缩短冷却，避免「负」后 2 天反复复燃）。表里没列的词等价于 ``offset=0.0, muted_until=None``。
+- 一段的答案用 ``Answer``，但"做了"不管有没有被提醒（被提醒才做的也是做了），所以由调用方另给。
 """
 
 from __future__ import annotations
@@ -23,6 +25,14 @@ CLOSING_POLARITIES = ("正", "负", "已做")
 GateMoment = tuple[datetime, float]
 #: 一条"说了"：(到线时刻, 被取走的时刻)。
 SaidMoment = tuple[datetime, datetime]
+
+
+def base_threshold_for(target: float) -> float:
+    """由目标误报率档位映射校准基准门槛：0.15 → 0.75、0.20 → 0.70、0.25 → 0.65。"""
+
+    if target not in TARGETS:
+        raise WeightsError("target must be one of 0.15, 0.20, 0.25")
+    return round(0.90 - target, 10)
 
 
 @dataclass(frozen=True)
@@ -62,65 +72,70 @@ def resolve_feedback(
     return min(options or valid, key=lambda item: item.at.astimezone(UTC))
 
 
-def _at_least(name: str, value: int, minimum: int) -> None:
+def _at_least(name: str, value: int, minimum: int, *, maximum: int | None = None) -> None:
     if value < minimum:
         raise WeightsError(f"{name} must be at least {minimum}")
+    if maximum is not None and value > maximum:
+        raise WeightsError(f"{name} must be at most {maximum}")
 
 
 @dataclass(frozen=True)
 class GateRules:
-    """门禁的全部数。``daily_limit`` 是一件事一天最多说几次，``None`` 是不限。"""
+    """极简门禁的全部数。``daily_limit`` 是一件事一天最多说几次，``None`` 是不限。"""
 
-    min_occurrences: int
-    target: float
-    start: float
-    floor: float
-    ceiling: float
-    step: float
-    misses_to_silence: int
-    hits_to_resume: int
-    daily_limit: int | None
+    min_occurrences: int = 5
+    target: float = 0.20
+    ceiling: float = 0.95
+    offset_step: float = 0.08
+    offset_cap: float = 0.30
+    reject_cooldown_days: int = 7
+    daily_limit: int | None = 1
 
     def __post_init__(self) -> None:
-        for name in ("target", "start", "floor", "ceiling", "step"):
+        for name in ("target", "ceiling", "offset_step", "offset_cap"):
             if not math.isfinite(getattr(self, name)):
                 raise WeightsError(f"{name} must be a finite number")
         if self.target not in TARGETS:
             raise WeightsError("target must be one of 0.15, 0.20, 0.25")
-        if not 0.0 < self.floor <= self.start <= self.ceiling < 1.0:
-            raise WeightsError("the line needs 0 < floor <= start <= ceiling < 1")
-        if self.step < 0:
-            raise WeightsError("step cannot be negative")
+        base = base_threshold_for(self.target)
+        if not base <= self.ceiling < 1.0:
+            raise WeightsError("ceiling must satisfy base_threshold <= ceiling < 1")
+        if not 0.0 <= self.offset_step < 1.0:
+            raise WeightsError("offset_step must be in [0, 1)")
+        if not 0.0 <= self.offset_cap < 1.0:
+            raise WeightsError("offset_cap must be in [0, 1)")
         _at_least("min_occurrences", self.min_occurrences, 0)
-        _at_least("misses_to_silence", self.misses_to_silence, 1)
-        _at_least("hits_to_resume", self.hits_to_resume, 1)
+        _at_least("reject_cooldown_days", self.reject_cooldown_days, 0, maximum=365)
         if self.daily_limit is not None:
             _at_least("daily_limit", self.daily_limit, 1)
 
-
-class Mode(str, Enum):
-    """一件事在门禁里的状态：提醒（可以说）或静默（只记不说）。"""
-
-    REMIND = "提醒"
-    SILENT = "静默"
+    @property
+    def base_threshold(self) -> float:
+        return base_threshold_for(self.target)
 
 
 @dataclass(frozen=True)
 class WordGate:
-    """一件事的状态、说出口连错几次、静默里连着预测对几次。"""
+    """一件事的独立状态：行为软阈值偏移 ``offset``（非负）与显式「负」冷却截止日 ``muted_until``（含当日）。"""
 
-    mode: Mode = Mode.REMIND
-    misses: int = 0
-    hits: int = 0
+    offset: float = 0.0
+    muted_until: date | None = None
 
     def __post_init__(self) -> None:
-        if self.misses < 0 or self.hits < 0:
-            raise WeightsError("misses and hits cannot be negative")
+        value = float(self.offset)
+        if not math.isfinite(value) or value < 0.0 or value >= 1.0:
+            raise WeightsError("offset must be a finite number in [0, 1)")
+        object.__setattr__(self, "offset", 0.0 if value == 0.0 else value)
+
+    def is_muted(self, day: date) -> bool:
+        """``day`` 当天是否处于显式「负」冷却期内（含 ``muted_until`` 当日，次日起解冻）。"""
+
+        return self.muted_until is not None and day <= self.muted_until
 
 
 @dataclass(frozen=True)
 class GateTable:
-    """每晚一张：当晚算账用的目标、线、每件事的状态。白天整天只读昨晚那张。"""
+    """每晚一张：目标档位、校准基准线、每件事的独立软偏移与冷却截止日。白天整天只读昨晚那张。"""
 
     target: float
     line: float
@@ -130,19 +145,24 @@ class GateTable:
         object.__setattr__(self, "words", MappingProxyType(dict(self.words)))
         if self.target not in TARGETS:
             raise WeightsError("target must be one of 0.15, 0.20, 0.25")
-        if not math.isfinite(self.line):
-            raise WeightsError("the line must be a finite number")
+        if not math.isfinite(self.line) or float(self.line) != base_threshold_for(self.target):
+            raise WeightsError("the line must match base_threshold_for(target)")
         if any(not word for word in self.words):
             raise WeightsError("words are non-empty text")
 
     def gate_of(self, word: str) -> WordGate:
         return self.words.get(word, WordGate())
 
+    def threshold_of(self, word: str, *, ceiling: float = 0.95) -> float:
+        """这个词今天实际生效的触发门槛：``min(ceiling, round(line + offset_w, 10))``。"""
+
+        return min(ceiling, round(self.line + self.gate_of(word).offset, 10))
+
 
 def starting_table(rules: GateRules) -> GateTable:
-    """还没有任何一晚时的表：配置的目标、起步的线、没有列任何事。"""
+    """还没有任何一晚时的表：配置的目标、校准基准线、没有列任何事。"""
 
-    return GateTable(target=rules.target, line=rules.start, words={})
+    return GateTable(target=rules.target, line=rules.base_threshold, words={})
 
 
 class Verdict(str, Enum):
@@ -157,7 +177,7 @@ class Verdict(str, Enum):
 
 @dataclass(frozen=True)
 class DaytimeVerdict:
-    """白天判一段：判定，和第一次到线的那一刻与把握（没到线是 ``None``）。"""
+    """白天判一段：判定，和第一次到该词生效门槛的那一刻与把握（没到门槛是 ``None``）。"""
 
     verdict: Verdict
     reached_at: datetime | None
@@ -190,6 +210,10 @@ class GateSegment:
         object.__setattr__(self, "feedback", tuple(self.feedback))
         if not self.word:
             raise WeightsError("word must be non-empty text")
+        if self.number < 1:
+            raise WeightsError("segment number must be a positive integer")
+        require_aware("opened_at", self.opened_at)
+        require_aware("ended_at", self.ended_at)
         if self.natural_count < 0:
             raise WeightsError("natural_count cannot be negative")
 
@@ -204,7 +228,6 @@ class Bucket(str, Enum):
     DAILY_LIMIT = "第4关"
     NOT_TAKEN = "提醒没说"
     SILENT = "静默"
-    AFTER_RESUME = "恢复以后"
 
 
 class Result(str, Enum):
@@ -212,15 +235,13 @@ class Result(str, Enum):
 
     RIGHT = "说对"
     WRONG = "说错"
-    PREDICTED = "预测对"
-    MISPREDICTED = "预测错"
     UNCOUNTED = "不算"
 
 
 @dataclass(frozen=True)
 class SegmentAccount:
-    """一段的账：归类、进不进线、结果（没有是 ``None``）、到线在不在他做之前；按昨晚的线第一次到线的那一刻和那一刻的把握
-    （记账时找的那一次，裁定 128）。按昨晚的线没到线时后三样都是 ``None``。"""
+    """一段的账：归类、是否有效计分、结果（没有是 ``None``）、到门槛在不在他做之前；按该词当日生效门槛第一次到达的那一刻和
+    那一刻的把握（没到门槛时后三样都是 ``None``）。"""
 
     word: str
     number: int
@@ -252,13 +273,13 @@ __all__ = [
     "GateRules",
     "GateSegment",
     "GateTable",
-    "Mode",
     "Result",
     "SaidFeedback",
     "SaidMoment",
     "SegmentAccount",
     "Verdict",
     "WordGate",
+    "base_threshold_for",
     "resolve_feedback",
     "starting_table",
 ]

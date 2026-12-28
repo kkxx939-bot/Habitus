@@ -12,8 +12,8 @@ import pytest
 
 from habitus.runtime import daytime_gate
 from habitus.scene.weights import WordEntry
-from habitus.scene.weights.gate_model import Mode, WordGate
-from tests.unit.runtime.daytime_site import MISSING, TODAY_DID, YESTERDAY, A, B, C, DaytimeSite, W, at, entry
+from habitus.scene.weights.gate_model import WordGate
+from tests.unit.runtime.daytime_site import DAY, MISSING, TODAY_DID, YESTERDAY, A, B, C, DaytimeSite, W, at, entry
 
 ID1 = "session.20260302.s-k0005.r1"
 
@@ -179,7 +179,7 @@ def test_7_at_the_daily_limit_the_segment_is_recorded_and_not_hung(site: Daytime
 
 
 def test_7_a_silent_word_is_recorded_and_not_hung(site: DaytimeSite) -> None:
-    site.gate(YESTERDAY, 0.55, {W: WordGate(Mode.SILENT, 2, 0)})
+    site.gate(YESTERDAY, 0.70, {W: WordGate(muted_until=DAY)})
     site.table(rising())
 
     site.record(at("8:00"), at("8:05"), A)

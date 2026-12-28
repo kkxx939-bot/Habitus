@@ -33,16 +33,11 @@ LANE = "session"
 D1 = date(2026, 3, 2)  # 周一
 D0 = D1 - timedelta(days=1)
 CONFIG = WeightsConfig(
-    step=0.1,
-    passes=10,
     merge_window_seconds=2700,
     gap_bands=(1, 8, 17, 33),
-    day_progress=True,
-    day_progress_quantiles=(0.5, 0.75, 0.9),
-    day_progress_min_days=14,
     learn_reminded=True,
 )
-#: 常数项 1.0 的把握（≈ 0.731），不低于起步的线 0.55。
+#: 常数项 1.0 的把握（≈ 0.731），不低于默认校准基准线 0.70。
 HIGH = 1.0 / (1.0 + math.exp(-1.0))
 
 
@@ -92,10 +87,13 @@ def table(*entries: WordEntry, through: date = D0) -> WeightTable:
     return WeightTable(
         lane=LANE,
         through=through,
-        step=0.1,
-        passes=10,
+        l2=4.0,
+        bias_l2=0.25,
+        decay_gamma=0.93,
+        ccd_sweeps=30,
+        survival_buckets=6,
+        survival_beta=0.6,
         words={item.word: item for item in entries},
-        day_progress_bounds=None,
     )
 
 
@@ -128,8 +126,20 @@ def test_each_moment_confidence_is_the_entry_confidence_of_what_is_present() -> 
     cut = cut_of(weights, DAY)
     found = gate_facts_of_day(weights, cut, {})
     for segment in cut["w"]:
-        expected = tuple((moment.at, w.confidence(moment.present)) for moment in segment.moments)
-        assert gate_moments(w, segment) == expected
+        expected = tuple(
+            (
+                moment.at,
+                w.confidence(
+                    moment.present,
+                    at=moment.at,
+                    day=segment.day,
+                    segment_number=segment.number,
+                    survival_beta=weights.survival_beta,
+                ),
+            )
+            for moment in segment.moments
+        )
+        assert gate_moments(w, segment, survival_beta=weights.survival_beta) == expected
         (fact,) = [item for item in found.segments if item.number == segment.number]
         assert fact.moments == expected
         assert len(fact.moments) == len(segment.moments)  # 全部时刻，不压缩
@@ -322,3 +332,27 @@ def test_feedback_aligns_by_said_index_ignoring_unplaced_moments() -> None:
     by_num = {item.number: item for item in found.segments}
     assert by_num[1].feedback == fb0
     assert by_num[2].feedback == fb2
+
+
+def test_unlisted_word_unplaced_feedback_enforces_collision_and_late_cutoff() -> None:
+    """回归 Helium P1：不在权重表但出现在 ``cut`` 里的词，未挂段显式「负」仍必须受撞车（取走>=结束）与晚到回应（at>=结束）约束。"""
+
+    # 表为空，但 cut 中有 w 的第 2 段：w 第一次在 08:00（首次自然段丢弃），第 2 段 08:00-10:00 DONE
+    events = [E("w", "8:00"), E("A", "9:00"), E("w", "10:00"), E("B", "11:00")]
+    cut = cut_of(table(), events)
+    assert len(cut["w"]) == 2 and cut["w"][0].answer is Answer.DONE and cut["w"][0].ended_at == T("10:00")
+    # 正常事前「负」保留
+    ok = gate_facts_of_day(
+        table(), cut, {"w": [(T("9:00"), T("9:20"))]}, feedback={"w": [(SaidFeedback("负", "option", T("9:25")),)]}
+    )
+    assert len(ok.unplaced_feedback) == 1
+    # 撞车（取走 10:05 >= 10:00）：必须滤掉
+    coll = gate_facts_of_day(
+        table(), cut, {"w": [(T("9:00"), T("10:05"))]}, feedback={"w": [(SaidFeedback("负", "option", T("10:06")),)]}
+    )
+    assert coll.unplaced_feedback == ()
+    # 晚到「负」（at 10:05 >= 10:00 on DONE）：必须滤掉
+    late = gate_facts_of_day(
+        table(), cut, {"w": [(T("9:00"), T("9:20"))]}, feedback={"w": [(SaidFeedback("负", "option", T("10:05")),)]}
+    )
+    assert late.unplaced_feedback == ()

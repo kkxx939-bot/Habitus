@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import stat
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -34,7 +33,8 @@ from habitus.behavior.kinds.ids import Lane
 from habitus.behavior.kinds.pick.picker import PastRecord, PastTurn
 from habitus.behavior.tree import BehaviorTree
 from habitus.config import HabitusConfig
-from habitus.infrastructure.store.filesystem import ensure_real_directory, require_safe_artifact_path
+from habitus.foundation.workspace import normalize_workspace_key
+from habitus.infrastructure.store.filesystem import append_regular_bytes
 from habitus.runtime.d2_threads import D2ThreadStore
 from habitus.runtime.dated_files import prune_dated
 from habitus.series.model import SeriesRecord
@@ -165,16 +165,7 @@ class PickTurnLog:
         self._prune(self._latest)
 
     def _append(self, day: date, data: bytes) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
-        ensure_real_directory(self.directory, artifact_root=self.root)
-        path = require_safe_artifact_path(self.root, self.path(day), label="pick turn lines")
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(path, flags, 0o600)
-        try:
-            while data:  # 一次没写完的接着写，不留半行给下一行接上
-                data = data[os.write(descriptor, data) :]
-        finally:
-            os.close(descriptor)
+        append_regular_bytes(self.path(day), data, artifact_root=self.root, label="pick turn lines")
 
     def _prune(self, day: date) -> None:
         """每写一行删一次：早于"这一进程写过的最晚的日子 − ``recent_days``"的整份删（晚到的一轮写回的旧日子当场删掉）。"""
@@ -265,7 +256,7 @@ def _decode(raw: bytes) -> PickTurnEntry | None:
         said=said,
         turn_id=turn_id,
         completed_at=completed_at,
-        workspace=workspace,
+        workspace=None if workspace is None else normalize_workspace_key(workspace),
         thread_id=thread_id,
         v2=True,
     )

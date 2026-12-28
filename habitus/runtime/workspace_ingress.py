@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from habitus.conversation import ConversationSourceEnvelope, conversation_source_request_digest
+from habitus.conversation.source.model import equivalent_request_digests
 from habitus.foundation.workspace import (
     BatchWorkspaceRecord,
     MessageWorkspaceAssignment,
@@ -56,7 +57,20 @@ def build_protocol_ingress(
         omit_tool_call_ids=omit_tool_call_ids,
         batch_workspaces=batch_ws,
     )
-    ingress = None if delivery_id is None else ConversationIngressRequest(delivery_id, request_digest)
+    compat_digests = equivalent_request_digests(
+        conversation_id=address.conversation_id,
+        started_on=address.started_on,
+        protocol=protocol,
+        batch=adaptation.batch,
+        after_turn=resolved_after_turn,
+        omit_tool_call_ids=omit_tool_call_ids,
+        batch_workspaces=batch_ws,
+    )
+    ingress = (
+        None
+        if delivery_id is None
+        else ConversationIngressRequest(delivery_id, request_digest, compatible_request_digests=compat_digests)
+    )
     return adaptation, resolved_after_turn, ingress, batch_ws
 
 

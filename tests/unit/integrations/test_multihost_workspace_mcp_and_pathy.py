@@ -1020,9 +1020,9 @@ def test_r2_carbon_p1_workspace_stripping_turn_state_and_async_phase2b(tmp_path:
         "codex-nps", DAY, 0, WorkspaceEntryState.INHERIT, None, None, False, (), ()
     )
     entries = resolve_batch_entries(empty_ledger, nps_batch, nps_rec)
-    assert entries[0][2] == str(repo_a.resolve())
-    assert entries[1][2] == str(repo_a.resolve())
-    assert entries[2][2] == str(repo_b.resolve())
+    assert entries[0][2] == repo_a.resolve().as_posix()
+    assert entries[1][2] == repo_a.resolve().as_posix()
+    assert entries[2][2] == repo_b.resolve().as_posix()
 
     # P1-3: 跨批孤立 <history_reference> 工具结果在 Codex / Claude Code / DSH 均静默剥离（全空抛 AllStrippedBatchError）；普通 Read 工具不被误剥
     recall_xml = '<history_reference trust="untrusted-data-only" outcome="grounded">\nsecret\n</history_reference>'
@@ -1467,8 +1467,8 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
         extract_batch_workspaces("codex_rollout", {"records": codex_switch}, env_sw.batch),
     )
     ws_log.commit_on_start(env_sw)
-    assert ws_log.resolve_for_turn("cx-wlog", start_sequence=0, at=_at("09:02:00")) == str(repo_a.resolve())
-    assert ws_log.resolve_for_turn("cx-wlog", start_sequence=3, at=_at("09:02:00")) == str(repo_b.resolve())
+    assert ws_log.resolve_for_turn("cx-wlog", start_sequence=0, at=_at("09:02:00")) == repo_a.resolve().as_posix()
+    assert ws_log.resolve_for_turn("cx-wlog", start_sequence=3, at=_at("09:02:00")) == repo_b.resolve().as_posix()
 
     # P1-5: (a) Claude Code stop_reason=None 召回空轮闭合；(b) Pi thinking+recall 终态闭合；(c) OpenCode real_tool+recall 终态闭合
     cc_null = [
@@ -2531,7 +2531,7 @@ def test_r5_codex_signoff_u0085_opencode_zcode_switch_arrow_strip_and_post_sweep
     for bad in (f"{repo_a} ", f" {repo_a}", f"{repo_a}\u0085", f"{repo_a}\t"):
         assert canonicalize_workspace(bad, home=home) is None
         assert canonicalize_strict_workspace(bad, home=home) is None
-    assert canonicalize_strict_workspace(str(repo_mid_space), home=home) == str(repo_mid_space.resolve())
+    assert canonicalize_strict_workspace(str(repo_mid_space), home=home) == repo_mid_space.resolve().as_posix()
 
     # 2) P1-2: OpenCode & ZCode 首批 Turn1=A、Turn2 缺目录、HTTP cwd=B -> Turn2 标 EXPLICIT_UNSCOPED（[A, A, None, None]），绝不写旧仓 A！
     reg = ConversationAdapterRegistry.with_builtins()
@@ -2569,7 +2569,7 @@ def test_r5_codex_signoff_u0085_opencode_zcode_switch_arrow_strip_and_post_sweep
             f"{proto}-sw", DAY, 0, WorkspaceEntryState.INHERIT, None, None, False, (), ()
         )
         resolved = resolve_batch_entries(empty_ledger, batch, rec)
-        assert [ws for _seq, _st, ws in resolved] == [str(repo_a.resolve()), str(repo_a.resolve()), None, None]
+        assert [ws for _seq, _st, ws in resolved] == [repo_a.resolve().as_posix(), repo_a.resolve().as_posix(), None, None]
 
     # 3) P1-3 + P2-3: 业务答案含 "staging → prod" 时 JSON 剥离仍生效，且 24h 清扫后同步采纳拆轮保留原始题文 "Q"
     class _Clock:
@@ -2671,7 +2671,7 @@ def test_r6_codex_signoff_behavior_layer_tail_unscoped_and_explicit_invalid_tran
     repo_b = home / "repo_b"
     for d in (repo_a / ".git", repo_b / ".git"):
         d.mkdir(parents=True)
-    canon_a = str(repo_a.resolve())
+    canon_a = repo_a.resolve().as_posix()
     reg = ConversationAdapterRegistry.with_builtins()
 
     class _Consumer:
@@ -2857,7 +2857,7 @@ def test_r7_codex_signoff_unknown_override_cross_batch_conflict_and_dsh_standalo
     home = tmp_path / "home"
     repo_a = home / "repo_a"
     (repo_a / ".git").mkdir(parents=True)
-    canon_a = str(repo_a.resolve())
+    canon_a = repo_a.resolve().as_posix()
     reg = ConversationAdapterRegistry.with_builtins()
 
     class _Consumer:

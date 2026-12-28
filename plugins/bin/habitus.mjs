@@ -33,7 +33,8 @@ const HELP = `usage: habitus <command> [options]
   habitus doctor [--json]                           服务、特性、宿主注册、宿主 hook 开关、outbox
   habitus status [--json]                           服务健康、就绪、版本与特性
   habitus recall <问题> [--limit N] [--json]         搜记忆
-  habitus mcp [--cwd 目录] [--no-trust-process-cwd]  启动 stdio MCP 服务（暴露 habitus_recall_workspace）
+  habitus mcp [--cwd 目录] [--trust-process-cwd | --no-trust-process-cwd]
+                                                    启动 stdio MCP 服务（暴露 habitus_recall_workspace；无 roots 时默认 Fail-Closed，可用 --trust-process-cwd / --cwd / HABITUS_MCP_TRUST_PROCESS_CWD=1 显式放开）
   habitus memory ls [地址]                           列记忆树的一个目录（省略是根）
   habitus memory tree [地址] [-L 层数]                记忆树一览（默认 3 层）
   habitus memory read <地址>                         读一条记忆，或目录的 .abstract.md / .overview.md
@@ -49,7 +50,7 @@ const USAGES = Object.freeze({
   doctor: "usage: habitus doctor [--json]",
   status: "usage: habitus status [--json]",
   recall: "usage: habitus recall <问题> [--limit N] [--json]",
-  mcp: "usage: habitus mcp [--cwd 目录] [--no-trust-process-cwd]",
+  mcp: "usage: habitus mcp [--cwd 目录] [--trust-process-cwd | --no-trust-process-cwd]",
 });
 
 function wantsHelp(args) {
