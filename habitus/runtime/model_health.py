@@ -1,10 +1,4 @@
-"""健康检查里模型调用失败那几项（裁定 108）：给人看的一句话直接写在 ``detail`` 里。
-
-- ``model_chat``：对话能力（唯一的模型能力）的熔断此刻的样子。开着时写打开它的那类错误的那句话、
-  多久之后再试一次；"要人处理"的改好配置或额度恢复后，下一次试探成功自己消掉。都是 non-critical：读写各条链自己会等。
-- ``memory_skipped``：长期记忆里输入有问题、跳过了的段（仍在保留期里的）：条数、各类几段、最近一段的那句话。
-- ``memory_failed_jobs``：重试用完判了失败的记忆任务（裁定 111：不挡后面的任务）：条数与最早一条，等人决定重试还是放弃。
-"""
+"""健康检查里模型调用失败那几项：给人看的一句话直接写在 ``detail`` 里。"""
 
 from __future__ import annotations
 
@@ -57,8 +51,6 @@ def skipped_check(jobs: tuple[MemoryJob, ...]) -> RuntimeHealthCheck:
 
 
 def _kind(job: MemoryJob) -> ModelErrorKind:
-    """跳过的原因写成 ``<类别>: <说明>``（``memory.workflow.failure.skip_reason``）。"""
-
     prefix = (job.last_error or "").split(":", 1)[0]
     try:
         return ModelErrorKind(prefix)

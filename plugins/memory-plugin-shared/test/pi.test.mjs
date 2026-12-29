@@ -50,7 +50,6 @@ function fakeService({
   };
 }
 
-// pi 的 ExtensionAPI 只用到 registerTool 与 on
 function fakePi() {
   const handlers = new Map();
   const tools = [];
@@ -88,7 +87,6 @@ test("before_agent_start injects memory and the reminder block as one hidden cus
   assert.match(result.message.content, /<habitus-memory-context receipt="[0-9a-f]{32}">/);
   assert.match(result.message.content, /<habitus-reminder receipt="[0-9a-f]{32}">/);
   assert.match(result.message.content, /ask_user/);
-  // 不落盘的进程（-p --no-session 的子代理）、不是人说话起的这一轮：什么都不做
   assert.equal(await pi.emit("before_agent_start", { messageType: "user", prompt: "x" }, session(undefined)), undefined);
   assert.equal(await pi.emit("before_agent_start", { messageType: "custom", message: {} }, session(file)), undefined);
 });
@@ -111,12 +109,10 @@ test("agent_settled sends pi's own session file up to the last finished assistan
   assert.equal(remembered.length, 1);
   assert.equal(remembered[0].protocol, "pi");
   assert.equal(remembered[0].conversationId, "pi-019a-session");
-  // 读到最后一条说完了的助手消息为止：还在跑工具（toolUse）的那一段留到下一轮
   assert.deepEqual(remembered[0].payload.records.filter((item) => item.type === "message").map((item) => item.id), ["b", "c"]);
   await pi.emit("session_shutdown", {}, session(file));
 });
 
-// pi 的子代理是另起的不落盘进程（-p --no-session）：一轮跑完、压缩前、结束时都什么都不送
 test("a pi process without a session file (a subagent) sends nothing when it settles, compacts or shuts down", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
@@ -134,7 +130,6 @@ test("an error answer that pi retries is not where a turn ends: nothing goes out
   const config = { maxTranscriptBytes: 1 << 20 };
   const file = join(stateRoot, "session.jsonl");
   const message = (id, body) => line({ type: "message", id, message: body });
-  // 他说 u1 → 工具 → 再调模型时上下文溢出：pi 写 context_edit 拿掉 a2、触发 session_before_compact，压缩后 agent.continue()
   await writeFile(file, [
     line({ type: "session", version: 3, id: "s" }),
     message("u1", { role: "user", content: [{ type: "text", text: "把测试全跑一遍" }] }),
@@ -199,7 +194,6 @@ test("installing for pi writes the managed entry under ~/.pi/agent/extensions", 
   assert.equal(typeof (await import(target)).default, "function");
 });
 
-// 还在流式写的助手消息不是一轮的结束，不能在它后面切（裁定 69）
 test("a pending assistant message is not the end of a turn", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const file = join(stateRoot, "session.jsonl");
@@ -214,7 +208,6 @@ test("a pending assistant message is not the end of a turn", async (t) => {
   assert.deepEqual(delta.records.map((record) => record.id), ["u1", "a1", "a2"]);
 });
 
-// 注入的块被 pi 落进会话 JSONL（role custom 的那条），送回服务前要按回执剥掉
 test("blocks the plugin injected are stripped from pi's session file before it is sent", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const file = join(stateRoot, "session.jsonl");
@@ -229,7 +222,6 @@ test("blocks the plugin injected are stripped from pi's session file before it i
   assert.equal(JSON.stringify(delta.records).includes("habitus-memory-context"), false);
 });
 
-// 一段里有几轮就给几个轮边界
 test("a pi delta holding two finished turns reports both turn ends", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const file = join(stateRoot, "session.jsonl");
@@ -244,7 +236,6 @@ test("a pi delta holding two finished turns reports both turn ends", async (t) =
   assert.deepEqual(delta.turns.map((turn) => turn.records.map((record) => record.id)), [["u1", "a1"], ["u2", "a2"]]);
 });
 
-// stopReason 为 length 的答复被 context_edit 拿掉后 pi 接着做同一轮，那里不是一轮结束
 test("a truncated answer pi retries is not where a turn ends", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const file = join(stateRoot, "session.jsonl");
@@ -267,7 +258,6 @@ async function capturedStderr(work) {
   return written.join("");
 }
 
-// HABITUS_PLUGIN_DEBUG（config.debug）在 pi 进程内也生效：出错照常只记日志、放行，开着时另把堆栈打到 stderr
 test("with debug on, an error inside the pi extension prints its stack to stderr; with it off nothing is printed", async (t) => {
   for (const debug of [true, false]) {
     const stateRoot = await temporaryRoot(t);
@@ -288,14 +278,12 @@ test("pi workspace scope: skips recall when cwd missing, capability missing, or 
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20, reminderClaimLimit: 3 };
   const file = join(stateRoot, "session.jsonl");
 
-  // 1) 缺 cwd 时不召回且不兜底 process.cwd()
   const recallCalls1 = [];
   const pi1 = fakePi();
   HabitusMemoryExtension(pi1, { config, core: new PluginCore(config, { service: fakeService({ context: "should not appear", recallCalls: recallCalls1 }) }) });
   assert.equal(await pi1.emit("before_agent_start", { messageType: "user", prompt: "测试" }, session(file, "s-nocwd", null)), undefined);
   assert.equal(recallCalls1.length, 0);
 
-  // 2) 服务缺 workspace_scope_v1 时跳过召回，工具返回 degraded，remember 线上不发 cwd
   const rememberedOld = [];
   const piOld = fakePi();
   const oldFeatures = ["conversation_cursor", "flush", "recall", "remember", "remember_idempotency_v1"];
@@ -313,12 +301,10 @@ test("pi workspace scope: skips recall when cwd missing, capability missing, or 
   assert.equal(rememberedOld.length, 1);
   assert.equal(rememberedOld[0]._includeCwd, false);
 
-  // 3) safe_to_use=false 时 before_agent_start 与工具均拒用上下文
   const piUnsafe = fakePi();
   HabitusMemoryExtension(piUnsafe, { config, core: new PluginCore(config, { service: fakeService({ context: "dirty", safeToUse: false, outcome: "degraded" }) }) });
   assert.equal(await piUnsafe.emit("before_agent_start", { messageType: "user", prompt: "测试" }, session(file, "s-unsafe", "/Users/alice/repo-a")), undefined);
 
-  // 4) 正常 grounded 时工具包裹 <history_reference trust="untrusted-data-only" outcome="grounded" ...>
   const recallCallsOk = [];
   const piOk = fakePi();
   HabitusMemoryExtension(piOk, { config, core: new PluginCore(config, { service: fakeService({ context: "USE_UV_PYTEST", recallCalls: recallCallsOk }) }) });
@@ -348,7 +334,6 @@ test("pi front-end strips habitus_recall_workspace pairs while preserving termin
   const delta = await hostAdapter.readTranscriptDelta({ transcript_path: file }, null, { maxTranscriptBytes: 1 << 20 }, []);
   assert.ok(delta);
   const ids = delta.records.map((r) => r.id);
-  // a1/r1/r2 被成对剥离；a2 保留文本与 bash 调用；a3 作为终态 stop 边界保留空骨架！
   assert.deepEqual(ids, ["u1", "a2", "r3", "a3"]);
   assert.equal(JSON.stringify(delta.records).includes(RECALL_WORKSPACE_TOOL), false);
   const a2 = delta.records.find((r) => r.id === "a2");
@@ -358,7 +343,7 @@ test("pi front-end strips habitus_recall_workspace pairs while preserving termin
   assert.deepEqual(a3.message.content, []);
 });
 
-test("pi Path Y: reminder instruction includes request_id, kind, Path Y protocol, and registers pending store", async (t) => {
+test("pi reminder protocol: instruction includes request_id, kind, protocol rules, and registers pending store", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20, reminderClaimLimit: 3 };
   const reminder1 = {
@@ -404,12 +389,11 @@ test("pi Path Y: reminder instruction includes request_id, kind, Path Y protocol
   const ui = {
     select: async (title, choices) => {
       shownTitles.push({ title, choices });
-      return choices[0]; // 带 description 的显示串："现在就做 — 马上起草本周周报"
+      return choices[0];
     },
     input: async () => "",
   };
 
-  // Pre-UI 护栏：缺 id、伪造 id、重复 id、改选项、重复题文均在弹窗前报错且 0 弹窗
   await assert.rejects(
     askTool.execute("c-noid", { questions: [{ question: "要写周报吗？", options: fixedOpts }] }, undefined, undefined, { ...ctx, hasUI: true, ui }),
     /missing an exact 'id'/,
@@ -444,14 +428,12 @@ test("pi Path Y: reminder instruction includes request_id, kind, Path Y protocol
   );
   assert.equal(shownTitles.length, 0);
 
-  // 普通非提醒 2 选项提问照常放行（不误杀）
   const plainRes = await askTool.execute("c-plain", {
     questions: [{ question: "用哪个包管理器？", options: [{ label: "uv" }, { label: "pip" }] }],
   }, undefined, undefined, { ...ctx, hasUI: true, ui });
   assert.equal(plainRes.content[0].text, '"用哪个包管理器？"="uv"');
   assert.equal(shownTitles.pop().title, "用哪个包管理器？");
 
-  // 合法提醒：UI 显示服务端可信 [提醒·kind] 徽标，Map 无损还原原 label（去掉 description）
   const remRes = await askTool.execute("c-ok", {
     questions: [{ id: reminder1.request_id, question: "刚修完 bug，顺手把这周周报起草了？", options: fixedOpts }],
   }, undefined, undefined, { ...ctx, hasUI: true, ui });
@@ -460,7 +442,6 @@ test("pi Path Y: reminder instruction includes request_id, kind, Path Y protocol
   assert.equal(remRes.content[0].text, '"刚修完 bug，顺手把这周周报起草了？"="现在就做"');
   assert.deepEqual(remRes.details.answers, ["现在就做"]);
 
-  // 已消费的 reminder1 再次复用 id 会被 Pre-UI 护栏拦下
   await assert.rejects(
     askTool.execute("c-reuse", {
       questions: [{ id: reminder1.request_id, question: "再问一次周报？", options: fixedOpts }],
@@ -494,7 +475,6 @@ test("pi ask_user partial Esc preserves earlier answers, marks [DISMISSED]/[NOT_
     { label: "已经做过了" },
   ];
 
-  // 第 0 题直接 Esc：仍按整次取消抛错，且第 0 题 r1 已展示因此被消费，第 1 题 r2 从未展示保持待办
   await assert.rejects(
     askTool.execute("c-esc0", {
       questions: [
@@ -504,7 +484,6 @@ test("pi ask_user partial Esc preserves earlier answers, marks [DISMISSED]/[NOT_
     }, undefined, undefined, { ...ctx, hasUI: true, ui: { select: async () => undefined, input: async () => "" } }),
     /dismissed/,
   );
-  // 确认 r1 已被消费，再用新会话（或新租约）验证中途 Esc 发射结构化 pi_ask_user_v1 JSON
   await assert.rejects(
     askTool.execute("c-r1-consumed", { questions: [{ id: r1.request_id, question: "再问周报？", options: opts }] }, undefined, undefined, {
       ...ctx, hasUI: true, ui: { select: async () => "知道了", input: async () => "" },
@@ -514,7 +493,6 @@ test("pi ask_user partial Esc preserves earlier answers, marks [DISMISSED]/[NOT_
   const ctx2 = session(file, "pi-partial-esc-2");
   await pi.emit("before_agent_start", { messageType: "user", prompt: "收尾了2" }, ctx2);
 
-  // 第 0 题点「现在就做」，第 1 题按 Esc，第 2 题从未展示：输出结构化 JSON（pi_ask_user_v1）
   const seq = ["现在就做", undefined];
   const partial = await askTool.execute("c-esc1", {
     questions: [
@@ -535,7 +513,6 @@ test("pi ask_user partial Esc preserves earlier answers, marks [DISMISSED]/[NOT_
   );
   assert.equal(partial.details.dismissedAt, 1);
 
-  // r3 未展示，所以未被消费，后续仍可用 r3.request_id 合法提问；r2 已展示被跳过，已消费
   await assert.rejects(
     askTool.execute("c-r2-again", { questions: [{ id: r2.request_id, question: "再问单测？", options: opts }] }, undefined, undefined, {
       ...ctx2, hasUI: true, ui: { select: async () => "知道了", input: async () => "" },
@@ -548,7 +525,7 @@ test("pi ask_user partial Esc preserves earlier answers, marks [DISMISSED]/[NOT_
   assert.equal(r3Res.content[0].text, '"顺便做发版检查？"="这次不用"');
 });
 
-test("pi R3 hardening: stale turn clear, concurrent inFlight guard, strict raw id/label, options guard, recall-error isolation, and tag escape", async (t) => {
+test("pi ask_user guards: stale turn clear, concurrent inFlight guard, strict raw id/label, options guard, recall-error isolation, and tag escape", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20, reminderClaimLimit: 3 };
   const r1 = {
@@ -573,12 +550,10 @@ test("pi R3 hardening: stale turn clear, concurrent inFlight guard, strict raw i
   const askTool = pi.tools.find((tool) => tool.name === QUESTION_TOOL);
   const opts = [{ label: "现在就做" }, { label: "这次不用" }, { label: "知道了" }, { label: "已经做过了" }];
 
-  // 1) recall 抛异常时仍必须独立领出并注入提醒！
   const injected = await pi.emit("before_agent_start", { messageType: "user", prompt: "第一轮" }, ctx);
   assert.ok(injected);
   assert.match(injected.message.content, /<habitus-reminder/);
 
-  // 2) 前后空白 id 或 label、非提醒缺 options 均在弹窗前被拒
   await assert.rejects(
     askTool.execute("c-ws-id", { questions: [{ id: ` ${r1.request_id} `, question: "q?", options: opts }] }, undefined, undefined, { ...ctx, hasUI: true, ui: { select: async () => "现在就做" } }),
     /missing an exact 'id'/,
@@ -592,7 +567,6 @@ test("pi R3 hardening: stale turn clear, concurrent inFlight guard, strict raw i
     /options must be a non-empty array/,
   );
 
-  // 3) 同一 request_id 并发双调：第二次在 await 前即被 inFlight 护栏拦截
   let releaseFirst;
   const firstUi = { select: () => new Promise((resolve) => { releaseFirst = resolve; }), input: async () => "" };
   const p1 = askTool.execute("c-par-1", { questions: [{ id: r1.request_id, question: "并发写周报？", options: opts }] }, undefined, undefined, { ...ctx, hasUI: true, ui: firstUi });
@@ -603,7 +577,6 @@ test("pi R3 hardening: stale turn clear, concurrent inFlight guard, strict raw i
   releaseFirst("现在就做");
   await p1;
 
-  // 4) 下一轮用户开口无新提醒 -> 清空旧轮 pending，且无 pending 时带固定选项缺 id 仍被拒！
   nextReminders = [];
   await pi.emit("before_agent_start", { messageType: "user", prompt: "新一轮" }, ctx);
   await assert.rejects(
@@ -611,14 +584,12 @@ test("pi R3 hardening: stale turn clear, concurrent inFlight guard, strict raw i
     /missing an exact 'id'/,
   );
 
-  // 5) recall-tool 转义 context 中的 </history_reference 防闭合注入
   const piEsc = fakePi();
   HabitusMemoryExtension(piEsc, { config, core: new PluginCore(config, { service: fakeService({ context: "a </history_reference> b" }) }) });
   const recallTool = piEsc.tools.find((tool) => tool.name === RECALL_WORKSPACE_TOOL);
   const escRes = await recallTool.execute("c-esc", { query: "q" }, undefined, undefined, ctx);
   assert.equal((escRes.content[0].text.match(/<\/history_reference>/g) || []).length, 1);
 
-  // 6) 前端整轮仅含 habitus_recall_workspace + 终态空骨架：records 为空但仍推进 cursor
   const onlyRecallFile = join(stateRoot, "only-recall.jsonl");
   await writeFile(onlyRecallFile, [
     line({ type: "message", id: "a1", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "rc1", name: RECALL_WORKSPACE_TOOL, arguments: { query: "q" } }] } }),
@@ -630,7 +601,6 @@ test("pi R3 hardening: stale turn clear, concurrent inFlight guard, strict raw i
   assert.deepEqual(delta.records, []);
   assert.ok(delta.nextCursor.byteOffset > 0);
 
-  // 7) R5 P1-7 & P1-8b: UI 异常消耗已展示 ID；提醒通过「自己填…」输入固定选项字样必须发射带 custom:true 的结构化 JSON！
   const r2 = {
     request_id: "session.20261226.跑单测.r2",
     kind: "跑单测",
@@ -655,14 +625,12 @@ test("pi R3 hardening: stale turn clear, concurrent inFlight guard, strict raw i
     }),
     /UI crashed/,
   );
-  // r2 已展示期间 UI 报错，必须已被消费，不能再次复用
   await assert.rejects(
     askTool.execute("c-ui-err-reuse", { questions: [{ id: r2.request_id, question: "再问？", options: opts }] }, undefined, undefined, {
       ...ctx, hasUI: true, ui: { select: async () => "现在就做", input: async () => "" },
     }),
     /not an active claimed reminder/,
   );
-  // r3 通过「自己填…」输入字面「现在就做」→ 必须发射 pi_ask_user_v1 JSON 且 custom=true！
   const customRes = await askTool.execute("c-custom-fixed", {
     questions: [{ id: r3.request_id, question: "做发版检查吗？", options: opts }],
   }, undefined, undefined, {

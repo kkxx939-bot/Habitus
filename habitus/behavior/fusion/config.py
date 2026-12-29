@@ -1,7 +1,4 @@
-"""判断与回执存储的容量边界，以及归约的封口视界。
-
-这些是纯运维参数：只回答"最多存多少"，不回答任何语义问题。
-"""
+"""判断与回执存储的容量边界，以及归约的封口视界。"""
 
 from __future__ import annotations
 
@@ -9,8 +6,8 @@ from dataclasses import dataclass
 
 # 归约的封口视界：一条判断的证据齐备之后过了这么久，才封口落树（``behavior/reduction``）。
 # 两条 lane 都是一个单位一条、互不指向，它只管"落树之前等多久"。
-# 归约只准从这里取，组合根把 ``Config.behavior`` 解析出的同一份数值喂进去。会话 lane 的记录一送到就封口、不等它
-# （裁定 31），它只管物理 lane 的落树与两条 lane 的定稿日（``behavior/reduction/sealing``）。
+# 归约只准从这里取，组合根把 ``Config.behavior`` 解析出的同一份数值喂进去。会话 lane 的记录一送到就封口、不等它，
+# 它只管物理 lane 的落树与两条 lane 的定稿日（``behavior/reduction/sealing``）。
 FUSION_CONTEXT_LOOKBACK_SECONDS = 3_600.0
 
 

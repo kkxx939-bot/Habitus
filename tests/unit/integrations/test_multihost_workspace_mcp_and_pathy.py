@@ -1,5 +1,3 @@
-"""多宿主工作区换仓、全协议 MCP recall 双层剥离、DSH 结构化作答与 Codex 异步 Phase 2B 回归测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -110,7 +108,6 @@ def test_codex_mid_batch_turn_context_switch_preserves_per_turn_workspaces_and_r
     ]
     reg = ConversationAdapterRegistry.with_builtins()
     batch = reg.adapt("codex_rollout", {"records": records}, _ctx("codex-switch")).batch
-    # Stop 时刻 HTTP explicit_cwd == repo_b（与最新 turn_context 一致）：合法换仓，绝不抹成 EXPLICIT_UNSCOPED
     ws = build_batch_workspace_record(
         "codex_rollout", {"records": records}, batch, explicit_cwd=repo_b.as_posix(), home=tmp_path
     )
@@ -119,7 +116,6 @@ def test_codex_mid_batch_turn_context_switch_preserves_per_turn_workspaces_and_r
     assert ws.batch_workspace == repo_a.as_posix()
     assert [m.workspace for m in ws.messages] == [repo_a.as_posix(), repo_b.as_posix()]
 
-    # 若 HTTP explicit_cwd 既不等于 session_meta 也不等于最新 turn_context（真矛盾 repo_c）：仍标 EXPLICIT_UNSCOPED
     contra = build_batch_workspace_record(
         "codex_rollout", {"records": records}, batch, explicit_cwd=repo_c.as_posix(), home=tmp_path
     )
@@ -131,7 +127,6 @@ def test_codex_mid_batch_turn_context_switch_preserves_per_turn_workspaces_and_r
 def test_all_five_non_pi_protocols_strip_mcp_recall_tools_preserve_turn_boundaries_and_raise_all_stripped() -> None:
     reg = ConversationAdapterRegistry.with_builtins()
 
-    # 1) Codex: 剥离 mcp__habitus__habitus_recall_workspace 调用与输出且不报孤儿错；全剥空抛 AllStrippedBatchError
     codex_mixed = [
         {"type": "event_msg", "timestamp": "2026-12-26T09:00:00Z", "payload": {"type": "task_started"}},
         {
@@ -169,12 +164,11 @@ def test_all_five_non_pi_protocols_strip_mcp_recall_tools_preserve_turn_boundari
         ConversationMessageRole.PROMPT,
         ConversationMessageRole.COMPLETION,
     ]
-    assert codex_res.ignored_items == 3  # task_started + call + output
+    assert codex_res.ignored_items == 3
     with pytest.raises(AllStrippedBatchError) as codex_empty:
         reg.adapt("codex_rollout", {"records": codex_mixed[2:4]}, _ctx("c-empty"))
     assert codex_empty.value.ignored_items == 2
 
-    # 2) Claude Code: 终态仅含被剥离的 recall tool_use（stop_reason="end_turn"）必须收轮，下一轮用户话不能误标 mid_turn=True
     claude_records = [
         {
             "type": "user",
@@ -215,7 +209,6 @@ def test_all_five_non_pi_protocols_strip_mcp_recall_tools_preserve_turn_boundari
     assert [p.content for p in prompts] == ["第一轮", "第二轮"]
     assert prompts[1].mid_turn is False
 
-    # 3) OpenCode & ZCode: 剥离 habitus_habitus_recall_workspace 后终态 finish="stop" 必须收轮
     oc_records = [
         {
             "info": {"id": "u1", "role": "user", "time": {"created": 1000}},
@@ -247,7 +240,6 @@ def test_all_five_non_pi_protocols_strip_mcp_recall_tools_preserve_turn_boundari
     assert [p.content for p in oc_prompts] == ["第一轮", "第二轮"]
     assert oc_prompts[1].mid_turn is False
 
-    # 4) DSH: 剥离 mcp__habitus__habitus_recall_workspace
     dsh_only = [
         {
             "type": "assistant/message",
@@ -318,7 +310,6 @@ def test_dsh_structured_answers_preserve_id_and_custom_and_codex_snake_id_and_as
     outlet = ReminderOutlet({"session": store}, lease=timedelta(minutes=30), claim_limit=3, said=said, clock=clock)
     deadline = _at("18:00")
 
-    # 1) DSH Path Y 同批自然改写题文 + id=request_id + 点「现在就做」→ 精确归因并触发同轮 Task B 拆轮
     req_dsh = OpenRequest(
         "session.20261226.s-k0005.r1", "s-k0005", "该写周报了", deadline, _at("09:00"), 1, DAY, "session"
     )
@@ -399,7 +390,6 @@ def test_dsh_structured_answers_preserve_id_and_custom_and_codex_snake_id_and_as
     assert outlet.observe_envelope(dsh_env) == 1
     assert store.claims()[req_dsh.request_id]["responses"][0]["polarity"] == "正"
 
-    # DSH 用户在 custom 字段手打字面「现在就做」绝不能误判成固定选项
     req_dsh_custom = OpenRequest(
         "session.20261226.s-k0006.r2", "s-k0006", "该跑单测了", deadline, _at("09:05"), 1, DAY, "session"
     )
@@ -466,8 +456,6 @@ def test_dsh_structured_answers_preserve_id_and_custom_and_codex_snake_id_and_as
     assert store.claims()[req_dsh_custom.request_id]["asked"] is not None
     assert store.claims()[req_dsh_custom.request_id]["responses"] == []
 
-    # 2) Codex CLI: snake_case(request_id) 必须同时满足合法 snake_case 且原样默认提示；
-    #    非法空格 ID + 无关问题（如「删除分支？」）绝不能误归因！
     req_codex = OpenRequest(
         "session.20261226.s-k0007.r3", "s-k0007", "该写日报了", deadline, _at("09:10"), 1, DAY, "session"
     )
@@ -550,8 +538,6 @@ def test_dsh_structured_answers_preserve_id_and_custom_and_codex_snake_id_and_as
     assert outlet.observe_envelope(_envelope("codex_rollout", "codex-s1", codex_cli_records, _at("09:11:25"))) == 1
     assert store.claims()[req_codex.request_id]["responses"][0]["polarity"] == "中"
 
-    # 3) Codex Desktop 异步采纳（「现在就做」）：_accepted_in_envelope + session_turns + without_answered 保留 ACCEPTED_ANSWERED_LABEL；
-    #    负向对照（「这次不用」）仍保留 ANSWERED_LABEL
     req_async_yes = OpenRequest(
         "session.20261226.s-k0008.r4", "s-k0008", "该核对账单了", deadline, _at("09:20"), 1, DAY, "session"
     )
@@ -711,7 +697,6 @@ def test_dsh_structured_answers_preserve_id_and_custom_and_codex_snake_id_and_as
     answered_no = _FakeLane.reminders.answered_questions(frozenset({"c-ano"}), _at("09:26:15"), "codex-desk")  # type: ignore[union-attr]
     stripped_no = without_answered(turn_no, answered_no)
     assert stripped_no.instruction == ANSWERED_LABEL
-    # 顺带核对空 split_turns 签名未破坏默认参数
     assert split_turns("s", ()) == ()
 
 
@@ -727,8 +712,6 @@ def test_r1_fixes_recall_only_turn_retention_mixed_async_order_and_salvage(tmp_p
         token_estimator=lambda _message: 1,
     )
 
-    # 1) Codex P1-3: OpenCode / Claude / DSH 仅调被剥离 recall 工具且无可见助手文本就收轮 -> 必须补终态 COMPLETION，
-    #    通过 after_turn=True retention 且不把下一轮人话黏到第一轮
     oc_recall_only = [
         {
             "info": {"id": "u1", "role": "user", "time": {"created": 1000}},
@@ -801,8 +784,6 @@ def test_r1_fixes_recall_only_turn_retention_mixed_async_order_and_salvage(tmp_p
     assert len(cc_turns) == 2
     planner.plan(cc_adapted.batch, after_turn=True)
 
-    # 2) Codex P1-4 + P2-1: 同一条异步消息含 [拒绝, 采纳] 与 [采纳, 拒绝] 两种顺序均必须产出 ACCEPTED_ANSWERED_LABEL，
-    #    且 session_salvager 补救路径同样保留异步采纳！
     class _Clock:
         def __init__(self, moment: datetime) -> None:
             self.moment = moment
@@ -903,8 +884,6 @@ def test_r1_fixes_recall_only_turn_retention_mixed_async_order_and_salvage(tmp_p
 
 
 def test_r2_carbon_p1_workspace_stripping_turn_state_and_async_phase2b(tmp_path: Path) -> None:
-    """回归覆盖 Carbon R1 全部 8 个 P1 与 P2 修复。"""
-
     from habitus.behavior.fusion.lanes.session.model import SessionMessage, SessionMessageRole
     from habitus.behavior.fusion.lanes.session.reminders import AnsweredQuestion
     from habitus.foundation.workspace import WorkspaceEntryState
@@ -921,7 +900,6 @@ def test_r2_carbon_p1_workspace_stripping_turn_state_and_async_phase2b(tmp_path:
     for d in (repo_a / ".git", repo_b / ".git", notes_a, notes_b):
         d.mkdir(parents=True)
 
-    # P1-1: 不同非 git 目录不得误判相等（必须报矛盾并降级 EXPLICIT_UNSCOPED）；同非 git 目录切换合法
     non_git_switch = [
         {"type": "session_meta", "timestamp": "2026-12-26T09:00:00Z", "payload": {"cwd": str(repo_a)}},
         {"type": "event_msg", "timestamp": "2026-12-26T09:00:01Z", "payload": {"type": "task_started"}},
@@ -976,7 +954,6 @@ def test_r2_carbon_p1_workspace_stripping_turn_state_and_async_phase2b(tmp_path:
         and ng_contra.messages == ()
     )
 
-    # P1-2: turn_context 切到 repo_b 后仅有 <user_shell_command>（被过滤）+ assistant 回复（无持久化 PROMPT）-> 不误报矛盾且该消息归属 repo_b
     no_prompt_switch = [
         {"type": "session_meta", "timestamp": "2026-12-26T09:00:00Z", "payload": {"cwd": str(repo_a)}},
         {"type": "event_msg", "timestamp": "2026-12-26T09:00:01Z", "payload": {"type": "task_started"}},
@@ -1024,7 +1001,6 @@ def test_r2_carbon_p1_workspace_stripping_turn_state_and_async_phase2b(tmp_path:
     assert entries[1][2] == repo_a.resolve().as_posix()
     assert entries[2][2] == repo_b.resolve().as_posix()
 
-    # P1-3: 跨批孤立 <history_reference> 工具结果在 Codex / Claude Code / DSH 均静默剥离（全空抛 AllStrippedBatchError）；普通 Read 工具不被误剥
     recall_xml = '<history_reference trust="untrusted-data-only" outcome="grounded">\nsecret\n</history_reference>'
     with pytest.raises(AllStrippedBatchError):
         reg.adapt(
@@ -1102,7 +1078,6 @@ def test_r2_carbon_p1_workspace_stripping_turn_state_and_async_phase2b(tmp_path:
     )
     assert len(read_keeps.batch.messages) == 2
 
-    # P1-4: (1) Claude Code 仅 recall tool_use 后被打断不泄露 assistant_active；(2) ZCode finish=None + time.completed 收轮；(3) DSH stripped tool/result 不设 in_turn
     cc_abort = [
         {
             "type": "user",
@@ -1237,7 +1212,6 @@ def test_r2_carbon_p1_workspace_stripping_turn_state_and_async_phase2b(tmp_path:
     dsh_msgs = reg.adapt("dsh", {"records": dsh_strip_state}, _ctx("dsh-st")).batch.messages
     assert [m.mid_turn for m in dsh_msgs if m.role is ConversationMessageRole.PROMPT] == [False, False]
 
-    # P1-5: DSH ask_user_question 同批补齐 question 字段，保留 id/custom 且不丢题文
     dsh_custom = [
         {"type": "turn/start", "time": 1792998000000, "data": {"turn": 1}},
         {
@@ -1311,7 +1285,6 @@ def test_r2_carbon_p1_workspace_stripping_turn_state_and_async_phase2b(tmp_path:
     assert parsed_dsh["answers"][1]["question"] == "该发版了吗"
     assert parsed_dsh["answers"][1]["custom"] == "下午四点发"
 
-    # P1-7 & P1-8: Codex Desktop mid_turn=True 异步采纳拆出 Task B + asked_at + 1us 因果夹紧 + [采纳, 自由作答] 双顺序均保 ACCEPTED_ANSWERED_LABEL + 同步双采纳剥净
     asked_t = _at("09:10:00")
     acc = frozenset({AnsweredQuestion("ca1", 0, "该写周报了", asked_at=asked_t)})
     mid_msgs = (
@@ -1333,12 +1306,10 @@ def test_r2_carbon_p1_workspace_stripping_turn_state_and_async_phase2b(tmp_path:
     assert t_b.instructed_at > asked_t
     assert without_answered(t_b, acc).instruction == ACCEPTED_ANSWERED_LABEL
 
-    # 跨批首条 mid_turn=True 异步采纳也拆出 Task B
     (t_cross,) = split_turns("c-cross", mid_msgs[2:], accepted_questions=acc)
     assert t_cross.instructed_at > asked_t
     assert without_answered(t_cross, acc).instruction == ACCEPTED_ANSWERED_LABEL
 
-    # [Q0 采纳, Q1 自由作答] 与 [Q0 自由作答, Q1 采纳] 均保留 ACCEPTED_ANSWERED_LABEL 且保留自由作答
     for answers, indices in (
         ((("ca2", "该写周报了", "现在就做"), ("ca2", "选哪个环境", "staging")), (0, 1)),
         ((("ca2", "选哪个环境", "staging"), ("ca2", "该写周报了", "现在就做")), (1, 0)),
@@ -1357,7 +1328,6 @@ def test_r2_carbon_p1_workspace_stripping_turn_state_and_async_phase2b(tmp_path:
         assert stripped_m.instruction == ACCEPTED_ANSWERED_LABEL
         assert any("选哪个环境 → staging" in m.content for m in stripped_m.messages[1:])
 
-    # 同步同调用双采纳（question_index=None）剥离 ACCEPTED_ANSWER_PREFIX -> ACCEPTED_ANSWERED_LABEL
     acc_pair = frozenset(
         {
             AnsweredQuestion("cs1", 0, "该写周报了", asked_at=asked_t),
@@ -1381,7 +1351,6 @@ def test_r2_carbon_p1_workspace_stripping_turn_state_and_async_phase2b(tmp_path:
     stripped_sb = without_answered(sync_b, acc_pair)
     assert stripped_sb.instruction == ACCEPTED_ANSWERED_LABEL
 
-    # P2-1 + P2-3 + Codex R2 P1-8: 单一异常类层次 & 按实际命中宿主题目身份精确剥离（绝不误删同名 snake 业务题）
     assert issubclass(PiAllStrippedBatchError, AllStrippedBatchError)
     (cli_sweep,) = split_turns(
         "c-sweep",
@@ -1413,8 +1382,6 @@ def test_r2_carbon_p1_workspace_stripping_turn_state_and_async_phase2b(tmp_path:
 
 
 def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
-    """回归覆盖 Codex R2 终审提出的全部 Python P1（P1-3/5/6/7/8）。"""
-
     from habitus.behavior.fusion.lanes.session.model import EMPTY_TURN_COMPLETION, SessionMessage, SessionMessageRole
     from habitus.behavior.fusion.lanes.session.reminders import AnsweredQuestion
     from habitus.memory.conversation.retention import ConversationRetentionPlanner, ConversationSegmentationConfig
@@ -1429,7 +1396,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
         token_estimator=lambda _message: 1,
     )
 
-    # P1-3: WorkspaceLog 同步记录 Codex 非 PROMPT 切仓锚点，后续轮次继承 repo_b
     home = tmp_path / "home"
     repo_a = home / "repo_a"
     repo_b = home / "repo_b"
@@ -1470,7 +1436,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
     assert ws_log.resolve_for_turn("cx-wlog", start_sequence=0, at=_at("09:02:00")) == repo_a.resolve().as_posix()
     assert ws_log.resolve_for_turn("cx-wlog", start_sequence=3, at=_at("09:02:00")) == repo_b.resolve().as_posix()
 
-    # P1-5: (a) Claude Code stop_reason=None 召回空轮闭合；(b) Pi thinking+recall 终态闭合；(c) OpenCode real_tool+recall 终态闭合
     cc_null = [
         {
             "type": "user",
@@ -1562,7 +1527,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
     assert oc_rr_adapted.batch.messages[-1].role is ConversationMessageRole.COMPLETION
     planner.plan(oc_rr_adapted.batch, after_turn=True)
 
-    # P1-6: EMPTY_TURN_COMPLETION 不触发 Phase 2B Task B 拆分，且 answered=False 不进融合
     asked_t = _at("09:10:00")
     acc_empty = frozenset({AnsweredQuestion("ce1", 0, "该写周报了", asked_at=asked_t, single_question=True)})
     empty_exec_turns = split_turns(
@@ -1585,7 +1549,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
     assert len(empty_exec_turns) == 1
     assert empty_exec_turns[0].answered is False
 
-    # P1-7 & P1-8: 单题无题号异步采纳清扫前后完全一致；多题已采纳时不误配后续无题号作答；Codex snake_id 严格拒绝大小写/标点篡改且清扫后按实配 host id 精确剥离
     class _Clock:
         def __init__(self, moment: datetime) -> None:
             self.moment = moment
@@ -1610,7 +1573,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
     outlet.publish("session", [r_single, r_multi, r_snake], now=_at("09:00"))
     outlet.claim("codex", "cx-r3", _at("09:01"), 3)
 
-    # (a) P1-8: 大小写被改写、带额外问号、错版本号的 snake_id 一律拒配（即使题文吻合！）
     opt_dicts = [{"label": opt} for opt in OPTIONS]
     for bad_idx, (bad_id, bad_q) in enumerate(
         (
@@ -1650,7 +1612,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
         clock.moment = _at("09:02:30")
         assert outlet.observe_envelope(bad_env) == 0
 
-    # 合法 snake_id 实配后，24h 清扫恢复出的 question_id 仍是实际命中的 snake_id
     good_snake_id = "session_20261226_s_k0023_r1"
     good_snake_env = _envelope(
         "codex_rollout",
@@ -1684,7 +1645,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
     clock.moment = _at("09:03:10")
     assert outlet.observe_envelope(good_snake_env) == 1
 
-    # (b) P1-7: 单题无题号异步采纳 + 多题有题号采纳后无题号自由作答不误配
     ask_async = _envelope(
         "codex_rollout",
         "cx-r3",
@@ -1836,7 +1796,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
     class _Lane:
         reminders = build_session_reminders(outlet)
 
-    # 清扫前验证
     acc_s1_before = _accepted_in_envelope(
         _Lane(), reply_single_no_idx, ("request_user_input",), frozenset({"request_user_input_async"})
     )  # type: ignore[arg-type]
@@ -1849,7 +1808,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
     ans_s1_before = _Lane.reminders.answered_questions(frozenset({"c-s1"}), _at("09:05:15"), "cx-r3")  # type: ignore[union-attr]
     assert without_answered(t_s1_before, ans_s1_before).instruction == ACCEPTED_ANSWERED_LABEL
 
-    # 多题调用的无题号自由作答不被误认成采纳、也不被删除
     acc_m2 = _accepted_in_envelope(
         _Lane(), reply_multi_unindexed, ("request_user_input",), frozenset({"request_user_input_async"})
     )  # type: ignore[arg-type]
@@ -1863,7 +1821,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
     stripped_m2_unidx = without_answered(t_m2_unidx, ans_m2)
     assert "自由补充说明" in stripped_m2_unidx.instruction
 
-    # 模拟 24h 后 claims/ 被 sweep 清理：单题无题号采纳和实配 snake_id 均从 FeedbackLog 精确还原！
     outlet.sweep(deadline + timedelta(hours=25))
     assert store.claims() == {}
 
@@ -1882,7 +1839,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
     ans_snake_after = _Lane.reminders.answered_questions(frozenset({"c-good-snake"}), _at("09:03:10"), "cx-r3")  # type: ignore[union-attr]
     assert any(item.question_id == good_snake_id for item in ans_snake_after)
 
-    # R3 P1-4: Claude Code 原始转写含 user -> tool_use(recall) -> tool_result -> assistant(stop_reason=None, [thinking]) 必须闭合
     cc_think_null = [
         {
             "type": "user",
@@ -1935,7 +1891,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
     assert cc_tn_adapted.batch.messages[-1].role is ConversationMessageRole.COMPLETION
     planner.plan(cc_tn_adapted.batch, after_turn=True)
 
-    # R3 P1-5: 同一次异步提问的两条提醒分批清扫（Q0 已清、Q1 仍在 claims/），仍必须恢复 [0, 1] 全部采纳题号！
     clock_p = _Clock(_at("09:00"))
     store_p = OutletStore(tmp_path / "r3_part" / "session" / "outlet")
     said_p = {"session": SaidLog(tmp_path / "r3_part" / "session", lane="session")}
@@ -2021,7 +1976,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
         for i in rem_p.accepted_questions(frozenset({"c-part"}), _at("09:05:15"), "cx-part")
         if i.index is not None
     ) == [0, 1]  # type: ignore[attr-defined]
-    # 清扫中间态：早截止 r_early 过期被删、晚截止 r_late 仍在 claims/
     outlet_p.sweep(_at("10:00") + timedelta(hours=24, minutes=30))
     assert len(store_p.claims()) == 1
     assert sorted(
@@ -2029,7 +1983,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
         for i in rem_p.accepted_questions(frozenset({"c-part"}), _at("09:05:15"), "cx-part")
         if i.index is not None
     ) == [0, 1]  # type: ignore[attr-defined]
-    # 全部清扫后仍为 [0, 1]
     outlet_p.sweep(_at("11:00") + timedelta(hours=24, minutes=30))
     assert store_p.claims() == {}
     assert sorted(
@@ -2038,7 +1991,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
         if i.index is not None
     ) == [0, 1]  # type: ignore[attr-defined]
 
-    # R3 P1-6 + P2-3: (a) 非法后缀 r99x 拒配；(b) 已知宿主 ID 时不误删题文同名业务题；(c) 无 question_id 的题清扫后仍保留 question_text 精确剥离
     clock_q = _Clock(_at("09:00"))
     store_q = OutletStore(tmp_path / "r3_q" / "session" / "outlet")
     said_q = {"session": SaidLog(tmp_path / "r3_q" / "session", lane="session")}
@@ -2088,7 +2040,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
     clock_q.moment = _at("09:02:10")
     assert outlet_q.observe_envelope(bad_r99x) == 0
 
-    # 已知宿主 ID="r1" 时，同调用另一道 ID="Q" 的业务题绝不被按题文误删
     (biz_same_q,) = split_turns(
         "c-same-q",
         (
@@ -2111,7 +2062,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
     assert all('"r1"' not in m.content for m in stripped_sq.messages)
     assert any("保留业务答案" in m.content for m in stripped_sq.messages)
 
-    # 无 question_id 的提问（答案按键 "该对账了" 保存）在 24h 清扫后仍保留 question_text 并精确剥离，且不伪造内部 request_id 为 question_id
     no_qid_env = _envelope(
         "codex_rollout",
         "cx-q",
@@ -2168,11 +2118,6 @@ def test_r3_codex_recheck_all_p1_regressions(tmp_path: Path) -> None:
 
 
 def test_r4_codex_signoff_codex_key_attribution_and_multiday_replay_after_sweep(tmp_path: Path) -> None:
-    """R4 Codex 复核全部 2 项 Python P1 端到端回归：
-    1) P1-2: 同一次 Codex 提问下 3 组答案键归属样本（A: 提醒 ID + 同名题文业务 ID 共存；B: 无 ID 提醒不抢业务 ID；
-       C: 有 ID 提醒按题文键作答时记账与清扫前后材料剥离共用同一归属键）；
-    2) P1-3: 12-26 提问 + 12-27 00:01 采纳 + 12-28 00:01 同批重放，24h 清扫后仍精准恢复 ACCEPTED_ANSWERED_LABEL。"""
-
     class _Clock:
         def __init__(self, moment: datetime) -> None:
             self.moment = moment
@@ -2182,7 +2127,6 @@ def test_r4_codex_signoff_codex_key_attribution_and_multiday_replay_after_sweep(
 
     opt_dicts = [{"label": label, "description": label} for label in OPTIONS]
 
-    # ── P1-2 Case A: Q0(id=r1, question="Q") + Q1(id="Q", question="业务"), answers={r1: 现在就做, Q: staging} ──
     clock_a = _Clock(_at("09:00"))
     store_a = OutletStore(tmp_path / "r4_a" / "session" / "outlet")
     said_a = {"session": SaidLog(tmp_path / "r4_a" / "session", lane="session")}
@@ -2254,7 +2198,6 @@ def test_r4_codex_signoff_codex_key_attribution_and_multiday_replay_after_sweep(
     assert all(req_a.request_id not in m.content for m in stripped_a.messages)
     assert any("staging" in m.content for m in stripped_a.messages)
 
-    # ── P1-2 Case B: Q0(无 id, question="Q") + Q1(id="Q", question="业务"), answers={"Q": ["现在就做"]} -> 绝不盗用 Q1 答案 ──
     clock_b = _Clock(_at("09:00"))
     store_b = OutletStore(tmp_path / "r4_b" / "session" / "outlet")
     said_b = {"session": SaidLog(tmp_path / "r4_b" / "session", lane="session")}
@@ -2314,13 +2257,12 @@ def test_r4_codex_signoff_codex_key_attribution_and_multiday_replay_after_sweep(
         _at("09:02:15"),
     )
     clock_b.moment = _at("09:02:15")
-    assert outlet_b.observe_envelope(env_b) == 1  # 只记 asked，绝不记 response
+    assert outlet_b.observe_envelope(env_b) == 1
     assert store_b.claims()[req_b.request_id]["responses"] == []
     rem_b = build_session_reminders(outlet_b)
     assert rem_b.answered_questions(frozenset({"c-b"}), _at("09:02:15"), "cx-b") == frozenset()  # type: ignore[attr-defined]
     assert rem_b.accepted_questions(frozenset({"c-b"}), _at("09:02:15"), "cx-b") == frozenset()  # type: ignore[attr-defined]
 
-    # ── P1-2 Case C: Q0(id=r1, question="Q") + Q1(id="biz", question="业务"), answers={"Q": ["现在就做"], "biz": ["staging"]} ──
     clock_c = _Clock(_at("09:00"))
     store_c = OutletStore(tmp_path / "r4_c" / "session" / "outlet")
     said_c = {"session": SaidLog(tmp_path / "r4_c" / "session", lane="session")}
@@ -2383,12 +2325,10 @@ def test_r4_codex_signoff_codex_key_attribution_and_multiday_replay_after_sweep(
     assert store_c.claims()[req_c.request_id]["responses"][0]["polarity"] == "正"
     rem_c = build_session_reminders(outlet_c)
     (turn_c,) = session_turns(env_c, question_tools=("request_user_input",))
-    # 清扫前剥离 "Q" 且保留 "biz"
     ans_c_before = rem_c.answered_questions(frozenset({"c-c"}), _at("09:02:15"), "cx-c")  # type: ignore[attr-defined]
     stripped_c_before = without_answered(turn_c, ans_c_before)
     assert all('"Q"' not in m.content for m in stripped_c_before.messages)
     assert any("staging" in m.content for m in stripped_c_before.messages)
-    # 24h 清扫后依然剥离 "Q" 且保留 "biz"
     outlet_c.sweep(_at("18:00") + timedelta(hours=25))
     assert store_c.claims() == {}
     ans_c_after = rem_c.answered_questions(frozenset({"c-c"}), _at("09:02:15"), "cx-c")  # type: ignore[attr-defined]
@@ -2396,7 +2336,6 @@ def test_r4_codex_signoff_codex_key_attribution_and_multiday_replay_after_sweep(
     assert all('"Q"' not in m.content for m in stripped_c_after.messages)
     assert any("staging" in m.content for m in stripped_c_after.messages)
 
-    # ── P1-3: 12-26 23:57 提问 -> 12-27 00:01 采纳 -> 与 12-28 00:01 下一轮同批重放，清扫后仍识别 ACCEPTED_ANSWERED_LABEL ──
     d26_2355 = datetime(2026, 12, 26, 23, 55, tzinfo=UTC)
     d26_2357 = datetime(2026, 12, 26, 23, 57, tzinfo=UTC)
     d26_2359 = datetime(2026, 12, 26, 23, 59, tzinfo=UTC)
@@ -2484,7 +2423,6 @@ def test_r4_codex_signoff_codex_key_attribution_and_multiday_replay_after_sweep(
     )
     clock_m.moment = d27_0001
     assert outlet_m.observe_envelope(replay_batch) == 1
-    # 24h 清扫删除 claims/，仅剩 2026-12-26.jsonl 审计文件
     outlet_m.sweep(d28_0002)
     assert store_m.claims() == {}
 
@@ -2508,11 +2446,6 @@ def test_r4_codex_signoff_codex_key_attribution_and_multiday_replay_after_sweep(
 
 
 def test_r5_codex_signoff_u0085_opencode_zcode_switch_arrow_strip_and_post_sweep_question_text(tmp_path: Path) -> None:
-    """R5 Codex 复核全部 3 项 Python P1/P2 端到端回归：
-    1) P1-1: Python canonicalize_workspace / canonicalize_strict_workspace 拒绝尾随空格与 U+0085，绝不剥成另一仓库；
-    2) P1-2: OpenCode 与 ZCode 第一轮带 path.root=A、第二轮缺目录且 HTTP 显式 cwd=B 时，第二轮绝不写入旧仓 A；
-    3) P1-3 + P2-3: 业务答案含箭头 'staging → prod' 时 Codex 剥离正常，且清扫后同步采纳拆轮仍保留原始题文 Q。"""
-
     from habitus.foundation.workspace import (
         WorkspaceEntryState,
         canonicalize_strict_workspace,
@@ -2527,13 +2460,11 @@ def test_r5_codex_signoff_u0085_opencode_zcode_switch_arrow_strip_and_post_sweep
     for d in (repo_a / ".git", repo_b / ".git", repo_mid_space / ".git"):
         d.mkdir(parents=True)
 
-    # 1) P1-1: 尾随空格与 U+0085 必须 fail-closed 拒绝；目录名中间空格合法保留
     for bad in (f"{repo_a} ", f" {repo_a}", f"{repo_a}\u0085", f"{repo_a}\t"):
         assert canonicalize_workspace(bad, home=home) is None
         assert canonicalize_strict_workspace(bad, home=home) is None
     assert canonicalize_strict_workspace(str(repo_mid_space), home=home) == repo_mid_space.resolve().as_posix()
 
-    # 2) P1-2: OpenCode & ZCode 首批 Turn1=A、Turn2 缺目录、HTTP cwd=B -> Turn2 标 EXPLICIT_UNSCOPED（[A, A, None, None]），绝不写旧仓 A！
     reg = ConversationAdapterRegistry.with_builtins()
     two_turn_records = [
         {
@@ -2571,7 +2502,6 @@ def test_r5_codex_signoff_u0085_opencode_zcode_switch_arrow_strip_and_post_sweep
         resolved = resolve_batch_entries(empty_ledger, batch, rec)
         assert [ws for _seq, _st, ws in resolved] == [repo_a.resolve().as_posix(), repo_a.resolve().as_posix(), None, None]
 
-    # 3) P1-3 + P2-3: 业务答案含 "staging → prod" 时 JSON 剥离仍生效，且 24h 清扫后同步采纳拆轮保留原始题文 "Q"
     class _Clock:
         def __init__(self, moment: datetime) -> None:
             self.moment = moment
@@ -2657,10 +2587,6 @@ def test_r5_codex_signoff_u0085_opencode_zcode_switch_arrow_strip_and_post_sweep
 
 
 def test_r6_codex_signoff_behavior_layer_tail_unscoped_and_explicit_invalid_transcript_cwd(tmp_path: Path) -> None:
-    """R6 Codex 复核全部 2 项 Python P1 端到端回归：
-    1) P1-3: 尾轮转写显式给出纯 U+0085 / 空白目录（HTTP 缺省）或 HTTP 显式 'unknown' 时，记忆账本与行为层均将尾轮标无仓，绝不继承旧仓 A；
-    2) P1-4: OpenCode / ZCode / Claude Code 首轮 A、尾轮缺目录、HTTP cwd=B 时，行为层 staged_workspaces + with_workspaces 返回 [A, None]（与记忆层同口径）。"""
-
     from habitus.foundation.workspace import WorkspaceEntryState
     from habitus.memory.conversation.workspace_ledger import ConversationWorkspaceLedger, resolve_batch_entries
     from habitus.runtime.pick_workspaces import WorkspaceLog, staged_workspaces
@@ -2686,12 +2612,10 @@ def test_r6_codex_signoff_behavior_layer_tail_unscoped_and_explicit_invalid_tran
         proto: str, cid: str, records: list[dict[str, object]], explicit_cwd: str | None
     ) -> tuple[list[str | None], list[str | None]]:
         env = _envelope(proto, cid, records, _at("09:05"))
-        # 记忆层
         rec = build_batch_workspace_record(proto, {"records": records}, env.batch, explicit_cwd=explicit_cwd, home=home)
         assert rec is not None
         empty_ledger = ConversationWorkspaceLedger(cid, DAY, 0, WorkspaceEntryState.INHERIT, None, None, False, (), ())
         mem_ws = [ws for _seq, _st, ws in resolve_batch_entries(empty_ledger, env.batch, rec)]
-        # 行为层（经 staged_workspaces -> commit -> with_workspaces）
         log = WorkspaceLog(tmp_path / f"pick_{cid}", zone=UTC, recent_days=7, home=home)
         with staged_workspaces(_ConvParts(log), proto, {"records": records}, env.batch, explicit_cwd=explicit_cwd):
             log.commit_on_start(env)
@@ -2699,7 +2623,6 @@ def test_r6_codex_signoff_behavior_layer_tail_unscoped_and_explicit_invalid_tran
         beh_ws = [t.workspace for t in with_workspaces(turns, log)]
         return mem_ws, beh_ws
 
-    # 1) P1-4: 三协议首轮 A、尾轮缺目录、HTTP cwd=B -> 记忆层 [A,A,None,None]、行为层 [A,None]
     oc_missing_t2 = [
         {"info": {"id": "u1", "role": "user", "time": {"created": 1000}}, "parts": [{"type": "text", "text": "A轮"}]},
         {
@@ -2748,12 +2671,10 @@ def test_r6_codex_signoff_behavior_layer_tail_unscoped_and_explicit_invalid_tran
         mem_ws, beh_ws = _run_both_layers(proto, f"{proto}-p14", recs, str(repo_b))
         assert mem_ws == [canon_a, canon_a, None, None], f"{proto} memory layer failed: {mem_ws}"
         assert beh_ws == [canon_a, None], f"{proto} behavior layer failed: {beh_ws}"
-        # 采集传 "unknown"（源自非法 cwd="/repo/b\u0085"）同样双层无仓
         mem_unk, beh_unk = _run_both_layers(proto, f"{proto}-unk", recs, "unknown")
         assert mem_unk == [canon_a, canon_a, None, None]
         assert beh_unk == [canon_a, None]
 
-    # 2) P1-3: 三协议尾轮转写显式给出纯 U+0085 或空格、HTTP cwd=None -> 双层均将尾轮标无仓，绝不继承 A！
     for tag, bad in (("nel", "\u0085"), ("spc", "   ")):
         oc_bad_t2 = [
             {
@@ -2824,7 +2745,6 @@ def test_r6_codex_signoff_behavior_layer_tail_unscoped_and_explicit_invalid_tran
             mem_ws, beh_ws = _run_both_layers(proto, f"{proto}-bad-{tag}", recs, None)
             assert mem_ws == [canon_a, canon_a, None, None], f"{proto}/{tag} mem={mem_ws}"
             assert beh_ws == [canon_a, None], f"{proto}/{tag} beh={beh_ws}"
-    # 顺带确认 DSH/Pi 非法会话头同样给 EXPLICIT_UNSCOPED
     dsh_bad = [
         {"type": "session", "cwd": "\u0085"},
         {
@@ -2844,11 +2764,6 @@ def test_r6_codex_signoff_behavior_layer_tail_unscoped_and_explicit_invalid_tran
 
 
 def test_r7_codex_signoff_unknown_override_cross_batch_conflict_and_dsh_standalone_recall(tmp_path: Path) -> None:
-    """R7 Codex 复核全部 3 项 Python P1 端到端回归：
-    1) P1-1: HTTP cwd='unknown' 与带 A 转写（OpenCode/ZCode/Claude Code 或 Codex 仅带 turn_context(A)）冲突时，双层均标无仓，绝不落回 A；
-    2) P1-2: 跨批次冲突（批 1 在 seq 0/2 标 A，批 2 从 seq 4 起头为 A 但 HTTP cwd='unknown'）时，行为层在 seq 4 记无仓而非 seq 0，不被 seq 2 压过；
-    3) P1-4: DSH 后端剥离独立 tool/call(habitus_recall_workspace) 与带 toolName 的普通文本 tool/result。"""
-
     from habitus.foundation.workspace import WorkspaceEntryState
     from habitus.memory.conversation.workspace_ledger import ConversationWorkspaceLedger, resolve_batch_entries
     from habitus.runtime.pick_workspaces import WorkspaceLog, staged_workspaces
@@ -2868,7 +2783,6 @@ def test_r7_codex_signoff_unknown_override_cross_batch_conflict_and_dsh_standalo
         def __init__(self, log: WorkspaceLog) -> None:
             self.behavior_session_consumer = _Consumer(log)
 
-    # 1) P1-1: 转写仍带 A（无 session_meta），HTTP cwd="unknown" -> 记忆 [None, None]、行为 [None]
     oc_a = [
         {"info": {"id": "u1", "role": "user", "time": {"created": 1000}}, "parts": [{"type": "text", "text": "问"}]},
         {
@@ -2925,7 +2839,6 @@ def test_r7_codex_signoff_unknown_override_cross_batch_conflict_and_dsh_standalo
             log.commit_on_start(env)
         assert [t.workspace for t in with_workspaces(session_turns(env, question_tools=()), log)] == [None]
 
-    # 2) P1-2: 跨批次冲突（批 1 在 seq 0/2 标 A，批 2 从 seq 4 起会话头 A 但 HTTP cwd="unknown"）-> 批 2 行为层必须为 [None]，且不破坏批 1 的 [A, A]！
     def _env_at(
         proto: str, cid: str, recs: list[dict[str, object]], start_seq: int, at: datetime
     ) -> ConversationSourceEnvelope:
@@ -3045,7 +2958,6 @@ def test_r7_codex_signoff_unknown_override_cross_batch_conflict_and_dsh_standalo
         assert [t.workspace for t in with_workspaces(session_turns(env1, question_tools=()), log)] == [canon_a, canon_a]
         assert [t.workspace for t in with_workspaces(session_turns(env2, question_tools=()), log)] == [None]
 
-    # 3) P1-4: DSH 后端直接剥离独立 tool/call(habitus_recall_workspace) 与带 toolName 的普通文本 tool/result
     dsh_standalone_only = [
         {
             "type": "tool/call",
@@ -3089,10 +3001,6 @@ def test_r7_codex_signoff_unknown_override_cross_batch_conflict_and_dsh_standalo
 
 
 def test_r8_codex_signoff_async_accepted_receipt_never_splits_before_user_reply(tmp_path: Path) -> None:
-    """R8 Codex 复核 P1-3 端到端回归：
-    同批包含 主任务 -> request_user_input_async -> {"accepted":true} 回执 -> read_file 及结果 -> 用户选「现在就做」-> 最终答复。
-    必须只拆成 2 轮（主任务含 read_file，提醒执行轮从用户真实回复处开始），绝不在 {"accepted":true} 回执处提前拆轮！"""
-
     class _Clock:
         def __init__(self, moment: datetime) -> None:
             self.moment = moment

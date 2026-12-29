@@ -6,7 +6,7 @@ export const REQUIRED_FEATURES = Object.freeze(["conversation_cursor", "flush", 
 export const REMINDERS_FEATURE = "reminders_v1";
 // 分块上传不是必需的特性：本地服务没有它时，单独一轮就超过请求体上限的那一批标 blocked、由 doctor 报出
 export const REMEMBER_PARTS_FEATURE = "remember_parts_v1";
-// 严格工作区分仓召回与记住 cwd 上报（M1/M2-V3）：老服务没有它时不得线上发 cwd，免得 StrictSchema 400 卡死 outbox
+// 严格工作区分仓召回与记住 cwd 上报：老服务没有它时不得线上发 cwd，免得 StrictSchema 400 卡死 outbox
 export const WORKSPACE_SCOPE_FEATURE = "workspace_scope_v1";
 // 服务的请求体上限：capabilities 里的 max_request_bytes；老服务不给这个字段时按服务的默认上限算
 export const DEFAULT_MAX_REQUEST_BYTES = 16 * 1024 * 1024;

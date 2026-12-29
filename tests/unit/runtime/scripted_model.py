@@ -1,9 +1,3 @@
-"""脚本化的模型后端：按脚本回放结构化输出，记录调用次数、提示词与 schema。
-
-预测层的判断测试与组合根接线测试共用。它以前住在旧语义树的测试夹具里，随那一包删掉后搬到这里——
-它与语义树无关，只是一个假 Provider。
-"""
-
 from __future__ import annotations
 
 import json
@@ -23,8 +17,6 @@ from habitus.model_client import (
 
 
 class ScriptedProvider:
-    """按脚本回放结构化输出的假 Provider；记录调用次数与提示词。"""
-
     provider_name = "fake"
     model = "fake-1"
     is_remote = False
@@ -53,25 +45,23 @@ class ScriptedProvider:
             finish_reason="stop",
         )
 
-    def complete(self, request: PreparedChatRequest) -> ModelResponse:  # pragma: no cover
+    def complete(self, request: PreparedChatRequest) -> ModelResponse:
         raise NotImplementedError
 
-    def stream(self, request: PreparedChatRequest) -> Iterator[Any]:  # pragma: no cover
+    def stream(self, request: PreparedChatRequest) -> Iterator[Any]:
         raise NotImplementedError
 
-    def stream_async(self, request: PreparedChatRequest) -> AsyncIterator[Any]:  # pragma: no cover
+    def stream_async(self, request: PreparedChatRequest) -> AsyncIterator[Any]:
         raise NotImplementedError
 
-    def health_check(self) -> Mapping[str, object]:  # pragma: no cover
+    def health_check(self) -> Mapping[str, object]:
         return {}
 
-    async def aclose(self) -> None:  # pragma: no cover
+    async def aclose(self) -> None:
         return None
 
 
 class RecordingClient(StructuredChatClient):
-    """记下每次调用带的 schema 与名字——服务层"把条数钉死"这条设计要能被断言。"""
-
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.schemas: list[Any] = []
@@ -99,8 +89,6 @@ def model_config() -> ChatModelConfig:
 
 
 def recording_client(bodies: list[dict[str, object]]) -> tuple[RecordingClient, ScriptedProvider]:
-    """走**真构造器**的结构化客户端：装配错误在这条路径上会变成结构层的纠正重试，与生产一致。"""
-
     provider = ScriptedProvider(bodies)
     return RecordingClient(ChatClient(model_config(), provider), validation_retries=1), provider
 

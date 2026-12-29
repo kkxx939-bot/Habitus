@@ -437,8 +437,6 @@ def test_lifecycle_config_rejects_invalid_policy(changes: dict[str, object]) -> 
 def test_store_rejects_wrongly_typed_count_columns_read_back_from_sqlite(
     tmp_path: Path, column: str, bad: object, message: str
 ) -> None:
-    """SQLite 行里类型错的计数列在行解码器就被拒（W16：类型检查在边界）。"""
-
     path = tmp_path / "recall.sqlite3"
     store = SQLiteMemoryRecallLifecycleStore(path)
     item = candidate()
@@ -480,7 +478,6 @@ def test_rebind_relation_revision_is_safe_when_uninitialized_or_mismatched_and_p
     )
 
     instance = lifecycle(tmp_path)
-    # 尚未有行记录 -> 返回 None
     assert (
         instance.rebind_relation_revision(
             item.uri, created_at=item.target.document_created_at, from_revision=2, to_revision=3
@@ -510,7 +507,6 @@ def test_rebind_relation_revision_is_safe_when_uninitialized_or_mismatched_and_p
         expected_version=cand_state.version,
     )
 
-    # revision / created_at 不匹配 -> 原行不受影响
     assert (
         instance.rebind_relation_revision(
             item.uri, created_at=item.target.document_created_at, from_revision=1, to_revision=3
@@ -528,7 +524,6 @@ def test_rebind_relation_revision_is_safe_when_uninitialized_or_mismatched_and_p
     )
     assert instance.store.read_many((item.uri,))[0] == retired
 
-    # 精确匹配 -> 仅推进 document_revision 与 version，严格保留全部 6 个冷热/压缩/退休字段
     rebound = instance.rebind_relation_revision(
         item.uri,
         created_at=item.target.document_created_at,

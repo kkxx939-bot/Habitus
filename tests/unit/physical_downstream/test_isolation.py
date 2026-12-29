@@ -1,10 +1,3 @@
-"""第二步丙二阶段 C 补的几条（撤回即失败时没有测试变红的那几处）：一支的归约循环抛了不挡另一支（裁定 121 起两支各一个循环，
-原来"两支共用一个预测 worker"那条改成这样；预测根租约那条随租约删掉）、模型队列一支抛了不挡另一支、一支退避不拖另一支，
-物理一支同一个行为同一刻只放一条请求（S5 的物理那一面）。
-
-循环与队列用替身（只认 ``run_once`` / ``drain``、``wait_seconds``）；经真实组合根的"两支互不连累"在 ``test_unwatched_rounds.py``。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -26,8 +19,6 @@ class _Report:
 
 
 class _Runner:
-    """归约替身：记下跑了几次；``broken`` 时每次都抛。"""
-
     def __init__(self, lane: str, *, broken: bool = False) -> None:
         self.lane = lane
         self.broken = broken
@@ -55,7 +46,7 @@ def test_a_branch_whose_loop_raises_does_not_stop_the_other_branch(broken: str) 
         for lane in ("session", "physical")
     ]
     for loop in loops:
-        asyncio.run(loop.run_once())  # 一支抛了只记在它自己身上，不往外抛
+        asyncio.run(loop.run_once())
     healthy = "physical" if broken == "session" else "session"
     errors = {loop.lane: loop.last_error for loop in loops}
     assert errors[healthy] is None and isinstance(errors[broken], RuntimeError)
@@ -63,8 +54,6 @@ def test_a_branch_whose_loop_raises_does_not_stop_the_other_branch(broken: str) 
 
 
 class _Queue:
-    """模型队列替身：``broken`` 时每趟都抛；``wait`` 是它说的下一次最早隔多久再看。"""
-
     def __init__(self, lane: str, *, broken: bool = False, wait: float = 30.0) -> None:
         self.lane = lane
         self.broken = broken
@@ -97,16 +86,11 @@ def test_a_branch_whose_queue_raises_does_not_stop_the_other_branchs_queue(broke
 
 
 def test_a_branch_backing_off_does_not_make_the_queue_worker_wait_for_the_other_branch() -> None:
-    """物理一支整体退避（下一次 600 秒后再看）：会话一支照它自己的间隔（30 秒）再看。"""
-
     worker = ModelQueueWorker(
         (_Queue("session", wait=30.0), _Queue("physical", wait=600.0)),  # type: ignore[arg-type]
         shutdown_timeout_seconds=1.0,
     )
     assert worker.wait_seconds() == 30.0
-
-
-# ── 出口两支：可取清单与取走记录都按请求所属那一支存 ─────────────────────────────
 
 
 def test_a_physical_request_is_kept_and_claimed_in_the_physical_outlet(tmp_path: Path) -> None:

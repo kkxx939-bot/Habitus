@@ -1,5 +1,3 @@
-"""判断的确定性派生、落盘与回执。"""
-
 from __future__ import annotations
 
 import json
@@ -30,12 +28,10 @@ from tests.lock_store import ProcessLocalLockStore
 from tests.unit.behavior.judgement_builders import SUBJECT, batch_from, judgement, unreadable, wire
 
 TZ8 = timezone(timedelta(hours=8))
-# 东八区凌晨：UTC 落在前一天，专门用来考验本地日历日的保留。
 MIDNIGHT = datetime(2026, 8, 14, 0, 30, tzinfo=TZ8)
 JUDGED_AT = datetime(2026, 8, 14, 1, 15, tzinfo=TZ8)
 OBSERVATION_CONFIG = BehaviorObservationConfig()
 SOURCE_REFS = ("observation-delivery:abc",)
-# 版本由写判断的那条 lane 给；这里用一组测试用的标签。
 LANE_VERSION = "behavior_test_lane_v1"
 PROMPT_VERSION = "behavior_test_rule_v1"
 
@@ -64,7 +60,6 @@ def fragment(
 
 FRAGMENTS = [
     fragment(0, "人走到水池边"),
-    # 中途一条延迟 30 秒：它比最后一条片段更晚可用，因此取 max 与"取最后一条"在这里可区分。
     fragment(4, "手伸向水龙头", delay_ms=30_000),
     fragment(8, "水流出"),
     fragment(12, "打肥皂"),
@@ -101,30 +96,20 @@ def derived(raw: dict[str, Any] | None = None, *, judged_at: datetime = JUDGED_A
     )
 
 
-# --- 两个时间 ---------------------------------------------------------------------------
-
-
 def test_evidence_ready_at_takes_the_maximum_of_its_evidence() -> None:
-    """一条判断要等它全部证据到齐才成立；取 min 会把还不存在的信息标成已可用。"""
-
     washing = derived()[0]
     assert washing.evidence_ready_at == max(item.available_at for item in FRAGMENTS[:4])
-    # 决定它的是中途那条迟到 30 秒的片段，不是最后一条——取 max 与取末条在这里分得开。
     assert washing.evidence_ready_at == FRAGMENTS[1].available_at
     assert washing.evidence_ready_at > FRAGMENTS[3].available_at
 
 
 def test_judged_at_is_recorded_because_it_cannot_be_derived() -> None:
-    """证据齐备时刻可以从 covers 算出来，判断时刻不行——不记就永远丢了。"""
-
     washing = derived()[0]
     assert washing.judged_at == JUDGED_AT.astimezone(UTC)
     assert washing.judged_at > washing.evidence_ready_at
 
 
 def test_behavior_time_keeps_its_local_offset() -> None:
-    """行为的时间事实是实际发生的本地时刻；折 UTC 会把东八区凌晨的行为掉到前一天。"""
-
     washing = derived()[0]
     assert FRAGMENTS[0].occurred_at.isoformat() == "2026-08-13T16:30:00+00:00"
     assert washing.started_at.isoformat() == "2026-08-14T00:30:00+08:00"
@@ -133,12 +118,7 @@ def test_behavior_time_keeps_its_local_offset() -> None:
 
 
 def test_canonicalize_would_have_moved_the_behavior_to_the_previous_day() -> None:
-    """这条是坑本身：``canonicalize`` 折 UTC，所以判断的序列化不能走它。"""
-
     assert canonicalize(derived()[0].started_at) == "2026-08-13T16:30:00.000000Z"
-
-
-# --- 身份 -------------------------------------------------------------------------------
 
 
 def test_identity_changes_with_the_semantics_it_carries() -> None:
@@ -147,8 +127,6 @@ def test_identity_changes_with_the_semantics_it_carries() -> None:
     assert derived(raw)[0].judgement_id != derived()[0].judgement_id
 
 
-#: 加"记内容"之前（97f72b9）在 ``derived()`` 这份固定输入上量出来的判断身份。记内容删掉以后（裁定 126）身份的输入
-#: 回到不含 ``contents``，必须正好回到这三个值；身份的输入或版本串被随手改了，这里就对不上。
 IDENTITIES_WITHOUT_CONTENTS = [
     "c7ee9be0a4350dc5ee7a4875c82fceae548f709f625fe356241d6f5d7fd93bb5",
     "6acc33c8031c7ebaaaad33a3165d7dd10ba17f2c27881314f5e3d8e797c1af9c",
@@ -161,13 +139,8 @@ def test_identity_on_the_fixed_input_is_the_one_measured_before_contents_existed
 
 
 def test_identity_changes_with_the_moment_it_was_judged() -> None:
-    """同一批观测在不同时刻的判断是两条判断，不是一条——它们都为真，只是知道的时间不同。"""
-
     later = derived(judged_at=JUDGED_AT + timedelta(hours=1))
     assert later[0].judgement_id != derived()[0].judgement_id
-
-
-# --- 系统绑定的事实 ---------------------------------------------------------------------
 
 
 def test_fragment_numbers_become_durable_observation_identities() -> None:
@@ -180,14 +153,12 @@ def test_fragment_numbers_become_durable_observation_identities() -> None:
 
 def test_system_bound_fields_are_not_taken_from_the_model() -> None:
     washing = derived()[0]
-    assert washing.fusion_version == LANE_VERSION  # 哪条 lane 写的，由那条 lane 给
+    assert washing.fusion_version == LANE_VERSION
     assert washing.prompt_version == PROMPT_VERSION
     assert washing.source_refs == SOURCE_REFS
 
 
 def test_source_refs_must_be_supplied_by_the_caller() -> None:
-    """来源身份无法从片段推出，属于系统在模型输出之外绑定的事实。"""
-
     batch = batch_from(body())
     with pytest.raises(BehaviorFusionError):
         derive_judgements(
@@ -213,9 +184,6 @@ def test_judged_at_must_be_timezone_aware() -> None:
         )
 
 
-# --- 判断存储 ---------------------------------------------------------------------------
-
-
 def test_judgements_round_trip_through_the_store(tmp_path) -> None:
     store = BehaviorJudgementStore(tmp_path)
     items = derived()
@@ -229,13 +197,6 @@ def test_judgements_round_trip_through_the_store(tmp_path) -> None:
 
 
 def test_rewriting_the_same_judgement_is_idempotent(tmp_path) -> None:
-    """内容身份意味着重放落盘就是写同一个文件名同样的字节。
-
-    注意这条幂等**由底层的内容寻址提供**，不经过 ``put_payload`` 自己的撞车分支——那条分支只在
-    同身份不同内容时才走得到，由 ``test_a_forged_record_under_an_existing_identity_is_refused``
-    覆盖。两者都需要，不要把前者当成后者的证据。
-    """
-
     store = BehaviorJudgementStore(tmp_path)
     item = derived()[0]
     store.put(item)
@@ -254,8 +215,6 @@ def test_a_forged_record_under_an_existing_identity_is_refused(tmp_path) -> None
 
 
 def test_enumeration_survives_foreign_files(tmp_path) -> None:
-    """.DS_Store 之类的偶发污染不该永久瘫痪枚举。"""
-
     store = BehaviorJudgementStore(tmp_path)
     store.put(derived()[0])
     (store.judgement_root / ".DS_Store").write_bytes(b"\x00")
@@ -266,9 +225,6 @@ def test_a_judgement_over_its_file_bound_is_refused(tmp_path) -> None:
     store = BehaviorJudgementStore(tmp_path, config=BehaviorFusionConfig(max_judgement_file_bytes=64))
     with pytest.raises(BehaviorFusionLimitError):
         store.put(derived()[0])
-
-
-# --- 回执 -------------------------------------------------------------------------------
 
 
 def receipt() -> BehaviorFusionReceipt:
@@ -283,10 +239,7 @@ def receipt() -> BehaviorFusionReceipt:
 
 
 def test_the_receipt_records_disposition_without_copying_content() -> None:
-    """判断自己有耐久记录，所以回执回到它本来该是的样子——一份处置清单。"""
-
     record = receipt()
-    # 主体的判断与没读懂的观测段进 judgement_ids（后者归约层要物化成 gap）；旁人的不进。
     assert record.judgement_ids == tuple(
         item.judgement_id for item in derived() if not item.is_readable or SUBJECT in item.subjects
     )
@@ -341,8 +294,6 @@ def test_a_corrupt_receipt_file_fails_loudly(tmp_path) -> None:
 
 @pytest.mark.parametrize("bad", [True, "1", 1.0, None])
 def test_a_receipt_file_with_non_integer_validation_attempts_is_refused(tmp_path, bad: object) -> None:
-    """W16：回执文件里 ``validation_attempts`` 类型错（含 JSON 的 true）在解码器就被拒。"""
-
     store = BehaviorFusionReceiptStore(tmp_path, lock_store=ProcessLocalLockStore())
     record = store.put(receipt())
     (path,) = store.receipt_root.glob(f"*_{record.receipt_id}.json")
@@ -356,8 +307,6 @@ def test_a_receipt_file_with_non_integer_validation_attempts_is_refused(tmp_path
 
 @pytest.mark.parametrize("bad", [1, None, ["a" * 64]])
 def test_a_judgement_payload_without_text_identity_is_refused(tmp_path, bad: object) -> None:
-    """W16：``put_payload`` 也收重试堆里读回的记录；``judgement_id`` 不是文本在落盘前就被拒。"""
-
     store = BehaviorJudgementStore(tmp_path)
     payload = {**judgement_payload(derived()[0]), "judgement_id": bad}
     with pytest.raises(BehaviorFusionError, match="judgement_id must be lowercase SHA-256 text"):
@@ -366,8 +315,6 @@ def test_a_judgement_payload_without_text_identity_is_refused(tmp_path, bad: obj
 
 
 def test_a_receipt_carries_only_the_slimmed_keys() -> None:
-    """旁人、无归属两份清单两条 lane 都恒空，回执里不再有这两个键。"""
-
     payload = receipt().to_dict()
     assert payload["schema_version"] == RECEIPT_SCHEMA_VERSION
     assert "out_of_scope_observation_ids" not in payload and "unowned_observation_ids" not in payload
@@ -383,8 +330,6 @@ def test_the_receipt_filename_carries_its_judgement_moment(tmp_path) -> None:
 
 
 def test_a_rerun_at_another_moment_reuses_the_first_receipt(tmp_path) -> None:
-    """同一片段同版本重跑、判定时刻不同：文件名不同，撞车仍按 receipt_id 找到先到的那份。"""
-
     store = BehaviorFusionReceiptStore(tmp_path, lock_store=ProcessLocalLockStore())
     first = store.put(receipt())
     later = build_fusion_receipt(
@@ -401,12 +346,6 @@ def test_a_rerun_at_another_moment_reuses_the_first_receipt(tmp_path) -> None:
 
 
 def test_concurrent_puts_of_one_receipt_id_leave_a_single_receipt(tmp_path, monkeypatch) -> None:
-    """两个写者同时为同一 ``receipt_id`` 以不同时刻落回执：盘上只留一份，两边拿到的是同一份。
-
-    "先找、再创建"之间放一道栅栏：没有按 ``receipt_id`` 的锁时，两个写者都会在栅栏处汇合、都没找到、各建一份；
-    有锁时后一个写者等在锁外，栅栏等不到它就放行，它进来时已经能找到先到的那份。
-    """
-
     store = BehaviorFusionReceiptStore(tmp_path, lock_store=ProcessLocalLockStore())
     first = receipt()
     second = build_fusion_receipt(
@@ -439,8 +378,6 @@ def test_concurrent_puts_of_one_receipt_id_leave_a_single_receipt(tmp_path, monk
 
 
 def test_expiry_reads_only_the_filename_moment(tmp_path) -> None:
-    """过期只看文件名里的时刻，不解码正文：正文读不懂（例如旧版本）的回执照样按时刻过期。"""
-
     store = BehaviorFusionReceiptStore(tmp_path, lock_store=ProcessLocalLockStore())
     record = store.put(receipt())
     (path,) = store.receipt_root.iterdir()
@@ -451,12 +388,6 @@ def test_expiry_reads_only_the_filename_moment(tmp_path) -> None:
 
 
 def test_a_malformed_payload_is_refused_before_it_poisons_the_store(tmp_path) -> None:
-    """写路径必须与读路径一样严。
-
-    一份缺键的记录写得进、读不回：``list()`` 会在排序键上抛裸 KeyError（连错误谱系都不在），
-    而本层没有删除接口——枚举就此永久报废。观测存储与回执存储各自做了这道防护，判断存储不能少。
-    """
-
     store = BehaviorJudgementStore(tmp_path)
     with pytest.raises(BehaviorFusionError, match="shape is invalid"):
         store.put_payload({"judgement_id": "a" * 64})
@@ -475,8 +406,6 @@ def test_a_malformed_payload_is_refused_before_it_poisons_the_store(tmp_path) ->
 
 
 def test_judgements_no_longer_carry_relations_and_the_old_shape_is_refused(tmp_path) -> None:
-    """判断之间的关系不再产出，键也删了；带 ``relations`` 的旧格式（v1）按严格读取拒绝。"""
-
     store = BehaviorJudgementStore(tmp_path)
     payload = judgement_payload(derived()[0])
     assert "relations" not in payload
@@ -490,8 +419,6 @@ def test_judgements_no_longer_carry_relations_and_the_old_shape_is_refused(tmp_p
 
 
 def test_a_v4_judgement_left_on_disk_is_refused_as_a_wrong_version(tmp_path) -> None:
-    """判断记录现在是 v5（裁定 126，v4 去掉 ``contents``）：盘上留着一份 v4 的，读的时候按普通的版本不对拒，并点出文件。"""
-
     store = BehaviorJudgementStore(tmp_path)
     assert JUDGEMENT_SCHEMA_VERSION == "behavior_judgement_v5"
     store.put_payload(judgement_payload(derived()[0]))
@@ -504,13 +431,6 @@ def test_a_v4_judgement_left_on_disk_is_refused_as_a_wrong_version(tmp_path) -> 
 
 
 def test_identical_replays_are_absorbed_below_the_store_not_by_it(tmp_path) -> None:
-    """把幂等的真正来源写清楚，免得把"底层保证的"误当成"本层验证过的"。
-
-    ``atomic_create_bytes`` 对**字节完全相同**的重复写入返回 False 而不抛冲突，所以
-    ``put_payload`` 的撞车分支在重放场景下根本进不去——判断按内容身份命名，重放就是写同一个
-    文件名同样的字节。本层自己的撞车逻辑由伪造记录那条测试覆盖（同身份、不同内容）。
-    """
-
     from habitus.infrastructure.store.filesystem import atomic_create_bytes
 
     path = tmp_path / "probe.json"
@@ -519,12 +439,6 @@ def test_identical_replays_are_absorbed_below_the_store_not_by_it(tmp_path) -> N
 
 
 def test_the_receipt_separates_other_peoples_behaviour_from_unreadable_frames() -> None:
-    """路人多不等于上游在退化——两个信号混进同一个比例就都失真了。
-
-    个人版只跟踪主要主体，但别人的帧不能被静默丢掉：它们的观测身份留在回执里，
-    比例上升说明场景里出现了别人（来客人、保姆在干活），是场景复杂度而非质量问题。
-    """
-
     guest = "客人C"
     fragments = [
         fragment(0, "主体走到水池边"),
@@ -569,14 +483,11 @@ def test_the_receipt_separates_other_peoples_behaviour_from_unreadable_frames() 
         validation_attempts=1,
         primary_subject=SUBJECT,
     )
-    # 主体那条 + 没读懂那条进 judgement_ids；旁人（客人）那条不进。
     assert len(record.judgement_ids) == 2
     assert record.unreadable_observation_ids == (fragments[4].observation_id,)
 
 
 def test_a_segment_with_no_behaviour_of_the_subject_still_yields_a_receipt() -> None:
-    """一段观测里全是别人的行为，"本段没有主体的行为"本身是有效结论，不该无法落回执。"""
-
     guest = "客人C"
     fragments = [
         BehaviorObservation.create(
@@ -618,8 +529,6 @@ def test_a_segment_with_no_behaviour_of_the_subject_still_yields_a_receipt() -> 
 
 
 def test_a_frame_also_claimed_by_a_readable_judgement_is_not_unreadable() -> None:
-    """一帧同时被可读判断与没读懂判断认领，它已经被读懂了，不计入 unreadable。"""
-
     guest = "客人C"
     shared = BehaviorObservation.create(
         observer_id="home-a/hall",
@@ -640,7 +549,7 @@ def test_a_frame_also_claimed_by_a_readable_judgement_is_not_unreadable() -> Non
             judgement(2, behavior="走过", subjects=[guest]),
             unreadable(3),
         ],
-        [[(1, 1)], [(2, None), (3, None)]],  # 同一帧：旁人可读判断 + 没读懂判断都认领
+        [[(1, 1)], [(2, None), (3, None)]],
     )
     batch = batch_from(raw)
     items = derive_judgements(

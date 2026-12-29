@@ -9,11 +9,6 @@ import { isolatedEnv } from "./support/isolated-env.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGINS = join(HERE, "..", "..");
 
-// 整套守卫：其余插件测试全部跑在空 HOME、PATH 只有 node 与记录器的环境里。哪条测试没隔离（继承了调用方的 HOME / PATH、
-// 进程内用了默认的宿主 runner）就会调到这里的记录器、或往这个 HOME 里写东西；真机上那就是调真实宿主、读写真实宿主目录
-// Windows 上判残留锁会起 PowerShell 读进程启动时刻（state-store.mjs），PowerShell 把自己的缓存写到 %USERPROFILE%\AppData 下
-// （隔离环境里 USERPROFILE 就是这个临时 HOME）。那是系统程序
-// 自己的缓存、不是插件写的：只放过这一棵（及它的上级目录），HOME 里别的任何东西照样算违规
 const POWERSHELL_CACHE = ["AppData", "Local", "Microsoft", "Windows", "PowerShell"];
 const WINDOWS_ONLY_EMPTY = ["AppData\\Roaming"];
 
@@ -60,7 +55,6 @@ function windowsConcurrencyArgs() {
 test("no plugin test reaches a host command or the home directory it inherits", { timeout: 300_000 }, async (t) => {
   const isolated = await isolatedEnv(t);
   const env = { ...isolated.env };
-  // 默认状态目录在 HOME 下：不替测试指好，写到默认位置的会留在这个 HOME 里
   delete env.HABITUS_PLUGIN_STATE_DIR;
   const files = (await readdir(HERE))
     .filter((name) => name.endsWith(".test.mjs") && name !== basename(fileURLToPath(import.meta.url)))

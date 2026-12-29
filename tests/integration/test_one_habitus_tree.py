@@ -1,5 +1,3 @@
-"""一棵 habitus 树（裁定 112）：两支互相看不见、地址只差前缀和支、卡片这半边不受事件目录影响。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -51,12 +49,10 @@ def test_each_lane_view_sees_only_its_own_occurrences_and_gaps(tmp_path) -> None
     root, session, physical, writers = _views(tmp_path)
     occurrence = writers["physical"].publish(BehaviorKind.OCCURRENCE, occurrence_payload())
     gap = writers["physical"].publish(BehaviorKind.GAP, gap_payload())
-    # 落在物理一支的目录下
     assert physical.path_for(occurrence.address) == root / "occurrences" / "physical" / "2026" / "08" / "16" / (
         f"{occurrence.address.identity_name}.md"
     )
     assert physical.path_for(gap.address).relative_to(root).parts[:2] == ("gaps", "physical")
-    # 会话一支的视图什么都看不到：天、按天读、枚举、存在性、序列里的空白（覆盖率读它）、"那天有没有来过东西"
     for kind in BehaviorKind:
         assert session.days(kind) == ()
         assert session.read_day(kind, DAY) == ()
@@ -64,7 +60,6 @@ def test_each_lane_view_sees_only_its_own_occurrences_and_gaps(tmp_path) -> None
     assert not session.exists(occurrence.address) and physical.exists(occurrence.address)
     assert read_series(session, cutoff=DAY + timedelta(days=1)).gaps == ()
     assert len(read_series(physical, cutoff=DAY + timedelta(days=1)).gaps) == 1
-    # 同一个地址在两支是两个文件；同一支里同内容重放算成功，不同内容报冲突
     writers["session"].publish(BehaviorKind.OCCURRENCE, occurrence_payload())
     assert session.uri_for(occurrence.address) != physical.uri_for(occurrence.address)
     writers["physical"].publish(BehaviorKind.OCCURRENCE, occurrence_payload())
@@ -72,7 +67,6 @@ def test_each_lane_view_sees_only_its_own_occurrences_and_gaps(tmp_path) -> None
         writers["physical"].publish(BehaviorKind.OCCURRENCE, occurrence_payload(summary="换了一句概要"))
 
 
-#: 合并之前（4b3ab8d）的行为地址：叶名与百分号编码必须逐字节相同，只换掉协议前缀并插入支。
 _BEFORE = {
     "看 日程": "occurrences/2026/03/02/看%20日程--20260302T090507123456%2B0800.md",
     "写周报@周五": "occurrences/2026/03/02/写周报%40周五--20260302T090507123456%2B0800.md",
@@ -90,13 +84,11 @@ def test_leaf_names_and_percent_encoding_are_byte_identical_to_before(name: str,
     assert str(uri) == f"habitus://{kind}/session/{rest}"
     gap = BehaviorURI.from_address(BehaviorAddress.gap(started.date(), "没读懂", started), "physical")
     assert str(gap) == "habitus://gaps/physical/2026/03/02/没读懂--20260302T090507123456%2B0800.md"
-    # 卡片地址同一套编码
     assert str(MemoryURI.from_address(MemoryAddress.preference("回答 风格@x"))) == "habitus://preferences/回答%20风格%40x.md"
     assert str(MemoryURI.from_address(MemoryAddress.entity("项目", "100% 完成"))) == "habitus://entities/项目/100%25%20完成.md"
 
 
 def test_cards_ignore_the_occurrence_and_gap_directories_at_the_root(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """根下有事件与空白的目录：记忆树初始化、写卡片、刷概览、冷热枚举、检索清单、提取时列目录与搜内容照常，都不把它们算进去。"""
 
     runtime = build_runtime(
         behavior_enabled_config(tmp_path), providers=scripted_dependencies([PICK_BODY]), path_lock=PathLock(ProcessLocalLockStore())
@@ -107,14 +99,12 @@ def test_cards_ignore_the_occurrence_and_gap_directories_at_the_root(tmp_path) -
     asyncio.run(runtime.deliver_physical(physical_delivery()))
     report = asyncio.run(branches.physical.reduction_runner.run_once())
     assert (report.published_occurrences, report.published_gaps) == (1, 1)
-    # 根下再放一张习惯卡片（裁定 113）：记忆这半边同样看不到它们
     config = behavior_enabled_config(tmp_path)
     habit_cards(config, "physical").sync(
         named_words(("喝水",), lane=Lane.PHYSICAL).with_active({ClassId(Lane.PHYSICAL, 1): DAY}),
         {"p-k0001": HabitNumbers(DAY, DAY, 1, 0, 0, 0, 0, None)},
         now=datetime.now(UTC),
     )
-    # 再放一张盘上留着的旧关系卡片（关系卡片的写法预测重做片 2b 删了，目录名留着）：同样看不到
     old_card = config.tree_root / "relations" / "physical" / "p-k0001" / "p-k0002--chain.md"
     old_card.parent.mkdir(parents=True)
     old_card.write_text("# 喝水 → 周报\n", encoding="utf-8")
@@ -156,11 +146,10 @@ def test_cards_ignore_the_occurrence_and_gap_directories_at_the_root(tmp_path) -
         "habitus://relations/physical",
     ):
         with pytest.raises(ValueError):
-            MemoryURI(directory)  # 浏览、提取的读口都只认卡片地址
+            MemoryURI(directory)
     for scoped in (MemoryDirectory.root(), None):
         hits = memory_content_search(tree, None, keywords=("喝水", "周报"), directory=scoped, limit=10)
         assert all("habits" not in str(hit.uri) and "relations" not in str(hit.uri) for hit in hits)
-    # 清单的范围是显式限定的，不靠根概览刚好没列：根概览里就算出现事件目录，清单也不往里走、不失败
     listed = Overview.parse("记忆根", root_overview)
     widened = Overview("记忆根", listed.cards, (*listed.children, OverviewChild("occurrences", 1)), listed.omitted_cards)
     tree.write_layers(MemoryDirectory.root(), abstract=widened.abstract(), overview=widened.render())
@@ -180,8 +169,6 @@ def test_without_the_behavior_side_the_tree_has_no_occurrence_or_gap_directories
 
 
 def test_without_the_semantic_layer_there_are_no_habit_or_relation_directories(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """习惯卡片与关系卡片只在语义树开着时写，目录都是第一次写时才建（裁定 113、115）：行为侧开着、语义树关着时
-    树里没有 ``habits``、``relations``。"""
 
     config = behavior_enabled_config(tmp_path)
     runtime = build_runtime(config, providers=scripted_dependencies([PICK_BODY]), path_lock=PathLock(ProcessLocalLockStore()))
@@ -193,8 +180,6 @@ def test_without_the_semantic_layer_there_are_no_habit_or_relation_directories(t
 
 
 def test_turning_the_behavior_side_off_keeps_its_directories_untouched_and_unread(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """先开着行为侧写过事件，再关掉它在同一个存储根上启动：照常启动，事件与空白原样留着、不读（关掉不该要求删历史，
-    与合并前"行为树留在盘上不读"一样；裁定 112 第 1 条）。"""
 
     from tests.integration.test_runtime_assembly import runtime_dependencies
 
@@ -216,7 +201,7 @@ def test_turning_the_behavior_side_off_keeps_its_directories_untouched_and_unrea
     payload["storage"]["root"] = str(on.storage_root)
     payload["observability"]["tracing"]["enabled"] = False
     payload["models"]["chat"]["route"].update(provider="fake", adapter="fake_chat", credential_ref="")
-    off = HabitusConfig.from_mapping(payload)  # 同一个存储根，行为侧关着（没有 primary_subject）
+    off = HabitusConfig.from_mapping(payload)
     restarted = build_runtime(off, providers=runtime_dependencies(), path_lock=PathLock(ProcessLocalLockStore()))
     assert restarted.components.behavior is None
     restarted.initialize()
@@ -229,7 +214,6 @@ def test_turning_the_behavior_side_off_keeps_its_directories_untouched_and_unrea
     "planted", ["vector", "workflow/transactions", "workflow/receipts", "memory", "behavior/session/tree"]
 )
 def test_an_empty_directory_the_storage_root_does_not_use_is_left_alone_at_startup(tmp_path, planted: str) -> None:  # type: ignore[no-untyped-def]
-    """存储根下多一个现在的代码不用的空目录：启动照常，那个目录原样留着。"""
 
     config = behavior_enabled_config(tmp_path)
     (config.storage_root / planted).mkdir(parents=True)

@@ -1,7 +1,4 @@
-"""一棵树里的文件操作：路径解析（大小写与 Unicode 别名算冲突）、有界枚举与每目录子项上限、安全读、原子替换与原子新建。
-
-记忆的树和行为的每一支视图都建在它上面，各自给出自己的报错类型和上限；它不知道路径表示什么。
-"""
+"""一棵树里的文件操作：路径解析（大小写与 Unicode 别名算冲突）、有界枚举与每目录子项上限、安全读、原子替换与原子新建。"""
 
 from __future__ import annotations
 
@@ -49,8 +46,6 @@ class TreeFiles:
         self.error = error
         self.conflict = conflict
 
-    # ── 路径 ────────────────────────────────────────────────────────────────
-
     def require_inside(self, path: Path) -> Path:
         candidate = path.resolve(strict=False)
         if candidate != self.root and self.root not in candidate.parents:
@@ -85,8 +80,6 @@ class TreeFiles:
                 raise self.error("tree identity path has an incompatible physical entry")
             current = current / selected.name
         return current
-
-    # ── 枚举 ────────────────────────────────────────────────────────────────
 
     def children(self, directory: Path) -> tuple[DurableDirectoryEntry, ...]:
         """直接条目（含原子写临时文件）；持久条目超过上限整目录拒读。"""
@@ -152,8 +145,6 @@ class TreeFiles:
         if len(entries) + len(requested - existing) > self.max_children:
             raise self.error("tree directory has no remaining child capacity")
 
-    # ── 状态 ────────────────────────────────────────────────────────────────
-
     def file_exists(self, path: Path) -> bool:
         try:
             return regular_file_exists(path, artifact_root=self.root)
@@ -165,8 +156,6 @@ class TreeFiles:
             return real_directory_exists(path, artifact_root=self.root)
         except DurablePathIntegrityError as exc:
             raise self.error("tree directory cannot be inspected safely") from exc
-
-    # ── 读写 ────────────────────────────────────────────────────────────────
 
     def ensure_directory(self, directory: Path, *, check_capacity: bool) -> None:
         """建目录（含缺的上级）。``check_capacity`` 为真时，新建前先查上级还放得下。"""

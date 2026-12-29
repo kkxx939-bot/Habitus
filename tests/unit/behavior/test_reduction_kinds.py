@@ -1,6 +1,3 @@
-"""归约里的词表一步（``reduction.kinds_step``）：判断上带着选词结果的直接落；没带的一条一次选词，没问出结论的放一边
-（裁定 101）。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -45,7 +42,7 @@ def test_a_carried_pick_lands_as_is_and_the_rest_are_picked_one_call_each() -> N
         edit.chain_digest: "s-k0001",
         other.chain_digest: "s-表外",
     }
-    assert provider.calls == stamps.model_calls == 2 and beats == [1, 1]  # 每问一条续一次租约
+    assert provider.calls == stamps.model_calls == 2 and beats == [1, 1]
 
 
 def test_a_refused_pick_is_set_aside_and_a_lane_without_a_picker_never_asks() -> None:
@@ -59,9 +56,6 @@ def test_a_refused_pick_is_set_aside_and_a_lane_without_a_picker_never_asks() ->
 
 
 def test_vocabulary_lock_timeout_and_conflict_yield_as_retriable_without_destroying_batch(tmp_path) -> None:
-    """BUG-16②：词表状态锁 TimeoutError / BehaviorKindConflictError 归为可重试暂避（UNAVAILABLE），
-    保留本批已选记录与自带词记录，绝不判成 BUG→DETERMINISTIC 永久销毁整批。"""
-
     import pytest
 
     from habitus.behavior.kinds.store import BehaviorKindConflictError
@@ -93,10 +87,9 @@ def test_vocabulary_lock_timeout_and_conflict_yield_as_retriable_without_destroy
             second.chain_digest: CallFailure.UNAVAILABLE,
             third.chain_digest: CallFailure.UNAVAILABLE,
         }
-        assert stamps.model_calls == 2  # r2 超时即让路，r3 不白调模型
+        assert stamps.model_calls == 2
         assert any(sig.startswith("kind_pick_lock_busy ") for sig in stamps.signals)
 
-    # 端到端走 BehaviorReductionRunner：锁超时进入 RetryCause.UNAVAILABLE（可重试），report.bugs 为空
     harness = Harness(tmp_path / "runner_lock_busy")
     seed_wash(harness, harness.deliver(OBS_A, OBS_B, OBS_C))
     assert harness.kinds.picker is not None

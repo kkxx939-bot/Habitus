@@ -1,13 +1,4 @@
-"""会话一支每句人话所在的工作区（跨会话同任务线程判同的 Gate B，裁定 132 修订 ④）。
-
-- ``canonicalize_workspace``：宿主给的原样目录 → 规范绝对路径；相对路径、控制字符、泛名、文件系统根、系统临时目录、家目录
-  本身与它的祖先、家目录下的桌面 / 下载 / 文稿 / tmp 一律不算工作区；在 git 仓库里的归到仓库根（worktree 的 ``.git``
-  是文件也认，各自保留自己的根），往上找只到家目录之下、文件系统根之下为止。
-- ``WorkspaceLog``：``<behavior_root>/session/workspaces/<本地日子>.jsonl``（``habitus.pick_workspace/v1``）。会话源接下一批时
-  先在进程里按（会话, 批次摘要）暂存这批里取出的目录，Source 落盘成功之后、派发消费者之前按 ``source_id`` 写一行；拒收或
-  抛错的批次不落盘。拆轮时按（会话, 开口序号）往前找最近一次明确给出的目录：明确切到认不出的目录就是没有工作区，
-  不再往前继承；保留期里一次都没有也是没有。小文件留 ``max(recent_days, 7)`` 天，写不成、删不成只写日志并计数，不抛。
-"""
+"""会话一支每句人话所在的工作区（跨会话同任务线程判同的 Gate B）。"""
 
 from __future__ import annotations
 
@@ -44,8 +35,6 @@ _REVOKE_KEYS = frozenset({"schema", "source_id"})
 
 
 class _Envelope(Protocol):
-    """已落盘的会话源信封里用到的几样。"""
-
     @property
     def source_id(self) -> str: ...
 
@@ -198,8 +187,6 @@ class WorkspaceLog:
         return None if best is None else best[2]
 
     def _rows(self, at: datetime) -> list[_Row]:
-        """保留期里各天的有效行，按写入先后重放行与撤销墓碑（同 ``source_id`` 撤销后再成功重投可恢复生效）。"""
-
         today = at.astimezone(self.zone).date()
         rows: dict[str, _Row] = {}
         for back in range(self.kept_days, -1, -1):
@@ -236,8 +223,6 @@ class WorkspaceLog:
 
 
 def _decode(raw: bytes) -> _Row | _Revoke | None:
-    """一行；形状不对给 None（读者跳过并计数）。"""
-
     try:
         payload: Any = json.loads(raw.decode("utf-8"))
     except ValueError:

@@ -1,9 +1,3 @@
-"""第二步乙：应当不变的（预期表 S1、S2、S3、S5、S6）。旧代码（第二步甲）上应当全过。
-
-会话选词的答复照请求的输出形状答：请求里有 ``new`` 才带 ``"new": null``（``GrowRouter``），所以同一份断言在改动前后都成立。
-S4（描述这一轮、后台通知轮、选词失败走错误那条路、中断后接着写完不重问）由第二步甲的测试守着，见报告。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -48,7 +42,7 @@ def test_s1_a_word_with_new_null_lands_on_the_word_and_leaves_the_vocabulary_sta
     site.record("conv-s1", at(D13, 9), "帮我写一份本周周报", Word(WEEKLY))
     assert site.token_at(at(D13, 9)) == WEEKLY
     assert site.router.count("pick") == 1
-    assert site.state_bytes() == before  # 初始词被选中不记时刻、不建节点：状态文件不动
+    assert site.state_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -82,9 +76,6 @@ def _physical_tokens(site: GrowSite) -> list[str]:
 
 
 def test_s3_the_physical_pick_prompt_is_the_old_one_plus_the_new_node_section(site: GrowSite) -> None:
-    """丙二改了设计：物理 lane 也写新节点。提示词 = 二甲那一份 + 【新节点：new】一节（文字照会话那一份，"这一轮"说成"这一段"）
-    + 输出里的 ``new``；别的一字不差。"""
-
     site.router.picks.append(Word("p-k0005"))
     asyncio.run(site.runtime.deliver_physical(delivery("换衣服")))
     site.reduce(site.physical)
@@ -127,8 +118,6 @@ def test_s5_an_initial_word_is_in_use_after_two_different_days_and_not_after_one
 
 
 def _strip_new_node_additions(text: str) -> str:
-    """去掉第二步乙加回来的三处：开头那半句、【新节点：new】一节（连同它前面的空行）、输出里的 ``new``。"""
-
     lines = text.splitlines()
     lines[0] = lines[0].replace("，并可选地写一个新节点", "")
     if any(line.startswith("【新节点") for line in lines):
@@ -146,6 +135,5 @@ def test_s6_without_grown_nodes_the_session_prompt_is_the_step_a_prompt_plus_onl
 ) -> None:
     site.record("conv-s6", at(D13, 9), "帮我写一份本周周报", Word(WEEKLY))
     (call,) = pick_calls(site)
-    # 夹具是第二步甲的提示词原文；选词提示词 v3 的两处差别（none 下加的一行、两个词的定义）与 v4 的续话四行由 ``with_pick_v4`` 补上
     expected = with_pick_v4((HERE / "session_system_2a.txt").read_text(encoding="utf-8"))
     assert _strip_new_node_additions(system_prompt(call)) == expected

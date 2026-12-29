@@ -165,8 +165,6 @@ def _relation_only_rebinder(
     recovery_store: MemoryRecoveryStore,
     recall_lifecycle: MemoryRecallLifecycle,
 ) -> Callable[[MemorySnapshot, MemorySnapshot], None]:
-    """邻居只改关联时同步重绑活动恢复基线与冷热修订号，保留 COLD_2 压缩态与原稿。"""
-
     def rebind(before: MemorySnapshot, written: MemorySnapshot) -> None:
         if (
             not before.exists

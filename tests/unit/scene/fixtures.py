@@ -1,9 +1,3 @@
-"""scene 读侧测试共用的现场：一棵行为树 + 发布行为的助手。
-
-旧语义树（规律级、关联记录）随 2026-09-26 的重构整块删掉，这里只剩行为树那一半；读侧的上下文全部
-来自行为树。
-"""
-
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
@@ -40,8 +34,6 @@ def publish(
     lasts_minutes: int = 10,
     **overrides: Any,
 ) -> str:
-    """往行为树发布一条 occurrence，返回它的 URI。``lasts_minutes`` 定最后所见。"""
-
     started = at(day, hour, minute)
     writer = BehaviorDocumentWriter(tree, ProcessLocalLockStore(), clock=lambda: started + timedelta(hours=3))
     overrides = dict(overrides)
@@ -69,12 +61,6 @@ def publish_gap(
     kind: str = "未观测",
     end_day: date | None = None,
 ) -> str:
-    """往行为树发布一段观测空白（``未观测`` / ``没读懂``），返回它的 URI。映射器的时间线要列出这些段。
-
-    ``end_day`` 给了就是跨午夜的空白（02:00 睡到 09:00 那一类）：它挂在**开始**那天的目录下，
-    所以读次日的覆盖时必须往前多读一天。
-    """
-
     ended = at(end_day or day, end[0], end[1])
     writer = BehaviorDocumentWriter(tree, ProcessLocalLockStore(), clock=lambda: ended + timedelta(hours=1))
     document = writer.publish(
@@ -85,8 +71,6 @@ def publish_gap(
 
 
 class Site:
-    """一棵真实的行为树 + 一个可拨的时钟。"""
-
     def __init__(self, tmp_path: Path, *, now: datetime) -> None:
         self.behavior_tree = BehaviorTree(tmp_path / "behavior" / "tree", lane="session")
         self.now = now

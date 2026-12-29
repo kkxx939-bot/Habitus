@@ -32,7 +32,7 @@ from habitus.pre.conversation import (
 
 @dataclass(frozen=True)
 class MemoryWorkflowLifecycleConfig:
-    """History 原文、终态 Job 与一次维护操作的生命周期边界（裁定 111）。"""
+    """History 原文、终态 Job 与一次维护操作的生命周期边界。"""
 
     #: 一段的记忆任务到终态（做成、跳过、判失败）或被人工放弃后，原文再留多少天
     history_retention_days: int = 10
@@ -155,8 +155,6 @@ class ConversationLifecycleManager:
         address: ConversationAddress,
         now: datetime,
     ) -> ArchiveRetirementOutcome:
-        """Archive 只在长期未用且宽限期结束后执行终态删除；覆盖范围内的原文要已经全部释放。"""
-
         pending = self.retirement_store.for_address(address)
         if len(pending) > 1:
             raise ConversationLifecycleError("one Conversation has multiple retiring Archives")

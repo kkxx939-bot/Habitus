@@ -1,5 +1,3 @@
-"""Memory Worker 的启动停止、手动执行、心跳和租约丢失测试。"""
-
 import asyncio
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -103,8 +101,6 @@ def test_run_once_without_job_returns_empty_result_and_worker_stays_idle() -> No
 def test_run_once_renews_lease_until_slow_execution_finishes(tmp_path: Path) -> None:
     store = LeaseStore()
     worker = MemoryWorker(
-        # 任务远长于心跳间隔：Windows 上 asyncio 计时粒度约 15.6 ms，任务只跑 40 ms 时慢机器上只赶得上 1 次续约
-        # （windows-latest 3.12 两轮实测 renew_calls == 1）
         fake_runner(store, claimed_job(tmp_path), delay=0.3),
         WorkerConfig(heartbeat_interval_seconds=0.01),
         worker_id="worker-1",
@@ -261,7 +257,6 @@ def test_manual_run_rejects_preexisting_active_execution() -> None:
 def test_lost_lease_after_executor_already_settled_is_not_reported(tmp_path: Path) -> None:
     store = LeaseStore(fail_renewal=True, settled=True)
     worker = MemoryWorker(
-        # 任务远长于心跳间隔：Windows 上 asyncio 计时粒度约 15.6 ms，任务只跑 30 ms 时慢机器上一次心跳都赶不上
         fake_runner(store, claimed_job(tmp_path), delay=0.3),
         WorkerConfig(heartbeat_interval_seconds=0.01),
         worker_id="worker-1",
@@ -275,7 +270,6 @@ def test_lost_lease_after_executor_already_settled_is_not_reported(tmp_path: Pat
 def test_temporary_renew_timeout_before_expiry_is_retried(tmp_path: Path) -> None:
     store = LeaseStore(renew_error=TimeoutError("temporary"))
     worker = MemoryWorker(
-        # 任务远长于心跳间隔：Windows 上 asyncio 计时粒度约 15.6 ms，任务只跑 30 ms 时慢机器上一次心跳都赶不上
         fake_runner(store, claimed_job(tmp_path), delay=0.3),
         WorkerConfig(heartbeat_interval_seconds=0.01),
         worker_id="worker-1",
@@ -352,8 +346,6 @@ def loop_worker(error_factory) -> MemoryWorker:
 
 
 def test_background_loop_keeps_going_after_a_job_is_judged_failed(tmp_path: Path) -> None:
-    """（8）判了失败的任务是终态、不挡后面：Worker 记下错误后接着认领下一条，不停下。"""
-
     failed = failed_job(tmp_path)
     worker = loop_worker(
         lambda: MemoryJobExecutionError("failed", job=failed),

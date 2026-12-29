@@ -1,5 +1,3 @@
-"""ModelClient 公共值对象、消息协议和供应商路由的系统契约矩阵。"""
-
 from __future__ import annotations
 
 import math

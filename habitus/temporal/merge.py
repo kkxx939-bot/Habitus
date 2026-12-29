@@ -1,8 +1,4 @@
-"""扎堆合并（裁定 59）：同一类相邻两条开始时刻相差不超过合并窗口（按秒），就算同一次；一条接一条往下连。
-
-全系统只用这一把尺：语义树的链（``chains_of``）、预测层的事件触发、``temporal`` 自己的"一次一次"都调它。
-只吃一串开始时刻，不认识类、概念、树——谁的记号由调用方传。
-"""
+"""扎堆合并：同一类相邻两条开始时刻相差不超过合并窗口（按秒），就算同一次；一条接一条往下连。"""
 
 from __future__ import annotations
 
@@ -11,10 +7,7 @@ from datetime import UTC, datetime
 
 
 def merge_starts(starts: Sequence[datetime], *, window_seconds: int) -> tuple[tuple[int, ...], ...]:
-    """``starts`` 须按真实时刻升序；返回每一次包含的下标（升序）。相邻两条真实间隔 ``<= window_seconds`` 秒并进同一次。
-
-    例：17:00、17:40、18:20（窗口 2700 秒）是一次；17:00、18:30 是两次。一条记录持续多久与合并无关。
-    """
+    """``starts`` 须按真实时刻升序；返回每一次包含的下标（升序）。"""
 
     if window_seconds < 0:
         raise ValueError("window_seconds must be a non-negative integer")

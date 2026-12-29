@@ -1,6 +1,3 @@
-"""一支的归约循环（``runtime/behavior_loop.py``，裁定 121）：每一轮固定三步 ① 量空当 → ② 归约 → ③ 看一眼换代；③ 只看 ① 有没有抛；
-一轮结束统一定 ``last_error``（① > ② > 归约报的 bugs）；等下一轮分小段，墙上的钟到点或单调钟满一个间隔，哪个先到算哪个。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -22,8 +19,6 @@ class Report:
 
 
 class Steps:
-    """三步的替身：按先后记下做了什么；``fail`` 里点名的那一步抛 / 归约报什么。"""
-
     def __init__(self) -> None:
         self.done: list[str] = []
         self.fail: dict[str, BaseException] = {}
@@ -98,7 +93,7 @@ def test_a_failed_measurement_still_reduces_skips_the_generation_and_stays_repor
     loop = loop_of(steps)
     asyncio.run(loop.run_once())
     assert steps.done == ["gauge", "reduce"]
-    assert loop.last_error is error  # 归约成了也不清掉
+    assert loop.last_error is error
     del steps.fail["gauge"]
     asyncio.run(loop.run_once())
     assert loop.last_error is None
@@ -157,13 +152,10 @@ def test_each_measurement_gets_when_this_process_last_finished_a_round() -> None
 def test_failed_round_never_overwrites_finished_preserving_overnight_unwatched_gap(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """BUG-20：量空当或归约失败时不更新 _finished，避免合盖醒来首轮失败后抹除整段夜间 unwatched 空白。"""
-
     from habitus.behavior.fusion.lanes.session import SessionUnwatchedRecorder
     from habitus.runtime.session_lane import UnwatchedGauge, UnwatchedMark
     from tests.unit.behavior.session_fixtures import SUBJECT, ZONE, Stores
 
-    # 1) 替身验证：gauge 失败 / reduce 失败均保留上次成功的 _finished；lock_busy 正常更新
     steps, wall = Steps(), Wall()
     loop = loop_of(steps, wall=wall)
     steps.fail["gauge"] = OSError("first round failed")
@@ -174,20 +166,17 @@ def test_failed_round_never_overwrites_finished_preserving_overnight_unwatched_g
     asyncio.run(loop.run_once())
     assert loop._finished == T0
 
-    # 合盖 10 小时醒来，首轮量空当失败：_finished 仍为 T0（绝不覆写成 T0+10h）
     woke = T0 + timedelta(hours=10)
     wall.now = woke
     steps.fail["gauge"] = OSError("disk waking")
     asyncio.run(loop.run_once())
     assert loop._finished == T0
 
-    # 5 分钟后恢复：量空当仍拿到 finished=T0，随后健康推进更新为 woke + 5m
     del steps.fail["gauge"]
     wall.now = woke + timedelta(minutes=5)
     asyncio.run(loop.run_once())
     assert steps.finished[-1] == T0 and loop._finished == woke + timedelta(minutes=5)
 
-    # reduce 失败也不推进 _finished；BehaviorReductionBusyError 让路照常推进
     wall.now = woke + timedelta(minutes=10)
     steps.fail["reduce"] = RuntimeError("reduce failed")
     asyncio.run(loop.run_once())
@@ -198,7 +187,6 @@ def test_failed_round_never_overwrites_finished_preserving_overnight_unwatched_g
     asyncio.run(loop.run_once())
     assert loop._finished == woke + timedelta(minutes=15)
 
-    # 2) 接真实 UnwatchedGauge 端到端：22:00 正常 → 合盖 10h 醒来 08:00 complete() 失败 → 08:05 恢复，完整写出夜间未观测空白
     stores = Stores(tmp_path)
     t_night = datetime(2026, 4, 13, 22, 0, tzinfo=ZONE)
     now = [t_night]
@@ -244,12 +232,7 @@ def test_failed_round_never_overwrites_finished_preserving_overnight_unwatched_g
     assert mark.read() == recovered_at
 
 
-# ── 等下一轮 ──
-
-
 async def _rounds_after(loop: BehaviorLoop, steps: Steps, change: Any, *, within: float) -> int:
-    """循环起来、跑完第一轮后做 ``change``，``within`` 秒（真实）里又跑了几轮。"""
-
     await loop.start()
     for _ in range(200):
         if steps.done.count("reduce") >= 1:

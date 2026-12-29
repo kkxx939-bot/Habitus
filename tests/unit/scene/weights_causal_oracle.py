@@ -1,11 +1,3 @@
-"""严格因果切段（NoLeak_B）+ 6 桶推理拨钟 + Batch Pure-L2 CCD + 全段经验贝叶斯尾生存（O3_Seg2Surv）+
-极简门禁（v2，G7_Fixed70_SoftOff + P7a「负」独立冷却）的独立洁净室参考实现。
-
-本文件不导入 ``habitus.scene.weights`` 内的任何算法实现（``moments`` / ``training`` / ``reading`` / ``progress`` /
-``gate`` / ``gate_facts`` / ``gate_day``），仅复用纯值类型，供 ``test_weights_reference.py``、
-``test_weights_gate_reference.py`` 与 ``test_weights_gate_seam.py`` 在冻结原始输入上做独立逐项对照。
-"""
-
 from __future__ import annotations
 
 import math
@@ -504,7 +496,6 @@ def oracle_train_table(history: LaneHistory, config: WeightsConfig, *, through: 
                 other = logs.setdefault(parent, _OracleWordLog())
                 other.counts[day] = other.counts.get(day, 0) + 1
 
-    # 全段经验贝叶斯尾生存曲线
     n_b = config.survival_buckets
     cnt1: dict[str, list[float]] = {}
     cnt2: dict[str, list[float]] = {}
@@ -642,8 +633,6 @@ def oracle_replay_night(
     switch: bool,
     day: date | None = None,
 ) -> tuple[dict[tuple[str, int], OracleGateAccount], dict[str, list[tuple[datetime, datetime]]], GateTable]:
-    """独立重放极简门禁（v2）一天：白天判 + 晚上记账与逐词软偏移更新。"""
-
     ordered = sorted(facts, key=lambda f: (f.word, f.number))
     settle_day = day if day is not None else (ordered[0].day if ordered else None)
     taken_day: dict[str, int] = {}

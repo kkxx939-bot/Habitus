@@ -1,9 +1,3 @@
-"""一天怎么算（v2 极简门禁）：切段 → 事实 → 门禁的晚上算 → 一天的记录；"说了"对不上的数；报告里的数（含 loss）。
-
-造的一天：A 8:00–8:30、B 9:00、C 9:30、w 10:00、D 11:00。表里 w 看到"今天做过 B"才有把握（0.731 > 基准线 0.70），
-别的时候 0.5；v 一直 0.119。w 第 1 段 8:00–10:00 做了，第 2 段 10:00–11:00 没做。v 一段 8:00–11:00 没做。
-"""
-
 from __future__ import annotations
 
 import math
@@ -61,9 +55,6 @@ def _entry(day: SettledDay, word: str, number: int) -> GateEntry:
     return found
 
 
-# ── 记录的每一栏 ─────────────────────────────────────────────────────
-
-
 def test_each_column_of_the_record_matches_the_account_and_the_facts() -> None:
     until = D1 + timedelta(days=5)
     last_night = GateTable(target=0.2, line=0.7, words={"v": WordGate(offset=0.08, muted_until=until)})
@@ -100,7 +91,6 @@ def test_reached_at_is_the_first_moment_at_or_above_word_effective_threshold() -
     first = _entry(day, "w", 1)
     assert (first.reached_at, first.confidence, first.before) == (T("9:00"), pytest.approx(HIGH), True)
     assert first.answer is Answer.DONE and first.bucket is Bucket.NOT_TAKEN and not first.counted
-    # 若 w 带软偏移 0.08，生效门槛 0.78 > 0.731，第 1 段不到门槛，但事前已达基准 0.70 会自动回调偏移至 0
     elevated = settle(GateTable(target=0.2, line=0.7, words={"w": WordGate(offset=0.08)}))
     assert _entry(elevated, "w", 1).bucket is Bucket.BELOW_LINE
     assert elevated.record.table.gate_of("w") == WordGate(0.0, None)
@@ -115,28 +105,20 @@ def test_an_empty_day_writes_an_empty_record_and_keeps_active_word_states() -> N
     assert day.record.table.words == last_night.words
 
 
-# ── "说了"对不上 ─────────────────────────────────────────────────────
-
-
 def test_said_mismatches_and_unplaced_and_after_start_and_shifted() -> None:
-    # 正常命中
     ok = settle(GateTable(target=0.2, line=0.7), {"w": [(T("9:00"), T("9:05"))]})
     assert (_entry(ok, "w", 1).result, ok.unplaced, ok.mismatched, ok.shifted) == (Result.RIGHT, 0, 0, 0)
 
-    # 冷却期内仍说了：mismatched=1
     muted = GateTable(target=0.2, line=0.7, words={"w": WordGate(muted_until=D1 + timedelta(days=2))})
     m = settle(muted, {"w": [(T("9:00"), T("9:05"))]})
     assert (_entry(m, "w", 1).result, m.mismatched) == (Result.RIGHT, 1)
 
-    # 没到门槛说了：mismatched=1, shifted=1
     low = settle(GateTable(target=0.2, line=0.7), {"v": [(T("9:30"), T("9:35"))], "w": [(T("7:00"), T("7:05"))]})
     assert (low.unplaced, low.mismatched, low.shifted) == (1, 1, 1)
 
-    # 到线时刻漂移：晚上 9:00 到线，流水记 9:30 → shifted=1
     moved = settle(GateTable(target=0.2, line=0.7), {"w": [(T("9:30"), T("9:35"))]})
     assert (moved.shifted, tally([moved])["said"]["shifted"]) == (1, 1)
 
-    # 撞车：取走 10:00 >= 行为开始 10:00 → UNCOUNTED, after_start=1, 不改 offset
     coll = settle(GateTable(target=0.2, line=0.7, words={"w": WordGate(offset=0.08)}), {"w": [(T("9:00"), T("10:00"))]})
     assert (_entry(coll, "w", 1).result, _entry(coll, "w", 1).counted, tally([coll])["said"]["after_start"]) == (
         Result.UNCOUNTED,
@@ -144,9 +126,6 @@ def test_said_mismatches_and_unplaced_and_after_start_and_shifted() -> None:
         1,
     )
     assert coll.record.table.gate_of("w") == WordGate(offset=0.08)
-
-
-# ── 值对象与报告 ─────────────────────────────────────────────────────
 
 
 def _item(word: str = "w", number: int = 1, **changes: object) -> GateEntry:
@@ -262,8 +241,6 @@ def test_tally_adds_up_every_number() -> None:
 
 
 def test_settle_day_decouples_explicit_feedback_and_collision_counting() -> None:
-    """P7a 经 ``settle_day``：``负``+DONE 抬高软偏移并设 7 天冷却；``已做``+DONE 不算撞车也不动状态。"""
-
     last_night = GateTable(target=0.2, line=0.7, words={"w": WordGate(offset=0.08)})
     rejected = settle_day(
         WEIGHTS,
@@ -311,8 +288,6 @@ def test_settle_day_decouples_explicit_feedback_and_collision_counting() -> None
 
 
 def test_zero_length_final_segment_preserves_explicit_reject_feedback() -> None:
-    """回归 Codex P0-2：w 做完后无后续事件，第 2 段 0 宽（NEVER_OPEN），白天发出的提醒收到「负」仍生效冷却与偏移。"""
-
     w_high = entry("w", bias=1.0)
     tbl = table(w_high)
     only_w = [E("w", "8:00", "8:05")]
@@ -334,8 +309,6 @@ def test_zero_length_final_segment_preserves_explicit_reject_feedback() -> None:
 
 
 def test_daily_limit_mismatched_and_tally_picks_latest_day_regardless_of_input_order() -> None:
-    """补齐多段超当日上限的 mismatched 计数，以及乱序输入下 tally 取日子最晚那一晚的表。"""
-
     w_always = entry("w", bias=1.0)
     two_segs = [E("A", "8:00"), E("w", "9:00"), E("B", "10:00")]
     res = settle_day(
@@ -344,7 +317,7 @@ def test_daily_limit_mismatched_and_tally_picks_latest_day_regardless_of_input_o
         CALENDAR,
         (),
         CONFIG,
-        FINAL,  # daily_limit=1
+        FINAL,
         starting_table(FINAL),
         None,
         {"w": [(T("8:00"), T("8:05")), (T("9:00"), T("9:05"))]},

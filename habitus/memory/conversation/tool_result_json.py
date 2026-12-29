@@ -1,11 +1,4 @@
-"""结构化 JSON 工具结果的形状说明、关键状态/错误字段优先摘录与诊断定位。
-
-纯确定性辅助模块（不调用模型、不依赖工具名表、不外存原始载荷）：
-- 为 JSON / YAML 提供顶层形状与标量样例；
-- 对 JSON 优先摘录顶层及浅层对象中的关键状态 / 错误 / 退出码 / stderr / traceback 字段；
-- 对普通字符串字段与字符串数组中的内嵌报错 / 异常 / 栈行提取有界诊断摘要；
-- 对 JSON 原文（单行紧凑与多行缩进）扫描诊断片段位置，跳过 ``"error": null`` 等空值键。
-"""
+"""结构化 JSON 工具结果的形状说明、关键状态/错误字段优先摘录与诊断定位。"""
 
 from __future__ import annotations
 
@@ -150,8 +143,6 @@ def shape_facts(label: str, value: Any) -> tuple[str, ...]:
 
 
 def _scalar_samples(value: Any) -> list[str]:
-    """按先序取前几个标量（数组只看第 1 项）；访问的节点数有上限，共享引用的深层结构也不会展开。"""
-
     samples: list[str] = []
     stack: list[tuple[str, Any]] = [("", value)]
     visited = 0
@@ -277,8 +268,6 @@ def _visit_sequence(path: str, depth: int, node: Sequence[Any], under_error: boo
 
 
 def _record_priority_field(path: str, norm: str, depth: int, value: Any, under_error: bool, state: _WalkState) -> bool:
-    """按优先级记录命中状态/错误键名的值；返回是否需要继续向下展开容器。"""
-
     if _is_empty_skip(norm, value):
         return False
     if isinstance(value, Mapping):
@@ -360,8 +349,6 @@ def _summarize_container(
 
 
 def _summarize_error_string(text: str, rules: Sequence[DiagnosticRuleLike], limit: int) -> str:
-    """长错误/stderr/traceback 字符串优先保留诊断行与尾行（如 Traceback 末几行与异常类）。"""
-
     half = _MAX_SINGLE_STRING_SCAN // 2
     bounded = text if len(text) <= _MAX_SINGLE_STRING_SCAN else f"{text[:half]}\n{text[-half:]}"
     if "\n" not in bounded and "\r" not in bounded:
@@ -495,8 +482,6 @@ def _join_bounded(items: Sequence[str], limit: int) -> str:
 
 
 class _WindowCandidateFinder:
-    """按窗口找诊断候选：超长单行 JSON 也不会一次正则扫完全文。"""
-
     def __init__(self, text: str) -> None:
         self.text = text
         self.window_start = self.window_end = self.stop = 0

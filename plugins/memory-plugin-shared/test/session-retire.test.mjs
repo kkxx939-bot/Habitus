@@ -47,9 +47,9 @@ test("a session state retires only when its transcript is gone, its outbox is em
   await writeFile(present, "");
   const gone = join(stateRoot, "gone.jsonl");
   await seed(stateRoot, "retires", gone, 48);
-  await seed(stateRoot, "still-writing", present, 48); // transcript 还在
-  await seed(stateRoot, "just-now", gone, 1); // transcript 暂时不在、宽限期内：不删
-  await seed(stateRoot, "legacy", null, 48); // 老的状态没存路径：不删
+  await seed(stateRoot, "still-writing", present, 48);
+  await seed(stateRoot, "just-now", gone, 1);
+  await seed(stateRoot, "legacy", null, 48);
   await seed(stateRoot, "queued", gone, 48);
   await enqueueDelta(stateRoot, {
     host: hostAdapter.host,

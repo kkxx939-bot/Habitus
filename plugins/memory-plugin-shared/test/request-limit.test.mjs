@@ -1,6 +1,3 @@
-// 一批送给本地服务之前：媒体载荷换成占位（media.mjs）、超过请求体上限的在轮的边界拆成几个请求；单独一轮仍超限的，
-// 本地服务有 remember_parts_v1 就把这一批的请求体分块上传、拼回后按原样处理（裁定 72 第 2 条），没有就标 blocked
-// 并让 doctor 说清是哪个会话、多大、超了多少。
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -30,9 +27,6 @@ async function temporaryRoot(t) {
   return root;
 }
 
-// 像真本地服务一样：请求体超过上限回 413（不可重试）；同一投递号重投不重复记（remember_idempotency_v1）；
-// 有 remember_parts_v1 时按投递号在内存里暂存各块，第 0 块重新开始，接不上的回 ABORTED（可重试，从第 0 块重送），
-// 收齐、核对字节数与摘要后拼回请求体按 remember 处理。restart() 像本地服务重启：暂存丢掉，已记下的还在
 function service({ maxRequestBytes, parts = false } = {}) {
   const limit = maxRequestBytes ?? 16 * MiB;
   const tooLarge = (body) => (Buffer.byteLength(body) > limit
@@ -107,7 +101,6 @@ function codexTurn(index, answer) {
 }
 
 test("the media placeholders in the shared fixture are exactly what the plugin sends in place of the payloads", async () => {
-  // 服务端那一半（剥前剥后交给各协议适配器得到同样的消息）在 tests/unit/integrations/test_service_contract.py
   const fixture = JSON.parse(await readFile(join(HERE, "fixtures", "media-placeholder.json"), "utf8"));
   assert.deepEqual(Object.keys(fixture.turns).sort(), ["claude_code", "codex_rollout", "dsh", "opencode", "pi", "zcode"]);
   for (const [protocol, { raw, stripped }] of Object.entries(fixture.turns)) {
@@ -121,8 +114,6 @@ function longStrings(value, found = []) {
   return found;
 }
 
-// Claude Code 读 PDF 的记录上 toolUseResult 是 {type:"pdf", file:{base64}}（本机真实转写里的形状）：经适配器读、入队之后，
-// outbox 里一段载荷都不剩，toolUseResult 换成占位
 test("a Claude Code PDF read leaves no payload in the outbox: its toolUseResult becomes a placeholder", async (t) => {
   const { raw, stripped } = JSON.parse(await readFile(join(HERE, "fixtures", "media-placeholder.json"), "utf8")).turns.claude_code;
   assert.ok(raw.some((record) => record.toolUseResult?.type === "pdf"), "the fixture has a PDF read");
@@ -138,7 +129,6 @@ test("a Claude Code PDF read leaves no payload in the outbox: its toolUseResult 
   assert.deepEqual(Object.keys(pdf).sort(), ["omitted_bytes", "omitted_sha256", "type"]);
 });
 
-// 只有媒体的工具结果跨插件 / 本地服务两边：插件剥成占位，本地服务认出"只有媒体"（Python 那一半在 test_service_contract.py）
 test("a tool result holding only media becomes exactly the placeholders in the shared fixture", async () => {
   const { media_only_tool_results: cases } = JSON.parse(await readFile(join(HERE, "fixtures", "media-placeholder.json"), "utf8"));
   assert.deepEqual(
@@ -152,8 +142,6 @@ test("a tool result holding only media becomes exactly the placeholders in the s
       assert.match(part.omitted_sha256, /^[0-9a-f]{64}$/, name);
       assert.equal("text" in part, false, name);
     }
-    // 本地服务据占位记下的 original_size_bytes / original_sha256（Python 那一半断言经不经插件逐字段等于 omitted）：
-    // 字节数相加；一段时就是这段载荷文本的 sha256，多段时是各段 sha256 按顺序以换行连接后的 sha256
     assert.equal(omitted.original_size_bytes, stripped.reduce((total, part) => total + part.omitted_bytes, 0), name);
     const digests = stripped.map((part) => part.omitted_sha256);
     const combined = digests.length === 1 ? digests[0] : createHash("sha256").update(digests.join("\n"), "ascii").digest("hex");
@@ -162,8 +150,6 @@ test("a tool result holding only media becomes exactly the placeholders in the s
   assert.ok(cases.some(({ stripped }) => stripped.length > 1), "the fixture has a tool result with several media parts");
 });
 
-// 共享 fixture 的 not_media 组（没有 type 的 data 对象、没有 type 也没有 mime 字段的 data URL）插件不当媒体、原样不动；
-// 本地服务那一半（不当媒体、内容原样存）在 test_service_contract.py
 test("the shared not-media cases are left exactly as they are", async () => {
   const { not_media: cases } = JSON.parse(await readFile(join(HERE, "fixtures", "media-placeholder.json"), "utf8"));
   assert.ok(cases.length >= 2);
@@ -277,7 +263,6 @@ test("against a local service without remember_parts_v1 a single turn over the l
   assert.equal(remote.parts.length, 0, "parts were sent to a local service that does not declare remember_parts_v1");
 });
 
-// 一轮 40 MiB 的纯文字：几个大工具结果（Claude Read 大文件、命令输出那样的），没有一个字节是媒体
 function hugeToolTurn() {
   const records = [
     { type: "event_msg", payload: { type: "task_started" } },
@@ -318,7 +303,6 @@ test("a single 40 MiB turn goes out in at least three parts under the limit and 
   assert.equal(drained.drained, 1);
   assert.ok(chunked.remote.parts.length >= 3, `${chunked.remote.parts.length} part(s)`);
   assert.ok(chunked.remote.parts.every((part) => part.bytes <= 16 * MiB), JSON.stringify(chunked.remote.parts));
-  // 投递号取决于各自转写文件的游标，除它之外拼回的请求体与一次送的逐字节相同
   const sameBut = (body) => ({ ...JSON.parse(body), delivery_id: null });
   assert.equal(chunked.remote.bodies.length, 1);
   assert.deepEqual(sameBut(chunked.remote.bodies[0]), sameBut(oneShot.remote.bodies[0]), "the assembled request differs from the one-shot request");
@@ -370,7 +354,6 @@ test("when the local service restarts mid-upload the plugin resends from part 0 
   assert.equal(remote.bodies.length, 1);
   assert.deepEqual(await listOutbox(stateRoot, "codex", "service-restart"), []);
 
-  // 最后一块的确认丢了：插件整批重送，本地服务按投递号不重复记
   const again = remote.bodies[0];
   const [part] = remote.parts;
   assert.equal(part.index, 0);
@@ -380,7 +363,6 @@ test("when the local service restarts mid-upload the plugin resends from part 0 
   assert.equal(remote.bodies.length, 1, "a resent upload was recorded twice");
 });
 
-// 嵌套的 image_url.url 也剥；不是媒体的对象（带 data: 的普通链接、带字符串 data 的普通结果）原样不动
 test("media payloads nested under image_url.url are stripped, and objects that are not media are left exactly as they are", () => {
   const url = `data:image/png;base64,${"A".repeat(64)}`;
   assert.deepEqual(stripMedia({ type: "image_url", image_url: { url } }), {
@@ -398,8 +380,6 @@ test("media payloads nested under image_url.url are stripped, and objects that a
   for (const value of notMedia) assert.equal(stripMedia(value), value, JSON.stringify(value));
 });
 
-// 量批大小要算上轮之间的逗号、轮里各条之间的逗号、信封里序号与 after_turn 的最长写法：
-// 上限正好放得下两轮时拼成一批；少一个字节就拆成两批，每批按最长写法量都不超过上限
 test("batches are cut on exact request sizes: two turns that fit to the byte share a batch, one byte less splits them", async (t) => {
   const records = [codexTurn(0, "第一轮的答复"), codexTurn(1, "第二轮的答复")].flat();
   const capture = async (limit) => {
@@ -420,7 +400,6 @@ test("batches are cut on exact request sizes: two turns that fit to the byte sha
   for (const item of split) assert.ok(longest(item) <= exact - 1, `a batch is ${longest(item)} bytes, over ${exact - 1}`);
 });
 
-// 没拼回就是没送成，可重试、整批重送
 test("a last part whose response carries no assembled remember result is a retryable failure", async () => {
   const parts = [0, 1].map((index) => ({ delivery_id: "d", part_index: index, part_count: 2, body_bytes: 2, body_sha256: "0".repeat(64), data: "" }));
   for (const result of [{}, { remember: null }, { remember: "ok" }]) {
@@ -431,7 +410,6 @@ test("a last part whose response carries no assembled remember result is a retry
   assert.deepEqual(done, { ok: true, status: 200, result: { next_sequence: 3 } });
 });
 
-// 块越多送得越久，租约要够送完，免得送到一半被另一个进程认领走
 test("the claim on a batch uploaded in parts lasts one request timeout longer for every part after the first", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const transcript = join(stateRoot, "rollout.jsonl");

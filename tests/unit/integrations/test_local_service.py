@@ -1,5 +1,3 @@
-"""单用户本地服务的启动前诊断与进程级所有权契约。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -154,8 +152,6 @@ def test_doctor_reports_unregistered_adapter_without_raising(tmp_path: Path) -> 
 
 
 def test_doctor_reports_an_out_of_range_override_as_a_config_failure_naming_the_key(tmp_path: Path) -> None:
-    """kinds_* 的值域归领域配置（配置层只查类型）：非 deep 的 doctor 照旧在 config 那一项报失败，点得出配置键。"""
-
     payload = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     payload["behavior"] = {"kinds_active_min_days": 0}
     path = tmp_path / "config.yaml"
@@ -230,7 +226,6 @@ def test_deep_doctor_chat_timeout_is_a_real_wall_clock_bound(
 
     checks = doctor_module._deep_checks(_config(tmp_path), timeout_seconds=0.01)
 
-    # 探针要睡 10 秒、超时 0.01 秒：没按超时切断就会等满 10 秒。上限留得宽，慢的 CI 机器上装配本身就要零点几秒。
     assert time.monotonic() - started < 5.0
     assert next(check for check in checks if check.name == "chat_probe").status is DoctorStatus.FAIL
 
@@ -240,8 +235,6 @@ def test_repair_source_outputs_refuses_while_a_local_service_owns_the_root(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """修复会删除耐久文件，因此服务在跑时必须拒绝，而不是并发去动存储。"""
-
     from habitus.integrations.local_service import cli
     from habitus.integrations.local_service.instance_lock import ServiceInstanceLockError
 
@@ -259,7 +252,7 @@ def test_repair_source_outputs_refuses_while_a_local_service_owns_the_root(
         def acquire(self) -> None:
             raise ServiceInstanceLockError("already owned")
 
-        def release(self) -> None:  # pragma: no cover - 未取得锁时不应被调用
+        def release(self) -> None:
             self.released = True
 
     import habitus.config as Config
@@ -295,8 +288,6 @@ def test_serve_without_http_extra_exits_with_the_extra_to_install(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """没装 http extra 时 serve 先检查依赖再导入 HTTP 应用：一行退出提示，点名要装的 extra。"""
-
     import sys
 
     from habitus.integrations.local_service import cli
@@ -334,8 +325,6 @@ def test_serve_turns_a_failed_startup_preflight_into_one_line_and_never_starts(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """预检失败（凭据为空、端口被占）：serve 以一行 SystemExit 退出，不打栈、不构造 Runtime、不起 uvicorn。"""
-
     import uvicorn
 
     import habitus.infrastructure.observability as observability
@@ -366,8 +355,6 @@ def test_serve_turns_a_failed_runtime_start_into_one_line_without_a_traceback(
     tmp_path: Path,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
-    """预检过了、``runtime.start`` 才失败（凭据非空但填错）：真实 uvicorn 起停，一行原因、非零退出，日志里没有栈。"""
-
     import habitus.infrastructure.observability as observability
     from habitus.integrations.local_service import cli
 
@@ -389,7 +376,6 @@ def test_serve_turns_a_failed_runtime_start_into_one_line_without_a_traceback(
         cli.main(["serve", "--config", str(path)])
 
     message = str(raised.value.code)
-    # 回包带出的凭据原文不进这一行，也不进服务日志
     assert message == (
         "Habitus startup failed: model service request failed: 401 InvalidAccessKey: "
         "The security token[REDACTED] included is invalid"
@@ -402,8 +388,6 @@ def test_serve_turns_a_failed_runtime_start_into_one_line_without_a_traceback(
 
 @pytest.fixture(autouse=True)
 def plugin_default_connection(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """插件默认读的那份连接文件换到 tmp 下（serve 启动时写它、doctor 读它），本文件的测试都不碰本机的 ``~/.habitus``。"""
-
     from habitus.integrations.local_service import initialization
 
     default = tmp_path / "default-home" / ".habitus" / "agent-plugin" / "connection.json"
@@ -417,9 +401,6 @@ def test_serve_rewrites_the_plugin_connection_files_to_the_port_it_listens_on(
     tmp_path: Path,
     plugin_default_connection: Path,
 ) -> None:
-    """T11（裁定 75 第 4 条）：init 之后改了 ``http.port``，serve 启动时按这次的监听地址把连接文件刷新（配置旁边那份与默认那份，
-    与 init 写的同几份），插件不用重跑 init 就连得上；之后 doctor 那一项通过。"""
-
     import uvicorn
 
     import habitus.infrastructure.observability as observability
@@ -460,9 +441,6 @@ def test_doctor_names_a_plugin_connection_file_that_points_elsewhere(
     tmp_path: Path,
     plugin_default_connection: Path,
 ) -> None:
-    """T11：连接文件指的端口与配置的不一样（改了端口、服务还没重启）、或者缺了：doctor 报 WARN，写出哪份文件指向哪里、
-    配置监听在哪、怎么办；不算失败。"""
-
     path = _write_config(tmp_path, port=18791)
     adjacent = path.parent / "agent-plugin" / "connection.json"
     adjacent.parent.mkdir(parents=True)
@@ -491,8 +469,6 @@ def test_port_check_says_the_port_is_in_use_and_how_to_skip_it(tmp_path: Path) -
 
 
 def test_doctor_rejects_a_group_readable_config(tmp_path: Path) -> None:
-    """只给同组读权限（0640）也要判失败：组和其他人任何一位都不许有。"""
-
     path = _write_config(tmp_path)
     grant_group_read(path)
 
@@ -587,8 +563,6 @@ def test_doctor_ingress_capacity_passes_when_every_ceiling_holds_the_largest_ing
 
 
 def test_doctor_ingress_capacity_fails_on_a_conversation_source_envelope_below_the_parts_limit(tmp_path: Path) -> None:
-    """旧模板写死 16 MiB 的会话源单条上限：分块拼回的大轮必被会话源拒收，doctor 要报 FAIL 并说改哪个键。"""
-
     check = _ingress_check(tmp_path, conversation__source__max_envelope_bytes=16 * 1024 * 1024)
 
     assert check.status is DoctorStatus.FAIL
@@ -610,8 +584,6 @@ def test_doctor_ingress_capacity_measures_the_parts_limit_not_only_the_request_l
 
 
 def test_install_hints_use_the_readme_install_from_the_repository() -> None:
-    """还没上 PyPI：提示照 README 从仓库装（pip install 'habitus[server]' 会失败，或装上同名的第三方包）。"""
-
     assert (
         doctor_module.pip_install_command("server") == f'pip install "habitus[server] @ {doctor_module.HABITUS_SOURCE}"'
     )
@@ -620,16 +592,10 @@ def test_install_hints_use_the_readme_install_from_the_repository() -> None:
 
 
 def test_chinese_readme_calls_the_service_local() -> None:
-    """Habitus 没有服务端，只有本机的本地服务（裁定：「没有服务端，我们是本地的」）。"""
-
     assert "服务端" not in (REPOSITORY_ROOT / "README.zh-CN.md").read_text(encoding="utf-8")
 
 
 def test_docs_say_what_init_and_the_part_staging_actually_do() -> None:
-    """裁定 75 第 2、6 条只改文档（原在 README，现在 docs/plugins-and-cli*.md 与 docs/http-api*.md）：自定义配置路径的 init 同时改写默认的 ``connection.json``（T8，行为由
-    ``test_custom_config_init_persists_plugin_connection_in_the_default_state_root`` 钉住）；分块暂存在下一块到来时才清掉过期的
-    （T20，行为由 ``test_staged_parts_expire_after_their_ttl_and_free_their_bytes`` 钉住）。"""
-
     docs = REPOSITORY_ROOT / "docs"
     english = "\n".join(
         (docs / name).read_text(encoding="utf-8") for name in ("plugins-and-cli.md", "http-api.md")
@@ -645,8 +611,6 @@ def test_docs_say_what_init_and_the_part_staging_actually_do() -> None:
 
 
 def test_doctor_deep_writes_only_structured_logs_to_stderr(tmp_path: Path) -> None:
-    """--deep 探测失败时：CLI 先配好日志，stderr 上只能是 JSON 结构化日志，并且有一条对话探测失败的 ERROR。"""
-
     import json
     import os
     import subprocess
@@ -655,7 +619,6 @@ def test_doctor_deep_writes_only_structured_logs_to_stderr(tmp_path: Path) -> No
     text = (REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8")
     payload = yaml.safe_load(text)
     payload["storage"]["root"] = str(tmp_path / "data")
-    # 模型指向本机关着的端口：探测立刻失败、不出网
     payload["models"]["chat"]["route"]["base_url"] = "http://127.0.0.1:9"
     payload["credentials"]["chat"]["api_key"] = "fake"
     config = tmp_path / "config.yaml"
@@ -672,8 +635,6 @@ def test_doctor_deep_writes_only_structured_logs_to_stderr(tmp_path: Path) -> No
             str(config),
             "--deep",
             "--skip-port",
-            # 探测超时留够客户端把重试走完、记下 ERROR：POSIX 上连关着的端口立刻被拒；Windows 上每次要等约 2 秒的
-            # SYN 重传才判失败，3 秒会先超时，日志里就没有那条 ERROR
             "--probe-timeout",
             "60",
         ],
@@ -731,8 +692,6 @@ def test_doctor_refuses_a_probe_timeout_outside_zero_to_120_seconds(tmp_path: Pa
 
 @pytest.mark.parametrize("raw_path", ["", "   "])
 def test_doctor_treats_a_blank_config_path_as_missing(raw_path: str) -> None:
-    """环境变量里的配置路径空白：公开入口在读配置那一步就失败；权限检查自己也按"没给路径"失败（W16）。"""
-
     environ = {"HABITUS_CONFIG_FILE": raw_path}
     (config_check,) = run_doctor_from_env(environ=environ, check_port=False).checks
     assert (config_check.name, config_check.status) == ("config", DoctorStatus.FAIL)

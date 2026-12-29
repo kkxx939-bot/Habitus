@@ -1,5 +1,3 @@
-"""观测覆盖按"在看"口径；密度与日内分布只看最近 M 个自然发生日；日内分布按"做的那天几点做"，峰要至少两个不同的日子。"""
-
 from __future__ import annotations
 
 from datetime import date, timedelta
@@ -18,7 +16,7 @@ from habitus.temporal import (
 )
 from tests.unit.temporal.fixtures import at, gap, record, series, with_sessions
 
-START = date(2026, 1, 5)  # 周一
+START = date(2026, 1, 5)
 WINDOW = 2700
 
 
@@ -44,8 +42,6 @@ def _busiest_slot(profile: DayProfile) -> int:
 
 
 def test_coverage_counts_every_calendar_day_and_subtracts_gaps_by_share() -> None:
-    """每个日历日都在覆盖里、空白按比例扣；一整天没记录：会话 lane 是没在看（裁定 89 第 2 条），物理 lane 照旧在看。"""
-
     from dataclasses import replace
 
     records = [record(at(START, 9)), record(at(START + timedelta(days=1), 9)), record(at(START + timedelta(days=3), 9))]
@@ -53,17 +49,14 @@ def test_coverage_counts_every_calendar_day_and_subtracts_gaps_by_share() -> Non
     found = coverage_of(series(records, cutoff=START + timedelta(days=5), gaps=gaps), "session", slot_minutes=15)
     assert list(found.days) == [START + timedelta(days=offset) for offset in range(5)]
     second = found.days[START + timedelta(days=1)]
-    assert second[40] == pytest.approx(1 - 7 / 15)  # 10:00 那一槽被盖住 7 分钟
+    assert second[40] == pytest.approx(1 - 7 / 15)
     assert found.day_share(START) == 1.0
-    # 会话 lane：2 号、4 号一整天没会话，等同上游报了全天「未观测」
     assert found.day_share(START + timedelta(days=2)) == 0.0 and found.day_share(START + timedelta(days=4)) == 0.0
-    # 那天有一条「非事件」也算开过会话：只看那天有没有记录，不看进没进序列
     from habitus.series import SkippedRecord, SkipReason
 
     skipped = SkippedRecord("occ:s-非事件/x", START + timedelta(days=2), SkipReason.NOT_EVENT)
     with_skip = replace(series(records, cutoff=START + timedelta(days=5), gaps=gaps), skipped=(skipped,))
     assert coverage_of(with_skip, "session", slot_minutes=15).day_share(START + timedelta(days=2)) == 1.0
-    # 物理 lane 同一个规矩（用户 2026-11-16）：上游一点数据都没送来的那天也算没在看；有记录的那天照样按空白扣
     physical = [replace(item, lane="physical", kind_token="p-k0001") for item in records]
     worn = coverage_of(series(physical, cutoff=START + timedelta(days=5), gaps=gaps), "physical", slot_minutes=15)
     assert worn.day_share(START + timedelta(days=2)) == 0.0 and worn.days[START + timedelta(days=1)][40] == second[40]
@@ -71,8 +64,6 @@ def test_coverage_counts_every_calendar_day_and_subtracts_gaps_by_share() -> Non
 
 
 def test_coverage_starts_on_the_earliest_local_day_whatever_the_offsets() -> None:
-    """记录按时刻排：+09:00 的 18 号 00:30 早于 +08:00 的 17 号 23:50。覆盖从日期最早的 17 号起，不从时刻最早那条的日期起。"""
-
     from datetime import datetime, timezone
 
     tokyo = timezone(timedelta(hours=9))
@@ -83,9 +74,6 @@ def test_coverage_starts_on_the_earliest_local_day_whatever_the_offsets() -> Non
 
 
 def test_overlapping_gaps_are_subtracted_once() -> None:
-    """「未观测」与「没读懂」都盖住 10:00–10:30、另一段「没读懂」10:15–10:45（空白不分 lane，会彼此重叠）：10 点那一槽按并集
-    扣掉 45 分钟，还剩四分之一在看（重复扣会扣到 0）。"""
-
     from habitus.series import GapKind
 
     day = START
@@ -99,7 +87,7 @@ def test_overlapping_gaps_are_subtracted_once() -> None:
 
 
 def test_density_counts_from_the_first_of_its_latest_occurrences() -> None:
-    other = [record(at(START, 8), "s-k0009")]  # 这条 lane 从 1 月就有记录
+    other = [record(at(START, 8), "s-k0009")]
     june = date(2026, 6, 1)
     guitar = [record(at(june + timedelta(days=7 * week), 19), "s-k0002") for week in range(6)]
     cutoff = june + timedelta(days=42)
@@ -108,14 +96,11 @@ def test_density_counts_from_the_first_of_its_latest_occurrences() -> None:
     )
     found = density_of(occurrence_days(episodes_of(guitar, window_seconds=WINDOW)), coverage, recent=35)
     assert found is not None
-    assert found.days_per_occurrence == pytest.approx(7.0)  # 不是从 1 月算起的三十几天
+    assert found.days_per_occurrence == pytest.approx(7.0)
     assert found.occurrence_day_share == pytest.approx(1 / 7)
 
 
 def test_density_and_profile_read_only_the_latest_occurrence_days() -> None:
-    """26 号清单 4.7：一年前每周一次、19:00；后来改成每两天一次、07:00。只看最近 M 个自然发生日：频率是现在的两天一次，
-    日内分布最高在 07:00，19:00 那一槽几乎不占；看全历史时 19:00 那一段还在。"""
-
     weekly = [record(at(START + timedelta(days=7 * week), 19)) for week in range(30)]
     switched = START + timedelta(days=7 * 30)
     often = [record(at(switched + timedelta(days=2 * index), 7)) for index in range(40)]
@@ -149,23 +134,19 @@ def test_blind_days_leave_both_numerator_and_denominator() -> None:
 
 
 def test_profile_finds_the_time_on_the_days_it_happens() -> None:
-    weeks = [record(at(START + timedelta(days=2 + 7 * week), 17, 0)) for week in range(10)]  # 每周三 17:00
+    weeks = [record(at(START + timedelta(days=2 + 7 * week), 17, 0)) for week in range(10)]
     found = _profile(weeks, START + timedelta(days=80))
     assert found is not None and _busiest_slot(found) == 68 and found.occurrence_days == 10
     assert sum(found.shares) == pytest.approx(1.0)
 
 
 def test_a_lane_whose_only_record_is_on_the_last_sealed_day_has_that_day_covered() -> None:
-    """唯一一条记录就在最后一个已封口的日子：覆盖里有这一天（起点等于最后一天也算）。"""
-
     day = date(2026, 8, 17)
     found = coverage_of(series([record(at(day, 9))], cutoff=day + timedelta(days=1)), "session", slot_minutes=60)
     assert list(found.days) == [day]
 
 
 def test_a_slot_next_to_the_usual_time_borrows_from_its_neighbourhood() -> None:
-    """收缩先向邻域、再向全天：三天都在 10:00 做，10:15 那一槽（邻域里有 10:00）比 15:00 那一槽（邻域里什么都没有）占比高。"""
-
     records = [record(at(START + timedelta(days=offset), 10)) for offset in range(3)]
     profile = _profile(records, START + timedelta(days=3))
     assert profile is not None

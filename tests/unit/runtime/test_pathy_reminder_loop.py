@@ -1,5 +1,3 @@
-"""Phase 2A + 2B 路径 Y 提醒闭环与同轮采纳拆分（裁定 69 修订 + 裁定 133）专项测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -158,7 +156,6 @@ def test_phase2a_partial_esc_not_shown_and_dismissed_and_pi_id_strictness(tmp_pa
     claimed = outlet.claim("pi", "pi-s1", at("08:58"), 3)
     assert [c.request_id for c in claimed] == [r1.request_id, r2.request_id, r3.request_id]
 
-    # 1) Pi 显式带错误 id 时即使题文一字不差也拒绝回退题文匹配
     bad_id_env = _envelope(
         "pi",
         "pi-s1",
@@ -173,7 +170,6 @@ def test_phase2a_partial_esc_not_shown_and_dismissed_and_pi_id_strictness(tmp_pa
     assert outlet.observe_envelope(bad_id_env) == 0
     assert said.read(DAY).lines == ()
 
-    # 2) Pi 路径 Y 自然问句按 request_id 精确归因；使用结构化 JSON (pi_ask_user_v1) 标出 answered/dismissed/not_shown
     pi_partial_json = json.dumps(
         {
             "format": "pi_ask_user_v1",
@@ -224,11 +220,10 @@ def test_phase2a_partial_esc_not_shown_and_dismissed_and_pi_id_strictness(tmp_pa
             _pi_ask_result(5, "09:02", "c-partial", pi_partial_json),
         ],
     )
-    assert outlet.observe_envelope(partial_env) == 3  # r1/r2 asked+responded, r3 binding cleared
+    assert outlet.observe_envelope(partial_env) == 3
     said_ids = {line.request_id for line in said.read(DAY).lines}
-    assert said_ids == {r1.request_id, r2.request_id}  # r3 not_shown 绝不写 SaidLine!
+    assert said_ids == {r1.request_id, r2.request_id}
 
-    # r1 有「正」回应（accepted_questions 含 asked_at），r2 仅展示无回应，r3 未展示可再次被问到并记回应
     assert outlet.accepted_questions(frozenset({"c-partial"}), at("09:02"), conversation_id="pi-s1") == frozenset(
         {("c-partial", 0, "顺手起草本周周报？", r1.request_id, at("09:01"))}
     )
@@ -250,7 +245,6 @@ def test_phase2a_partial_esc_not_shown_and_dismissed_and_pi_id_strictness(tmp_pa
     assert outlet.observe_envelope(followup_r3) == 1
     assert {line.request_id for line in said.read(DAY).lines} == {r1.request_id, r2.request_id, r3.request_id}
 
-    # 3) Codex 合成 id="q1" 仍保留题文兜底匹配（兼容不破）
     r_codex = _req("session.20261226.s-04.r1", "s-04", "该写总结了", "08:50")
     outlet.publish("session", [r_codex], now=at("08:55"))
     outlet.claim("codex", "codex-s1", at("08:58"), 1)
@@ -350,7 +344,6 @@ def test_phase2b_same_turn_accepted_reminder_splits_and_yields_gate_right(tmp_pa
         at("09:06"),
     )
 
-    # BehaviorSessionOutput 回执接受拆出的两轮（start_sequence 严格递增且不重复）
     receipt = BehaviorSessionOutput.create(
         source=env,
         processor_fingerprint="a" * 64,
@@ -361,7 +354,6 @@ def test_phase2b_same_turn_accepted_reminder_splits_and_yields_gate_right(tmp_pa
     )
     assert len(receipt.turns) == 2
 
-    # without_answered 后：Task A 只剩主任务修登录，Task B 开头变 ACCEPTED_ANSWERED_LABEL 且含写周报执行证据
     answered = reminders.answered_questions(frozenset({"q1"}), at("09:06"), "pi-s2")  # type: ignore[attr-defined]
     shown_a = without_answered(task_a, answered)
     shown_b = without_answered(task_b, answered)
@@ -370,7 +362,6 @@ def test_phase2b_same_turn_accepted_reminder_splits_and_yields_gate_right(tmp_pa
     assert shown_b.instruction == ACCEPTED_ANSWERED_LABEL
     assert "weekly.md" in render_turn(shown_b)
 
-    # 门禁验证：Task B started_at=09:03 > asked_at=09:02 -> said_after_start=False -> Result.RIGHT
     said_line = said.read(DAY).lines[0]
     assert said_line.claimed_at == at("09:02")
     entry = WordEntry(
@@ -421,7 +412,6 @@ def test_phase2b_same_turn_accepted_reminder_splits_and_yields_gate_right(tmp_pa
     night_split = settle_gate_day(rules, starting_table(rules), facts_split.segments)
     assert night_split.accounts[0].result is Result.RIGHT
 
-    # 对比未拆时（started_at=09:00 <= asked_at=09:02）：旧路径会误判 said_after_start=True -> UNCOUNTED
     seg_unsplit = Segment(
         word="s-01",
         day=DAY,
@@ -447,7 +437,6 @@ def test_phase2b_negative_controls_and_multi_question_isolation(tmp_path: Path) 
     outlet.publish("session", [r_neg, r_acc], now=at("08:57"))
     outlet.claim("pi", "pi-s3", at("08:58"), 2)
 
-    # 1) 普通非提醒提问绝不拆
     plain_env = _envelope(
         "pi",
         "pi-s3",
@@ -471,7 +460,6 @@ def test_phase2b_negative_controls_and_multi_question_isolation(tmp_path: Path) 
         == 1
     )  # type: ignore[attr-defined]
 
-    # 2) 提醒答「负 / 中 / 已做」绝不拆
     for idx, choice in enumerate(("这次不用", "知道了", "已经做过了")):
         env_other = _envelope(
             "pi",
@@ -493,8 +481,6 @@ def test_phase2b_negative_controls_and_multi_question_isolation(tmp_path: Path) 
         assert acc == frozenset()
         assert len(session_turns(env_other, accepted_questions=acc)) == 1
 
-    # 3) 多题混排：idx=0 普通题 + idx=1 已采纳提醒（正），Task B 精准带 question_index=1 且零泄漏 idx=0 题文；
-    #    同时验证无后续执行时不拆空轮
     no_work_env = _envelope(
         "pi",
         "pi-s3",
@@ -516,10 +502,8 @@ def test_phase2b_negative_controls_and_multi_question_isolation(tmp_path: Path) 
     acc_multi = reminders.accepted_questions(frozenset({"q-multi"}), at("09:09"), "pi-s3")  # type: ignore[attr-defined]
     assert len(acc_multi) == 1
     assert next(iter(acc_multi)).index == 1
-    # 后面没有 TOOL_CALL 或 COMPLETION：不拆空轮
     assert len(session_turns(no_work_env, accepted_questions=acc_multi)) == 1
 
-    # 加上后续执行：拆出 2 轮且多题隔离完全干净
     with_work_env = _envelope(
         "pi",
         "pi-s3",
@@ -628,7 +612,6 @@ def test_phase2b_r4_cross_batch_timestamp_floor_post_sweep_replay_custom_text_an
 ) -> None:
     from habitus.pre.conversation.question_evidence import BoundQuestion, extract_question_answers
 
-    # 1) 用户在自由输入里字面输入 "[NOT_SHOWN]" (custom=True) -> displayed=True, polarity=None（绝不误判为未展示！）
     outcomes = extract_question_answers(
         "pi",
         [BoundQuestion(0, "要写周报吗？", "r1", OPTIONS)],
@@ -653,7 +636,6 @@ def test_phase2b_r4_cross_batch_timestamp_floor_post_sweep_replay_custom_text_an
     assert outcomes[0].displayed is True
     assert outcomes[0].polarity is None
 
-    # 2) 跨批次（batch 1 发 TOOL_CALL，batch 2 以 TOOL_RESULT 开篇）+ 同微秒 T_ask==T_answer (+1us 保底) + 24h sweep 后 FeedbackLog 重放！
     outlet, said = _outlet(tmp_path / "cross", at("09:10"))
     r1 = _req("session.20261226.s-01.r1", "s-01", "该写周报了", "08:55")
     outlet.publish("session", [r1], now=at("08:56"))
@@ -669,7 +651,6 @@ def test_phase2b_r4_cross_batch_timestamp_floor_post_sweep_replay_custom_text_an
             ),
         ],
     )
-    # 故意让 TOOL_RESULT 的时刻 == TOOL_CALL 时刻（09:02），验证 +1us 保底！
     batch2 = _envelope(
         "pi",
         "pi-cross",
@@ -682,7 +663,6 @@ def test_phase2b_r4_cross_batch_timestamp_floor_post_sweep_replay_custom_text_an
     outlet.observe_envelope(batch2)
     reminders = build_session_reminders(outlet)
 
-    # 验证跨批 batch-leading TOOL_RESULT 正确开出 Task B，且 instructed_at == 09:02 + 1us > asked_at (09:02)
     acc_before = reminders.accepted_questions(frozenset({"q-cross"}), at("09:03"), "pi-cross")  # type: ignore[attr-defined]
     turns_b2 = session_turns(batch2, accepted_questions=acc_before)
     assert len(turns_b2) == 1
@@ -690,7 +670,6 @@ def test_phase2b_r4_cross_batch_timestamp_floor_post_sweep_replay_custom_text_an
     said_line = said.read(DAY).lines[0]
     assert turns_b2[0].instructed_at > said_line.claimed_at
 
-    # 24h 后 sweep 清掉 claims/ 文件，仍能从永不清扫的 FeedbackLog 恢复 accepted_questions！
     outlet.sweep(DEADLINE + timedelta(hours=25))
     acc_after_sweep = reminders.accepted_questions(frozenset({"q-cross"}), at("09:03"), "pi-cross")  # type: ignore[attr-defined]
     assert len(acc_after_sweep) == 1
@@ -698,8 +677,6 @@ def test_phase2b_r4_cross_batch_timestamp_floor_post_sweep_replay_custom_text_an
     assert len(turns_b2_replayed) == 1
     assert turns_b2_replayed[0].instructed_at == at("09:02") + timedelta(microseconds=1)
 
-    # 3) 零前序工作纯提问 Task A（PROMPT → ask_user 正 → 执行 Task B）：Task A 经 without_answered 后无实质答复，
-    #    SessionLane.consume 和 salvage 都必须短路返回 TurnDisposition.UNANSWERED，只记录 Task B！
     outlet2, _ = _outlet(tmp_path / "phantom", at("09:10"))
     r2 = _req("session.20261226.s-02.r1", "s-02", "该写周报了", "08:55")
     outlet2.publish("session", [r2], now=at("08:56"))
@@ -751,7 +728,6 @@ def test_phase2b_r4_cross_batch_timestamp_floor_post_sweep_replay_custom_text_an
     assert len(described) == 1
     assert described[0].instruction == ACCEPTED_ANSWERED_LABEL
 
-    # salvage 对同样空壳 Task A 也必须判 UNANSWERED（绝不落「错误」重试）
     stores_s = Stores(tmp_path / "ph_salvage")
     stores_s.now = at("09:10")
     lane_s = SessionLane(
@@ -764,7 +740,6 @@ def test_phase2b_r4_cross_batch_timestamp_floor_post_sweep_replay_custom_text_an
     salvage_out = lane_s.salvage(turns_ph)
     assert [o.disposition for o in salvage_out] == [TurnDisposition.UNANSWERED, TurnDisposition.ERROR]
 
-    # 4) R5 P1-8a + NEW P1: pi_ask_user_v1 校验 row.id 匹配；without_answered 从 pi_ask_user_v1 JSON 中剥离已认提醒与 not_shown 题！
     mismatched = extract_question_answers(
         "pi",
         [BoundQuestion(0, "要写周报吗？", "r-expected", OPTIONS)],
@@ -788,7 +763,6 @@ def test_phase2b_r4_cross_batch_timestamp_floor_post_sweep_replay_custom_text_an
     )
     assert mismatched[0].displayed is False
 
-    # 5) R5 NEW P1 + P1-9: 部分 Esc JSON 剥离后不留未展示题 C；同调用双采纳保留双题文且不被同时间戳后续 prompt 吞掉！
     outlet3, _ = _outlet(tmp_path / "r5_multi", at("09:10"))
     ra = _req("session.20261226.s-k0001.r1", "s-k0001", "该写周报了", "08:55")
     rb = _req("session.20261226.s-k0002.r1", "s-k0002", "该跑单测了", "08:55")
@@ -844,7 +818,6 @@ def test_phase2b_r4_cross_batch_timestamp_floor_post_sweep_replay_custom_text_an
             ),
             _pi_ask_result(3, "09:02", "q-r5", partial_strip_json),
             _msg(4, "09:02", ConversationMessageRole.COMPLETION, "周报和单测都已完成。"),
-            # 紧接同时间戳下一轮 PROMPT，绝不能吞掉 Task B！
             _msg(5, "09:02", ConversationMessageRole.PROMPT, "好的谢谢"),
             _msg(6, "09:03", ConversationMessageRole.COMPLETION, "不客气。"),
         ],
@@ -854,7 +827,7 @@ def test_phase2b_r4_cross_batch_timestamp_floor_post_sweep_replay_custom_text_an
     acc3 = rem3.accepted_questions(frozenset({"q-r5"}), at("09:03"), "pi-r5")  # type: ignore[attr-defined]
     ans3 = rem3.answered_questions(frozenset({"q-r5"}), at("09:03"), "pi-r5")  # type: ignore[attr-defined]
     turns_r5 = session_turns(env_r5, accepted_questions=acc3)
-    assert len(turns_r5) == 3  # Task A + Task B + 下一轮
+    assert len(turns_r5) == 3
     assert "现在写周报" in turns_r5[1].instruction and "顺手跑单测" in turns_r5[1].instruction
     shown_a_r5 = without_answered(turns_r5[0], ans3)
     rendered_a = render_turn(shown_a_r5)
@@ -862,7 +835,6 @@ def test_phase2b_r4_cross_batch_timestamp_floor_post_sweep_replay_custom_text_an
     assert "未展示的业务题C" not in rendered_a
     assert "现在写周报" not in rendered_a
 
-    # 6) R6 NEW P1: 无任何已认提醒（answered=frozenset()）时，部分 Esc 里的 not_shown 题仍必须从 TOOL_CALL 与 TOOL_RESULT 双双剥离！
     shown_no_rem = without_answered(turns_r5[0], frozenset())
     rendered_no_rem = render_turn(shown_no_rem)
     assert "未展示的业务题C" not in rendered_no_rem

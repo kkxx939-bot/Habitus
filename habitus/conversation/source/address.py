@@ -1,9 +1,4 @@
-"""会话源的地址：同一个 (conversation_id, started_on) 下的源严格按序交付，释放、有序检查、水位都按地址算。
-
-conversation 包不 import memory，所以不复用 memory 的地址类，只在这里定义同一对值。会话身份与会话目录同一口径：
-``canonical_path_identity``（NFC + casefold），只差大小写或 Unicode 规范化形式的两个会话号是同一个地址；
-原文 ``conversation_id`` 照样保存、回显，只是不参与相等、排序和摘要。
-"""
+"""会话源的地址：同一个 (conversation_id, started_on) 下的源严格按序交付，释放、有序检查、水位都按地址算。"""
 
 from __future__ import annotations
 

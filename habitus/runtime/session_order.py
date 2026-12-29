@@ -1,11 +1,4 @@
-"""会话一支在 ``active`` 跨会话判同下的进程内按序号门闸（裁定 132 修订 ④）。
-
-``BehaviorSessionConsumer`` 保持 ``ordered_within_conversation = False``，避免前序 ``SKIP_NO_TURNS`` / ``SKIP_SUBAGENT``
-批次触发交付层的 ``ConversationOrderedPredecessorBrokenError``；同时在 ``active`` 模式下，于
-``ConversationSourceCoordinator.on_start``（``create_task`` 之前）同步登记每份源的 ``(conversation, source_id, start_sequence)``，
-在前台任务结束（``on_task_done``，含进入 ``execute`` 前失败退出）或退出 ``enter`` 时立刻精确注销该 ``source_id``，
-避免后批抢跑，也杜绝残留前序拖垮后续周期恢复批。
-"""
+"""会话一支在 ``active`` 跨会话判同下的进程内按序号门闸。"""
 
 from __future__ import annotations
 

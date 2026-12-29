@@ -1,4 +1,3 @@
-// runHook 的分发：真跑宿主的 hook 脚本进程（假服务 + 临时状态目录），看每个 hook 动作落到盘上、送到服务的是什么。
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
@@ -18,7 +17,6 @@ import { isolatedEnv } from "./support/isolated-env.mjs";
 const PLUGINS_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const FEATURES = ["conversation_cursor", "flush", "recall", "remember", "remember_idempotency_v1"];
 const UNREACHABLE = "http://127.0.0.1:1";
-// hook 脚本（与它起的后台 worker）跑在隔离的 HOME / PATH 里
 const ISOLATED = await isolatedEnv({ after });
 
 async function temporaryRoot(t) {
@@ -53,7 +51,6 @@ async function waitFor(predicate, what, timeoutMs = 8_000) {
   assert.fail(`timed out waiting for ${what}`);
 }
 
-// 假服务：认得会话协议、回游标 0、remember 一批就把序号往前推一格
 async function fakeService(t, protocols) {
   const calls = [];
   const server = createServer((request, response) => {
@@ -87,7 +84,6 @@ async function fakeService(t, protocols) {
   return { url: `http://127.0.0.1:${server.address().port}`, calls };
 }
 
-// Claude Code 的一轮：人说一句、助手答完（end_turn）
 async function claudeTranscript(root, text = "帮我看看这个报错") {
   const path = join(root, "transcript.jsonl");
   await writeFile(path, [
@@ -107,9 +103,6 @@ async function sessionFiles(stateRoot, host) {
   catch (error) { if (error?.code === "ENOENT") return []; throw error; }
 }
 
-// 后台 worker 把这一批送完、放掉会话锁之后才算这次 Stop 收场（测试结束前等它，免得它往删掉的目录里写）。
-// ack 之后它还会再拿一次锁看看还有没有下一条，所以要"outbox 空、没有锁"连续保持一小段时间
-// （只数文件、不读内容：worker 正在 ack，列出来的文件读的时候可能已经删了）
 async function drainedByWorker(stateRoot, host) {
   let quietSince = null;
   await waitFor(async () => {
@@ -120,7 +113,6 @@ async function drainedByWorker(stateRoot, host) {
   }, "the worker to drain the outbox and release the session lock");
 }
 
-// Stop 是主采集路径，这一轮要进 outbox，再由后台 worker 送到服务
 test("Stop queues the finished turn and its worker delivers it", async (t) => {
   const service = await fakeService(t, ["claude_code"]);
   if (!service) return;
@@ -139,7 +131,6 @@ test("Stop queues the finished turn and its worker delivers it", async (t) => {
   assert.equal((await readState(stateRoot, "claude-code", "stop-1")).nextSequence, 1);
 });
 
-// 压缩前先把这一轮落进 outbox，服务连不上也不丢
 test("PreCompact queues the turn before the transcript is compacted, even when the service is down", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const transcript = await claudeTranscript(stateRoot);
@@ -152,7 +143,6 @@ test("PreCompact queues the turn before the transcript is compacted, even when t
   assert.equal(queued[0].payload.records.length, 2);
 });
 
-// B3：转写比 HABITUS_PLUGIN_MAX_TRANSCRIPT_BYTES 大时，这次 Stop 照样从游标往后一段段读完、全部落进 outbox（原先整份读、每次抛错永久停采）
 test("a transcript over the read limit is still captured in full, in increments, by one PreCompact", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const path = join(stateRoot, "transcript.jsonl");
@@ -172,7 +162,6 @@ test("a transcript over the read limit is still captured in full, in increments,
   assert.ok(!log.includes("transcript"), log);
 });
 
-// dsh 的转写不在 hook 给的路径里（桥给的是空串），要适配器先镜像出本地转写
 test("a dsh Stop mirrors the session log before reading it, so the turn reaches the service", async (t) => {
   const service = await fakeService(t, ["dsh"]);
   if (!service) return;
@@ -200,9 +189,6 @@ test("a dsh Stop mirrors the session log before reading it, so the turn reaches 
   assert.deepEqual(remembered.payload.records.slice(1).map((record) => record.seq), [1, 2, 3]);
 });
 
-// 子代理的会话不进记忆。各命令 hook 宿主的子代理里每个 hook（前台与后台 worker）都什么都不送、不召回、不留会话状态：
-// Codex 从转写开头的 session_meta 认（子线程 rollout 的 session_id 是父线程的）或 hook 输入的 agent_id；Claude Code 认 agent_id；
-// dsh 认会话头的 parentSession
 test("hooks fired for a subagent session send nothing and leave no state", async (t) => {
   const service = await fakeService(t, ["codex_rollout", "claude_code", "dsh"]);
   if (!service) return;
@@ -247,16 +233,12 @@ test("hooks fired for a subagent session send nothing and leave no state", async
       }
     }
   }
-  // 后台 worker 若被起了也要等它收场再看
   await new Promise((resolve) => setTimeout(resolve, 500));
   assert.deepEqual(service.calls.map((call) => call.path), []);
   const left = (await readdir(stateRoot)).filter((name) => ["sessions", "outbox", "transcripts"].includes(name));
   assert.deepEqual(left, []);
 });
 
-// U23（裁定 80 第 6 条）：非交互会话（脚本 / SDK 调宿主）不是他在说话，与子代理同样什么都不送、不召回、不领提醒、不留会话状态：
-// Codex `codex exec` 从转写开头 session_meta 的 source = "exec" 认；Claude Code `claude -p` 从 hook 进程继承的
-// CLAUDE_CODE_ENTRYPOINT = sdk-cli 认
 test("hooks fired for a non-interactive session send nothing and leave no state", async (t) => {
   const service = await fakeService(t, ["codex_rollout", "claude_code"]);
   if (!service) return;
@@ -292,7 +274,6 @@ test("hooks fired for a non-interactive session send nothing and leave no state"
   assert.deepEqual(left, []);
 });
 
-// 转写已不在、outbox 空、过了宽限期的会话状态在 SessionEnd 时删掉
 test("the SessionEnd worker retires idle sessions whose transcript is gone", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const idle = {
@@ -310,7 +291,6 @@ test("the SessionEnd worker retires idle sessions whose transcript is gone", asy
   assert.equal(await readState(stateRoot, "claude-code", "idle-1"), null);
 });
 
-// 关掉之后 hook 什么都不碰，只回宿主一个空的成功
 test("HABITUS_MEMORY_ENABLED=0 makes every hook a no-op", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const transcript = await claudeTranscript(stateRoot);
@@ -324,7 +304,6 @@ test("HABITUS_MEMORY_ENABLED=0 makes every hook a no-op", async (t) => {
   assert.deepEqual((await readdir(stateRoot)).sort(), ["transcript.jsonl"]);
 });
 
-// 超大的 hook 输入整个不读，fail open 并记一笔
 test("hook input over 1 MiB is refused: nothing is captured and the failure is logged", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const transcript = await claudeTranscript(stateRoot);
@@ -339,7 +318,6 @@ test("hook input over 1 MiB is refused: nothing is captured and the failure is l
   assert.equal(events.at(-1).detail, "hook input exceeds 1 MiB");
 });
 
-// B17：配置读不出来（这里是 connection.json 写着 IPv4 映射地址）时还不知道往哪儿写操作日志，hook 照样放行，但要在 stderr 留一行
 test("a hook whose plugin config cannot be read still succeeds and says why on stderr", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const connection = join(stateRoot, "connection.json");
@@ -353,8 +331,6 @@ test("a hook whose plugin config cannot be read still succeeds and says why on s
   assert.deepEqual(await readdir(stateRoot), ["connection.json"]);
 });
 
-// 命令 hook 打不打堆栈与 config.debug 是同一个判断（HABITUS_PLUGIN_DEBUG 只解析一处）：开着的写法（1、2、true…）都打，
-// 0 / off 不打；只有操作日志那一条照常记
 test("a command hook prints the error stack exactly when config.debug is on", async (t) => {
   for (const value of ["1", "2", "true", "0", "off"]) {
     const stateRoot = await temporaryRoot(t);
@@ -369,8 +345,6 @@ test("a command hook prints the error stack exactly when config.debug is on", as
   }
 });
 
-// DeepSeek Harness 没有 SessionEnd：每次 SessionStart 的后台顺带让会话退场。dsh 的会话日志没了、outbox 空、过了宽限期的
-// 会话状态与插件镜像一起删；日志还在的、outbox 还有没送的都留着
 test("a dsh SessionStart worker retires sessions whose session log is gone, together with their mirror", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const dshHome = join(stateRoot, "dsh");
@@ -387,7 +361,6 @@ test("a dsh SessionStart worker retires sessions whose session log is gone, toge
     return directory;
   };
   const env = { HABITUS_URL: UNREACHABLE, HABITUS_PLUGIN_STATE_DIR: stateRoot, DSH_HOME: dshHome, HABITUS_PLUGIN_SESSION_GRACE_HOURS: "1" };
-  // 三个会话各 Stop 一次（服务没起，每个都进 outbox）：gone 之后送空了，unsent 的还在 outbox，alive 的日志还在
   const directories = {};
   for (const id of ["gone", "unsent", "alive"]) {
     directories[id] = await log(id);
@@ -412,8 +385,6 @@ test("a dsh SessionStart worker retires sessions whose session log is gone, toge
   assert.equal(await mirror("alive"), true);
 });
 
-// BUG-06：dsh 前台 UserPromptSubmit 只流式读第 1 行会话头，不解压损坏的第 2 帧也不写镜像；
-// Stop 前后台不会双写重复 seq
 test("a dsh UserPromptSubmit hook only streams line 1 of a zstd log, and Stop never double-mirrors in its worker", { skip: !zlib.zstdCompressSync && "Node without zstd" }, async (t) => {
   const stateRoot = await temporaryRoot(t);
   const dshHome = join(stateRoot, "dsh");
@@ -432,7 +403,6 @@ test("a dsh UserPromptSubmit hook only streams line 1 of a zstd log, and Stop ne
   assert.equal(ops, "");
   assert.deepEqual((await readdir(stateRoot)).filter((name) => ["sessions", "outbox", "transcripts"].includes(name)), []);
 
-  // 前台 stop + 后台 worker 连续执行，镜像里每条 seq 只出现一次
   const mainDir = join(dshHome, "sessions", "--w--", encodeSegment("dsh-dedupe"));
   await mkdir(mainDir, { recursive: true });
   await writeFile(join(mainDir, "session.v1.jsonl.zstd"), zlib.zstdCompressSync(Buffer.from([

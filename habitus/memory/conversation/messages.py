@@ -166,8 +166,6 @@ class _HistoryReference:
 
 @dataclass(frozen=True)
 class _ConversationSealPlan:
-    """在发布前已经由 Conversation 租约保护并完整校验的封存计划。"""
-
     segment: ConversationSegment
     retained_messages: tuple[ConversationMessage, ...]
     encoded_history: bytes
@@ -176,12 +174,7 @@ class _ConversationSealPlan:
 
 @dataclass(frozen=True)
 class ConversationEditorTurn:
-    """一个 History Segment 所在的逻辑轮次：这一轮已封存的各段，加上还在 live 里、没封存的轮尾。
-
-    封存只发生在完整轮次已经进来之后（afterTurn / flush 都要求 live 里每一轮以最终答复收尾），所以一段封存时，它那一轮
-    剩下的消息不在后面的 history 里就在 live 里；中间答复后面还有同轮工具步骤时不在那里切段（``retention.py``
-    ``_safe_boundaries``），这一轮在哪里结束不随之后怎么切段而变。同一轮里每一段的 Job 读到的都是同一整轮。
-    """
+    """一个 History Segment 所在的逻辑轮次：这一轮已封存的各段，加上还在 live 里、没封存的轮尾。"""
 
     segments: tuple[ConversationSegment, ...]
     source_index: int
@@ -576,8 +569,6 @@ class ConversationMessageJournal:
         address: ConversationAddress,
         plan: _ConversationSealPlan,
     ) -> ConversationSealResult:
-        """在第二次状态校验通过后耐久发布 history 并裁剪 live。"""
-
         try:
             created = atomic_create_bytes(
                 self.layout.history_path(address, plan.segment.segment_id),
@@ -883,8 +874,6 @@ class ConversationMessageJournal:
         address: ConversationAddress,
         references: tuple[_HistoryReference, ...],
     ) -> ConversationJournalState:
-        """严格读取游标，并只从新增的连续 History 修复中断封存。"""
-
         state = self._read_state_file(address) or ConversationJournalState.empty(self._source_conversation_id(address))
         if not same_path_identity(
             state.conversation_id,
@@ -913,7 +902,7 @@ class ConversationMessageJournal:
             )
             self._write_state(address, state)
 
-        # 原文按段到期释放（裁定 111），保留下来的段之间可以有空档；最新一段还在时核对它的摘要值
+        # 原文按段到期释放，保留下来的段之间可以有空档；最新一段还在时核对它的摘要值
         retained_latest = next((item for item in references if item.segment_id == state.latest_segment_id), None)
         if retained_latest is not None:
             latest = self.read_segment(address, retained_latest.segment_id)
@@ -1098,8 +1087,6 @@ class ConversationMessageJournal:
         *,
         expected_next: int,
     ) -> tuple[ConversationMessage, ...]:
-        """为一次可能跨多个新 Segment 的重放恢复仍可验证的事实范围。"""
-
         known_by_sequence = {item.sequence: item for item in self._known_tail(latest, live_messages)}
         if batch.start_sequence < expected_next:
             for reference in references:

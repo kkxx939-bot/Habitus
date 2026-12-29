@@ -243,10 +243,6 @@ class ConversationMemoryEnqueuer:
         )
 
     def _complete_staged(self, address: ConversationAddress) -> tuple[tuple[MemoryJob, ...], bool]:
-        """按原边界补完本会话在 history 发布或激活前中断的 STAGED Job，新边界只能接在它们之后；返回激活的 Job 与
-        这一步有没有封过段。重试用尽、还没被认领过的 FAILED Job（人工 ``retry_failed`` 后回到 STAGED）也先按原边界
-        发布 history，但不激活：它照旧等人工处置，重试时 history 已在原边界上，补完能对上。"""
-
         activated: list[MemoryJob] = []
         sealed = False
         for job in self.jobs.list_for_conversation(address):
@@ -297,14 +293,6 @@ class ConversationMemoryEnqueuer:
 def _after_interruption(
     journal: ConversationMessageJournal, address: ConversationAddress, batch: ConversationBatch
 ) -> tuple[ConversationMessage, ...]:
-    """闲置封存补过收尾消息之后（裁定 107），宿主送来的这一批怎么接上：
-
-    - 开头的序号落在系统收尾消息上（插件编好序号、还没送出，会话就闲置封存了）：整批顺延到那一串收尾消息之后；
-    - 系统已经替某个调用补过终态结果、而且补在这一批之前，这一批里它的结果就是迟到的：丢掉、记一条观测，后面的消息
-      顺着补上序号（与切分超长消息重排序号同理，插件以服务端回的下一序号为准）。
-
-    两样都只看盘上已经写下、不会再变的事实（收尾消息在哪），同一份投递重放时判出同一批，入口回执对得上。"""
-
     messages = batch.messages
     live = journal.read_live(address)
     local_calls = {

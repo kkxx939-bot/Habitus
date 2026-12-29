@@ -1,8 +1,3 @@
-"""第二步丙二：盘上布局与读数（预期表 D1、D2、D4、D5，场景 C6）。
-
-改动前应当失败：语义树直接写在 ``<scene_root>/`` 下、物理一支没有语义树与预测层、读数不带支、TODO 还在。
-"""
-
 from __future__ import annotations
 
 from datetime import date, timedelta
@@ -26,7 +21,6 @@ def test_d1_each_branch_has_its_own_scene_and_foresight_directory(tmp_path: Path
         _run(world)
         for lane in ("session", "physical"):
             assert (world.scene(lane) / "generation").is_dir(), f"{lane}: no {world.scene(lane)}/generation"
-        # 预测层这一支的目录只在有东西要写时才建（出口的传输状态、白天记的到线）；那一拍的水位文件裁定 121 删了
         assert files_under(world.foresight("physical")) == []
         left = sorted(name for name in OLD_LAYOUT if (world.scene_root / name).exists())
         assert left == [], f"the scene tree still writes directly under <scene_root>/: {left}"
@@ -43,10 +37,9 @@ def test_d2_the_physical_branch_has_its_own_generation_concepts_and_watermark(
         scene, foresight = world.scene("physical"), world.foresight("physical")
         assert world.marks("physical") == ["2026-04-14", "2026-04-15", "2026-04-16", "2026-04-17"]
         assert (scene / "concepts").is_dir()
-        assert not (scene / "relations").exists()  # 关系表随关系检验删了（预测重做片 2b）
+        assert not (scene / "relations").exists()
         found = files_under(foresight)
-        assert found == [], found  # 不建预期、不写账、不写机会表与单元历史；水位文件随那一拍删了（裁定 121）
-        # 模型队列：今天这一代之后物理一支又来一条还没封口的判断，两支的队列各做各的
+        assert found == [], found
         today = D13 + timedelta(days=4)
         world.deliver(
             {
@@ -64,10 +57,8 @@ def test_d2_the_physical_branch_has_its_own_generation_concepts_and_watermark(
                 ],
             },
             now=at(today, 10, 15),
-        )  # fmt: skip
+        )
         world.drain(at(today, 10, 20))
-        # 物理一支的流水原来只记着先验补问那一项；先验删了（预测重做片 2b），未封口的提前选词也删了（裁定 120），
-        # 这里只守物理一支的东西不进会话一支的流水
         assert not files_under(world.scene("session") / "model_queue") or "p-k" not in texts_under(
             world.scene("session") / "model_queue"
         )

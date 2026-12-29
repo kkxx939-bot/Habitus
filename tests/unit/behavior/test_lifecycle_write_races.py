@@ -1,10 +1,3 @@
-"""生命周期线程与归约线程改写同一份文件（26 号清单 L10.3）："读整份、改、整份写回"的日志，截断与追加交错时
-不许丢掉另一边刚写下的那一笔。
-
-每条用例让截断停在"读完、写回之前"，另一个线程这时去追加；有锁时追加等截断写完再进来，没锁时追加的那一笔被截断写回的
-旧内容盖掉。
-"""
-
 from __future__ import annotations
 
 import threading
@@ -17,7 +10,6 @@ _PAUSE_SECONDS = 0.3
 
 
 def _race(pause_inside, writer) -> None:  # type: ignore[no-untyped-def]
-    """``pause_inside`` 是截断那一边（会在读完之后停住，直到放行）；``writer`` 在它停住时从另一个线程追加。"""
 
     inside, go = threading.Event(), threading.Event()
     errors: list[BaseException] = []
@@ -33,7 +25,7 @@ def _race(pause_inside, writer) -> None:  # type: ignore[no-untyped-def]
     assert inside.wait(2.0)
     second = threading.Thread(target=writer)
     second.start()
-    second.join(_PAUSE_SECONDS)  # 没锁时追加在这段时间里就做完了；有锁时它还在等
+    second.join(_PAUSE_SECONDS)
     go.set()
     first.join(2.0)
     second.join(2.0)

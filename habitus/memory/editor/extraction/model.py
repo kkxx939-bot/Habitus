@@ -164,11 +164,7 @@ class MemoryRetrievalDecision:
 
 @dataclass(frozen=True)
 class MemoryRetrievalFinalDecision(MemoryRetrievalDecision):
-    """检索轮次用完后的结束决策：只能 finish，status 如实记录已读材料是否充分。
-
-    这一轮系统不再执行工具，所以 insufficient 也只是结束检索、按已读到的旧记忆继续，
-    不构成失败。
-    """
+    """检索轮次用完后的结束决策：只能 finish，status 如实记录已读材料是否充分。"""
 
     def _require_valid_combination(self) -> None:
         if self.action is not MemoryRetrievalAction.FINISH:

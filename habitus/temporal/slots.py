@@ -1,7 +1,4 @@
-"""钟面算术的唯一出处（裁定 59）：槽 = 本地时分 // ``slot_minutes``。
-
-用到槽的地方都从这里取，不各写一遍。
-"""
+"""钟面算术的唯一出处：槽 = 本地时分 // ``slot_minutes``。"""
 
 from __future__ import annotations
 

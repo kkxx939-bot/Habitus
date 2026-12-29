@@ -149,11 +149,7 @@ class MemoryRecoveryStore:
         ensure_owner_directory(self.root)
 
     def save(self, document: MemoryDocument, *, saved_at: datetime) -> MemoryRecoveryRecord:
-        """保存待压缩详细基线；相同内容重放不受 saved_at 差异影响。
-
-        活动基线只在它绑定的压缩 L2 仍是当前版本时受保护；L2 已被更高 revision 取代时，
-        该基线已不能恢复（`for_compacted` 与 `restore` 都拒绝），由新一代基线覆盖。
-        """
+        """保存待压缩详细基线；相同内容重放不受 saved_at 差异影响。"""
 
         timestamp = _timestamp(saved_at)
         encoded = self.codec.encode(document)

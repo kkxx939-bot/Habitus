@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -28,6 +30,9 @@ _LOCOMO_TIME_FORMATS = (
     "%I:%M%p on %d %B, %Y",
     "%d %B, %Y",
 )
+LOCOMO_ADVERSARIAL_REFERENCE_ANSWER = (
+    "Not mentioned in the conversation; the question is unanswerable and the model should abstain."
+)
 
 
 def load_locomo(
@@ -37,8 +42,10 @@ def load_locomo(
     question_limit: int | None = None,
     include_adversarial: bool = False,
 ) -> BenchmarkDataset:
-    """直接读取 LoCoMo 原始数据；默认遵循 OpenViking 排除 category=5。"""
+    """直接读取 LoCoMo 原始数据；默认排除 category=5。"""
 
+    if question_limit is not None and question_limit <= 0:
+        raise ValueError("question_limit must be positive")
     raw_samples = read_json_array(path)
     selected = _selected_indices(len(raw_samples), sample_indices)
     samples = tuple(_sample(raw_samples[index], index, question_limit, include_adversarial) for index in selected)
@@ -111,24 +118,17 @@ def _sample(
     raw_questions = list_value(item.get("qa"), f"{sample_id}.qa")
     questions: list[BenchmarkQuestion] = []
     for question_index, raw_question in enumerate(raw_questions):
-        question = object_value(raw_question, f"{sample_id}.qa[{question_index}]")
-        category = question.get("category", "unknown")
-        if str(category) == "5" and not include_adversarial:
-            continue
-        evidence_raw = question.get("evidence", [])
-        evidence = tuple(str(value) for value in list_value(evidence_raw, "LoCoMo evidence"))
-        questions.append(
-            BenchmarkQuestion(
-                question_id=f"q{question_index:04d}",
-                question=text_value(question.get("question"), "LoCoMo question"),
-                reference_answer=text_value(question.get("answer"), "LoCoMo answer"),
-                question_type=f"category_{category}",
-                question_time=sessions[-1].started_at,
-                evidence_refs=evidence,
-                evidence_texts=tuple(evidence_lookup[item] for item in evidence if item in evidence_lookup),
-                metadata={"category": category},
-            )
+        parsed = _parse_question(
+            raw_question,
+            sample_id=sample_id,
+            question_index=question_index,
+            question_time=sessions[-1].started_at,
+            evidence_lookup=evidence_lookup,
+            include_adversarial=include_adversarial,
         )
+        if parsed is None:
+            continue
+        questions.append(parsed)
         if question_limit is not None and len(questions) >= question_limit:
             break
     return BenchmarkSample(
@@ -137,6 +137,60 @@ def _sample(
         sessions=tuple(sessions),
         questions=tuple(questions),
     )
+
+
+def _parse_question(
+    raw_question: object,
+    *,
+    sample_id: str,
+    question_index: int,
+    question_time: datetime,
+    evidence_lookup: Mapping[str, str],
+    include_adversarial: bool,
+) -> BenchmarkQuestion | None:
+    question = object_value(raw_question, f"{sample_id}.qa[{question_index}]")
+    category = question.get("category", "unknown")
+    is_adversarial = str(category) == "5"
+    if is_adversarial and not include_adversarial:
+        return None
+    metadata: dict[str, object] = {"category": category}
+    raw_answer = question.get("answer")
+    if raw_answer is not None:
+        reference_answer = _answer_text(raw_answer, "LoCoMo answer")
+        if is_adversarial and question.get("adversarial_answer") is not None:
+            metadata["adversarial_answer"] = _answer_text(
+                question.get("adversarial_answer"),
+                "LoCoMo adversarial_answer",
+            )
+    elif is_adversarial:
+        adversarial = _answer_text(question.get("adversarial_answer"), "LoCoMo adversarial_answer")
+        reference_answer = LOCOMO_ADVERSARIAL_REFERENCE_ANSWER
+        metadata["unanswerable"] = True
+        metadata["adversarial_answer"] = adversarial
+    else:
+        reference_answer = _answer_text(raw_answer, "LoCoMo answer")
+    evidence_raw = question.get("evidence", [])
+    evidence = tuple(str(value) for value in list_value(evidence_raw, "LoCoMo evidence"))
+    return BenchmarkQuestion(
+        question_id=f"q{question_index:04d}",
+        question=text_value(question.get("question"), "LoCoMo question"),
+        reference_answer=reference_answer,
+        question_type=f"category_{category}",
+        question_time=question_time,
+        evidence_refs=evidence,
+        evidence_texts=tuple(evidence_lookup[item] for item in evidence if item in evidence_lookup),
+        metadata=metadata,
+    )
+
+
+def _answer_text(value: object, label: str) -> str:
+    if type(value) is int:
+        return str(value)
+    if type(value) is float:
+        if not math.isfinite(value):
+            raise ValueError(f"{label} must be finite")
+        return str(value)
+    return text_value(value, label)
 
 
 def _selected_indices(size: int, requested: tuple[int, ...]) -> tuple[int, ...]:
@@ -154,4 +208,4 @@ def _session_number(value: str) -> int:
         raise ValueError(f"invalid LoCoMo session key: {value}") from exc
 
 
-__all__ = ["load_locomo"]
+__all__ = ["LOCOMO_ADVERSARIAL_REFERENCE_ANSWER", "load_locomo"]

@@ -1,5 +1,3 @@
-"""Conversation 消息角色、工具闭合、顺序和序列化的完整契约矩阵。"""
-
 from __future__ import annotations
 
 import math
@@ -568,8 +566,6 @@ def test_message_from_dict_rejects_unknown_enum_values(field: str) -> None:
     ],
 )
 def test_message_from_dict_rejects_wrong_types_read_back(base: str, field: str, bad: object, message: str) -> None:
-    """磁盘读回的消息类型错的字段在 ``from_dict`` 就被拒（W16：类型检查在边界，不靠值对象构造器）。"""
-
     value = (
         _text_message(logical_message_id="logical-1", logical_part_index=0, logical_part_count=2)
         if base == "text"

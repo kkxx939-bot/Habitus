@@ -1,7 +1,3 @@
-"""白天读的"每个词还开着的那一段"（片 4b，``open_segments``）：并成一次只做一遍、各词共用；交回的那一段和直接调
-``cut_word_day(..., closed=False, survival_buckets=table.survival_buckets, advance_progress=True)`` 取最后一段逐项相同，
-它最后一个时刻的把握（含尾生存项）和 ``read_moment`` 的相同。"""
-
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone

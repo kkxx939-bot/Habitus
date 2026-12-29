@@ -1,12 +1,4 @@
-"""顶层 Runtime 管理的生命周期维护 Worker：只管调度、全局 lease、心跳与参与者之间的失败隔离。
-
-两种节奏：``frequent`` 参与者（闲置封存，裁定 107）每 ``frequent_interval_seconds`` 一拍都跑；其余每满
-``maintenance_interval_seconds`` 才随某一拍一起跑（首次也要等满这一个周期）。显式 ``run_once`` 全部都跑。
-
-具体放什么由参与者决定（``infrastructure.lifecycle.LifecycleParticipant``）：memory 的会话链与 L2 维护
-（``runtime/lifecycle_memory.py``）、行为侧 / 语义树 / 预测层 / 会话源的释放，都挂在同一个 Worker 上。
-一个参与者抛错只记进它自己的结果，不打断其余参与者；租约丢失则整轮立即停止。
-"""
+"""顶层 Runtime 管理的生命周期维护 Worker：只管调度、全局 lease、心跳与参与者之间的失败隔离。"""
 
 from __future__ import annotations
 
@@ -113,8 +105,6 @@ class LifecycleMaintenanceCycleResult:
 
 
 class _CycleContext:
-    """交给参与者的一轮上下文。``assert_owned`` 是同步的：参与者在线程里调，或用 ``asyncio.to_thread`` 包一层。"""
-
     def __init__(self, *, now: datetime, token: LockToken, lock_store: LockStore) -> None:
         self._now = now
         self._token = token
@@ -383,8 +373,6 @@ class LifecycleWorker:
         stop: threading.Event,
         loop: asyncio.AbstractEventLoop,
     ) -> None:
-        """在独立线程续租，避免同步文件或 SQLite 操作阻塞事件循环时丢 lease。"""
-
         while not stop.wait(timeout=self.config.heartbeat_interval_seconds):
             try:
                 self.lock_store.renew(token, self.config.lease_ttl_seconds)

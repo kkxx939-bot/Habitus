@@ -1,19 +1,4 @@
-"""白天判交来的机会 → 可取清单里有稳定身份的请求（裁定 133）。
-
-一次机会按\"这一段开段以后\"锚定（``formed_at >= segment_started_at``），不按今天说了几次、不按段号：
-
-1. 这一段里已经说过（流水里有一行到线时刻不早于开段，或有一条已经问到了的领取）：这一段办完了，不挂。
-2. 这一段里有一条仍在活跃租约内、还没问到、没过时限的领取：恰好一条就沿用它（身份、冻结的形成时刻和话、持有人都不动；
-   同日旧格式的身份和迟到事件把段号切开的都这样接上）；不止一条（合并、重切以后归属说不清）这一段先不挂。租约过期仍未
-   问到的不再锁死这一段，落入第 3 步按名额签发新身份，供当前在用的任意宿主领取。
-3. 没有活跃租约内的领取：清单里恰好有一条这一段的、没人领的就沿用它的身份与首次到线锚点（保住原形成时刻与冻结把握，
-   仅刷新时限和话；旧文件缺把握时补填），否则分一个新身份 ``<lane>.<YYYYMMDD>.<词>.r<序号>``（同段已有过期领取时沿用
-   其最早首次到线锚点）。这两种都先看名额：已经说了的 + 租约还在、还没问到的别的领取 + 这一条不能超过一天最多问几次；
-   租约过期还没问到的不占名额。
-
-序号存在 ``outlet/sequences.json``，取它与盘上（清单、领取、流水）已有的最大号再加一，重启、清扫以后也不复用；顺手清掉两天
-以前的键。
-"""
+"""白天判交来的机会 → 可取清单里有稳定身份的请求。"""
 
 from __future__ import annotations
 
@@ -150,8 +135,6 @@ def _resolve(
 
 
 def _first_anchor(mine: Sequence[ClaimRecord], opportunity: OpenOpportunity) -> tuple[datetime, float | None]:
-    """同段历史上已有过期领取时，沿用其最早首次到线的形成时刻与冻结把握；否则用本轮机会。"""
-
     if not mine:
         return opportunity.formed_at, opportunity.confidence
     ordered = sorted(mine, key=lambda item: (item.request.formed_at.astimezone(UTC), item.request.request_id))
@@ -176,8 +159,6 @@ def _allocate(opportunity: OpenOpportunity, counters: dict[str, int], known: Ite
 
 
 def _number(identity: str, prefix: str) -> int | None:
-    """身份里的序号：新格式 ``…r<n>``、同日旧格式 ``…<n>`` 都认，别的给 None。"""
-
     if not identity.startswith(prefix):
         return None
     suffix = identity[len(prefix) :].removeprefix("r")

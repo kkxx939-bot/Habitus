@@ -23,7 +23,7 @@ class MemoryConsistencyState(str, Enum):
     COMMITTED = "committed"
     FAILED = "failed"
     ABANDONED = "abandoned"
-    #: 这一段的输入有问题、跳过了，记不进长期记忆（裁定 108）。终态。
+    #: 这一段的输入有问题、跳过了，记不进长期记忆。终态。
     SKIPPED = "skipped"
     UNKNOWN = "unknown"
 
@@ -90,7 +90,7 @@ class MemoryConsistencyService:
         elif abandonment is not None:
             state = MemoryConsistencyState.ABANDONED
         else:
-            # 任务已过保留期删掉了（没有更长期的记录，裁定 111），看不出当时的结果
+            # 任务已过保留期删掉了（没有更长期的记录），看不出当时的结果
             state = MemoryConsistencyState.UNKNOWN
         return MemoryConsistencySnapshot(
             state=state,

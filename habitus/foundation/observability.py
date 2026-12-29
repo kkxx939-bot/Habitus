@@ -171,10 +171,7 @@ def observe_operation(
     *,
     attributes: Mapping[str, str | int | float | bool] | None = None,
 ) -> Iterator[dict[str, str | int | float | bool]]:
-    """记录一个同步或异步代码块；观察失败不改变代码块结果。
-
-    yield 出的字典供代码块补写只有做完才知道的属性（产出条数等），随事件一起记录。
-    """
+    """记录一个同步或异步代码块；观察失败不改变代码块结果。"""
 
     started = time.monotonic()
     collected: dict[str, str | int | float | bool] = dict(attributes or {})
@@ -197,8 +194,6 @@ def _record_outcome(
     started: float,
     attributes: Mapping[str, str | int | float | bool],
 ) -> None:
-    """事件构造也在保护之内：代码块补写的属性越界只丢这条观察，不改变代码块结果。"""
-
     try:
         event = ObservationEvent(
             category=category,
@@ -221,10 +216,7 @@ def record_observation(
     started: float | None = None,
     attributes: Mapping[str, str | int | float | bool] | None = None,
 ) -> None:
-    """记一条点事件：``started`` 是 ``time.monotonic()`` 读数，缺省记 0 时长。
-
-    事件构造与记录都在保护之内：观测只是旁路，属性越界或后端失败只丢这条观察，不影响业务调用。
-    """
+    """记一条点事件：``started`` 是 ``time.monotonic()`` 读数，缺省记 0 时长。"""
 
     try:
         observer.record(

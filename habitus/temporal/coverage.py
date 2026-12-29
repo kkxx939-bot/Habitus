@@ -1,16 +1,4 @@
-"""观测覆盖：哪些时段我们在看（裁定 59）。密度、日内分布、漏看概率共用这一个分母。
-
-"在看"的口径：从这条 lane 第一条记录那天起、到最后一个已封口的日子，每个日历日都算；扣掉上游明确报的
-空白（"没读懂""错误""未观测"三种都扣；被证伪的已在读序列时作废）；按槽、按比例扣（一个槽被盖住一半，就算半槽在看；
-几段空白重叠时按并集扣）。不按周几分桶。
-
-一整天没记录（``EventSeries.active_days`` 里没有的日子）：算那天没在看（整天覆盖 0，等同上游报了全天「未观测」；裁定 89）。
-两条 lane 同一个规矩：会话 lane 那天没开会话，物理 lane 那天上游一点数据都没送来，都是没在看，
-不能猜他做了没做。
-
-这和语义树的"人在场"（当天有记录的日子里，第一条开始到最后一条结束）不是同一个问题，各用各的名字、不并；只在"一整天没会话"
-这一点上两边同口径（那天不在场 / 没在看）。
-"""
+"""观测覆盖：哪些时段我们在看。"""
 
 from __future__ import annotations
 
@@ -101,8 +89,6 @@ def day_coverage(day: date, gaps: Sequence[SeriesGap], *, slot_minutes: int) -> 
 
 
 def _union(spans: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
-    """重叠的空白并成一段（会话的「没读懂」与物理的「未观测」可以盖住同一段）：同一段时间只扣一次。"""
-
     merged: list[tuple[float, float]] = []
     for start, end in sorted(span for span in spans if span[1] > span[0]):
         if merged and start <= merged[-1][1]:
@@ -113,14 +99,12 @@ def _union(spans: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
 
 
 def blind_days(days: Sequence[OccurrenceDay]) -> frozenset[date]:
-    """这一类只有被提醒之后才做、没有自然发生的那些日子（裁定 54）：不提醒会不会做看不到，对这一类既不算覆盖、也不算命中。"""
+    """这一类只有被提醒之后才做、没有自然发生的那些日子：不提醒会不会做看不到，对这一类既不算覆盖、也不算命中。"""
 
     return frozenset(item.day for item in days if item.natural == 0)
 
 
 def _gaps_by_day(gaps: Iterable[SeriesGap]) -> dict[date, list[SeriesGap]]:
-    """按本地日归并；跨日的空白按天切开（否则次日那半段会整段丢掉）。"""
-
     grouped: dict[date, list[SeriesGap]] = {}
     for gap in gaps:
         day = gap.started_at.date()

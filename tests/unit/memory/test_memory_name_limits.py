@@ -1,9 +1,3 @@
-"""W1 第 4 项 B1：模型写的记忆名字（拼进文件名的字段）有 UTF-8 字节上限。
-
-上限只卡新写入（模型给出的候选）；磁盘上已有的超长旧名照常列出、读出，不让一个旧文件拖垮整棵树。
-超长名字在候选校验这一步就被拒，走"域校验失败 → 把错误发回模型改"的回路，不会落到写盘才 ``OSError``。
-"""
-
 from __future__ import annotations
 
 import json
@@ -35,7 +29,6 @@ from tests.model_helpers import prepare_chat_request
 
 LIMIT = MAX_MEMORY_NAME_UTF8_BYTES
 
-# (输出数组, Schema 字段) —— 每个拼进路径的记忆名字段
 NAME_FIELDS = [
     ("preferences", "topic"),
     ("entities", "category"),
@@ -50,8 +43,6 @@ KIND_OF = {
 
 
 def test_the_limit_leaves_room_for_the_md_suffix_and_the_atomic_temporary_name() -> None:
-    """最长派生单段名是原子写的临时名 ``.{name}.md.{32 hex}.tmp``：比名字多 41 字节，必须放得进 255。"""
-
     assert LIMIT == 200
     assert LIMIT + len(".md") + len(".") + len(".") + 32 + len(".tmp") <= 255
 
@@ -106,9 +97,7 @@ def test_one_byte_over_the_limit_is_rejected_with_field_size_and_limit(output: s
 @pytest.mark.parametrize(
     ("unit", "accepted", "rejected"),
     [
-        # 中文 3 字节：66 个字 + 2 个 a = 200；67 个字 = 201
         ("会", "会" * 66 + "aa", "会" * 67),
-        # emoji 4 字节：50 个 = 200；50 个 + a = 201
         ("😀", "😀" * 50, "😀" * 50 + "a"),
     ],
 )
@@ -122,8 +111,6 @@ def test_multibyte_boundaries_count_bytes_not_characters(unit: str, accepted: st
 
 
 def test_casefold_growth_is_counted_on_the_on_disk_name() -> None:
-    """落盘文件名是归一后的名字：``İ``（2 字节）casefold 成 ``i̇``（3 字节）。原文没超、归一后超了也拒。"""
-
     name = "İ" * 100
     assert len(name.encode("utf-8")) == LIMIT
     with pytest.raises(MemoryCandidateError, match=f"got {LIMIT + 100}"):
@@ -131,9 +118,6 @@ def test_casefold_growth_is_counted_on_the_on_disk_name() -> None:
 
 
 def test_an_old_overlong_memory_on_disk_does_not_break_reading_the_tree(tmp_path: Path) -> None:
-    """读路径宽容：上限只卡模型新给的候选。改动前的代码能写出的最长名字是 214 字节（临时名 214 + 41 = 255），
-    磁盘上已有这样一个旧记忆时，整棵树照样能列出、读出，它自己也读得出。"""
-
     tree = MemoryTree(tmp_path / "memory")
     long_name = _name(214)
     assert len(long_name.encode("utf-8")) > LIMIT
@@ -149,8 +133,6 @@ def test_an_old_overlong_memory_on_disk_does_not_break_reading_the_tree(tmp_path
 
 @dataclass
 class _ScriptedChat:
-    """按次回放模型输出的确定性替身。"""
-
     bodies: list[dict[str, Any]]
     provider_name: str = "test-provider"
     model: str = "test-model"
@@ -165,20 +147,20 @@ class _ScriptedChat:
         body = self.bodies[min(len(self.requests) - 1, len(self.bodies) - 1)]
         return ModelResponse(json.dumps(body, ensure_ascii=False), self.model, self.provider_name, finish_reason="stop")
 
-    async def complete_async(self, request: PreparedChatRequest) -> ModelResponse:  # pragma: no cover
+    async def complete_async(self, request: PreparedChatRequest) -> ModelResponse:
         return self.complete(request)
 
-    def stream(self, request: PreparedChatRequest) -> Iterator[ModelStreamEvent]:  # pragma: no cover
+    def stream(self, request: PreparedChatRequest) -> Iterator[ModelStreamEvent]:
         raise NotImplementedError(request)
 
-    async def stream_async(self, request: PreparedChatRequest) -> AsyncIterator[ModelStreamEvent]:  # pragma: no cover
+    async def stream_async(self, request: PreparedChatRequest) -> AsyncIterator[ModelStreamEvent]:
         raise NotImplementedError(request)
         yield
 
-    def health_check(self) -> dict[str, object]:  # pragma: no cover
+    def health_check(self) -> dict[str, object]:
         return {"ok": True}
 
-    async def aclose(self) -> None:  # pragma: no cover
+    async def aclose(self) -> None:
         return None
 
 
@@ -197,7 +179,7 @@ def _structured(provider: _ScriptedChat, retries: int) -> StructuredChatClient:
 
 
 def test_an_overlong_model_name_goes_back_to_the_model_and_the_correction_succeeds() -> None:
-    overlong = _payload("entities", _item("entities", "name", "很长的实体名" * 12))  # 216 字节
+    overlong = _payload("entities", _item("entities", "name", "很长的实体名" * 12))
     fixed = _payload("entities", _item("entities", "name", "实体名"))
     provider = _ScriptedChat([overlong, fixed])
     result = _structured(provider, retries=1).complete_model("抽取记忆", model_class=MemoryCandidateBatch)

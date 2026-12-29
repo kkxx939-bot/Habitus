@@ -1,5 +1,3 @@
-"""容量快照：落盘、后写覆盖先写、占比只对有上限的读数算。"""
-
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -56,8 +54,6 @@ def test_snapshot_rejects_duplicate_names_and_naive_time() -> None:
     ],
 )
 def test_read_all_rejects_wrong_types_on_disk(tmp_path: Path, count: object, limit: object, message: str) -> None:
-    """落盘快照里类型错的读数在读回解码时就被拒（W16：类型检查在边界，不靠值对象构造器）。"""
-
     store = CapacitySnapshotStore(tmp_path)
     store.publish(CapacitySnapshot("sources", AT, (CapacityReading("envelopes", 1, 2),)))
     path = tmp_path / "lifecycle" / "capacity" / "sources.json"

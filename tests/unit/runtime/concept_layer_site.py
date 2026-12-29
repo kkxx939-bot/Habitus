@@ -1,11 +1,3 @@
-"""概念层只留词表节点（2026-11-14；日历情境预测重做片 2b 删掉）的测试共用现场：一棵真实行为树、一份真实词表、按组合根装好的
-语义树。
-
-只通过会留下来的口子驱动：组合根 ``build_scene_step`` 装语义树、``generate`` 做换代的语义树一步。
-
-``ModelMustNotBeCalled`` 是"被调用就报错"的模型替身：它把每次调用的名字记下来再抛错。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -43,8 +35,6 @@ NOW = datetime(2026, 4, 1, 12, 0, tzinfo=CST)
 
 
 class ModelMustNotBeCalled(StructuredChatClient):
-    """被调用就报错的结构化客户端：先记下这次调用的名字（``name``）再抛。"""
-
     def __init__(self) -> None:
         super().__init__(ChatClient(model_config(), ScriptedProvider([{}])), validation_retries=0)
         self.names: list[str] = []
@@ -67,16 +57,12 @@ class ModelMustNotBeCalled(StructuredChatClient):
 
 
 def example_mapping(tmp_path: Path) -> dict[str, Any]:
-    """example.yaml 原样读进来，存储根换到 ``tmp_path / "data"``。"""
-
     payload: dict[str, Any] = yaml.safe_load(EXAMPLE_CONFIG.read_text(encoding="utf-8"))
     payload["storage"]["root"] = str(tmp_path / "data")
     return payload
 
 
 def scene_config(tmp_path: Path) -> HabitusConfig:
-    """语义树开着、主体是 ``SUBJECT`` 的一份配置（其余全是 example.yaml 的默认）。"""
-
     payload = example_mapping(tmp_path)
     payload["behavior"] = {"primary_subject": SUBJECT}
     payload["scene"] = {"enabled": True}
@@ -84,8 +70,6 @@ def scene_config(tmp_path: Path) -> HabitusConfig:
 
 
 def vocabulary(tmp_path: Path) -> BehaviorKindStore:
-    """一份真实词表（会话 lane 的初始词表）：``CLASSES`` 那三个编号在用（裁定 101；名字、定义取初始词表的）。"""
-
     store = BehaviorKindStore(
         tmp_path / "kinds",
         lane=Lane.SESSION,
@@ -98,8 +82,6 @@ def vocabulary(tmp_path: Path) -> BehaviorKindStore:
 
 
 def scene_run(tmp_path: Path, site: Site) -> SceneStep:
-    """一支语义树，由组合根装（``runtime.scene.build_scene_step``）；日历用 ``LocalCalendar``（只给周几、几号）。"""
-
     config = scene_config(tmp_path)
     run = build_scene_step(
         config,
@@ -113,8 +95,6 @@ def scene_run(tmp_path: Path, site: Site) -> SceneStep:
 
 
 def generate(run: SceneStep, through: date, now: datetime) -> SceneStepReport:
-    """换代的语义树一步，序列截止到 ``through``（``through`` 之前的日子已封口）。"""
-
     return asyncio.run(
         run.generate(series=read_series(run.behavior_tree, cutoff=through), words=run.syncing.catalog.current(), now=now)
     )

@@ -12,7 +12,7 @@ export const hostAdapter = Object.freeze({
   protocol: "opencode",
   requireWorkspaceScope: true,
   isolateReminderBudget: true,
-  // agent 向人提问、等人作答的工具（裁定 64；OpenCode 的 question 工具）
+  // agent 向人提问、等人作答的工具（OpenCode 的 question 工具）
   questionTool: "question",
   renderReminderInstruction: createPathYReminderRenderer({
     questionTool: "question",

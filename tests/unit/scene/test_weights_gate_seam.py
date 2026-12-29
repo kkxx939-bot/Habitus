@@ -1,11 +1,3 @@
-"""比接缝（v3 预测层 + v2 极简门禁）：仓库自己切段、算把握（含全段 6 桶尾生存）、转成门禁"一段的事实"，再一天一天算账，
-和独立洁净室参考实现（``weights_causal_oracle``）在冻结输入 ``{,mixed_}input.json.gz`` 上逐段、逐晚比。
-
-- 原始冻结夹具（``tests/fixtures/scene_weights/*.json.gz``）一字不改；
-- 推到真实下游（无前缀、开关关着）：夹具的事转成序列记录，经真的 ``WeightStore``、``GateStore``、``LaneGate.refresh``
-  一代一代跑，从盘上读回每天的记录，和直接一天一天调 ``settle_day`` 的逐项相同。
-"""
-
 from __future__ import annotations
 
 import gzip
@@ -198,7 +190,7 @@ def _fact_mismatches(prefix: str, day: date) -> tuple[int, int, list[str]]:
 
 
 FULL_SEAM = os.environ.get("HABITUS_FULL_SEAM") == "1"
-MAIN_CHAIN_DAYS = 31  # 含 FIRST_DAY 共 31 个夹具日（前 30 个训练日，2026-03-02..2026-04-06，覆盖已观测到的全部 v3 预测 + v2 门禁状态转移组合）
+MAIN_CHAIN_DAYS = 31
 
 
 def _seam_chain_days(prefix: str) -> list[date]:
@@ -210,7 +202,6 @@ def _seam_fact_days(prefix: str) -> list[date]:
     days = _fixture_days(prefix)
     if prefix != "" or FULL_SEAM:
         return days
-    # 默认覆盖率矩阵：前 30 个训练日（与逐晚链共用缓存）+ 末日成熟历史（全 72 天 88 词满量表）；HABITUS_FULL_SEAM=1 跑全 72 晚
     return [*days[:MAIN_CHAIN_DAYS], days[-1]]
 
 
@@ -379,10 +370,6 @@ def _series(prefix: str) -> tuple[EventSeries, DayTypeCalendar]:
 
 
 def test_the_lane_step_with_real_stores_writes_the_same_records_night_by_night(tmp_path: Path) -> None:
-    """真实落盘验证覆盖冷启动、连日推进、超出 ``fallback_generations=2`` 的淘汰与逐日读回一致（窗口取连续 15 个日历日；
-    上方内存链路在默认覆盖率矩阵中覆盖前 30 个夹具训练日逐晚接缝 + 末日满历史事实对照与全量 27 日 mixed_，全 72 晚逐日接缝由
-    ``HABITUS_FULL_SEAM=1`` 独立 CI 任务在每次推送/PR 全量守护）。"""
-
     prefix = ""
     window = _every_day(prefix)[:15]
     expected = _direct_records(window)

@@ -1,9 +1,3 @@
-"""词表状态的跨进程写（第二步乙修补）：两个进程同时写同一棵树的 ``kinds.state.json``，谁的修改都不丢。
-
-两个写者是会话 lane 选词时建节点、换代里数词表；它们可能在两个进程里（同一个根上开着两个 Runtime）。写入整段持行为根锁库上的
-租约，所以盘上的写入序号正好等于两边写入的次数之和。
-"""
-
 from __future__ import annotations
 
 import json
@@ -52,5 +46,5 @@ def test_a_generation_counting_and_a_turn_growing_in_two_processes_both_land(tmp
     grown, active = state["grown"], state["active"]
     assert isinstance(grown, list) and isinstance(active, list)
     assert sorted(item["name"] for item in grown) == sorted(f"甲{index:02d}号" for index in range(N))
-    assert len(active) == N  # 每一次数词表都多转一个在用的词
+    assert len(active) == N
     assert state["revision"] == N and state["sequence"] == 2 * N

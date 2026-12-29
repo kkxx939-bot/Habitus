@@ -1,5 +1,3 @@
-"""Conversation 原始消息、工具配对和不可变片段测试。"""
-
 from datetime import datetime
 
 import pytest

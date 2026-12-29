@@ -1,5 +1,3 @@
-"""最终身份确定后关系闭包读取与快照冲突场景矩阵。"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -27,8 +25,6 @@ from tests.helpers import codec, document
 
 
 def reader(tmp_path: Path, *documents):
-    """构造真实关系树和快照读取器。"""
-
     tree = MemoryTree(tmp_path / "memory")
     for current in documents:
         tree.write(current)
@@ -36,8 +32,6 @@ def reader(tmp_path: Path, *documents):
 
 
 def linked_documents(*, backlink: bool = True):
-    """构造偏好到 Profile 的稳定双向关系。"""
-
     source_base = document(MemoryKind.PREFERENCE)
     target_base = document(MemoryKind.PROFILE)
     source_uri = MemoryURI.from_address(source_base.address)
@@ -178,7 +172,6 @@ def test_structural_source_disappearance_is_reported_before_planning(tmp_path: P
     _tree, snapshot_reader = reader(tmp_path)
     known = snapshot_reader.read_many((source_uri,))
 
-    # 要删的旧节点在规划前就不见了：照样明确失败，不静默当成没有关联
     with pytest.raises(MemoryRelationIntegrityError, match="does not exist"):
         MemoryRelationReadSetLoader(snapshot_reader).load(known, identities, ())
 
@@ -201,9 +194,6 @@ def test_known_revision_change_is_reported_before_relation_planning(tmp_path: Pa
 
 
 def test_a_one_sided_pair_on_a_deleted_node_is_planned_without_failing(tmp_path: Path) -> None:
-    """关联两边分开写、不保证一致（阶段 3）：要删的节点对邻居只有正向、邻居没记反向，读集照常建、规划照常做，
-    邻居身上没有要清的东西就不写它。"""
-
     source, target, _relation = linked_documents(backlink=False)
     source_uri = MemoryURI.from_address(source.address)
     target_uri = MemoryURI.from_address(target.address)

@@ -1,6 +1,3 @@
-"""提醒出口的取口（裁定 64）：``POST /api/v1/reminders/claim`` 只调 ``Runtime.claim_reminders``；特性名 ``reminders_v1``；
-形状不对、非 loopback、limit 超上限都拒；预测层没开时是空、也不公布 ``reminders_v1``。"""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta, timezone
@@ -59,28 +56,23 @@ def test_the_claim_route_returns_the_outlet_shape_and_advertises_the_feature() -
             "claimed_at": "2026-10-22T15:52:10+08:00",
         }
         runtime.claim_reminders.assert_awaited_once_with(host="codex", session="codex-thread-1", at=AT, limit=3)  # type: ignore[attr-defined]
-        # 形状：宿主名只许小写标识、at 要带时区、limit 有上限、不许多余字段
         for bad in (
             {**body, "host": "Codex Desktop"},
             {**body, "at": "2026-10-22T15:52:10"},
             {**body, "limit": 0},
             {**body, "limit": 21},
-            {**body, "limit": True},  # 布尔不是条数：只在 HTTP 边界拒（strict int），Runtime 内部不再查类型
+            {**body, "limit": True},
             {**body, "extra": 1},
             {**body, "session": " codex-thread-1"},
         ):
             assert client.post("/api/v1/reminders/claim", json=bad).status_code == 400, bad
-        # 没取到：空清单（预测层没开也是这个样子）
         runtime.claim_reminders.return_value = ()  # type: ignore[attr-defined]
         assert client.post("/api/v1/reminders/claim", json=body).json()["result"] == {"reminders": []}
     with TestClient(app, base_url="http://example.com", raise_server_exceptions=False) as client:
-        assert client.post("/api/v1/reminders/claim", json=body).status_code == 400  # 非 loopback 拒
+        assert client.post("/api/v1/reminders/claim", json=body).status_code == 400
 
 
 def test_the_feature_is_advertised_only_while_the_foresight_layer_carries_an_outlet() -> None:
-    """裁定 80 第 1 条：预测层没开时取口恒为空，服务不公布 ``reminders_v1``（插件与 ``habitus doctor`` 据此判"提醒没开"）。
-    走真的 ``Runtime.reminders_enabled`` 与 HTTP 路由。"""
-
     from types import SimpleNamespace
 
     runtime = object.__new__(Runtime)
@@ -96,8 +88,6 @@ def test_the_feature_is_advertised_only_while_the_foresight_layer_carries_an_out
 
 
 def test_the_runtime_refuses_a_non_positive_limit_and_a_naive_moment() -> None:
-    """``Runtime.claim_reminders`` 的闸：limit 是正整数、at 带时区；预测层没装出口时给空。"""
-
     import asyncio
     from types import SimpleNamespace
 
@@ -117,9 +107,6 @@ def test_the_runtime_refuses_a_non_positive_limit_and_a_naive_moment() -> None:
 
 
 def test_a_limit_above_the_configured_cap_is_claimed_up_to_the_cap() -> None:
-    """T10（裁定 75 第 3 条）：宿主要的条数大于本地服务的 ``outlet_claim_limit``（默认 3）时，按这个上限取、照常 200 返回，不拒收。
-    经真实的 HTTP 路由与 ``Runtime.claim_reminders``，出口换成按 limit 给条数的桩。"""
-
     from types import SimpleNamespace
 
     from habitus.config.foresight import ForesightConfig
@@ -139,7 +126,6 @@ def test_a_limit_above_the_configured_cap_is_claimed_up_to_the_cap() -> None:
     runtime = object.__new__(Runtime)
     runtime._state = __import__("habitus.runtime.runtime", fromlist=["RuntimeState"]).RuntimeState.READY  # type: ignore[attr-defined]
     runtime.config = SimpleNamespace(foresight=ForesightConfig())  # type: ignore[assignment]
-    # 取的那一刻再判一次（裁定 104 第 2 条）：这里的判定永远不拦，只考条数上限
     never_hold = SimpleNamespace(for_one_claim=lambda: lambda request, at: False)
     runtime.components = SimpleNamespace(outlet=Outlet(), claim_check=never_hold)  # type: ignore[assignment]
     runtime.conversation_protocols = lambda: ("codex_rollout",)  # type: ignore[method-assign]
@@ -156,9 +142,6 @@ def test_a_limit_above_the_configured_cap_is_claimed_up_to_the_cap() -> None:
 
 
 def test_the_reminder_report_route_and_its_feature_are_gone() -> None:
-    """提醒记录的可见面跟着旧预测层删了（预测重做片 2a）：``GET /api/v1/reminders`` 没有这条路由，``reminders_report_v1`` 不公布；
-    取口 ``reminders_v1`` 照旧按出口在不在公布。"""
-
     from types import SimpleNamespace
 
     runtime = object.__new__(Runtime)

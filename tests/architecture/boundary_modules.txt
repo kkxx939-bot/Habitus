@@ -1,4 +1,4 @@
-# 边界模块登记（W16，用户 2026-11-04 确认）
+# 边界模块登记
 # 只有登记在这里的模块允许做运行时类型检查（isinstance 不通过就 raise）。没登记的模块一律按内部模块算。
 # 路径相对 habitus/。新增边界模块要在这里登记，并在提交说明里写清它接收的是哪一类外部数据。
 
@@ -48,9 +48,9 @@ behavior/schema/validators.py
 behavior/fusion/lanes/session/prompt.py
 behavior/fusion/lanes/session/service.py
 behavior/kinds/calls.py
-# 选词的答复校验（词编号、固定选项、续的记录在不在列表里，词表方案 2026-11-14）
+# 选词的答复校验（词编号、固定选项、续的记录在不在列表里）
 behavior/kinds/pick/picker.py
-# 跨会话同任务线程判同器的答复校验（挂哪一条候选线程，裁定 132 修订 ④）
+# 跨会话同任务线程判同器的答复校验（挂哪一条候选线程）
 behavior/kinds/pick/cross_session.py
 memory/compaction/l2_fields.py
 memory/editor/candidate.py
@@ -166,6 +166,9 @@ infrastructure/store/filesystem/durable_io/atomic_file.py
 infrastructure/store/filesystem/durable_io/common.py
 infrastructure/store/filesystem/durable_io/windows_file.py
 infrastructure/store/filesystem/path_safety.py
-# 一棵 habitus 树的公共层：地址字符串与文件末尾注释是读回的落盘数据（裁定 112）
+# 一棵 habitus 树的公共层：地址字符串与文件末尾注释是读回的落盘数据
 infrastructure/tree/address.py
 infrastructure/tree/envelope.py
+
+# G7 读回落盘：基准清单
+benchmark/persistence.py

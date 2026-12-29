@@ -26,7 +26,6 @@ async function workspace(t) {
   return directory;
 }
 
-// 只有 Codex 与 OpenCode 的小插件源：安装器只关心目录怎么换，不关心插件内容
 async function fakeSource(directory) {
   const source = join(directory, "source");
   await mkdir(join(source, "habitus-memory"), { recursive: true });
@@ -41,7 +40,6 @@ async function fakeSource(directory) {
 
 const REGISTRY = createHarnessRegistry([HARNESS_REGISTRY.resolve("opencode"), HARNESS_REGISTRY.resolve("codex")]);
 
-// 有 codex 命令的假宿主；failOn 里的操作抛错（模拟宿主命令失败）
 class CodexRunner {
   constructor(failOn = null) { this.failOn = failOn; this.marketplaceSource = null; this.installed = false; }
   available(command) { return command === "codex"; }
@@ -76,8 +74,6 @@ async function setup(t) {
   return { directory, source, parent, env, lifecycle };
 }
 
-// ── --root 的安全闸 ─────────────────────────────────────────────────────────────
-
 test("install and update refuse a non-empty --root without a Habitus marker and leave it untouched", async (t) => {
   const { parent, lifecycle } = await setup(t);
   const root = join(parent, "my-notes");
@@ -87,11 +83,10 @@ test("install and update refuse a non-empty --root without a Habitus marker and 
     await assert.rejects(lifecycle({ action, harnesses: [], root }), /not empty and has no Habitus install marker/);
     await assert.rejects(lifecycle({ action, harnesses: [], root, prepareOnly: true }), /not empty and has no Habitus install marker/);
   }
-  // 用户只用默认根，拒绝时不叫他去换 --root（那不是用户选项）
   await assert.rejects(lifecycle({ action: "install", harnesses: [], root }), (error) => /Move it aside/.test(error.message) && !/--root/.test(error.message));
   assert.deepEqual(await readdir(root), ["thesis.txt"]);
   assert.equal(await readFile(join(root, "thesis.txt"), "utf8"), "important\n");
-  assert.deepEqual(await readdir(parent), ["my-notes"]);  // 没有留下暂存或备份
+  assert.deepEqual(await readdir(parent), ["my-notes"]);
   const file = join(parent, "a-file");
   await writeFile(file, "x");
   await assert.rejects(lifecycle({ action: "install", harnesses: [], root: file }), /exists and is not a directory/);
@@ -135,7 +130,6 @@ test("the home directory is never a marketplace root, even when it is empty", as
   const { directory, lifecycle } = await setup(t);
   const home = join(directory, "empty-home");
   await mkdir(home);
-  // os.homedir() 读的是它：POSIX 是 HOME，Windows 是 USERPROFILE
   const variable = process.platform === "win32" ? "USERPROFILE" : "HOME";
   const previous = process.env[variable];
   process.env[variable] = home;
@@ -205,8 +199,6 @@ test("a failed removal restores the registrations it already took away", async (
   assert.ok((await stat(join(root, ".habitus-install.json"))).isFile());
 });
 
-// ── 本机有没有这个宿主（B8）──────────────────────────────────────────────────────────────────────
-
 async function hostsWithoutCommands(t) {
   const directory = await workspace(t);
   const env = { HOME: join(directory, "home") };
@@ -221,10 +213,8 @@ test("a present harness whose command is not on PATH is skipped with the reason;
   assert.equal(byId.opencode.installed, true);
   assert.equal(byId.pi.installed, true);
   assert.equal(byId.dsh.installed, false);
-  // 路径按本平台分隔符显示（Windows 上是 ~\\.dsh）
   assert.equal(byId.dsh.skipped, `本机有 ${join("~", ".dsh")} 但 PATH 上没有 dsh 命令`);
   await assert.rejects(readFile(patchFilePath(HARNESS_REGISTRY.resolve("dsh"), env), "utf8"), /ENOENT/);
-  // 点名要装 dsh 仍然报错
   await assert.rejects(
     executePluginLifecycle({ action: "install", harnesses: ["dsh"], root }, { runner: NO_COMMANDS, env }),
     new RegExp(`dsh CLI is not installed: 本机有 ${escapeRegExp(join("~", ".dsh"))} 但 PATH 上没有 dsh 命令`),
@@ -244,7 +234,6 @@ test("habitus harnesses, plugin status and the installer agree on which harnesse
   assert.deepEqual(present, { codex: false, "claude-code": false, zcode: false, opencode: true, pi: true, dsh: true });
 });
 
-// update 不带 --harness 只重新注册已经注册过的宿主；install 不带 --harness 仍是本机有的全部
 test("update without --harness re-registers only the harnesses already registered", async (t) => {
   const { parent, env, lifecycle } = await setup(t);
   const root = join(parent, "marketplace");
@@ -267,7 +256,6 @@ test("update without --harness re-registers only the harnesses already registere
   assert.ok((await readFile(fileEntryPath(REGISTRY.resolve("opencode"), env), "utf8")).length > 0);
 });
 
-// OpenCode 的配置目录不在、命令也不在时不替它写入口；没有的 Codex 也不报"跳过"
 test("install without --harness leaves harnesses that are not on this machine alone", async (t) => {
   const { parent, env, lifecycle } = await setup(t);
   await rm(join(env.XDG_CONFIG_HOME, "opencode"), { recursive: true });
@@ -282,7 +270,6 @@ test("install without --harness leaves harnesses that are not on this machine al
   await assert.rejects(readFile(fileEntryPath(REGISTRY.resolve("opencode"), env), "utf8"), { code: "ENOENT" });
 });
 
-// 只改了 memory-plugin-shared（还没同步进各插件）时源摘要也要变，doctor 才认得出装着的副本旧了
 test("the source digest changes when only the shared library changes", async (t) => {
   const { source } = await setup(t);
   const before = await sourceDigest(source, REGISTRY);
@@ -291,7 +278,6 @@ test("the source digest changes when only the shared library changes", async (t)
   assert.notEqual(await sourceDigest(source, REGISTRY), before);
 });
 
-// 记下宿主命令的假 Codex：插件可以装着但被停用
 class RecordingCodexRunner extends CodexRunner {
   constructor(failOnce = null) { super(); this.calls = []; this.enabled = true; this.failOnce = failOnce; }
   json(command, args) {
@@ -310,7 +296,6 @@ class RecordingCodexRunner extends CodexRunner {
   }
 }
 
-// Codex 里插件装着但被停用时，install 先卸掉再重新注册，装完是启用的
 test("install re-registers a Codex plugin that is installed but disabled", async (t) => {
   const { parent, lifecycle } = await setup(t);
   const root = join(parent, "marketplace");
@@ -328,7 +313,6 @@ test("install re-registers a Codex plugin that is installed but disabled", async
   assert.equal(runner.enabled, true);
 });
 
-// 原来只登记了 marketplace、没装插件的 Codex，安装失败回滚后仍然没装插件
 test("rolling back a failed install does not add a Codex plugin that was not installed before", async (t) => {
   const { parent, lifecycle } = await setup(t);
   const root = join(parent, "marketplace");
@@ -340,7 +324,6 @@ test("rolling back a failed install does not add a Codex plugin that was not ins
   assert.equal(runner.calls.filter((call) => call.startsWith("plugin add ")).length, 1);
 });
 
-// 宿主列出来但标着没装的，不算已注册
 test("a Codex plugin listed with installed: false is not registered", async (t) => {
   const { parent, lifecycle } = await setup(t);
   const runner = new CodexRunner();
@@ -352,8 +335,6 @@ test("a Codex plugin listed with installed: false is not registered", async (t) 
   assert.equal(status.harnesses[0].installed, false);
 });
 
-// ── dsh 的 home 级 patch ─────────────────────────────────────────────────────────────────────────
-
 async function dshHome(t) {
   const directory = await workspace(t);
   const env = { HOME: join(directory, "home"), DSH_HOME: join(directory, "dsh") };
@@ -363,7 +344,6 @@ async function dshHome(t) {
   return { directory, env, definition, path: patchFilePath(definition, env), runner };
 }
 
-// 去掉受管那段后 patch 里只剩注释，就整份删掉（只剩注释的 patch 会让 dsh 起不来）
 test("removing the dsh entry deletes a patch file that would be left with only comments", async (t) => {
   const { directory, env, definition, path, runner } = await dshHome(t);
   const root = join(directory, "marketplace");
@@ -372,7 +352,6 @@ test("removing the dsh entry deletes a patch file that would be left with only c
   await assert.rejects(readFile(path, "utf8"), { code: "ENOENT" });
 });
 
-// 受管段指向的插件目录没了（根目录删了、换过 --root）算悬空，不算已注册
 test("a dsh patch entry whose plugin directory is gone is dangling, not registered", async (t) => {
   const { directory, env, definition, path, runner } = await dshHome(t);
   await writeFile(path, `${patchBlock(definition, join(directory, "gone"))}\n`);
@@ -381,7 +360,6 @@ test("a dsh patch entry whose plugin directory is gone is dangling, not register
   assert.equal(status.harnesses[0].dangling, true);
 });
 
-// 受管段被人改坏、只剩开始标记时不猜着改，报错让人手动修，文件不动
 test("a dsh patch with a begin marker but no end marker is refused and left as it is", async (t) => {
   const { directory, env, definition, path, runner } = await dshHome(t);
   const broken = `${patchBlock(definition, join(directory, "old")).split("\n").slice(0, -1).join("\n")}\n- name: mine\n`;
@@ -393,8 +371,6 @@ test("a dsh patch with a begin marker but no end marker is refused and left as i
   assert.equal(await readFile(path, "utf8"), broken);
 });
 
-// 入口指向的是以前 --root 装的、已经删掉的副本，
-// 不点名的 update 照样把它重新注册到这次的根
 test("update without --harness re-registers an entry left dangling by a removed earlier --root", async (t) => {
   const { parent, env, lifecycle } = await setup(t);
   const old = join(parent, "old-root");
@@ -409,7 +385,6 @@ test("update without --harness re-registers an entry left dangling by a removed 
   assert.match(await readFile(fileEntryPath(REGISTRY.resolve("opencode"), env), "utf8"), new RegExp(basename(root)));
 });
 
-// 点名的宿主没注册过，update --harness 照样把它装上
 test("update --harness registers the named harness even when it was not registered before", async (t) => {
   const { parent, env, lifecycle } = await setup(t);
   const root = join(parent, "marketplace");
@@ -420,7 +395,6 @@ test("update --harness registers the named harness even when it was not register
   assert.equal((await lifecycle({ action: "status", harnesses: ["opencode"], root }, codex)).harnesses[0].installed, true);
 });
 
-// marketplace 已经登记在这个根、插件没装：install 只补装插件，不先删再加 marketplace
 test("install adds only the plugin when the Codex marketplace is already registered at this root", async (t) => {
   const { parent, lifecycle } = await setup(t);
   const root = join(parent, "marketplace");
@@ -431,7 +405,6 @@ test("install adds only the plugin when the Codex marketplace is already registe
   assert.equal(runner.installed, true);
 });
 
-// Codex 的插件清单里条目没写 installed 时按装着算（只有写明 false 才算没装）
 test("a Codex plugin entry without an installed field counts as installed", async (t) => {
   const { parent, lifecycle } = await setup(t);
   const runner = new CodexRunner();
@@ -442,8 +415,6 @@ test("a Codex plugin entry without an installed field counts as installed", asyn
   const status = await lifecycle({ action: "status", harnesses: ["codex"], root: runner.marketplaceSource }, runner);
   assert.equal(status.harnesses[0].installed, true);
 });
-
-// ── 报错写清卡在哪（W5）────────────────────────────────────────────────────────────────────────────
 
 test("a failed registration names the harness and the step without changing the original message", async (t) => {
   const { parent, lifecycle } = await setup(t);
@@ -468,8 +439,6 @@ test("a registration whose rollback also fails reports the harness left behind",
   const { directory, parent, env } = await setup(t);
   const source = await fakeSource(join(directory, "again"));
   const registry = createHarnessRegistry([HARNESS_REGISTRY.resolve("codex"), HARNESS_REGISTRY.resolve("opencode")]);
-  // codex 原本装着、指向旧目录，这次先改注册成功；OpenCode 的配置目录只读，写入口失败；
-  // 回滚 codex 时要把它指回旧目录，这一步也失败
   const opencodeConfig = join(env.XDG_CONFIG_HOME, "opencode");
   denyWritesSync(opencodeConfig);
   const previous = join(directory, "previous-marketplace");
@@ -499,7 +468,6 @@ test("--verbose adds the stack and the cause chain, and is stripped before the s
   const verbose = formatError("plugin", error, true);
   assert.ok(verbose.includes(error.stack) && verbose.includes(inner.stack), verbose);
   assert.doesNotMatch(verbose, /加 --verbose/);
-  // 位置不限，摘掉后子命令照常解析
   const out = sink();
   assert.equal(await main(["--verbose", "harnesses", "--json"], { stdout: out, stderr: sink(), env: { PATH: "", HOME: "/nonexistent" } }), 0);
   assert.ok(Array.isArray(JSON.parse(out.text()).harnesses));
@@ -519,7 +487,6 @@ test("a plugin copy that cannot be rolled back keeps the original error, still r
   const { parent, lifecycle } = await setup(t);
   const root = join(parent, "marketplace");
   const previous = join(parent, "previous-marketplace");
-  // codex 原本指向旧目录；这次注册失败的同时把根目录的父目录改成只读，插件副本的回滚（删暂存目录）随之失败
   const runner = new CodexRunner();
   runner.marketplaceSource = previous;
   runner.installed = true;
@@ -565,9 +532,6 @@ test("a frozen error passes through atStep unchanged", async () => {
   await assert.rejects(atStep({ action: "x" }, () => { throw frozen; }), (error) => error === frozen);
 });
 
-// 撤回即失败（Windows 真机 bug）：原来判"在源目录外"用的是 path.parse(relation).isAbsolute（parse 没有这个字段，恒 undefined），
-// 只剩 startsWith("..")。Windows 上临时目录在 C:、源码在 D:（CI 的 D:\a\Habitus），relative() 给的是绝对路径，
-// 于是每次 install 都被误拒成"在源目录里面"。盘符语义用 path.win32 在任何平台上验
 test("a marketplace root on another drive than the plugin source is outside it, one inside still is not", () => {
   const source = "D:\\a\\Habitus\\plugins";
   assert.equal(dedicatedRoot("C:\\Users\\张三 李四\\.habitus\\plugin-marketplace", source, win32), "C:\\Users\\张三 李四\\.habitus\\plugin-marketplace");

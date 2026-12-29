@@ -1,5 +1,3 @@
-"""裁定 108：健康检查直接写出给人看的那句话；"要人处理"的改好后试探成功自己消掉。"""
-
 from __future__ import annotations
 
 from habitus.model_client import BRIEFS, CallFailureConfig, ModelErrorKind, ModelQuotaError

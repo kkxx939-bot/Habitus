@@ -1,7 +1,4 @@
-"""定稿日账：派生层（换代）只处理这里记为 closed 的日子；open 是树变了但还没定稿的日子。
-
-哪天能定稿由纯函数 ``closure.plan_closure`` 定，这里只读写账本文件、取那天各条记录的本地偏移。
-"""
+"""定稿日账：派生层（换代）只处理这里记为 closed 的日子；open 是树变了但还没定稿的日子。"""
 
 from __future__ import annotations
 
@@ -50,8 +47,6 @@ class DayClosureLedger:
         return len(plan.closed_now), len(plan.still_open)
 
     def _offsets_of(self, day: date) -> tuple[timedelta, ...]:
-        """那一天各条记录（行为与空白）的本地偏移。"""
-
         offsets = []
         for kind in (BehaviorKind.OCCURRENCE, BehaviorKind.GAP):
             for document in self.tree.read_day(kind, day):

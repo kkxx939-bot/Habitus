@@ -1,4 +1,3 @@
-// doctor 各项检查的判定：哪些情况算失败（✗、退出码 1）、哪些只提示（!）。
 import assert from "node:assert/strict";
 import { appendFile, cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -34,7 +33,6 @@ function service(features = [...FEATURES, "reminders_v1"]) {
   };
 }
 
-// 宿主那几项都换成"通过"，只看要测的那一项
 function doctor(stateRoot, overrides = {}) {
   return runPluginDoctor({ stateRoot }, {
     service: service(),
@@ -50,7 +48,6 @@ function check(report, name) {
   return report.checks.find((item) => item.name === name);
 }
 
-// 一个会话、一条 outbox 条目；change 改条目本身，state 为 null 时不写会话状态
 async function seed(stateRoot, { change = (item) => item, state = {} } = {}) {
   const item = await enqueueDelta(stateRoot, {
     host: HOST, nativeSessionId: "s1", conversationId: "c1", startedOn: "2026-10-22", protocol: "codex_rollout",
@@ -68,8 +65,6 @@ async function seed(stateRoot, { change = (item) => item, state = {} } = {}) {
   }
 }
 
-// outbox 里送不出去的东西要让 doctor 报出来：封住的条目、租约过期的 inflight、读不了的会话状态算失败，
-// 积压超过一天要提示
 test("the doctor fails a blocked item, an expired claim or an unreadable session state, and warns about old backlog", async (t) => {
   const cases = [
     ["blocked", { change: (item) => ({ ...item, status: "blocked", blockedReason: "INVALID_ARGUMENT: nope" }) }, "fail", /blocked_items=1/],
@@ -91,21 +86,17 @@ test("the doctor fails a blocked item, an expired claim or an unreadable session
   }
 });
 
-// 提醒出口不是必需特性，没有就提示一句"只做 memory"
 test("the doctor warns when the service has no reminders and passes when it has", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const without = await doctor(stateRoot, { service: service(FEATURES) });
   assert.equal(check(without, "reminders").status, "warn");
   assert.match(check(without, "reminders").detail, /memory only/);
-  // 服务只在预测层开着时公布 reminders_v1：没有就说提醒没开、怎么开（裁定 80 第 1 条）
   assert.match(check(without, "reminders").detail, /reminders are off: the service's prediction layer is not enabled/);
   assert.match(check(without, "reminders").detail, /foresight\.enabled: true/);
   assert.equal(without.ok, true);
   assert.equal(check(await doctor(stateRoot), "reminders").status, "pass");
 });
 
-// 裁定 80 问题 2：记忆写入在等模型恢复（额度 / 余额、鉴权、断网）不是失败，只提示该看哪里、召回照常；
-// Job 真失败待处置、召回本身不可用仍是失败
 test("the doctor warns while memory writes wait for the model and fails a failed job or a recall outage", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const readiness = (result) => ({ ...service(), ready: async () => ({ ok: true, status: 503, result }) });
@@ -132,7 +123,6 @@ test("the doctor warns while memory writes wait for the model and fails a failed
   assert.doesNotMatch(check(outage, "ready").detail, /recall still works/);
 });
 
-// 插件里 scripts/shared 的副本与 memory-plugin-shared/lib 不一致，宿主跑的是旧代码
 test("the doctor fails when a plugin's copy of the shared library is stale", async (t) => {
   const root = await temporaryRoot(t);
   const copy = join(root, "habitus-memory");
@@ -150,7 +140,6 @@ test("the doctor fails when a plugin's copy of the shared library is stale", asy
   assert.ok((await readFile(join(copy, "scripts", "shared", shared), "utf8")).endsWith("// edited by hand\n"));
 });
 
-// 插件要 Node 18 起（node:test、fetch、AbortController）
 test("the doctor fails on a Node runtime older than 18", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const original = Object.getOwnPropertyDescriptor(process.versions, "node");
@@ -167,8 +156,6 @@ test("the doctor fails on a Node runtime older than 18", async (t) => {
   assert.equal(check(await doctor(stateRoot), "node_runtime").status, "pass");
 });
 
-// 转写读不出来（剥完媒体只剩文字仍超读取额度）的会话没进 outbox，每次 Stop 都照样失败：doctor 要报出是哪个会话、为什么；
-// 调大额度读成功一次之后不再报
 test("the doctor fails a session whose transcript could not be read until a later read succeeds", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const transcript = join(stateRoot, "transcript.jsonl");
@@ -191,8 +178,6 @@ test("the doctor fails a session whose transcript could not be read until a late
   assert.equal(check(await doctor(stateRoot), "capture").status, "pass");
 });
 
-// 裁定 75 第 1 条：一行原样超过读取额度的跳过：采集照常（这一轮其余的记录进 outbox、游标越过它），操作日志记一条，
-// doctor 的 capture 报 warn、写出是哪个会话的第几行；之后再采集同一行不重复记
 test("a transcript line over the read limit is skipped, logged once and named by the doctor while capture goes on", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const transcript = join(stateRoot, "transcript.jsonl");
@@ -226,7 +211,6 @@ test("a transcript line over the read limit is skipped, logged once and named by
   assert.equal((await logged()).length, 1);
 });
 
-// 同一会话接连读不出来，doctor 写的 "since" 是这一串失败的第一次（从那以后一直没读成），最近一次另写
 test("the doctor dates a stuck session from its first failed read, not its latest", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const transcript = join(stateRoot, "transcript.jsonl");
@@ -250,7 +234,6 @@ test("the doctor dates a stuck session from its first failed read, not its lates
   assert.ok(last >= second, `last tried ${last} is the latest failure (after ${second})`);
 });
 
-// 调大额度后读成功了、只是还没有一轮做完（没东西入队），会话也不再算卡住
 test("a successful read clears a stuck session even when no turn is complete yet", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const transcript = join(stateRoot, "transcript.jsonl");
@@ -267,7 +250,6 @@ test("a successful read clears a stuck session even when no turn is complete yet
   assert.equal(check(await doctor(stateRoot), "capture").status, "pass");
 });
 
-// 记进会话状态的原因最多 512 字，状态文件不随错误消息变大
 test("the reason kept for a failed transcript read is bounded to 512 characters", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const adapter = { ...claude, readTranscriptDelta: async () => { throw new Error(`boom ${"x".repeat(4000)}`); } };
@@ -276,7 +258,6 @@ test("the reason kept for a failed transcript read is bounded to 512 characters"
   assert.equal(state.captureFailure.reason.length, 512);
 });
 
-// 读不了的那份跳过，别的卡住的会话照样列出来
 test("an unreadable session state does not hide the other stuck sessions from the doctor", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const adapter = { ...claude, readTranscriptDelta: async () => { throw new Error("cannot read"); } };

@@ -205,8 +205,6 @@ def _initialize(args: argparse.Namespace, values: dict[str, str]) -> int:
 
 
 def _write_plugin_connections(config: HabitusConfig, connections: Sequence[Path], action: str) -> None:
-    """按配置的监听地址写插件的连接文件（``plugin_connection_paths`` 给的那几份）；写不了就一行原因退出，点名哪个目录。"""
-
     from habitus.infrastructure.store.filesystem.path_safety import DurablePathIntegrityError
     from habitus.integrations.local_service.initialization import write_plugin_connection
 
@@ -222,8 +220,6 @@ def _write_plugin_connections(config: HabitusConfig, connections: Sequence[Path]
 
 
 def _path_integrity_reason(exc: BaseException) -> str:
-    """路径完整性错误逐层包装（"不是安全目录" ← "不能穿过符号链接"）：拼成一行，外层在前。"""
-
     from habitus.infrastructure.store.filesystem.path_safety import DurablePathIntegrityError
 
     reasons: list[str] = []
@@ -401,8 +397,6 @@ def _maybe_offer_init(explicit: str | None, values: dict[str, str]) -> bool:
 
 
 def _install_plugins(harnesses: Sequence[str]) -> None:
-    """插件装在 npm 包 ``habitus`` 里：装了就替用户跑 ``habitus plugin install``，没装就说怎么装。"""
-
     command = _npm_habitus()
     arguments = [part for harness in harnesses for part in ("--harness", harness)]
     if command is None:
@@ -417,8 +411,6 @@ def _install_plugins(harnesses: Sequence[str]) -> None:
 
 
 def _npm_habitus() -> str | None:
-    """PATH 上的 ``habitus`` 得是 npm 的那个（Node 脚本）；早先 pip 装的同名 Python 入口可能还留在某个环境里，认不出就当没装。"""
-
     command = shutil.which("habitus")
     if command is None:
         return None
@@ -431,12 +423,7 @@ def _npm_habitus() -> str | None:
 
 
 def _repair_source_outputs(args: argparse.Namespace, values: Mapping[str, str]) -> int:
-    """人工修复同一 Source Consumer 上的多个孤儿 Output。
-
-    这是会删除耐久文件的运维动作，因此必须独占 storage root：先取本地服务实例锁，
-    服务正在运行时直接拒绝，避免在交付进行中把文件删掉。``--dry-run`` 只报告将要
-    保留和删除哪些 Output，不改动任何文件。
-    """
+    """人工修复同一 Source Consumer 上的多个孤儿 Output。"""
 
     import asyncio
 
@@ -502,8 +489,6 @@ def _report_repair_plan(
     source_id: str,
     consumer: ConversationSourceConsumer,
 ) -> int:
-    """只读地报告修复会保留和删除什么；任何不满足前提的情况都如实说明。"""
-
     from habitus.conversation import ConversationSourceError
 
     conversation = runtime.components.conversation
@@ -534,8 +519,6 @@ def _report_repair_plan(
 
 
 def _configure_logging(config: HabitusConfig) -> None:
-    """独立进程的日志：配置里开着就把 JSON 结构化日志写到 stderr（serve 与 doctor 共用）。"""
-
     from habitus.infrastructure.observability import configure_json_logging
 
     if config.observability.logging.enabled:
@@ -543,8 +526,6 @@ def _configure_logging(config: HabitusConfig) -> None:
 
 
 def _serve(values: Mapping[str, str]) -> None:
-    """服务模式才加载可选 HTTP 依赖和重量级组合根；先确认 HTTP extra 已装，再导入 HTTP 应用。"""
-
     try:
         import fastapi  # noqa: F401
         import uvicorn
@@ -604,11 +585,7 @@ def _serve(values: Mapping[str, str]) -> None:
 
 
 class _StartupFailureGuard:
-    """包住 ASGI 应用：启动阶段（实例锁、``runtime.start``）抛出的异常记下来，不让整段栈进日志。
-
-    Starlette 把启动异常的整段 traceback 作为 ``lifespan.startup.failed`` 的消息交给 uvicorn 打出；
-    这里截下那条消息、换成空消息，uvicorn 照常按启动失败退出，原因由 ``_serve`` 写成一行。
-    """
+    """包住 ASGI 应用：启动阶段（实例锁、``runtime.start``）抛出的异常记下来，不让整段栈进日志。"""
 
     def __init__(self, app: ASGIApp) -> None:
         self._app = app
@@ -765,8 +742,6 @@ def _write_doctor(report: object, output: TextIO) -> None:
 
 
 def _source_consumer(value: str) -> str:
-    """``--consumer`` 的取值必须是会话源的一个 Consumer 名；用到这个子命令时才导入会话源。"""
-
     from habitus.conversation import ConversationSourceConsumer
 
     names = tuple(item.value for item in ConversationSourceConsumer)

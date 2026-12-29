@@ -1,10 +1,3 @@
-"""第二步甲：会话 lane 每轮在固定初始词表里选一个词（共享说明 3.1、3.2；预期表 D1、D2、C1–C13、C22、C23）。
-
-全部经组合根装出的会话 lane 走：一轮交给 ``branches.session.fusion.consume``（描述 + 选词），再归约落树，看行为树上落了
-什么 ``kind_token``、序列里有没有它。模型是确定性替身 ``Router``：描述按现行输出形状答，选词按设计的输出形状答。
-旧代码上这些都应当失败：会话 lane 只描述、不选词；``kind_token`` 由归约里的白天归类给。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -45,8 +38,6 @@ WORD_ID = re.compile(r"^[a-z]-k\d{4,}$")
 
 
 def marker(token: str) -> str:
-    """``kind_token`` 是词编号就原样给；是占位标记就给标记名（``s-续话`` → ``续话``）。"""
-
     return token if WORD_ID.match(token) else token.split("-", 1)[1]
 
 
@@ -67,9 +58,6 @@ def site(tmp_path: Path):  # type: ignore[no-untyped-def]
     built.close()
 
 
-# ── D2 / C1：答一个词 ────────────────────────────────────────────────────────
-
-
 def test_c1_a_picked_word_becomes_the_kind_token_and_the_record_is_classified(site: Site) -> None:
     site.record("conv-c1", at(DAY, 9), "帮我写一份本周周报", Word("s-k0002"))
     assert only_occurrence(site)["kind_token"] == "s-k0002"
@@ -79,34 +67,26 @@ def test_c1_a_picked_word_becomes_the_kind_token_and_the_record_is_classified(si
 
 
 def test_d2_the_session_lane_picks_with_the_turn_and_the_reduction_asks_no_model(site: Site) -> None:
-    """选词在 lane 里紧跟描述之后做、结果随判断存；归约对会话的判断不调模型，``kind_token`` 来自判断上存的选词结果。"""
-
     site.router.picks.append(Word("s-k0003"))
     turn = site.turn("conv-d2", at(DAY, 9, 20), "把这个季度的工作写个总结")
     (outcome,) = site.consume(turn)
     assert outcome.disposition is TurnDisposition.RECORDED
     assert (site.router.count("describe"), site.router.count("pick")) == (1, 1)
     before = len(site.router.calls)
-    site.router.pick_default = Word("s-k0005")  # 归约里要是再问一次，就会落成另一个词
+    site.router.pick_default = Word("s-k0005")
     site.reduce()
     asked = [call.kind for call in site.router.calls[before:]]
     assert "pick" not in asked and "classify" not in asked
     assert only_occurrence(site)["kind_token"] == "s-k0003"
 
 
-# ── C2：none ────────────────────────────────────────────────────────────────
-
-
 def test_c2_none_lands_a_not_event_record_outside_the_series(site: Site) -> None:
     site.record("conv-c2", at(DAY, 10), "谢谢，辛苦了", NONE)
-    assert site.router.count("pick") == 1  # 「非事件」由选词答 none 定，不是归约里另问一次
+    assert site.router.count("pick") == 1
     assert marker(str(only_occurrence(site)["kind_token"])) == "非事件"
     series = read_series(site.session.tree, cutoff=NEXT)
     assert series.records == ()
     assert [item.reason for item in series.skipped] == [SkipReason.NOT_EVENT]
-
-
-# ── C3 / C16 一半：续话 ─────────────────────────────────────────────────────
 
 
 def test_c3_continue_lands_a_continuation_outside_the_series_and_leaves_the_record_it_continues_untouched(
@@ -121,18 +101,15 @@ def test_c3_continue_lands_a_continuation_outside_the_series_and_leaves_the_reco
 
     tokens = sorted(marker(str(item["kind_token"])) for item in occurrences(site))
     assert tokens == ["s-k0004", "续话"]
-    assert path.read_bytes() == original  # 被接的那条记录逐字节不变
+    assert path.read_bytes() == original
     series = read_series(site.session.tree, cutoff=NEXT)
     assert [record.kind_token for record in series.records] == ["s-k0004"]
     (skipped,) = series.skipped
-    # 续话有自己的跳过原因，不混成「非事件」或撞车重复
     assert skipped.reason not in (SkipReason.NOT_EVENT, SkipReason.DUPLICATE)
     assert site.router.count("pick") == 2
 
 
 def test_c3b_pick_turn_with_continued_returns_exact_target_without_changing_stored_judgement(site: Site) -> None:
-    """``pick_turn_with_continued`` 精确带出所续记录的原始 token，而落盘判断与原树记录逐字节不变。"""
-
     site.record("conv-c3b", at(DAY, 9), "帮我写一份项目方案", Word("s-k0004"))
     site.record("conv-c3b", at(DAY, 9, 10), "帮我给猫预约绝育手术", MISSING)
     (first_addr,) = [
@@ -142,7 +119,6 @@ def test_c3b_pick_turn_with_continued_returns_exact_target_without_changing_stor
     ]
     original_bytes = site.session.tree.path_for(first_addr).read_bytes()
 
-    # 1. 直接调 WordPicker.pick_turn_with_continued / pick_turn
     site.router.picks.append(Continue(said="帮我写一份项目方案"))
     direct = asyncio.run(
         site.session.picker.pick_turn_with_continued(
@@ -163,7 +139,6 @@ def test_c3b_pick_turn_with_continued_returns_exact_target_without_changing_stor
     )
     assert plain == "s-非事件"
 
-    # 2. 经 SessionLane 消费：outcome 携带瞬态 continued_token，落盘判断绝不持久化该字段，原树文件逐字节不变
     site.router.picks.append(Continue(said="帮我写一份项目方案"))
     turn = site.turn("conv-c3b", at(DAY, 9, 35), "把方案第三节再展开一点")
     (outcome,) = site.consume(turn)
@@ -178,8 +153,6 @@ def test_c3b_pick_turn_with_continued_returns_exact_target_without_changing_stor
 def test_c3c_two_interleaved_picks_on_one_picker_each_return_their_own_continued_target(
     site: Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """同一个 ``WordPicker`` 上两轮并发选词、模型答复交错回来（先问的后答）：各自带出自己续的那一条，不串。"""
-
     site.record("conv-a", at(DAY, 9), "帮我写一份项目方案", Word("s-k0004"))
     site.record("conv-b", at(DAY, 9, 10), "帮我写一份本周周报", Word("s-k0002"))
     router = site.router
@@ -207,7 +180,7 @@ def test_c3c_two_interleaved_picks_on_one_picker_each_return_their_own_continued
         try:
             await asyncio.wait_for(both_entered.wait(), timeout=5.0)
             if first:
-                await asyncio.wait_for(b_finished.wait(), timeout=5.0)  # 先问的那一轮等后问的完成后再答
+                await asyncio.wait_for(b_finished.wait(), timeout=5.0)
             return await original_complete(prepared)
         finally:
             in_flight -= 1
@@ -237,9 +210,6 @@ def test_c3c_two_interleaved_picks_on_one_picker_each_return_their_own_continued
     assert peak == 2 and finished == ["b", "a"]
     assert first == TurnPickResult("s-续话", "s-k0004")
     assert second == TurnPickResult("s-续话", "s-k0002")
-
-
-# ── C4 / C6 / C7 / C8：不合格就重问 ────────────────────────────────────────
 
 
 def test_c4_continue_with_a_number_outside_the_list_is_invalid_and_ends_pending(site: Site) -> None:
@@ -284,9 +254,6 @@ def test_c8_a_domain_heading_is_not_a_word_and_is_asked_again(site: Site) -> Non
     assert only_occurrence(site)["kind_token"] == "s-k0001"
 
 
-# ── C9 / C10：后台通知轮 ───────────────────────────────────────────────────
-
-
 def _woken(site: Site, *, he_speaks: bool):  # type: ignore[no-untyped-def]
     prompt, completion = SessionMessageRole.PROMPT, SessionMessageRole.COMPLETION
     messages = [
@@ -306,7 +273,7 @@ def test_c9_a_wake_up_turn_without_his_words_is_a_not_event_written_by_code_with
     site.router.picks.append(Word("s-k0005"))
     first, woken = _woken(site, he_speaks=False)
     outcomes = site.consume(first, woken)
-    assert (site.router.count("describe"), site.router.count("pick")) == (1, 1)  # 只有第一轮问了模型
+    assert (site.router.count("describe"), site.router.count("pick")) == (1, 1)
     assert outcomes[1].disposition is TurnDisposition.RECORDED
     site.reduce()
     by_start = {
@@ -319,7 +286,6 @@ def test_c9_a_wake_up_turn_without_his_words_is_a_not_event_written_by_code_with
     described = {str(fields["name"]) for fields in by_start.values() if fields is not wake}
     assert wake["name"] not in described and str(wake["name"]).strip()
     assert str(wake["summary"]).strip()
-    # 同一轮重放：认得出写过，不再写、仍不问模型
     calls = len(site.router.calls)
     again = site.consume(first, woken)
     assert {item.disposition for item in again} == {TurnDisposition.ALREADY_RECORDED}
@@ -335,9 +301,6 @@ def test_c10_a_wake_up_turn_where_he_speaks_goes_the_ordinary_way(site: Site) ->
     assert (site.router.count("describe"), site.router.count("pick")) == (2, 2)
 
 
-# ── C11 / C12 / C12b / C13：失败与重做 ────────────────────────────────────
-
-
 def test_c11_an_unavailable_model_while_picking_is_an_error_and_the_retry_redoes_describe_and_pick(
     site: Site,
 ) -> None:
@@ -351,7 +314,6 @@ def test_c11_an_unavailable_model_while_picking_is_an_error_and_the_retry_redoes
     assert (item.kind, item.cause) == (RetryKind.TURN, RetryCause.UNAVAILABLE)
     assert (site.router.count("describe"), site.router.count("pick")) == (1, 1)
 
-    # 密钥错属于"要人处理"：熔断直接打开（裁定 108）；人改好之后到了试探的时候，重试才会真去问模型
     breaker = site.runtime.components.models.chat.breaker
     breaker._monotonic = lambda: time.monotonic() + 86_400.0
     asyncio.run(TurnHandler(site.session.fusion).attempt(item))
@@ -413,9 +375,6 @@ def test_c13_redoing_a_written_turn_asks_no_model_and_writes_nothing_twice(site:
     assert len(occurrences(site)) == 1
 
 
-# ── D1 / C22：提示词里的词表 ───────────────────────────────────────────────
-
-
 def _session_pick_prompt(site: Site) -> str:
     site.record("conv-vocab", at(DAY, 20), "帮我写一份本周周报", Word("s-k0002"))
     (text,) = site.router.texts("pick")
@@ -426,11 +385,11 @@ def test_c22_d1_the_session_vocabulary_block_is_the_initial_279_word_table(site:
     block = vocabulary_block(_session_pick_prompt(site))
     assert block.unparsed == ()
     assert len(block.words) == 279
-    assert block.headings and "文档" in block.headings  # 领域标题行（只分组，不是词）
+    assert block.headings and "文档" in block.headings
     levels = block.levels()
     assert sorted(levels.values()).count(1) == 135 and sorted(levels.values()).count(2) == 144
     ids = [word.id for word in block.words]
-    assert len(set(ids)) == 279  # 编号不重复
+    assert len(set(ids)) == 279
     assert ids == [f"s-k{number:04d}" for number in range(1, 280)] or ids == [str(n) for n in range(1, 280)]
     seen: dict[str, int] = {}
     for word in block.words:
@@ -438,7 +397,6 @@ def test_c22_d1_the_session_vocabulary_block_is_the_initial_279_word_table(site:
         if level == 1:
             assert word.parent_id is None and word.indent == 0
         else:
-            # 第 2 层缩进一级并带"（上级 的下级）"；上级在它前面、层数 = 上级层数 + 1
             assert word.parent_id in seen and seen[word.parent_id] == level - 1
             parent = next(item for item in block.words if item.id == word.parent_id)
             assert word.parent_name == parent.name
@@ -454,18 +412,11 @@ def test_c22_the_session_pick_prompt_keeps_the_fixed_choices_and_the_new_node_se
     text = _session_pick_prompt(site)
     for choice in ('"none"', '"continue"', '"missing"'):
         assert choice in text
-    assert "【新节点：new】" in text  # 二乙加回来（逐字对照见 word_grow/test_prompt.py）
+    assert "【新节点：new】" in text
     assert "【最近的记录】" in text and "【这场对话里之前的几轮】" in text and "【这一轮】" in text
 
 
-# ── C23：最近的记录 ────────────────────────────────────────────────────────
-
-
 def test_c23_recent_records_are_the_last_eight_plus_the_last_three_of_this_conversation(site: Site) -> None:
-    """10 条已有记录，第 2、6、9 条与这一轮同会话：给最近 8 条（3–10）加同会话最近 3 条（2、6、9），去重；
-    分两段——"这场对话里的"（2、6、9）在前按 ``1..3`` 编号供 continue 续接，"别的对话里的"（3、4、5、7、8、10）在后
-    以 ``- `` 列出仅作参考不带编号；第 1 条不在里面。"""
-
     long_said = (
         "请把下面这一大段会议录音整理成要点并按议题分组然后标出每个议题的负责人和截止时间"
         "最后再附一份待办清单发给我看看另外把上周那次评审会的结论也补进去顺便核对一下人名有没有写错"
@@ -484,7 +435,7 @@ def test_c23_recent_records_are_the_last_eight_plus_the_last_three_of_this_conve
     assert len(lines) == 9
     for index, line in zip((2, 6, 9, 3, 4, 5, 7, 8, 10), lines, strict=True):
         assert head_tail_excerpt(said[index], 60) in line
-        assert "写报告" in line  # 归到的词名
+        assert "写报告" in line
     assert not any(said[1] in line for line in lines)
     expected_long = head_tail_excerpt(long_said, 60)
     assert len(expected_long) == 60 and "…" in expected_long
@@ -500,10 +451,6 @@ def test_c23_recent_records_are_the_last_eight_plus_the_last_three_of_this_conve
 def test_c23b_with_nothing_from_this_conversation_yet_cross_conversation_continue_is_rejected(
     tmp_path: Path,
 ) -> None:
-    """这场对话里还没有记录时"这场对话里的"一段写"（还没有）"，"别的对话里的"用 ``- `` 不带编号；
-    即使模型仍幻觉输出 continue 编号，边界校验仍拒绝并重问：
-    ① 重问后改选合法词成功；② 连续 3 次用尽重问落「待定」；③ 已有 1 条本对话记录时越界编号 2 同样被拒。"""
-
     retry_site = Site(tmp_path / "retry-word")
     try:
         retry_site.record("conv-a", at(DAY, 9), "帮我写一份本周周报", Word("s-k0005"))
@@ -530,7 +477,6 @@ def test_c23b_with_nothing_from_this_conversation_yet_cross_conversation_continu
     finally:
         exhaust_site.close()
 
-    # 这场对话自己已有记录（编号 1），别的对话用 `- ` 无编号；模型越界答编号 2 同样被拒并重问
     mixed_site = Site(tmp_path / "mixed-mine-and-other")
     try:
         mixed_site.record("conv-a", at(DAY, 9), "帮我写一份本周周报", Word("s-k0005"))
@@ -549,9 +495,6 @@ def test_c23b_with_nothing_from_this_conversation_yet_cross_conversation_continu
         ]
     finally:
         mixed_site.close()
-
-
-# ── BUG-21①：待定（pending）绝不漏出【最近的记录】 ────────────────────────────
 
 
 def test_bug21_1_select_records_explicitly_blocks_pending_even_with_abnormal_missing_arg() -> None:
@@ -599,9 +542,6 @@ def test_bug21_1_pending_turn_never_leaks_into_recent_records(tmp_path: Path, re
         site.close()
 
 
-# ── BUG-25② + zone 预留：提示词动态反映 max_level / max_name_chars ────────────
-
-
 def test_bug25_2_prompt_reflects_configured_max_level_and_max_name_chars(tmp_path: Path) -> None:
     from habitus.behavior.kinds.ids import Lane
     from habitus.behavior.kinds.pick.prompt import physical_system, session_system
@@ -611,7 +551,6 @@ def test_bug25_2_prompt_reflects_configured_max_level_and_max_name_chars(tmp_pat
     vocab_s = initial_words(Lane.SESSION)
     vocab_p = initial_words(Lane.PHYSICAL)
 
-    # max_level=1, max_name_chars=3：不自相矛盾（不提“四个字左右”）
     for fn, vocab in ((session_system, vocab_s), (physical_system, vocab_p)):
         p1 = fn(vocab, max_level=1, max_name_chars=3)
         assert "词表一共最多 1 层" in p1 and "不能写新节点（new 一律填 null）" in p1
@@ -636,7 +575,6 @@ def test_bug25_2_prompt_reflects_configured_max_level_and_max_name_chars(tmp_pat
         )
         assert "不超过 12 个字" in p5
 
-    # 端到端通过配置透传到 WordPicker -> session_system，并验证 WordPicker.zone 可选参数预留
     site = Site(tmp_path, behavior={"kinds_max_level": 4, "kinds_max_name_chars": 10})
     try:
         site.record("conv-cfg", at(DAY, 9), "帮我写一份本周周报", Word("s-k0002"))

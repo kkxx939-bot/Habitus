@@ -1,5 +1,3 @@
-"""词表测试的共用现场：脚本化模型、按名字作答的选词替身、归约侧的选词一步（裁定 101）。"""
-
 from __future__ import annotations
 
 import json
@@ -28,8 +26,6 @@ NOW = datetime(2026, 10, 5, 12, 0, 0, tzinfo=UTC)
 
 
 class ScriptedProvider:
-    """按脚本回放结构化输出；记录调用次数与每次的用户消息。"""
-
     provider_name = "fake"
     model = "fake-1"
     is_remote = False
@@ -64,19 +60,19 @@ class ScriptedProvider:
             finish_reason="stop",
         )
 
-    def complete(self, request: PreparedChatRequest) -> ModelResponse:  # pragma: no cover
+    def complete(self, request: PreparedChatRequest) -> ModelResponse:
         raise NotImplementedError
 
-    def stream(self, request: PreparedChatRequest) -> Iterator[Any]:  # pragma: no cover
+    def stream(self, request: PreparedChatRequest) -> Iterator[Any]:
         raise NotImplementedError
 
-    def stream_async(self, request: PreparedChatRequest) -> AsyncIterator[Any]:  # pragma: no cover
+    def stream_async(self, request: PreparedChatRequest) -> AsyncIterator[Any]:
         raise NotImplementedError
 
-    def health_check(self) -> Mapping[str, object]:  # pragma: no cover
+    def health_check(self) -> Mapping[str, object]:
         return {}
 
-    async def aclose(self) -> None:  # pragma: no cover
+    async def aclose(self) -> None:
         return None
 
 
@@ -109,8 +105,6 @@ def scripted_caller(
 
 
 def named_words(names: tuple[str, ...], *, lane: Lane = Lane.SESSION) -> Vocabulary:
-    """一份只有这几个第 1 层词的词表（编号按先后从 1 起），代替随代码发布的初始词表给归约侧的测试用。"""
-
     return Vocabulary(
         lane,
         tuple(
@@ -121,9 +115,6 @@ def named_words(names: tuple[str, ...], *, lane: Lane = Lane.SESSION) -> Vocabul
 
 
 class NameMatchingProvider(ScriptedProvider):
-    """选词的确定性假模型（物理 lane 那种一条记录一问）：记录的名字与词表里某个词名逐字相同就答那个词的编号，否则答
-    ``missing``。只认选词提示词的形状（系统消息里【词表】一段的 "编号 名字：定义"，用户消息里【这一段】打头的名字）。"""
-
     def __init__(self) -> None:
         super().__init__([])
 
@@ -153,8 +144,6 @@ def kind_components(
     provider: ScriptedProvider,
     config: BehaviorKindConfig | None = None,
 ) -> KindStamping:
-    """归约侧的选词一步：在 ``names`` 这几个词里选（判断上没带选词结果的才问模型）。"""
-
     resolved = config or BehaviorKindConfig()
     words = named_words(names)
     picker = WordPicker(KindModelCaller(client_for(provider), config=resolved), words, state=HeldVocabulary(words))
@@ -162,8 +151,6 @@ def kind_components(
 
 
 class HeldVocabulary:
-    """进程里的一份词表状态（选词器的 ``state``）：给 ``named_words`` 那种测试词表用，收新节点只改内存。"""
-
     def __init__(self, vocabulary: Vocabulary) -> None:
         self.vocabulary = vocabulary
 

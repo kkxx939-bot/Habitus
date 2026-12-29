@@ -1,13 +1,3 @@
-"""W18 测试用的本机 HTTPS 模型服务与 CONNECT 代理（不连外网）。
-
-- ``HTTPSModelServer``：用 ``tests/fixtures/tls`` 里测试 CA 签发的证书，在 ``127.0.0.1`` 上模拟 OpenAI 兼容的
-  chat（``/chat/completions``、``/models``）。
-  ``connections`` 数的是服务端 accept 到的 TCP 连接（握手之前就计数），用来证明证书不被信任时只发了一次请求。
-- ``ConnectProxy``：只认 ``CONNECT``。``tunnel`` 模式把 ``model.habitus.test:443`` 接到上面的本机服务（客户端不自己
-  解析假主机名，交给代理），``auth`` 模式对每条 CONNECT 回 ``407`` 并带 ``Proxy-Authenticate: NTLM``。
-  ``connects`` 记下收到的每一条 CONNECT 目标。
-"""
-
 from __future__ import annotations
 
 import json
@@ -81,8 +71,6 @@ class _CountingTLSServer(ThreadingHTTPServer):
 
 
 class HTTPSModelServer:
-    """本机 HTTPS 模型服务：``with HTTPSModelServer() as server: server.base_url``。"""
-
     def __init__(self) -> None:
         self._server = _CountingTLSServer()
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
@@ -146,8 +134,6 @@ class _ProxyHandler(socketserver.BaseRequestHandler):
 
 
 def _pipe(client: socket.socket, upstream: socket.socket) -> None:
-    """双向转发到任一侧关闭；隧道里的 TLS 字节原样经过，代理看不到明文。"""
-
     def forward(source: socket.socket, target: socket.socket) -> None:
         try:
             while data := source.recv(65536):
@@ -178,8 +164,6 @@ class _ProxyServer(socketserver.ThreadingTCPServer):
 
 
 class ConnectProxy:
-    """``tunnel``：把 ``host:port`` 的 CONNECT 接到本机地址；``auth``：一律回 407（NTLM）。"""
-
     def __init__(self, *, mode: str = "tunnel", routes: dict[str, tuple[str, int]] | None = None) -> None:
         if mode not in {"tunnel", "auth"}:
             raise ValueError("mode must be tunnel or auth")

@@ -1,40 +1,4 @@
-"""模型队列：换代之外调模型的活都在这里做，一项一项；换代里没有模型调用。
-
-欠账每一轮从盘上现算，不记"做到哪了"的账：关机、杀进程之后不恢复任何队列状态，重起就接着做。一轮按固定先后看各类；
-前一类里有一项没做成，后面的类照做（尽力而为）：
-
-==========  ==========================================  ====================================================
- 类          欠着的判据（全部现读盘）                      一项是什么
-==========  ==========================================  ====================================================
- retry       重试堆里属于还没封口的日子、能重试的项        就近试一遍（``RetryStage.run_once``；会话轮、链各归各的处理器）
- sync        同步到的版本没记、又没有要写的概念            记下同步到的版本（``SyncStage.run``；不调模型）
-==========  ==========================================  ====================================================
-
-retry 之外都是已封口的日子的活：只在"换代的触发条件里除今天的完成标记之外都满足"时才算欠着（``sealed_day``：
-早于这一刻读序列，「未观测」的空白可能还没落树）。sync 排在今天这一代完成之后。换代不等队列，换代先做完、队列后做是允许的。
-物理一支没带选词结果的判断只在归约封口时选一次词（裁定 120），不在这里选。
-
-一项没做成分两种。
-
-不是模型失败的（代码抛了、做完之后判据还说欠着——模型答了但不合格）：按重试账退避（``RetryLedger``），
-队列接着做下一项——账的键带着这一天，下一天重新给机会。锁被另一进程拿着是还没准备好：这一类这一轮到此为止，不算失败。
-认欠账时读盘抛了：这一类这一轮记失败、后面的类照做，这一趟做完再抛出来。
-
-模型调用失败（到达队列的 ``UNREACHABLE_ERRORS`` 那一组，以及出错重试 / 归约报出的"模型用不了"）按全流程统一的三条规则
-（``model_client.errors``，裁定 108）：重试只在模型客户端一层；这一项留着（仍算欠着、不记落盘的重试账），下一轮从盘上
-重新认出来再试。"连着失败整个队列退避"由对话熔断承担（``model_client.breaker``）：熔断开着时这一轮到此为止、``drain``
-直接返回，到试探的时候再做；试探成功就接着做。排在后面的各类也从盘上认一遍"还欠几项"（只认、不做）。
-
-与换代不抢盘：写语义树的那一类活（sync）每一项在语义树写锁之内做（``runtime.scene_lock``）；同一进程的换代在做时（``ModelQueueState.generating``），两项之间先不取下一项，等它
-做完。队列租约包着整趟，换代不拿它。
-
-做到没有欠账：``drain`` 一轮一轮做，直到没有可做的项、或进入整体退避，返回这一趟做了哪些、还欠哪些。常驻 worker
-（``runtime.model_queue_worker``）有活连着做、没活按间隔看。
-
-可查的痕迹：每一项一个 ``model_queue.item`` span（类别、结局、用时；模型调用是它下面的 ``model.call`` 子 span；交给 ``SpanSink``，
-它数出这一项调了几次模型，开了 OTLP 时进 OTel）、一条指标事件、一行本地流水（``<scene_root>/model_queue/<日期>.jsonl``，带信号文字，只在本地）；各类还欠多少、最老一项等了多久、整体退避的
-次数与时长记指标，健康面读 ``ModelQueueState``。
-"""
+"""模型队列：换代之外调模型的活都在这里做，一项一项；换代里没有模型调用。"""
 
 from __future__ import annotations
 
@@ -112,7 +76,7 @@ class ModelQueue:
         if series.tree is not scene.behavior_tree:
             raise ValueError("the model queue must read the scene's behaviour tree")
         self.scene = scene
-        #: 这是哪一支的队列（裁定 102：一支一个队列、一份状态；熔断两支共用，裁定 108；worker 每一轮按支依次做）。
+        #: 这是哪一支的队列（一支一个队列、一份状态；熔断两支共用，worker 每一轮按支依次做）。
         self.lane = lane
         self.today = today
         self.sealed_day = sealed_day
@@ -137,8 +101,6 @@ class ModelQueue:
         #: 各类的欠账怎么从盘上认、一项怎么做（``runtime.model_queue_work``）。
         self.daily = DayWork(state=self.state, retry=retry)
         self.sealed = SceneWork(state=self.state, scene=scene, reader=series, marks=marks)
-
-    # ── 做到没有欠账 ─────────────────────────────────────────────────────────
 
     async def drain(self, *, stop: Callable[[], bool] | None = None) -> DrainReport:
         """做到没有欠账、或进入整体退避为止（``stop`` 为真就在两项之间停下）。返回这一趟做了哪些项、各类还欠着几项、整体退避
@@ -171,8 +133,6 @@ class ModelQueue:
         return None if retry is None else self.clock() + timedelta(seconds=retry)
 
     async def _round(self, done: list[ItemResult], stop: Callable[[], bool]) -> bool:
-        """一轮：从盘上认各类的欠账、按先后一项一项做。返回这一轮有没有做成的项（有就再来一轮：后面的欠账可能变了）。"""
-
         state = self.state
         now = self.clock()
         retry = state.retry_in_seconds()
@@ -213,8 +173,6 @@ class ModelQueue:
         return True
 
     async def _scan(self, category: str, current: Round) -> list[Item]:
-        """认这一类的欠账；读盘抛了（坏文件、缓存不是规范 JSON……）这一类这一轮记失败、报出原因码，后面的类照做。"""
-
         try:
             items = await owed(self.daily, self.sealed, category, current)
         except Exception as exc:  # noqa: BLE001 - 一类认不出欠账不挡后面的类；原因码进状态与健康面
@@ -226,16 +184,11 @@ class ModelQueue:
         return items
 
     async def _halted(self, category: str, current: Round) -> bool:
-        """熔断开了、这一轮中途到此为止：排在后面的各类也从盘上认一遍"还欠几项"再记（只认、不做），换代报告与健康面
-        读到的才是全的。总返回假。"""
-
         for later in CATEGORIES[CATEGORIES.index(category) + 1 :]:
             if later in _UNSEALED_CATEGORIES or current.sealed_day is not None:
                 await self._scan(later, current)
         await asyncio.to_thread(self.recorder.round, self.state, current)
         return False
-
-    # ── 做一项 ───────────────────────────────────────────────────────────────
 
     def _writes(self, item: Item) -> AbstractAsyncContextManager[object]:
         if self.scene_lock is None or item.category not in _SCENE_CATEGORIES:
@@ -243,8 +196,6 @@ class ModelQueue:
         return self.scene_lock.writing()
 
     async def _execute(self, item: Item, current: Round) -> ItemResult:
-        """做一项：一个 span、记结局；没做成按重试账退避。取消（停机超时）原样抛：这一项下次从盘上重新认出来。"""
-
         started_at, started = self.clock(), time.monotonic()
         detail: dict[str, object] = {}
         signals: list[str] = []

@@ -1,5 +1,3 @@
-"""完整 Conversation 经受控检索和一次模型候选生成的解析流程测试。"""
-
 import asyncio
 import json
 from dataclasses import dataclass, field
@@ -88,14 +86,10 @@ def empty_candidates() -> dict[str, object]:
 
 
 def candidate_item(kind: MemoryKind, page_id: int, **controls: object) -> dict[str, object]:
-    """构造一个符合对应记忆 YAML 的结构化候选。"""
-
     return {"page_id": page_id, **memory_fields(kind), **controls}
 
 
 def all_kind_candidates() -> dict[str, object]:
-    """构造覆盖四类记忆且 page_id 唯一的新节点批次。"""
-
     result = empty_candidates()
     result["profile"] = [candidate_item(MemoryKind.PROFILE, 100)]
     result["preferences"] = [candidate_item(MemoryKind.PREFERENCE, 101)]
@@ -127,8 +121,6 @@ def read_more(*uris: str) -> dict[str, object]:
 
 
 def ended_insufficient() -> dict[str, object]:
-    """终轮答复形状：树空、两次列目录都是空的、如实说不足并结束。"""
-
     return {
         "status": "insufficient",
         "action": "finish",
@@ -249,8 +241,6 @@ def test_finish_before_the_final_round_is_not_recorded_as_limit(tmp_path: Path) 
 
 
 def test_read_outside_the_listing_still_fails_instead_of_ending_at_limit(tmp_path: Path) -> None:
-    """读名字清单、列目录结果和一跳关系之外的地址明确失败，不当作在上限处结束。"""
-
     MemoryTree(tmp_path / "memory").write(document(MemoryKind.PROFILE))
     responses = [read_more("habitus://preferences/未列出.md"), ended_insufficient(), empty_candidates()]
     loop = extraction_loop(
@@ -282,8 +272,6 @@ def test_loop_executes_one_list_then_finishes_with_auditable_observation(tmp_pat
 
 
 def test_name_listing_goes_into_the_first_round_and_listed_cards_can_be_read(tmp_path: Path) -> None:
-    """偏好主题与实体名字清单放进第一轮输入；清单里的地址可以一次读进来，读到的成为旧记忆快照。"""
-
     preference = document(MemoryKind.PREFERENCE)
     entity = document(MemoryKind.ENTITY)
     tree = MemoryTree(tmp_path / "memory")
@@ -307,8 +295,6 @@ def _provider(responses: list[dict[str, object]]) -> QueueProvider:
 
 
 def test_source_context_failure_is_sent_back_once_and_the_repaired_batch_is_used(tmp_path: Path) -> None:
-    """裁定 82 第 1 条：来源校验不过，把哪一条、违反什么发回模型改一次；改对了就照改后的写。"""
-
     invalid = empty_candidates()
     invalid["preferences"] = [candidate_item(MemoryKind.PREFERENCE, 1)]
     repaired = empty_candidates()
@@ -329,8 +315,6 @@ def test_source_context_failure_is_sent_back_once_and_the_repaired_batch_is_used
 
 
 def test_source_context_failure_after_repair_drops_only_the_failing_item(tmp_path: Path) -> None:
-    """裁定 82 第 2 条：改一次仍不过只丢那一条（及引用它的关系），同批其余照常规划。"""
-
     batch = empty_candidates()
     batch["preferences"] = [candidate_item(MemoryKind.PREFERENCE, 100)]
     batch["tools"] = [candidate_item(MemoryKind.TOOL, 101)]
@@ -350,8 +334,6 @@ def test_source_context_failure_after_repair_drops_only_the_failing_item(tmp_pat
 
 
 def test_every_candidate_failing_after_repair_leaves_an_empty_batch(tmp_path: Path) -> None:
-    """修补后全部不合格 = 这一批没有可写的候选，按空批正常返回，不判失败。"""
-
     batch = empty_candidates()
     batch["tools"] = [candidate_item(MemoryKind.TOOL, 100)]
     provider = _provider([finish(), batch, batch])
@@ -364,8 +346,6 @@ def test_every_candidate_failing_after_repair_leaves_an_empty_batch(tmp_path: Pa
 
 
 def test_unusable_repair_answer_falls_back_to_the_first_batch_minus_failing_items(tmp_path: Path) -> None:
-    """修补轮的答复用完结构纠错仍不合格：退回第一次的答复，只剔除不合格的条目。"""
-
     batch = empty_candidates()
     batch["preferences"] = [candidate_item(MemoryKind.PREFERENCE, 100)]
     batch["tools"] = [candidate_item(MemoryKind.TOOL, 101)]
@@ -380,9 +360,6 @@ def test_unusable_repair_answer_falls_back_to_the_first_batch_minus_failing_item
 
 
 def test_a_candidate_written_to_an_unread_old_card_is_sent_back_with_that_card_and_updates_it(tmp_path: Path) -> None:
-    """用户 2026-11-23 定：候选写到已有旧卡片的地址、这次又没读过，系统把旧卡片读出来，连同说明交回修补轮改一次；
-    改成复用旧 page_id 就照常更新这张卡片，任务不失败。"""
-
     old = document(MemoryKind.PREFERENCE)
     MemoryTree(tmp_path / "memory").write(old)
     uri = str(MemoryURI.from_address(old.address))
@@ -398,7 +375,7 @@ def test_a_candidate_written_to_an_unread_old_card_is_sent_back_with_that_card_a
     assert result.source_rejections == ()
     assert [mutation.match.status.value for mutation in result.mutations.mutations] == ["existing"]
     repair = provider.requests[-1]
-    payload = json.loads(str(repair.messages[-3].content).split("\n", 1)[1])  # 修补请求带上了补读进来的旧卡片
+    payload = json.loads(str(repair.messages[-3].content).split("\n", 1)[1])
     assert uri in {item["uri"] for item in payload["old_memory_snapshots"]}
     assert f"page_id=100 写到 {uri}，这个地址已有旧卡片" in str(repair.messages[-1].content)
 
@@ -407,8 +384,6 @@ def test_a_candidate_written_to_an_unread_old_card_is_sent_back_with_that_card_a
 def test_a_candidate_still_written_to_an_old_card_after_repair_is_dropped_alone(
     tmp_path: Path, repair_answer: str
 ) -> None:
-    """修补后仍把新 page_id 写到旧卡片的地址（或修补答复不能用）：只剔掉这一条和引用它的关系，同批其余照常。"""
-
     MemoryTree(tmp_path / "memory").write(document(MemoryKind.PREFERENCE))
     first = empty_candidates()
     first["preferences"] = [candidate_item(MemoryKind.PREFERENCE, 100)]
@@ -422,7 +397,6 @@ def test_a_candidate_still_written_to_an_old_card_after_repair_is_dropped_alone(
     assert [candidate.page_id for candidate in result.candidates.iter_candidates()] == [101]
     assert result.candidates.relations == ()
     reasons = [violation.reason for violation in result.source_rejections]
-    # 旧卡片补读进来后，来源校验本身就认出"写到已有记忆却没复用它的 page_id"
     assert "candidate for an existing memory URI must reuse its existing page_id" in reasons
     assert "relation references a dropped memory candidate" in reasons
 
@@ -446,8 +420,6 @@ def test_successful_loop_plans_all_four_memory_kinds_without_writing_tree(tmp_pa
 
 
 class SizedQueueProvider(QueueProvider):
-    """按模型可见文字的字节数估 token 的替身（与真实 Provider 同一估法：字节数 / 3）。"""
-
     @staticmethod
     def prepare(request, *, stream):
         from habitus.model_client import PreparedChatRequest
@@ -475,9 +447,6 @@ def _summaries(source, count: int):
 
 
 def test_the_turn_budget_reserves_the_old_memory_budget_and_counts_the_context_char_bound(tmp_path: Path) -> None:
-    """整轮放不放得下：不带旧记忆与名字清单的两种请求都要放进 max_input_tokens − max_old_memory_tokens − max_listing_tokens；超过 max_context_chars
-    的整轮直接算放不下（按段抽取），不再永久失败。"""
-
     from habitus.memory.editor import MemoryCandidateBatch
 
     material = segment(messages=tool_turn())
@@ -549,7 +518,6 @@ def test_a_turn_part_keeps_the_nearest_earlier_summaries_that_fit(tmp_path: Path
 
     sent = json.loads(str(provider.requests[-1].messages[-1].content).split("\n", 1)[1])
     context = sent["turn_context"]
-    # 舍远留近：离本段最近的两份留下，前面四份与没读到的一段如实计数
     assert [item["segment_id"] for item in context["earlier_segment_summaries"]] == [
         s.segment_id for s in summaries[-2:]
     ]
@@ -559,8 +527,6 @@ def test_a_turn_part_keeps_the_nearest_earlier_summaries_that_fit(tmp_path: Path
 
 
 def test_extraction_material_carries_local_times_with_offset(tmp_path: Path) -> None:
-    """消息时刻按主体所在地的本地时间带偏移给模型（M6）：UTC 08:00 在上海是 16:00+08:00。"""
-
     from zoneinfo import ZoneInfo
 
     provider = QueueProvider([finish(), empty_candidates()])
@@ -585,9 +551,6 @@ def search_more(*keywords: str, directory: str | None = None) -> dict[str, objec
 
 
 def test_a_content_search_returns_matching_cards_with_snippets_and_makes_them_readable(tmp_path: Path) -> None:
-    """用户 2026-11-23 定：提取时可以按词搜卡片内容（字面匹配）。工具卡片不在名字清单里，搜到才能读；
-    返回地址、名字和命中片段，不超过条数上限；没搜到的地址照旧拒读。"""
-
     tree = MemoryTree(tmp_path / "memory")
     for name in ("disk.clean", "disk.scan", "disk.mount"):
         tree.write(
@@ -663,9 +626,6 @@ def test_a_content_search_skips_retired_cards(tmp_path: Path) -> None:
 
 
 def test_bug12b_editor_expands_cold2_baseline_for_prompt_merge_commit_and_noop(tmp_path: Path) -> None:
-    """BUG-12b 回归：Editor 提取 COLD_2 卡片时展开完整恢复基线给 prompt、merge 和提交；
-    更新时保留压缩前未变更细节并推进 rev + 1，无变化判 NOOP；NOOP 伴随只改关联保持压缩态并重绑基线。"""
-
     from datetime import datetime, timedelta
 
     from habitus.infrastructure.store.contracts import PathLock
@@ -765,7 +725,6 @@ def test_bug12b_editor_expands_cold2_baseline_for_prompt_merge_commit_and_noop(t
         )
         return MemoryEditor(extraction_loop=loop, identity_planner=MemoryIdentityPlanner(), writer=writer), provider
 
-    # 场景 1：模型输出与压缩前完整基线一致 -> 判 NOOP，不乱写盘，保持 COLD_2
     noop_batch = empty_candidates()
     noop_batch["entities"] = [{"page_id": 1, **detailed.fields}]
     editor_noop, provider_noop = make_editor([read_more(str(uri)), finish(), noop_batch])
@@ -779,7 +738,6 @@ def test_bug12b_editor_expands_cold2_baseline_for_prompt_merge_commit_and_noop(t
     assert "L0/L1/L2 三层目录树" in snap_view["markdown_body"]
     assert tree.read(detailed.address).metadata.revision == 2
 
-    # 场景 2：NOOP 候选 + 新卡片新增指向它的关联 -> A 走 relation-only 保持盘上压缩态并重绑基线（rev 2 -> 3）
     relink_batch = empty_candidates()
     relink_batch["entities"] = [{"page_id": 1, **detailed.fields}]
     relink_batch["preferences"] = [candidate_item(MemoryKind.PREFERENCE, 100)]
@@ -796,8 +754,6 @@ def test_bug12b_editor_expands_cold2_baseline_for_prompt_merge_commit_and_noop(t
     assert recall.store.read_many((uri,))[0].document_revision == 3
     assert recall.store.read_many((uri,))[0].compacted_at == now
 
-    # 场景 3：模型更新 summary 并省略 PATCH 字段 details -> prompt 保留新 backlink + 展开 details，
-    # merge 保留压缩前 details，CAS 成功写入 rev=4 且保留 backlink，不错误重绑旧基线
     update_batch = empty_candidates()
     update_batch["entities"] = [
         {"page_id": 1, "category": "项目", "name": "Habitus", "summary": "支持冷热展开的个人长期记忆系统。"}
@@ -824,9 +780,6 @@ def test_bug12b_editor_expands_cold2_baseline_for_prompt_merge_commit_and_noop(t
 def test_bug12b_ruling_79b_accepts_preserved_expanded_tool_failure_recovery_and_rejects_fabricated(
     tmp_path: Path,
 ) -> None:
-    """BUG-12b + 裁定 79b：COLD_2 工具卡压缩后删减了 failure_recovery；展开基线后保留原 failure_recovery
-    不误拒，新编造未验证的 failure_recovery 照常拒绝。"""
-
     from habitus.pre.conversation import (
         ConversationMessage,
         ConversationMessageRole,
@@ -854,7 +807,6 @@ def test_bug12b_ruling_79b_accepts_preserved_expanded_tool_failure_recovery_and_
     tree.write(compacted_tool)
     tool_uri = str(MemoryURI.from_address(compacted_tool.address))
 
-    # 本段只有成功调用（没有失败后成功），更新 verification 但原样保留压缩前的 failure_recovery
     base = segment()
     t0 = base.messages[0].occurred_at
     success_only = segment(
@@ -936,9 +888,6 @@ def test_bug12b_ruling_79b_accepts_preserved_expanded_tool_failure_recovery_and_
 def test_bug14_cross_directory_round_robin_prevents_category_starvation_and_lists_omitted_dirs(
     tmp_path: Path,
 ) -> None:
-    """BUG-14 回归：大量 preferences 与 entities/人物 存在时，entities/项目 不在清单里整类饥饿；
-    超限时 _name_listing 明确列出每个省略目录的 URI 与张数；概览更新时间最新的目录优先。"""
-
     from datetime import datetime, timedelta
 
     from habitus.infrastructure.tree.overview import Overview, OverviewCard
@@ -961,7 +910,6 @@ def test_bug14_cross_directory_round_robin_prevents_category_starvation_and_list
             )
         )
 
-    # 给 entities/项目 写最新的 overview 时间，确保目录组按最新卡更新时间降序排列
     t_old = datetime(2026, 7, 1, 8, 0, tzinfo=UTC)
     t_new = t_old + timedelta(days=5)
     project_dir = MemoryDirectory(("entities", "项目"))
@@ -996,20 +944,17 @@ def test_bug14_cross_directory_round_robin_prevents_category_starvation_and_list
     first_payload = json.loads(str(provider.requests[0].messages[-1].content).split("\n", 1)[1])
     listing_text = first_payload["name_listing"]
     lines = listing_text.splitlines()
-    # 第一条即来自最新更新的 entities/项目，且紧随其后跨目录轮询出现 entities/人物 与 preferences
     assert lines[0].startswith("- habitus://entities/项目/项目-00.md")
     shown_body = "\n".join(lines[:-1])
     assert "habitus://entities/项目/" in shown_body
     assert "habitus://entities/人物/" in shown_body
     assert "habitus://preferences/" in shown_body
-    # 末尾省略说明明确写出省略目录 URI 与各自张数
     omitted_line = lines[-1]
     assert "没列出：" in omitted_line
     assert "habitus://preferences " in omitted_line
     assert "habitus://entities/人物 " in omitted_line
     assert "可直接用 memory_list 列对应目录" in omitted_line
 
-    # 当 retriever 的 max_listing_entries 截断时，omitted_by_directory 也经 _fit_initial_context 进入 _name_listing
     from habitus.memory.editor.retrieval import MemoryRetrievalConfig
 
     capped_provider = QueueProvider([finish(), empty_candidates()])
@@ -1033,9 +978,6 @@ def test_bug14_cross_directory_round_robin_prevents_category_starvation_and_list
 
 
 def test_bug14_default_three_iterations_reads_child_entity_after_listing_entities_parent(tmp_path: Path) -> None:
-    """BUG-14 回归：默认 max_retrieval_iterations=3 下，第 1 轮 memory_list(habitus://entities) 一跳暴露子目录卡片，
-    第 2 轮直接 memory_read 目标卡片，第 3 轮 finish，不耗尽动作轮。"""
-
     tree = MemoryTree(tmp_path / "memory")
     for index in range(25):
         tree.write(
@@ -1048,7 +990,6 @@ def test_bug14_default_three_iterations_reads_child_entity_after_listing_entitie
     tree.write(target)
     target_uri = str(MemoryURI.from_address(target.address))
 
-    # 极小 max_listing_tokens 让初始清单截断且不含目标卡，验证默认 3 轮内 list(entities) -> read(child) -> finish
     config = MemoryExtractionConfig(max_listing_tokens=1)
     assert config.max_retrieval_iterations == 3
     provider = QueueProvider([list_more("habitus://entities"), read_more(target_uri), finish(), empty_candidates()])

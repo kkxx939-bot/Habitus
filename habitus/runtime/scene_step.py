@@ -1,18 +1,4 @@
-"""换代里语义树那一步：同步词表（裁定 20）→ 算复现（裁定 59）。
-
-```
-同步词表  这一代在用的词（换代数出来、显式交进来，裁定 101）
-      · 每个在用的词一个行为概念：新在用的生成、改名 / 改定义跟着改、不在用了的停用
-材料      每个在用的词的复现（交给习惯卡片）、这一代的概念集（上下级，交给算权重表）
-```
-
-换代里没有模型调用；模型队列只在"同步到的版本没记、又没有要写的概念"时记下同步到的版本（``syncing.run``）。
-
-读的是这一代的事件序列（``series.reader`` 读一次，组合根交进来）。
-
-失败在哪停：换代里是尽力而为（``generate`` 的 ``failures``）：同步词表没做成按盘上现有的概念集接着算复现。
-纯计算都下沉到线程（``asyncio.to_thread``），循环上只留落盘。
-"""
+"""换代里语义树那一步：同步词表→ 算复现。"""
 
 from __future__ import annotations
 
@@ -37,7 +23,7 @@ class SceneMaterials:
 
     #: 这一代的概念集（同步之后的；同步没做成是盘上现有的那一份）：算权重表从它取上下级，不再自己读盘。
     concepts: ConceptSet
-    #: 每个类的复现规律（裁定 59）。
+    #: 每个类的复现规律。
     recurrences: Mapping[str, Recurrence] = field(default_factory=dict)
 
 
@@ -80,11 +66,7 @@ class SceneStep:
         now: datetime,
         failures: list[tuple[str, BaseException]] | None = None,
     ) -> SceneStepReport:
-        """换代里语义树那一步，没有模型调用：同步词表（概念落盘）→ 材料。``words`` 是这一代在用的词（换代数出来、显式交进来，
-        一代之内下游看到的词表不变）；``now`` 是这一次的时刻；同步词表一个 span（``scene.sync``）。
-
-        ``failures`` 给了就是尽力而为：同步词表抛了，记进 ``failures``（哪一步, 异常）、按盘上现有的概念集接着算材料。
-        不给就照原样往上抛。"""
+        """换代里语义树那一步，没有模型调用：同步词表（概念落盘）→ 材料。"""
 
         if now.utcoffset() is None:
             raise TypeError("now must be a timezone-aware datetime")

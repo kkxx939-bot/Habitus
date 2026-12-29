@@ -61,7 +61,6 @@ async function temporaryRoot(t) {
 test("the reminder block is wrapped like the memory block and stripped by the same receipts", () => {
   const instruction = renderReminderInstruction([REMINDER], "request_user_input");
   assert.match(instruction, /不是用户说的话/);
-  // 办完再问：先办完这一轮的事，这一轮要办的就是这件事或已经做了的不问
   assert.match(instruction, /先照常办完用户这一轮让你做的事/);
   assert.match(instruction, /对下面这件事/);
   assert.match(instruction, /① 用户这一轮让你做的事里，包不包含这一件？/);
@@ -71,7 +70,6 @@ test("the reminder block is wrapped like the memory block and stripped by the sa
   assert.match(instruction, /request_user_input/);
   assert.match(instruction, /『周四下午你一般会写周报，这周的还没写。』/);
   assert.match(instruction, /现在就做 \/ 这次不用 \/ 知道了 \/ 已经做过了/);
-  // 选项个数不写死在话术里：给的是服务端带来的全部选项（裁定 91 第 3 条②加了第四个）
   assert.match(instruction, /给下面列出的全部选项/);
   assert.equal(instruction.includes("三个选项"), false);
   const block = createContextInjection(instruction, "2".repeat(32), "habitus-reminder");
@@ -84,11 +82,9 @@ test("the reminder block is wrapped like the memory block and stripped by the sa
   assert.equal(stripped.removed, true);
   assert.equal(stripped.value, "他说的话\n\n\n后面的话");
   assert.throws(() => createContextInjection("x", "3".repeat(32), "habitus-other"), /unknown/);
-  // 两条提醒：一件一件看、按顺序
   const two = renderReminderInstruction([REMINDER, { ...REMINDER, request_id: "e2", text: "账还没对。" }], "AskUserQuestion");
   assert.match(two, /这 2 件事（一件一件看，按顺序）/);
   assert.match(two, /2\. 『账还没对。』/);
-  // 措辞是对着真实模型对照定下的，整段逐字钉住（一条 / 两条 / 没给工具名）
   const body = (what, tool) => [
     `Habitus 的提醒，不是用户说的话。先照常办完用户这一轮让你做的事。全部办完以后，对下面${what}，每一件依次回答：`,
     "① 用户这一轮让你做的事里，包不包含这一件？",
@@ -111,22 +107,18 @@ test("claiming asks the service with the conversation identity, dedupes repeats 
   const first = await core.claimReminders(adapter(), input);
   assert.equal(first.length, 1);
   assert.equal(remote.calls[0].host, "codex");
-  assert.equal(remote.calls[0].session, "codex-thread-1"); // 与送转写时的 conversation_id 同一个身份
+  assert.equal(remote.calls[0].session, "codex-thread-1");
   assert.equal(remote.calls[0].limit, 3);
   assert.match(remote.calls[0].at, /^\d{4}-\d{2}-\d{2}T.*Z$/);
   const state = await readState(stateRoot, "codex", "thread-1");
   assert.deepEqual(state.remindersClaimed, [{ request_id: "e1", claimed_at: REMINDER.claimed_at }]);
-  // 租约内重取：服务返回同一条（claimed_at 不变）→ 注入过了，不再注入
   assert.deepEqual(await core.claimReminders(adapter(), input), []);
-  // 放回之后再取到：claimed_at 变了，是新的一次
   remote.claimReminders = async () => ({ ok: true, result: { reminders: [{ ...REMINDER, claimed_at: "2026-10-22T16:30:00+08:00" }] } });
   assert.equal((await core.claimReminders(adapter(), input)).length, 1);
-  // 失败、超时、形状不对：当这一轮没有提醒
   remote.claimReminders = async () => ({ ok: false, status: 0, retryable: true, error: "timeout" });
   assert.deepEqual(await core.claimReminders(adapter(), input), []);
   remote.claimReminders = async () => ({ ok: true, result: { reminders: [{ nope: true }] } });
   assert.deepEqual(await core.claimReminders(adapter(), input), []);
-  // 没有人说的话（空提示）不取
   assert.deepEqual(await core.claimReminders(adapter(), { session_id: "thread-1", prompt: "" }), []);
 });
 
@@ -150,7 +142,6 @@ test("a batch containing a fresh reminder alongside a previously claimed one ded
   const input = { session_id: "mixed-batch", prompt: "帮我看看" };
 
   assert.deepEqual((await core.claimReminders(adapter(), input)).map((item) => item.request_id), ["e1"]);
-  // 服务端同批返回 [新条 e2, 旧条 e1(claimed_at 相同)]：去重旧条，仅注入新条 e2
   assert.deepEqual((await core.claimReminders(adapter(), input)).map((item) => item.request_id), ["e2"]);
   assert.deepEqual(await core.claimReminders(adapter(), input), []);
   const state = await readState(stateRoot, "codex", "mixed-batch");
@@ -218,7 +209,7 @@ test("real Codex hook process injects the reminder block after the memory block 
   const memoryAt = context.indexOf("<habitus-memory-context");
   const reminderAt = context.indexOf("<habitus-reminder receipt=");
   assert.ok(memoryAt >= 0 && reminderAt > memoryAt);
-  assert.match(context, /\\u8fd9\\u6b21\\u4e0d\\u7528|这次不用/); // 块里的 JSON 载荷带着选项
+  assert.match(context, /\\u8fd9\\u6b21\\u4e0d\\u7528|这次不用/);
   assert.equal(claimBody.session, "codex-hook-reminder");
   assert.match(codex.questionTool, /request_user_input/);
   const stateFiles = await readdir(join(stateRoot, "sessions", "codex"));
@@ -227,7 +218,6 @@ test("real Codex hook process injects the reminder block after the memory block 
   assert.equal(state.remindersClaimed.length, 1);
 });
 
-// 假的 fetch：routes 里有的路径照常回话，其余接了不回（直到客户端自己按超时放弃）
 function fetchStub(routes) {
   const urls = [];
   const fetchImpl = (url, init) => {
@@ -253,16 +243,14 @@ async function promptCore(t, routes, env = {}) {
 
 const CAPABILITIES = { api_version: "1.0", service_version: "test", protocols: ["codex_rollout"], features: [...FEATURES, "reminders_v1"] };
 
-// B6：服务接了连接不回话时，UserPromptSubmit 原先先后问两次 capabilities、各等 15 s（30.1 s，撞上 hooks.json 的 30 s）
 test("a service that never answers costs the prompt one capabilities request, inside the prompt budget", { timeout: 10_000 }, async (t) => {
   const { config, core, urls } = await promptCore(t, {}, { HABITUS_PLUGIN_PROMPT_BUDGET_MS: "1500" });
-  assert.equal(config.timeoutMs, 15_000); // 后台路径的超时不变，预算只管这一路
+  assert.equal(config.timeoutMs, 15_000);
   const started = Date.now();
   const injection = await promptInjection(core, adapter(), { session_id: "hung", prompt: "你好" }, { config, hook: "user-prompt" });
   const elapsed = Date.now() - started;
   assert.equal(injection, "");
   assert.deepEqual(urls, ["/api/v1/capabilities"]);
-  // 预算管的是等服务的时间；另留 1 s 给本地的会话锁与写回执（修复前这里是 30 s）
   assert.ok(elapsed < 1500 + 1000, `user-prompt path took ${elapsed} ms, budget 1500 ms`);
 });
 
@@ -286,14 +274,12 @@ test("the default prompt budget leaves room inside every UserPromptSubmit hook t
     const manifest = JSON.parse(await readFile(join(PLUGINS_ROOT, plugin, "hooks", "hooks.json"), "utf8"));
     for (const entry of manifest.hooks.UserPromptSubmit) {
       for (const hook of entry.hooks) {
-        // 留 5 s 给 node 起进程、会话锁与写回执
         assert.ok(budget + 5_000 <= hook.timeout * 1000, `${plugin}: budget ${budget} ms vs hook timeout ${hook.timeout} s`);
       }
     }
   }
 });
 
-// 一次取几条由 HABITUS_PLUGIN_REMINDER_LIMIT 定
 test("claiming asks for as many reminders as the configuration allows", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const remote = service();
@@ -303,7 +289,6 @@ test("claiming asks for as many reminders as the configuration allows", async (t
   assert.equal(remote.calls[0].limit, 5);
 });
 
-// 一轮取到几条，几条都记下；租约内服务把它们原样再给一次，一条也不再注入。去重记录有上限（64 条）
 test("every reminder injected is remembered for dedupe, up to the kept window", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const two = [REMINDER, { ...REMINDER, request_id: "e2", text: "账还没对。" }];
@@ -322,8 +307,6 @@ test("every reminder injected is remembered for dedupe, up to the kept window", 
   assert.equal(kept.at(-1).request_id, "r70");
 });
 
-// 召回 / 取提醒没成而没抛异常的（连不上、未就绪、非 2xx）也各记一条操作日志、带原因；同一会话接连同一原因只记第一次，
-// 原因变了、隔了一小时、或这一环节成过一次之后再出错，照常记
 async function operations(stateRoot) {
   try {
     return (await readFile(join(stateRoot, "logs", "operations.jsonl"), "utf8")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
@@ -374,8 +357,6 @@ test("recall and reminder failures that do not throw are logged with their reaso
   assert.deepEqual((await logged()).slice(5), ["recall:request_failed", "claim_reminders:request_failed"]);
 });
 
-// 裁定 75 第 3 条：服务回的 retryable 照记进操作日志——请求被拒、不可重试（400 INVALID_ARGUMENT）记成 false，
-// 服务说可重试的（500）记成 true；不是写死的 true
 test("a failed prompt-time request is logged with the retryable the service answered", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const config = { stateRoot, timeoutMs: 1000, promptBudgetMs: 5000, reminderTimeoutMs: 500, operationLogMaxBytes: 1 << 20, operationLogKeep: 2 };
@@ -396,8 +377,6 @@ test("a failed prompt-time request is logged with the retryable the service answ
   ]);
 });
 
-// 经真实 HTTP 与真实客户端，每个请求都把"连不上、不回话"（status 0）与"回了非 2xx"分开记：
-// capabilities、ready、recall、取提醒同一个口径；服务没有 reminders_v1 不算取提醒失败
 test("every prompt-time request tells an unreachable or silent service apart from one that answers with an error", async (t) => {
   const stateRoot = await temporaryRoot(t);
   let behaviour = {};
@@ -406,7 +385,7 @@ test("every prompt-time request tells an unreachable or silent service apart fro
     request.resume();
     request.on("end", () => {
       const mode = behaviour[request.url] ?? "ok";
-      if (mode === "silent") return; // 接了连接不回话：等客户端超时
+      if (mode === "silent") return;
       if (mode === "500") {
         response.writeHead(500, { "Content-Type": "application/json" });
         response.end(JSON.stringify({ status: "error", error: { code: "INTERNAL", message: "boom", retryable: true } }));
@@ -450,7 +429,6 @@ test("every prompt-time request tells an unreachable or silent service apart fro
   assert.deepEqual(await failures({ "/ready": "silent" }), ["recall:service_unavailable"]);
   assert.deepEqual(await failures({ "/api/v1/capabilities": "500" }), ["recall:request_failed", "claim_reminders:request_failed"]);
   assert.deepEqual(await failures({ "/api/v1/capabilities": "no-reminders" }), []);
-  // 不回话的那一条不写成 "HTTP 0"
   behaviour = silent;
   const turn = core.beginPrompt();
   await core.claimReminders(adapter(), { session_id: "s", prompt: "你好" }, turn);
@@ -472,8 +450,6 @@ test("the same failure reason is logged again once an hour has passed", async (t
   assert.equal(REPEAT_RELOG_MS, 60 * 60 * 1000);
 });
 
-// capabilities 一问就用完了这一轮的预算，后面的 ready、recall、取提醒一个都不发，
-// 两个环节各记一条"预算用完"
 test("once the prompt budget is spent, no further request goes out and both stages say so", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const config = { stateRoot, timeoutMs: 1000, promptBudgetMs: 200, reminderTimeoutMs: 100, operationLogMaxBytes: 1 << 20, operationLogKeep: 2 };
@@ -497,7 +473,6 @@ test("once the prompt budget is spent, no further request goes out and both stag
   ]);
 });
 
-// 文档两份（docs/plugins-and-cli*.md）写的超时与预算默认值就是插件实际用的
 test("the timeout and budget defaults the docs give are the ones the plugin uses", async () => {
   const defaults = loadPluginConfig({});
   const expected = {
@@ -516,8 +491,6 @@ test("the timeout and budget defaults the docs give are the ones the plugin uses
   assert.equal(defaults.promptBudgetMs, 20_000);
 });
 
-// README：注入的内容不会被当成你说的话送回服务。读转写一直失败（一轮的文字超过读取额度）期间召回、取提醒照常注入；
-// 这些块的回执一条不丢（超过常驻窗口 INJECTION_RECEIPTS_KEPT 也不丢），调大额度读成之后一个注入块都不进 outbox，回执再收回到窗口上限
 test("blocks injected while the transcript keeps failing to read are all stripped once it reads again", async (t) => {
   assert.ok(INJECTION_RECEIPTS_KEPT >= 256, `expected expanded receipt window, got ${INJECTION_RECEIPTS_KEPT}`);
   const stateRoot = await temporaryRoot(t);
@@ -555,8 +528,6 @@ test("blocks injected while the transcript keeps failing to read are all strippe
   assert.equal((await readState(stateRoot, "codex", "s16")).pendingInjectionNonces, undefined);
 });
 
-// BUG-19：即使没有 captureFailure（例如连续很多轮尚未完结或 Stop 未消费游标），未消费回执也绑定消费水位一条不丢，
-// 避免 >16 轮未消费就把早期 <habitus-reminder> 回执挤掉导致回流成用户原话
 test("unconsumed injection receipts are retained past the kept window until capture advances the cursor", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const transcript = join(stateRoot, "rollout.jsonl");
@@ -582,14 +553,12 @@ test("unconsumed injection receipts are retained past the kept window until capt
     const injection = await promptInjection(core, codex, { ...input, prompt: `prompt-${index}` }, { config, hook: "user-prompt" });
     await appendFile(transcript, message("user", injection) + message("user", `prompt-${index}`));
   }
-  // 还没有 final_answer，enqueueCapture 游标不前进：未消费回执一条都不能丢
   await core.enqueueCapture(codex, input);
   const beforeFinish = await readState(stateRoot, "codex", "uncaptured-many");
   assert.equal(beforeFinish.captureFailure, undefined);
   assert.equal(beforeFinish.injectionReceipts.length, rounds * 2);
   assert.equal(beforeFinish.pendingInjectionNonces.length, rounds * 2);
 
-  // 现在这批轮次终于收口：所有注入块（包括最早第 0 轮的 <habitus-reminder>）全部被剥离，不回流成用户原话
   await appendFile(transcript, message("assistant", "全部办完了", { phase: "final_answer" }));
   await core.enqueueCapture(codex, input);
   const sent = JSON.stringify((await listOutbox(stateRoot, "codex", "uncaptured-many")).map((item) => item.payload.records));
@@ -601,11 +570,6 @@ test("unconsumed injection receipts are retained past the kept window until capt
   assert.equal(afterFinish.pendingInjectionNonces, undefined);
 });
 
-// BUG-01：与服务端租约过期签发新 claimed_at 完全兼容：
-// - 同租约内（含 Z / +08:00 等价时区表示）严格去重
-// - 过期重领出更新的 claimed_at（包括微秒级递增）正常再次注入，且原地替换旧记录不挤占 64 条去重窗口
-// - 并发乱序晚到的更旧 claimed_at 不倒灌重复注入
-// - 同批重复 request_id 只注入最新一条；空白字段过滤
 test("reminder dedupe handles lease expiry re-claims, microsecond precision, timezone equivalence, and stale out-of-order responses", async (t) => {
   const stateRoot = await temporaryRoot(t);
   let nextBatch = [];
@@ -613,29 +577,24 @@ test("reminder dedupe handles lease expiry re-claims, microsecond precision, tim
   const core = new PluginCore({ stateRoot, timeoutMs: 1000, reminderClaimLimit: 3 }, { service: remote });
   const input = { session_id: "bug01-session", prompt: "你好" };
 
-  // 1) 首次领取
   nextBatch = [{ ...REMINDER, request_id: "r1", claimed_at: "2026-10-22T15:52:10+08:00" }];
   assert.equal((await core.claimReminders(adapter(), input)).length, 1);
 
-  // 2) 同租约内不同时区写法（+08:00 vs Z，同一时刻）：去重不重复注入
   nextBatch = [{ ...REMINDER, request_id: "r1", claimed_at: "2026-10-22T07:52:10Z" }];
   assert.deepEqual(await core.claimReminders(adapter(), input), []);
 
-  // 3) 租约过期后服务端签发新的 claimed_at（即使只晚 1 微秒）：允许重新注入，且不重复占用去重槽位
   nextBatch = [{ ...REMINDER, request_id: "r1", claimed_at: "2026-10-22T07:52:10.000001Z" }];
   assert.equal((await core.claimReminders(adapter(), input)).length, 1);
   assert.deepEqual((await readState(stateRoot, "codex", "bug01-session")).remindersClaimed, [
     { request_id: "r1", claimed_at: "2026-10-22T07:52:10.000001Z" },
   ]);
 
-  // 4) 过期重领到更晚时刻后再收到乱序晚到的旧 claimed_at：按陈旧丢弃，不重复注入
   nextBatch = [{ ...REMINDER, request_id: "r1", claimed_at: "2026-10-22T16:30:00+08:00" }];
   assert.equal((await core.claimReminders(adapter(), input)).length, 1);
   nextBatch = [{ ...REMINDER, request_id: "r1", claimed_at: "2026-10-22T15:52:10+08:00" }];
   assert.deepEqual(await core.claimReminders(adapter(), input), []);
   assert.equal((await readState(stateRoot, "codex", "bug01-session")).remindersClaimed.length, 1);
 
-  // 5) 单批里同 request_id 出现多个不同 claimed_at 只注入最新一条，且过滤空白字段
   nextBatch = [
     { ...REMINDER, request_id: " ", claimed_at: "2026-10-22T17:00:00Z" },
     { ...REMINDER, request_id: "r2", text: "   ", claimed_at: "2026-10-22T17:00:00Z" },
@@ -646,7 +605,6 @@ test("reminder dedupe handles lease expiry re-claims, microsecond precision, tim
   assert.deepEqual(deduped.map((item) => [item.request_id, item.claimed_at]), [["r2", "2026-10-22T17:05:00Z"]]);
 });
 
-// 领取提醒之后，去重键与注入回执在拼好块之后一次写盘：拼块出错什么都不记，下一轮同一条（租约内 claimed_at 不变）照样注入
 function promptService(claim) {
   return {
     capabilities: async () => ({ ok: true, status: 200, result: { api_version: "1.0", protocols: ["codex_rollout"], features: [...FEATURES, "reminders_v1"] } }),
@@ -673,7 +631,6 @@ test("a reminder block that fails to render records nothing, so the same reminde
   assert.match(injection, /^<habitus-reminder receipt=/);
   assert.deepEqual((await readState(stateRoot, "codex", "render-fails")).remindersClaimed, [{ request_id: "e1", claimed_at: REMINDER.claimed_at }]);
 
-  // 经 promptInjection：服务第一轮给的提醒拼不出块（没带选项），只丢这一轮的提醒、记一笔日志；同一条第二轮带齐了照样注入
   let round = 0;
   const flaky = new PluginCore(config, { service: promptService(() => {
     round += 1;
@@ -704,7 +661,6 @@ test("two concurrent prompts holding the same claimed reminder commit and inject
   assert.deepEqual(state.remindersClaimed, [{ request_id: "e1", claimed_at: REMINDER.claimed_at }]);
   assert.equal(state.injectionReceipts.length, 1);
 
-  // 直接并发提交同一批：只拼一次块、只有一个拿到结果
   let rendered = 0;
   const render = (reminders) => { rendered += 1; return renderReminder(reminders); };
   const input = { session_id: "race-commit", prompt: "你好" };
@@ -728,7 +684,6 @@ test("a committed reminder writes its dedupe key and its receipt together, match
     seenWhileRendering = await readState(stateRoot, "codex", "commit-1");
     return renderReminder(fresh);
   });
-  // 拼块时盘上两样都还没有；提交之后两样同时在
   assert.equal(seenWhileRendering.remindersClaimed, undefined);
   assert.deepEqual(seenWhileRendering.injectionReceipts, []);
   assert.deepEqual(committed.fresh.map((item) => item.request_id), ["e1", "e2"]);
@@ -740,11 +695,9 @@ test("a committed reminder writes its dedupe key and its receipt together, match
   assert.deepEqual(state.injectionReceipts, [committed.receipt]);
   assert.equal(committed.injection.startsWith(`<habitus-reminder receipt="${committed.receipt.nonce}">`), true);
   assert.deepEqual(stripInjectionReceipts(`前\n${committed.injection}\n后`, state.injectionReceipts), { value: "前\n\n后", removed: true });
-  // 再提交同一批：都注入过了，不拼块、不写盘
   const again = await core.commitClaimedReminders(adapter(), input, [REMINDER, second], () => { throw new Error("must not render"); });
   assert.equal(again, null);
   assert.deepEqual(await readState(stateRoot, "codex", "commit-1"), state);
-  // 读转写一直失败期间回执不截断，与 recordInjection 同一规则
   await core.recordInjection(adapter(), input, committed.receipt);
   assert.deepEqual((await readState(stateRoot, "codex", "commit-1")).injectionReceipts, [committed.receipt]);
 });
@@ -778,7 +731,6 @@ test("waiting for the session lock past the prompt budget skips rendering and wr
   const core = new PluginCore(config, { service: promptService(() => [REMINDER]) });
   const input = { session_id: "lock-timeout", prompt: "你好" };
   let rendered = 0;
-  // 先拿到一把别的调用正在占着的会话锁，等 commitClaimedReminders 拿到锁时预算已经耗尽
   let releaseLock;
   const lockHeld = new Promise((resolve) => { releaseLock = resolve; });
   let enteredLock;

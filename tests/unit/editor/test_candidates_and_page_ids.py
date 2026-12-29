@@ -1,5 +1,3 @@
-"""四类候选、会话证据约束和一次解析周期 page_id 测试。"""
-
 import pytest
 
 from habitus.infrastructure.editor.snapshot import SnapshotBatch
@@ -150,8 +148,6 @@ def test_tool_failure_recovery_requires_failure_before_later_success() -> None:
 
 
 def test_tool_failure_recovery_carried_over_verbatim_keeps_its_old_source() -> None:
-    """主链端到端扩 3 份 Job #15（对话 060）：更新 Bash 时逐值保留旧 failure_recovery，本段只有成功结果。"""
-
     old_recovery = (
         "在当前 macOS zsh 环境中，若 `timeout` 报 command not found，可去掉该包装命令，改用 Bash 调用本身的"
         "超时限制，并让 `curl` 使用 `--max-time`；随后成功取得远端 GitHub API 数据和 raw 源文件。"
@@ -236,8 +232,6 @@ def test_tool_failure_recovery_carried_over_verbatim_keeps_its_old_source() -> N
 def test_model_output_relation_and_identity_items_with_wrong_types_are_rejected_by_the_decoder(
     field: str, item: dict[str, object], message: str
 ) -> None:
-    """模型答复里关系与身份提议的类型错在解码器就被拒（W16：类型检查在边界）。"""
-
     output = empty_output()
     output[field] = [item]
     with pytest.raises(MemoryCandidateError, match=message):
@@ -245,8 +239,6 @@ def test_model_output_relation_and_identity_items_with_wrong_types_are_rejected_
 
 
 def test_context_violations_keep_their_fixed_check_order_and_wording() -> None:
-    """来源校验按固定检查顺序逐条列出违规：修补轮请求、剔除原因与 validate_context 的首条报错都依赖这份顺序与文字。"""
-
     output = empty_output()
     output["tools"] = [candidate_item(MemoryKind.TOOL, 101)]
     output["preferences"] = [candidate_item(MemoryKind.PREFERENCE, 102)]

@@ -1,5 +1,3 @@
-"""``SharedCalendar`` 年份覆盖元信息（BUG-26 支撑）。"""
-
 from __future__ import annotations
 
 import json

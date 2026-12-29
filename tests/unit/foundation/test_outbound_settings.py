@@ -1,5 +1,3 @@
-"""出站设置值对象（W18）：证书库来源、额外 CA、代理 URL 规则、回环直连与 SSL context 缓存。"""
-
 from __future__ import annotations
 
 import ssl
@@ -37,7 +35,6 @@ def test_bundled_trust_store_uses_certifi_and_not_truststore() -> None:
     context = OutboundSettings(trust_store="bundled").ssl_context()
     assert not isinstance(context, truststore.SSLContext)
     assert isinstance(context, ssl.SSLContext)
-    # certifi 那一份里的根证书都在；系统证书库不读
     certifi_roots = ssl.create_default_context(cafile=certifi.where()).get_ca_certs(binary_form=True)
     assert set(context.get_ca_certs(binary_form=True)) == set(certifi_roots)
     assert context.verify_mode is ssl.CERT_REQUIRED
@@ -48,7 +45,6 @@ def test_bundled_trust_store_uses_certifi_and_not_truststore() -> None:
 def test_extra_ca_bundle_is_added_on_top_of_the_trust_store(trust_store: str) -> None:
     context = OutboundSettings(trust_store=trust_store, ca_bundle=TEST_CA).ssl_context()
     test_ca_der = ssl.PEM_cert_to_DER_cert(TEST_CA.read_text(encoding="ascii"))
-    # truststore.SSLContext 不实现 get_ca_certs；它把额外 CA 放在内部的 OpenSSL context 里，校验时交给系统当锚点
     inner = context._ctx if isinstance(context, truststore.SSLContext) else context  # type: ignore[attr-defined]
     assert test_ca_der in inner.get_ca_certs(binary_form=True)
     if trust_store == "bundled":
@@ -150,8 +146,6 @@ def test_loopback_targets_always_bypass_the_configured_proxy(target: str, patter
     ],
 )
 def test_loopback_targets_bypass_environment_proxies_too(target: str, pattern: str) -> None:
-    """没配 ``network.proxy`` 时环境变量代理照常生效，但本机模型地址同样直连：公司代理到不了用户电脑上的回环地址。"""
-
     options = OutboundSettings().httpx_options(target)
     assert options.proxy is None
     assert options.mounts == {pattern: None}

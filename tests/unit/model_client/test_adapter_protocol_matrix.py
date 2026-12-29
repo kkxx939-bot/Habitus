@@ -1,5 +1,3 @@
-"""真实 HTTP Adapter 的请求、响应、流式、安全和错误协议矩阵。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -519,7 +517,6 @@ def test_openai_complete_normalizes_tool_call_arguments_from_text_or_mapping(arg
                 }
             ]
         },
-        # 非文本的 id、name 在解码处拒（W16：ToolCall 构造器不再查类型）
         {"choices": [{"message": {"content": None, "tool_calls": [{"id": 1, "function": {"name": "x"}}]}}]},
         {"choices": [{"message": {"content": None, "tool_calls": [{"id": "1", "function": {"name": 1}}]}}]},
     ],
@@ -708,8 +705,6 @@ def test_openai_stream_rejects_success_status_without_a_valid_choice(wire: bytes
     ],
 )
 def test_openai_stream_error_payload_is_classified_by_its_protocol_code(payload: bytes, expected: type) -> None:
-    """流里的错误载荷带协议错误代码，按代码归类；没有代码的是认不出（按"等一等可能好"处理，裁定 108）。"""
-
     wire = b"data: " + payload + b"\n\n"
     provider = sync_provider(
         lambda _request: httpx.Response(200, content=wire, headers={"content-type": "text/event-stream"})

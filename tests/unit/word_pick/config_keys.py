@@ -1,10 +1,3 @@
-"""读 ``habitus/config/example.yaml`` 里列出的可调键（含注释掉的示例行），与改动前的那一份比出新增的键。
-
-示例 YAML 的大部分分组是注释掉的（``# behavior:`` 下面一行一个 ``#   key: value  # 说明``），所以不能用 YAML 解析器读，
-按行认：顶格的 ``# <组>:`` / ``<组>:`` 开一组，组下缩进两格的 ``key: value`` 是这一组的一个键。更深的嵌套键不收；
-没有值的 ``key:`` 是下一层分组的头（例如 ``summary_reader:``），它本身不是可调键，也不收。
-"""
-
 from __future__ import annotations
 
 import re
@@ -15,8 +8,6 @@ _KEY = re.compile(r"^#?(?P<indent> +)(?P<key>[a-z_][a-z0-9_]*):\s*(?P<value>[^\s
 
 
 def listed_keys(path: Path) -> dict[tuple[str, str], str]:
-    """（组, 键）→ 示例里写的值（原文）。"""
-
     found: dict[tuple[str, str], str] = {}
     section: str | None = None
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -29,18 +20,16 @@ def listed_keys(path: Path) -> dict[tuple[str, str], str]:
             continue
         indent = len(match["indent"])
         if line.startswith("#"):
-            indent -= 1  # "#   key" 是注释掉的两格缩进
+            indent -= 1
         if indent != 2 or not match["value"]:
             continue
         found[(section, match["key"])] = match["value"].strip()
     return found
 
 
-#: 改动前（基线 ``9f23a13`` 加第一步未提交改动）的 example.yaml 原样拷贝。
 BASELINE_EXAMPLE = Path(__file__).with_name("baseline_example.yaml.txt")
 
 
-#: 待定池、每晚新增、拆改、分组、锚点、合并、冷却那批键（第二步甲删掉的机制的门槛）。
 RETIRED_BEHAVIOR_KEYS: dict[str, object] = {
     "kinds_recurrence_min_count": 2,
     "kinds_recurrence_min_days": 2,
@@ -62,8 +51,6 @@ RETIRED_BEHAVIOR_KEYS: dict[str, object] = {
 
 
 def added_keys(path: Path) -> dict[tuple[str, str], str]:
-    """example.yaml 里比改动前多出来的（组, 键）→ 值（新键放在哪一组由实现定，所有组都比）。"""
-
     before = listed_keys(BASELINE_EXAMPLE)
     return {item: value for item, value in listed_keys(path).items() if item not in before}
 

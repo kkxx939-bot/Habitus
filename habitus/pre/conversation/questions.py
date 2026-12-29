@@ -1,8 +1,4 @@
-"""会话协议里 agent 用来停下来问人、给选项的工具。
-
-每个协议适配器自己声明它那个宿主的提问工具（没有就是空），提醒出口认提问、会话 lane 认"人对提问的作答"都按协议从适配器注册表取，
-接一个新宿主只加一个适配器。
-"""
+"""会话协议里 agent 用来停下来问人、给选项的工具。"""
 
 from __future__ import annotations
 
@@ -45,11 +41,7 @@ class QuestionReply:
 
 
 def parse_question_replies(content: str) -> tuple[QuestionReply, ...]:
-    """``<send_user_message_question_reply>`` 作答消息 → 每一题的作答。会话 lane 与提醒出口都按这一份认。
-
-    形状不对（没有标签、不是 JSON 数组）给空：那条消息照旧当人说的话。某一题没有文字 ``answer``、``questionItemId``
-    认不出提问调用（工具名或 call_id 不是非空文字、题号是负数或布尔），或整条有几题却没写题号的，那一题不算。
-    """
+    """``<send_user_message_question_reply>`` 作答消息 → 每一题的作答。"""
 
     body = content.strip()
     if not body.startswith(QUESTION_REPLY_TAG):
@@ -79,9 +71,6 @@ def parse_question_replies(content: str) -> tuple[QuestionReply, ...]:
 
 
 def _question_item(value: object) -> tuple[str, str, int | None] | None:
-    """``questionItemId`` 是一段 JSON 文本：``["request_user_input_async","call_xxx",0]`` —— 工具名、call_id、第几题。
-    没写题号给 ``None``；题号写了却不是非负整数的整题不认。"""
-
     if not isinstance(value, str):
         return None
     try:

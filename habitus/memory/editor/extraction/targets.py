@@ -1,8 +1,4 @@
-"""候选写到的地址上已有旧卡片、这次却没读过：读出来交回模型修补一次，修补后仍不合格的只剔掉那一条。
-
-旧卡片靠模型看名字清单自己去读，漏读一次就会在字段规划里永久失败、堵住后面的队列。这里不替模型按字段合并
-（它写这条候选时没看过旧内容，``replace`` 类字段会把旧内容冲掉），只把旧卡片补进上下文、交回修补轮。
-"""
+"""候选写到的地址上已有旧卡片、这次却没读过：读出来交回模型修补一次，修补后仍不合格的只剔掉那一条。"""
 
 from __future__ import annotations
 
@@ -17,11 +13,7 @@ from habitus.memory.uri import MemoryURI
 def read_unread_targets(
     context: MemoryExtractionContext, candidates: MemoryCandidateBatch
 ) -> tuple[tuple[tuple[MemoryCandidate, str], ...], tuple[tuple[MemoryCandidate, str], ...]]:
-    """新候选（page_id 100 起）写到的地址上已有旧卡片、这次没读过：
-
-    - 对当前工作区可见的旧卡片读进上下文（拿到 page_id）用于修补复用；
-    - 归属其他工作区的旧卡片绝不喂给模型，作为 ``blocked_collisions`` 返回脱敏改名提示。
-    """
+    """新候选（page_id 100 起）写到的地址上已有旧卡片、这次没读过。"""
 
     read = {snapshot.identity for snapshot in context.snapshots.snapshots}
     wanted = {

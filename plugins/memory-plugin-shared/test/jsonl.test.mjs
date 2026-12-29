@@ -62,7 +62,6 @@ test("early same-inode rewrite is detected when the bytes just before the cursor
   assert.equal(second.records[0].value, "two");
 });
 
-// B3：转写比读取上限大时不再整份读、也不再每次抛错：从游标往后一段一段读，每段最多留 maxBytes，读到末尾为止
 test("a transcript larger than the read limit is read in increments from the cursor", async (t) => {
   const directory = await root(t);
   const path = join(directory, "transcript.jsonl");
@@ -84,7 +83,6 @@ test("a transcript larger than the read limit is read in increments from the cur
   assert.ok(reads > 1, `${reads} read(s)`);
   assert.deepEqual(seen, lines.map((_, index) => index));
   assert.equal(cursor.byteOffset, (await stat(path)).size);
-  // 追加之后从游标接着读，前缀没变就不换代
   await appendFile(path, `${JSON.stringify({ index: 20, done: true })}\n`);
   const next = await readJsonlDelta(path, cursor, { maxBytes: 1024, selectCompleted: completed });
   assert.equal(next.nextCursor.generation, 0);
@@ -127,7 +125,6 @@ test("a cursor written before the anchor schema (whole-prefix digest) still cont
   assert.deepEqual(rewritten.records.map((record) => record.value), ["one", "two"]);
 });
 
-// 游标前的锚点只看最后 64 KiB：更早处的同长度改写由开头那一段的锚点认出来
 test("a same-length rewrite at the head of a long transcript starts a new generation", async (t) => {
   const directory = await root(t);
   const path = join(directory, "transcript.jsonl");
@@ -141,7 +138,6 @@ test("a same-length rewrite at the head of a long transcript starts a new genera
   assert.deepEqual(second.records.map((record) => record.value), ["two", "tail"]);
 });
 
-// 读取额度按剥掉媒体载荷之后的大小算：一轮原样远超额度（几张截图）、剥完只剩几百字节，照样读得出、游标前进；剥完的才是给出的记录
 test("the read limit counts records after their media payloads are stripped", async (t) => {
   const directory = await root(t);
   const path = join(directory, "transcript.jsonl");
@@ -156,7 +152,6 @@ test("the read limit counts records after their media payloads are stripped", as
   ]);
 });
 
-// 剥完只剩文字仍超过额度的一轮读不出来
 test("a turn whose text alone is over the read limit still cannot be read", async (t) => {
   const directory = await root(t);
   const path = join(directory, "transcript.jsonl");
@@ -164,24 +159,18 @@ test("a turn whose text alone is over the read limit still cannot be read", asyn
   await assert.rejects(readJsonlDelta(path, null, { maxBytes: 1024, selectCompleted: completed }), /a transcript turn exceeds the 1024-byte read limit/);
 });
 
-// 裁定 75 第 1 条：一行原样就超过额度的一律跳过、不报错，不看它在文件里的什么位置（开头、整行落在一个 4 MiB 读块里、
-// 跨读块边界、边界前只有一小段）、也不看它与对话相不相干；游标越过它，后面的照常读，skippedLines 报出第几行、多少字节。
-// 额度 1 MiB、一行 2 MiB，单行阈值放宽了的话块内那几处会把它读进来
 test("a raw line over the read limit is skipped wherever it sits in the file, and the read goes on past it", async (t) => {
   const directory = await root(t);
   const MiB = 1024 * 1024;
   const big = (kind) => `${JSON.stringify({ kind, content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(2 * MiB) } }] })}\n`;
   const line = (value) => `${JSON.stringify(value)}\n`;
   const pad = (bytes) => line({ kind: "pad", pad: "p".repeat(bytes) });
-  // 垫的是不相干的记录：不占额度，一次读就从开头读到那一行，读块边界落在文件的 4 MiB 处
   const relevant = (record) => record.kind === "said";
   const after = line({ kind: "said", value: "after", done: true });
-  // 起点：开头、1.31 MiB（整行在第一个读块里）、2.62 MiB（跨 4 MiB 边界）、3.9 MiB（跨边界、边界前只有一小段）、4.2 MiB（整行在第二块里）
   const offsets = [0, 1.31, 2.62, 3.9, 4.2].map((value) => Math.floor(value * MiB));
   for (const kind of ["said", "progress"]) {
     for (const offset of offsets) {
       const path = join(directory, `${kind}-${offset}.jsonl`);
-      // 垫在前面的拆成小于额度的几行（每行 ≤ 512 KiB）
       const head = [];
       for (let left = offset; left > 0;) {
         const size = Math.min(left, 512 * 1024);
@@ -213,7 +202,6 @@ test("a raw line over the read limit is skipped wherever it sits in the file, an
   }
 });
 
-// 跳过的那一行只在游标越过它时报：它后面的一轮还没做完，这一次不报、游标停在它前面，下一次一轮做完了才报一次
 test("a skipped line is reported once, when the cursor moves past it", async (t) => {
   const directory = await root(t);
   const path = join(directory, "transcript.jsonl");
@@ -233,7 +221,6 @@ test("a skipped line is reported once, when the cursor moves past it", async (t)
   assert.equal(next.skippedLines[0].bytes, Buffer.byteLength(JSON.stringify({ pad: "x".repeat(2048) })));
 });
 
-// 一行跨过 4 MiB 读块时，后面各行的结束位置与游标都要按文件里的真实字节位置
 test("a line that spans two read chunks still leaves the cursor at its true byte offset", async (t) => {
   const directory = await root(t);
   const path = join(directory, "transcript.jsonl");
@@ -249,7 +236,6 @@ test("a line that spans two read chunks still leaves the cursor at its true byte
   assert.deepEqual(next.records.map((record) => record.value), ["three"]);
 });
 
-// 开头 64 KiB 不变、游标前一段被同长度改写，也要换代重读
 test("a same-length rewrite past the first 64 KiB but before the cursor starts a new generation", async (t) => {
   const directory = await root(t);
   const path = join(directory, "transcript.jsonl");
@@ -263,7 +249,6 @@ test("a same-length rewrite past the first 64 KiB but before the cursor starts a
   assert.deepEqual(second.records.map((record) => record.value), ["head", "two"]);
 });
 
-// 转写路径是符号链接就不读（宿主给的路径被换成链接时，不顺着它读到别处的文件）
 test("a transcript path that is a symlink is not followed", async (t) => {
   const directory = await root(t);
   const target = join(directory, "elsewhere.jsonl");
@@ -274,8 +259,6 @@ test("a transcript path that is a symlink is not followed", async (t) => {
   assert.equal(await readFirstRecord(path), null);
 });
 
-// Windows 上普通用户建文件符号链接要 SeCreateSymbolicLinkPrivilege 或开发者模式（CI runner 是管理员，建得了）。
-// 建不了就跳过：那台机器上普通进程也就造不出这种链接，没有可防的
 async function symlinkOrSkip(t, target, path) {
   try {
     await symlink(target, path);
@@ -287,8 +270,6 @@ async function symlinkOrSkip(t, target, path) {
   }
 }
 
-// Windows 那一支（没有 O_NOFOLLOW：先 lstat 拒链接、打开后核对文件身份）在 POSIX 上也照样走一遍：
-// 链接被拒、普通文件照常打开读到内容
 test("without O_NOFOLLOW a transcript symlink is still refused and a regular file still opens", async (t) => {
   const directory = await root(t);
   const target = join(directory, "elsewhere.jsonl");
@@ -302,8 +283,6 @@ test("without O_NOFOLLOW a transcript symlink is still refused and a regular fil
   await assert.rejects(openNoFollow(join(directory, "missing.jsonl"), 0), { code: "ENOENT" });
 });
 
-// 一行完整却不是 JSON 时报错、游标不往前走（plugin-core 记成 captureFailure、doctor 列出来），
-// 不悄悄丢掉那一行接着读
 test("a complete line that is not JSON stops the read instead of being skipped", async (t) => {
   const directory = await root(t);
   const path = join(directory, "transcript.jsonl");
@@ -314,8 +293,6 @@ test("a complete line that is not JSON stops the read instead of being skipped",
   );
 });
 
-// 一轮还没做完、文件正好在额度处结束：这是读到了文件末尾、不是留满了额度，
-// 返回 null 等这一轮做完，不报"一轮超过额度"
 test("an unfinished turn that ends exactly at the read limit waits for the turn instead of failing", async (t) => {
   const directory = await root(t);
   const path = join(directory, "transcript.jsonl");

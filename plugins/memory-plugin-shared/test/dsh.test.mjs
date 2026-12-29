@@ -33,7 +33,6 @@ test("the newest generation is decoded across zstd frames and a torn last frame 
   const home = await temporaryRoot(t);
   const directory = join(home, "sessions", "--w--", encodeSegment("s1"));
   await mkdir(directory, { recursive: true });
-  // 旧一代与当前一代并存：取版本号最高的
   await writeFile(join(directory, "session.v1.jsonl"), line(header("s1")));
   const frames = Buffer.concat([
     zlib.zstdCompressSync(Buffer.from(line(header("s1")) + line(event(1, "turn/start")))),
@@ -46,7 +45,6 @@ test("the newest generation is decoded across zstd frames and a torn last frame 
   const torn = Buffer.concat([zlib.zstdCompressSync(Buffer.from(line(event(1, "turn/start")))), Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00])]);
   assert.deepEqual(decodeLog(torn, true).map((item) => item.seq), [1]);
   assert.deepEqual(await readSessionLog("missing", { DSH_HOME: home }), { header: null, events: [] });
-  // dsh 写的帧带校验和；一批事件大时一帧里有好几个块
   const checksummed = { params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 } };
   const big = Array.from({ length: 4000 }, (_, index) => line(event(index + 10, "assistant/message", { text: `段落 ${index} ${"字".repeat(40)}` }))).join("");
   const mixed = Buffer.concat([zlib.zstdCompressSync(Buffer.from(line(event(1, "turn/start"))), checksummed), zlib.zstdCompressSync(Buffer.from(big), checksummed)]);
@@ -106,7 +104,6 @@ test("the dsh adapter mirrors on capture, recognises subagent sessions and skips
   assert.equal(await promptInjection(core, adapter, child, { config, hook: "user-prompt" }), "");
 });
 
-// 子代理的会话不进记忆——Stop 时既不镜像它的日志，也不送（真跑 hook 进程的那一条在 hook-runner.test）
 test("a dsh subagent session's log is not mirrored when it stops", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
@@ -135,12 +132,10 @@ test("installing for dsh adds the hooks bridge and a managed entry to the home p
   assert.ok(patched.startsWith(mine.trimEnd()));
   assert.match(patched, /- name: "@deepseek-ai\/dsh-hooks-claude-code@next"/);
   assert.ok(patched.includes(JSON.stringify(join(marketplace, "plugins", "habitus-memory-dsh", "hooks", "hooks.json"))));
-  // 再装一次：替换受管那段，不重复
   await executePluginLifecycle({ action: "install", harnesses: ["dsh"], root: marketplace }, { runner, env });
   assert.equal((await readFile(path, "utf8")).split("habitus-memory: begin").length, 2);
   await executePluginLifecycle({ action: "remove", harnesses: ["dsh"], root: marketplace }, { runner, env });
   assert.equal(await readFile(path, "utf8"), mine);
-  // 流式写法的 patch 不改，报错说怎么手动加
   await writeFile(path, "[{name: x}]\n");
   await assert.rejects(
     executePluginLifecycle({ action: "install", harnesses: ["dsh"], root: marketplace }, { runner, env }),
@@ -156,7 +151,6 @@ async function mirroredStop(t, events) {
   return { adapter, config, input: await adapter.prepareInput({ session_id: "cut", transcript_path: "" }, config, "stop") };
 }
 
-// dsh 只在 turn/end 之后切（裁定 69），一轮做到一半的事件留到下一批；首批保留会话头 cwd
 test("dsh batches end only at turn/end", async (t) => {
   const events = [event(1, "turn/start"), event(2, "user/message"), event(3, "turn/end"), event(4, "turn/start"), event(5, "user/message")];
   const { adapter, config, input } = await mirroredStop(t, events);
@@ -168,7 +162,6 @@ test("dsh batches end only at turn/end", async (t) => {
   assert.equal(await unfinished.adapter.readTranscriptDelta(unfinished.input, null, unfinished.config, []), null);
 });
 
-// 桥把注入的上下文写进会话日志，送回服务前要按回执剥掉
 test("blocks the plugin injected are stripped from the dsh log before it is sent", async (t) => {
   const prepared = createContextInjection("用户偏好简洁回答。", "6".repeat(32));
   const events = [event(1, "user/message", { text: `看报错\n${prepared.injection}` }), event(2, "turn/end")];
@@ -178,7 +171,6 @@ test("blocks the plugin injected are stripped from the dsh log before it is sent
   assert.equal(JSON.stringify(delta.records).includes("habitus-memory-context"), false);
 });
 
-// 一段里有几轮就给几个轮边界，按轮拼批时才能在每一轮的结束处拆开
 test("a dsh delta holding two finished turns reports both turn ends", async (t) => {
   const events = [
     event(1, "turn/start"), event(2, "user/message"), event(3, "turn/end"),
@@ -194,7 +186,6 @@ test("a dsh delta holding two finished turns reports both turn ends", async (t) 
   );
 });
 
-// BUG-06：跨进程并发镜像由同一把会话锁串行化，不写出重复 seq 或重复 session 头；后台 worker 与非采集 hook 不重复镜像
 test("concurrent dsh mirrors serialize under the session lock without duplicating seqs or headers", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const events = [event(1, "turn/start"), event(2, "user/message"), event(3, "turn/end")];
@@ -218,7 +209,6 @@ test("dsh worker and non-capture hooks stream only the first header line and nev
   const makeSession = async (id, extraHeader = {}) => {
     const directory = join(home, "sessions", "--w--", encodeSegment(id));
     await mkdir(directory, { recursive: true });
-    // 第 1 帧是合法会话头，第 2 帧故意放损坏字节：若误做整份解压必定抛错；流式只读首行应立刻停下并成功返回
     const firstFrame = zlib.zstdCompressSync(Buffer.from(line(header(id, { cwd: "/work/dsh-app", ...extraHeader }))));
     const corruptSecondFrame = Buffer.from("NOT_A_VALID_ZSTD_FRAME_SHOULD_NEVER_BE_DECOMPRESSED");
     const filePath = join(directory, "session.v2.jsonl.zstd");
@@ -240,12 +230,10 @@ test("dsh worker and non-capture hooks stream only the first header line and nev
     const child = await adapter.prepareInput({ session_id: "stream-child", transcript_path: "" }, config, action, opts);
     assert.equal(adapter.isSubagent(child), true);
   }
-  // 子代理即使在 stop 前台也只读首行，不触碰损坏的第 2 帧
   const subStop = await adapter.prepareInput({ session_id: "stream-child", transcript_path: "" }, config, "stop");
   assert.equal(adapter.isSubagent(subStop), true);
   await assert.rejects(readFile(subStop.transcript_path, "utf8"), /ENOENT/);
 
-  // 自定义 mock：验证 worker / user-prompt / session-start 绝不调全量 readLog
   let fullReads = 0;
   let headerReads = 0;
   const spyAdapter = createDshAdapter({
@@ -261,7 +249,6 @@ test("dsh worker and non-capture hooks stream only the first header line and nev
   assert.equal(fullReads, 1);
 });
 
-// BUG-18：DSH 解码器对完整的中间坏行立刻停在连续可解析边界并报错，绝不跳过坏行把后续高序号事件推进水位；末尾未换行半行照常等待
 test("decodeLog fails at a complete corrupt middle line instead of skipping it, while waiting on a trailing partial line", async (t) => {
   const partial = Buffer.from(line(header("s1")) + line(event(1, "turn/start")) + '{"type":"user/mes');
   assert.deepEqual(decodeLog(partial, false).map((item) => item.seq ?? "header"), ["header", 1]);
@@ -285,7 +272,6 @@ test("decodeLog fails at a complete corrupt middle line instead of skipping it, 
     assert.throws(() => decodeLog(zlib.zstdCompressSync(corruptMiddle), true), /dsh session log line 3 is invalid JSON/);
   }
 
-  // 端到端：已镜像到 seq 1 后日志中间出现坏行，Stop 的 prepareInput 报错且绝不把 seq 2/3 推进镜像水位
   const home = await temporaryRoot(t);
   const stateRoot = await temporaryRoot(t);
   const directory = join(home, "sessions", "--w--", encodeSegment("corrupt-s"));
@@ -301,7 +287,6 @@ test("decodeLog fails at a complete corrupt middle line instead of skipping it, 
   assert.deepEqual(lines.filter((item) => Number.isFinite(item.seq)).map((item) => item.seq), [1]);
 });
 
-// BUG-18：跨多次 Stop 镜像保留一次 header.cwd，不重复写会话头
 test("dsh mirror preserves header.cwd once across multiple stops", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
@@ -321,7 +306,6 @@ test("dsh mirror preserves header.cwd once across multiple stops", async (t) => 
   assert.deepEqual(delta2.records.map((record) => record.seq), [4, 5, 6]);
 });
 
-// 复审回归：>= 5 字节但首帧未写完整的 zstd 半帧与 zstdFrames 口径一致，静默返回 null 等待
 test("readHeaderFromFile waits on a truncated first zstd frame of 5 or more bytes", async (t) => {
   if (!zlib.zstdCompressSync) return;
   const dir = await temporaryRoot(t);

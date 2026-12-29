@@ -1,5 +1,5 @@
 // pi 没有内置"停下来问人、给选项、等作答"的工具（它的 README 说跳过了这类功能）。
-// Phase 2A 升级（含对抗审查加固）：
+// 核心行为：
 // 1. 支持可选 id（提醒 request_id），按 sessionId 隔离的 pendingReminders 存储每轮替换并维护并发 inFlight 预占；
 // 2. 弹窗前确定性护栏（Pre-UI Validator）：校验所有题目的 options 非空且含有效 label；
 //    对带 id 或含 >=2 个固定选项的提问，要求精确原始 id（不宽容前后空白）命中本轮未占用的待办提醒、

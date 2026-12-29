@@ -1,5 +1,3 @@
-"""四类记忆地址、目录层级和 habitus:// URI 的严格映射测试。"""
-
 import pytest
 
 from habitus.memory.model import MemoryAddress, MemoryDirectory, MemoryKind, MemoryLevel
@@ -62,8 +60,8 @@ def test_directory_and_semantic_layer_uri_round_trip() -> None:
     "uri",
     [
         "preferences/topic.md",
-        "viking://preferences/topic.md",
-        "memoryos://preferences/topic.md",
+        "other://preferences/topic.md",
+        "http://preferences/topic.md",
         "habitus://preferences/topic",
         "habitus://preferences//topic.md",
         "habitus://preferences/topic.md/",

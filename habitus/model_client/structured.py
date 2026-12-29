@@ -19,8 +19,6 @@ _ValidationPhase = Literal["response", "json_parse", "json_schema", "domain"]
 
 
 class _StructuredValidationFailure(ValueError):
-    """标记模型结果在哪一层失败，避免把开发者 Schema 错误当成可重试输出错误。"""
-
     def __init__(self, phase: _ValidationPhase, error: Exception) -> None:
         detail = str(error).replace("\n", " ")
         super().__init__(f"{phase}: {detail}")
@@ -275,8 +273,6 @@ class StructuredChatClient:
 
 
 def _attempt_context(context: ChatCallContext | None, attempt: int) -> ChatCallContext:
-    """在调用侧元数据里记这是结构化校验的第几遍（不进模型请求，只给观测：第 2 遍起说明上一遍没过校验）。"""
-
     base = context if context is not None else ChatCallContext()
     return replace(base, metadata={**base.metadata, "structured_attempt": attempt})
 

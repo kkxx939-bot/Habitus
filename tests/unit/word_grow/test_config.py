@@ -1,9 +1,3 @@
-"""第二步乙：新增的四个配置（预期表 D4；共享说明 3.4）。旧代码上应当失败。
-
-键名还没定：照第二步甲的做法，拿改动前 ``example.yaml`` 的原样拷贝（``baseline_example.yaml.txt``，HEAD ``17ebc64``）比出
-新增的键，按示例值认：名字最长 6、每个上级候选位置 5、退出天数 20、总层数 3。前三个另外各改一个值，看它真的接进了主链。
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -18,8 +12,6 @@ from tests.unit.word_pick.site import EXAMPLE_CONFIG, config
 
 BASELINE = HERE / "baseline_example.yaml.txt"
 NAME_CHARS, SLOTS, EXIT_DAYS, LEVELS = "6", "5", "20", "3"
-#: 那份拷贝之后别的改动加的键（不属于这一步）：复现窗口的配置（预测重做片 2a）；「未观测」的容差（裁定 121）；选词的【最近的记录】
-#: 往回看几天、原话存与给看几个字（裁定 132）。
 LATER = frozenset(
     {
         ("temporal", "recent_days"),
@@ -27,6 +19,8 @@ LATER = frozenset(
         ("behavior", "kinds_recent_days"),
         ("behavior", "kinds_said_stored_chars"),
         ("behavior", "kinds_said_shown_chars"),
+        ("behavior", "kinds_active_retire_days"),
+        ("behavior", "kinds_active_min_span_days"),
         ("behavior", "kinds_cross_session_mode"),
         ("behavior", "kinds_cross_session_window_minutes"),
         ("foresight", "doing_now_minutes"),

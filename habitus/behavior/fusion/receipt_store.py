@@ -1,24 +1,4 @@
-"""融合回执的只创建不可变存储。
-
-结构与 ``behavior/observation/store.py`` 一致——先解码自校验再落盘、枚举跳过非本存储命名的
-条目、写后读回验证——只有撞车语义不同：
-
-观测交付的内容是输入的纯函数，同一 ``source_id`` 撞车时内容必须逐字节相同，否则说明有人复用
-了交付身份，必须失败。融合不是纯函数：同一批观测重跑，模型完全可能给出措辞不同的判断。
-所以这里撞车时复用先到的那份，并把它返回给调用方，而不是拿新结果去覆盖或比对——重跑不该让一次
-崩溃恢复变成一次硬失败，而先到的那份才是与已落盘判断对应的那份。
-
-## 文件名带判定时刻
-
-文件名是 ``<judged_at 的 UTC 时刻>_<receipt_id>.json``（如 ``20261022T013000123456Z_<64 位>.json``）。
-过期只看文件名里的时刻、不解码正文——回执改版本时，盘上留着的旧版本回执不会让每一轮归约的过期卡住。
-同一 ``receipt_id`` 重跑时判定时刻可能不同（重试把一轮重新描述），所以撞车按
-``receipt_id`` 在目录里找，而不是靠路径相同。不合这个命名的条目不是本存储写的，枚举与过期都跳过。
-
-"先找、再创建"两步之间不是原子的：同一 ``receipt_id`` 的两个写者（lane 本身、重试、会话源补救、物理
-lane 重发）各在自己的时刻路径上创建，就会留下两份。所以 ``put`` 按 ``receipt_id`` 取路径锁（与行为树写入同一个
-``LockStore``），找与建在同一段租约里做完。
-"""
+"""融合回执的只创建不可变存储。"""
 
 from __future__ import annotations
 
@@ -158,8 +138,6 @@ class BehaviorFusionReceiptStore:
         self.lock_store.discard_idle(key)
 
     def _entries(self) -> tuple[tuple[datetime, str, str], ...]:
-        """目录里本存储写的回执：(判定时刻, receipt_id, 文件名)，只看文件名。"""
-
         try:
             entries = list_real_directory(
                 self.receipt_root, artifact_root=self.root, max_entries=self.config.max_receipt_files

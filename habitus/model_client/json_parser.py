@@ -152,8 +152,6 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 def _reject_duplicate_python_literal_keys(source: str) -> None:
-    """在 ``literal_eval`` 折叠字典前按 AST 的真实字符串键逐层查重。"""
-
     try:
         parsed = ast.parse(source, mode="eval")
     except SyntaxError:
@@ -202,8 +200,6 @@ def _repair_with_optional_dependency(source: str) -> object | _Missing:
 
 
 def _prepare_dependency_repair_source(source: str) -> str:
-    """移除字符串外注释，并拒绝会改变值类型的 Python 专属容器语法。"""
-
     repaired: list[str] = []
     syntax: list[str] = []
     quote: str | None = None
@@ -330,8 +326,6 @@ def _is_json_value(value: Any) -> bool:
 
 
 def _is_safe_python_repair_value(value: Any) -> bool:
-    """只接受能由单引号等语法差异产生、不会改写 JSON 语义的 Python 字面量。"""
-
     if isinstance(value, bool) or value is None:
         return False
     if isinstance(value, str | int | float):
@@ -344,8 +338,6 @@ def _is_safe_python_repair_value(value: Any) -> bool:
 
 
 def _preserves_container_root(source: str, value: object) -> bool:
-    """修复前后保持显式对象或数组的根类型，拒绝 set/tuple 被改造成数组。"""
-
     stripped = source.lstrip()
     if stripped.startswith("{"):
         return isinstance(value, dict)

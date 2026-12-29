@@ -1,11 +1,4 @@
-"""从会话消息里取出一轮一轮的材料（确定性整理，不调模型）。
-
-一轮 = 人说的一句话，加上到他下一句话之前助手做的全部事。给模型的材料除了工具结果的正文，其余尽量都留
-（裁定 33）：人的指令全文、助手的全部答复、工具调用每次一行（工具名 + 参数开头一段，不做归类）、工具结果只留
-状态（失败的留报错开头几行）。整轮有一个总字数上限，超出时先削工具调用的中段，再削中间答复，再削最后一条
-答复的中段，人的指令最后才削。材料给模型之前先抹一道密钥（裁定 37）：每一段文字在截短之前就抹——先截再抹的话，
-被截掉后半截的密钥不再是密钥的形状，开头那几位会漏出去。
-"""
+"""从会话消息里取出一轮一轮的材料（确定性整理，不调模型）。"""
 
 from __future__ import annotations
 
@@ -112,8 +105,8 @@ def split_turns(
     question_tools: Sequence[str] = (),
     accepted_questions: frozenset[AnsweredQuestion] = frozenset(),
 ) -> tuple[SessionTurn, ...]:
-    """把会话消息拆成一轮一轮（裁定 69）：同秒重放不开轮，叫醒通知在助手停下后自成一轮；
-    仅当同步/异步提问作答命中已采纳（「正」）提醒且同轮随后存在执行证据时拆出独立子轮（裁定 69 部分修订）。"""
+    """把会话消息拆成一轮一轮：同秒重放不开轮，叫醒通知在助手停下后自成一轮；
+    仅当同步/异步提问作答命中已采纳（「正」）提醒且同轮随后存在执行证据时拆出独立子轮。"""
 
     asking, replayed = frozenset(question_tools), _replayed_indices(messages)
     accepted_calls = frozenset(item.call_id for item in accepted_questions)
@@ -144,8 +137,6 @@ def split_turns(
 
 
 def _replayed_indices(messages: Sequence[SessionMessage]) -> set[int]:
-    """连续同一秒里成批出现的非插话人话（无任何助手活动间隔）对应的消息索引。"""
-
     replayed: set[int] = set()
     run: list[int] = []
     run_second: int | None = None
@@ -203,7 +194,7 @@ def question_calls(turn: SessionTurn) -> frozenset[str]:
 
 
 def without_answered(turn: SessionTurn, answered: frozenset[str] | frozenset[AnsweredQuestion]) -> SessionTurn:
-    """出口已按固定选项记过回话的那几道提问（及部分 Esc 未展示题）不进材料（裁定 64、133）。"""
+    """出口已按固定选项记过回话的那几道提问（及部分 Esc 未展示题）不进材料。"""
 
     hidden = pi_not_shown_indices(turn.messages, ANSWER_PREFIX)
     if not answered and not hidden:

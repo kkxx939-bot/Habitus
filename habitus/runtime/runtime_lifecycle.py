@@ -1,8 +1,4 @@
-"""Runtime 生命周期的编排：初始化各存储、按顺序起停各 Worker、关闭资源。
-
-状态机（CREATED/READY/RUNNING/CLOSING/CLOSED 的转换与门）、共同存储根的创建和启动/初始化的观测留在 Runtime 门面；
-这里只回答"起停哪些、什么顺序、哪些失败不阻断记忆主链"。
-"""
+"""Runtime 生命周期的编排：初始化各存储、按顺序起停各 Worker、关闭资源。"""
 
 from __future__ import annotations
 
@@ -49,7 +45,7 @@ class RuntimeLifecycle:
     async def start(self, started: float) -> None:
         """恢复交付，依次启动 Job Worker、生命周期维护 Worker 与可选的后台循环。"""
 
-        # 恢复失败不阻断启动（裁定 60），只降级出事的那个地址：有序的 Memory 对同地址后面的源报"等前序"或
+        # 恢复失败不阻断启动，只降级出事的那个地址：有序的 Memory 对同地址后面的源报"等前序"或
         # "前序已坏"，别的地址照常；可重试的由周期恢复按退避再试，放弃了的等人工修复。失败都计入 gauge。
         # 整轮恢复本身出错（读不了账）同样不挡启动：记一条失败事件，交给周期恢复再来。
         try:
@@ -86,8 +82,6 @@ class RuntimeLifecycle:
         started: float,
         attributes: dict[str, str | int | float | bool] | None = None,
     ) -> None:
-        """起一个可选的后台循环（各支的归约循环、模型队列）：失败只记一条观测，不阻断记忆主链。"""
-
         try:
             await start()
         except Exception as exc:  # noqa: BLE001 - 归约循环、模型队列失败不阻断记忆主链
@@ -125,10 +119,7 @@ class RuntimeLifecycle:
             await self.components.workflow.worker.stop()
 
     async def stop_background_workers(self) -> None:
-        """停模型队列与各支的归约循环（换代在循环里）；失败不阻断记忆主链的停机（与启动侧同一哲学）。
-
-        名字不叫 behavior：管着模型队列与行为侧两个域，合成一个函数是为了保证顺序。
-        """
+        """停模型队列与各支的归约循环（换代在循环里）；失败不阻断记忆主链的停机（与启动侧同一哲学）。"""
 
         # 与启动反过来：模型队列先停（当前这一项等有界的时间、超时取消，下次从盘上重新认）；然后各支的归约循环（这一轮——量空当、
         # 归约、换代——等有界的时间、超时取消：换代没写完成标记就下次从头做，空判断写到一半由下次的补完认回来）。
@@ -168,8 +159,6 @@ class RuntimeLifecycle:
         results: Sequence[ConversationSourceRecoveryResult],
         started: float,
     ) -> None:
-        """启动恢复里 Memory 没恢复成的源落在几个地址上：这些地址降级运行，记一条 DEGRADED 事件。"""
-
         degraded = {
             (result.envelope.conversation_id, result.envelope.started_on)
             for result in results
@@ -189,12 +178,7 @@ def publish_source_delivery_gauges(
     registry: MetricRegistry,
     results: Sequence[ConversationSourceRecoveryResult],
 ) -> None:
-    """把本轮恢复后仍未完成的 Source Consumer 数量发布为 gauge。
-
-    交付失败只在发生的那一刻产生一条事件，而损坏状态不会自愈：事件一旦
-    被漏看，这条来源就再也不会发出任何信号。gauge 表达的是"现在还卡着
-    几条"，每次恢复都会刷新，因此漏看一次不等于永远看不到。
-    """
+    """把本轮恢复后仍未完成的 Source Consumer 数量发布为 gauge。"""
 
     for consumer in ConversationSourceConsumer:
         stuck = sum(1 for result in results if result.consumer is consumer and result.error is not None)

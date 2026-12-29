@@ -1,5 +1,3 @@
-"""唯一 YAML 配置入口、严格类型和跨领域容量约束测试。"""
-
 import dataclasses
 import re
 from copy import deepcopy
@@ -112,8 +110,6 @@ def test_yaml_loader_rejects_duplicate_keys_unknown_fields_and_typo_with_suggest
 
 
 def test_memory_editor_retrieval_group_is_named_for_the_write_side_prefetch(tmp_path) -> None:
-    """写入侧旧记忆预取的配置节叫 ``memory.editor_retrieval``；旧键 ``memory.retrieval`` 不再被接受。"""
-
     payload = valid_mapping(tmp_path)
     payload["memory"]["editor_retrieval"]["max_tool_uris"] = 4
     assert HabitusConfig.from_mapping(payload).memory.editor_retrieval.max_tool_uris == 4
@@ -125,9 +121,6 @@ def test_memory_editor_retrieval_group_is_named_for_the_write_side_prefetch(tmp_
 
 
 def test_behavior_group_is_optional_and_disabled_until_a_subject_is_named(tmp_path) -> None:
-    """behavior 组随 BHV-RUNTIME-001 回归为纯标量配置：缺省=行为侧未启用（上游感知未接入的
-    合法状态），填入 primary_subject 才启用；未知字段照旧拒绝。"""
-
     payload = valid_mapping(tmp_path)
     config = HabitusConfig.from_mapping(payload)
     assert config.behavior.enabled is False
@@ -279,7 +272,6 @@ def _load_with(tmp_path: Path, path: tuple[str, ...], value: object) -> ConfigEr
         (("workflow", "lifecycle", "committed_receipt_retention_days"), 365),
         (("memory", "search_service", "catalog_retries"), 3),
         (("memory", "search_service", "catalog_retry_delay_seconds"), 1.0),
-        # 记内容删了（裁定 126），它的七个上限不再是配置项
         (("behavior", "session_max_contents"), 3),
         (("behavior", "session_max_quote_chars"), 200),
         (("behavior", "session_max_content_chars"), 120),
@@ -292,8 +284,6 @@ def _load_with(tmp_path: Path, path: tuple[str, ...], value: object) -> ConfigEr
 def test_keys_that_are_not_part_of_the_config_are_rejected_like_any_misspelled_key(
     tmp_path, path: tuple[str, ...], value: object
 ) -> None:
-    """配置里没有的键走普通的未知字段校验：和随手写错一个键名同一个错误类、同一种报错。"""
-
     error = _load_with(tmp_path, path, value)
     typo = _load_with(tmp_path, (*path[:-1], "no_such_setting"), value)
     assert type(error) is type(typo) is ConfigError
@@ -310,12 +300,10 @@ def test_history_retention_defaults_to_ten_days_and_job_retention_to_thirty() ->
 
 
 def test_behavior_config_enforces_its_scalar_bounds() -> None:
-    """行为组的手写边界校验逐条钉死：bool 拒收、上下界、5 分钟默认值（用户裁定的落点）。"""
-
     from habitus.config.behavior import BehaviorConfig
 
-    assert BehaviorConfig().reduction_sweep_interval_seconds == 300.0  # 用户裁定的 5 分钟
-    assert BehaviorConfig().context_lookback_seconds is None  # 不复制唯一出处的数值
+    assert BehaviorConfig().reduction_sweep_interval_seconds == 300.0
+    assert BehaviorConfig().context_lookback_seconds is None
 
     for kwargs, match in (
         ({"context_lookback_seconds": 59}, "context_lookback_seconds"),
@@ -328,15 +316,12 @@ def test_behavior_config_enforces_its_scalar_bounds() -> None:
     ):
         with pytest.raises(ValueError, match=match):
             BehaviorConfig(**kwargs)
-    # bool 冒充整数在 YAML 读入处拒（W16：类型检查在解码器，不在构造器）
     for name in ("reduction_sweep_lock_ttl_seconds", "retry_backlog_max"):
         with pytest.raises(ConfigError, match=rf"config\.behavior\.{name} must be an integer"):
             BehaviorConfig.from_mapping({name: True})
 
 
 def test_behavior_kinds_fields_are_typed_and_derived_by_prefix() -> None:
-    """kinds_* 与 behavior/kinds/config.py 的字段一一对应；配置层只查类型，覆盖项按前缀派生，不双份维护。"""
-
     from dataclasses import fields
 
     from habitus.behavior.kinds.config import BehaviorKindConfig
@@ -345,12 +330,11 @@ def test_behavior_kinds_fields_are_typed_and_derived_by_prefix() -> None:
     assert BehaviorConfig().overrides_for("kinds_") == {}
     domain = {field.name for field in fields(BehaviorKindConfig)}
     exposed = {field.name.removeprefix("kinds_") for field in fields(BehaviorConfig) if field.name.startswith("kinds_")}
-    assert exposed == domain  # 每个门槛都能从配置调（裁定 6），而且不多出领域里没有的字段
+    assert exposed == domain
     config = BehaviorConfig(kinds_active_cap=5, kinds_active_min_days=3, kinds_pick_retries=1)
     overrides = config.overrides_for("kinds_")
     assert overrides == {"active_cap": 5, "active_min_days": 3, "pick_retries": 1}
     assert BehaviorKindConfig(**overrides).active_cap == 5
-    # 配置层只查类型；值域归 BehaviorKindConfig，越界的值在组装时拒（见 test_out_of_range_overrides_are_refused_at_startup）
     assert BehaviorConfig(kinds_active_cap=0).overrides_for("kinds_") == {"active_cap": 0}
     for kwargs, match in (
         ({"kinds_active_cap": 1.5}, "kinds_active_cap must be an integer"),
@@ -369,8 +353,6 @@ def test_behavior_kinds_fields_are_typed_and_derived_by_prefix() -> None:
 
 
 def test_scene_config_is_a_switch_plus_the_generation_and_queue_settings(tmp_path) -> None:
-    """旧语义树的那组旋钮随它删掉（2026-09-26）；关系检验的统计门槛（``relations``）随关系检验删掉（预测重做片 2b）。"""
-
     from habitus.config.scene import SceneConfig
 
     config = HabitusConfig.from_mapping(valid_mapping(tmp_path))
@@ -396,16 +378,12 @@ def test_scene_config_is_a_switch_plus_the_generation_and_queue_settings(tmp_pat
 
 
 def test_locale_is_one_group_shared_by_the_scene_and_foresight_layers(tmp_path) -> None:
-    """时区与当地日历只有一份：情景读侧标日型、预测层造此刻时钟，两处分别配会对不上。"""
-
     from habitus.config.locale import LocaleConfig
 
     config = HabitusConfig.from_mapping(valid_mapping(tmp_path))
-    # 不写 locale 时默认新加坡（W3，用户 11-04 定）
     assert config.locale.timezone == "Asia/Singapore" and config.locale.region == "SG"
     assert str(config.locale.zone()) == "Asia/Singapore"
-    assert config.locale.calendar_path is None  # 只用内置的放假安排；某一年没有数据，那一年的日型是未知
-    # 时区名区分大小写：macOS 上 ZoneInfo("asia/singapore") 打得开，配置搬到 Linux 就读不出，所以加载时就拒
+    assert config.locale.calendar_path is None
     for field_name, bad in (
         ("timezone", "Nowhere/Nothing"),
         ("timezone", " "),
@@ -416,14 +394,11 @@ def test_locale_is_one_group_shared_by_the_scene_and_foresight_layers(tmp_path) 
     ):
         with pytest.raises(ConfigError, match=f"locale.{field_name}"):
             LocaleConfig.from_mapping({field_name: bad})
-    # 日历跟着这个人在哪（裁定 59）：州一级的地区码也认
     assert LocaleConfig.from_mapping({"region": "US-CA"}).region == "US-CA"
     with pytest.raises(ConfigError, match="locale"):
         LocaleConfig.from_mapping({"region": "us-ca"})
-    # 名义周末只给建预期用，随它删了（预测重做片 2b）：写了按未知字段拒
     with pytest.raises(ConfigError, match="unknown config field 'config.locale.nominal_weekend'"):
         LocaleConfig.from_mapping({"nominal_weekend": [5, 6]})
-    # 覆盖目录（裁定 59）：给了就收下，目录在不在由读取时查；空串直接拒。
     assert LocaleConfig.from_mapping({"calendar_path": "/srv/calendar"}).calendar_path == "/srv/calendar"
     with pytest.raises(ConfigError, match="locale.calendar_path"):
         LocaleConfig.from_mapping({"calendar_path": " "})
@@ -432,12 +407,6 @@ def test_locale_is_one_group_shared_by_the_scene_and_foresight_layers(tmp_path) 
 
 
 def test_foresight_carries_the_outlet_and_its_limits_and_needs_the_semantic_layer(tmp_path) -> None:
-    """预测层这一组只剩开关、提醒出口的取法与落盘的保护闸（关系行退休借的半衰期预测重做片 2b 删了；那一拍的四个键裁定 121
-    删了，旧键的专门报错在 ``test_unwatched_tolerance.py``）。
-
-    启用它却没启用语义树是**配置自相矛盾**：白天判的口读语义树那一支换代写的表。
-    """
-
     from habitus.config.foresight import ForesightConfig
 
     config = HabitusConfig.from_mapping(valid_mapping(tmp_path))
@@ -459,7 +428,6 @@ def test_foresight_carries_the_outlet_and_its_limits_and_needs_the_semantic_laye
     ):
         with pytest.raises(ConfigError, match=f"foresight.{field_name}"):
             ForesightConfig.from_mapping({field_name: bad})
-    # 落盘的容量闸是运维边界：整段可配、未知字段与越界都拒
     assert config.foresight.store.record_max_bytes == 1_000_000
     with pytest.raises(ConfigError, match="foresight.store.record_max_bytes"):
         ForesightConfig.from_mapping({"store": {"record_max_bytes": 10}})
@@ -478,11 +446,6 @@ def test_foresight_carries_the_outlet_and_its_limits_and_needs_the_semantic_laye
 
 
 def test_the_generation_has_no_clock_time_only_operating_numbers() -> None:
-    """换代在连续定稿到昨天、没有开头早于今天的未归约空判断时做，不挂固定时刻（实时化方案第 3 节、裁定 121）：语义树那一段
-    只留换代的运维数（留几天、两把锁共用的租期与续租、卡住几眼报出、必须成那一步的退避），越界硬拒；夜线的 ``nightly_*`` 与更早的
-    ``nightly_at`` 都是未知字段。换代没有独立的循环（阶段 2 第二小步，A2-11；裁定 121 起由各支的归约循环带动）：
-    ``generation_poll_seconds``、``generation_shutdown_timeout_seconds`` 也是未知字段，不留别名。"""
-
     from habitus.config.scene import SceneConfig
 
     config = SceneConfig()
@@ -513,9 +476,6 @@ def test_the_generation_has_no_clock_time_only_operating_numbers() -> None:
 
 
 def test_the_model_queue_operating_numbers_are_validated_and_listed_in_the_example() -> None:
-    """实时化阶段 2（A1）：模型队列的运维数（隔多久看一眼、停机等多久、欠账报出的两个阈值）住语义树那一段，越界、类型不对、
-    未知字段都硬拒；示例 YAML 里逐项列出。整体退避并进了模型层的熔断（``models.call_failures``，裁定 108），旧字段拒收。"""
-
     from habitus.config.scene import SceneConfig
 
     config = SceneConfig()
@@ -540,12 +500,10 @@ def test_the_model_queue_operating_numbers_are_validated_and_listed_in_the_examp
             SceneConfig.from_mapping({field_name: bad})
     for retired in ("model_queue_backoff_base_seconds", "model_queue_unreachable_after_failures"):
         with pytest.raises(ConfigError, match=retired):
-            SceneConfig.from_mapping({retired: 60})  # 未知字段
+            SceneConfig.from_mapping({retired: 60})
 
 
 def startup_yaml(tmp_path: Path, *, behavior: dict[str, object], scene: dict[str, object]) -> Path:
-    """example.yaml 换上 fake 路由、写进 behavior / scene 两段，落成真实的 YAML 文件。"""
-
     payload = valid_mapping(tmp_path)
     payload["models"]["chat"]["route"].update(provider="fake", adapter="fake_chat", credential_ref="")
     payload["behavior"] = behavior
@@ -559,18 +517,13 @@ def startup_yaml(tmp_path: Path, *, behavior: dict[str, object], scene: dict[str
     ("behavior", "scene", "key"),
     [
         ({"primary_subject": "用户", "kinds_active_cap": 0}, {}, "config.behavior.kinds_active_cap"),
-        # 选词重问次数受结构化客户端的上限（0–5）约束：越界在组装时拒、点得出写了的那一项
         ({"primary_subject": "用户", "kinds_pick_retries": 6}, {}, "config.behavior.kinds_pick_retries"),
-        # 行为侧没开：写错的值照样在启动时拒，不被静默收下
         ({"kinds_active_min_days": 0}, {}, "config.behavior.kinds_active_min_days"),
     ],
 )
 def test_out_of_range_overrides_are_refused_at_startup(
     tmp_path: Path, behavior: dict[str, object], scene: dict[str, object], key: str
 ) -> None:
-    """kinds_* 的值域只在领域配置（配置层不 import 领域、不抄第二份）：配置文件照常读进来，
-    ``build_runtime`` 组装时由领域配置拒，报错点得出是哪个配置键；不论那一侧开没开都拒。"""
-
     from habitus.infrastructure.store.contracts import PathLock
     from habitus.runtime import build_runtime
     from tests.integration.test_runtime_assembly import runtime_dependencies
@@ -583,8 +536,6 @@ def test_out_of_range_overrides_are_refused_at_startup(
 
 
 def test_behaviour_store_capacity_limits_come_through_the_config_boundary() -> None:
-    """26 号清单 8.2：存储的容量闸从 ``Config.behavior`` 进来，按前缀派生到领域配置的同名字段；没写的取领域默认值。"""
-
     from habitus.config.behavior import BehaviorConfig
 
     config = BehaviorConfig(observation_max_files=10, fusion_max_judgement_files=20, tree_max_children_per_directory=30)
@@ -616,14 +567,10 @@ def _behavior_domains() -> dict[str, type]:
     }
 
 
-# 存储的内容类上限（一次交付多少条、每条多长）随上游契约一起定，这一版只接与生命周期相关的容量闸（26 号清单 8.2）
 _PARTIAL_PREFIXES = frozenset({"observation_", "fusion_", "tree_"})
 
 
 def test_every_behaviour_override_prefix_maps_onto_its_domain_config() -> None:
-    """E18：每一组覆盖项都按前缀对到一份领域配置的同名字段——会话 / 物理 lane、词表、文档、写锁、语义概览的每个字段都调得到，
-    不多出领域里没有的字段；组合根把它们真的交给领域配置。"""
-
     from habitus.config.behavior import OVERRIDE_PREFIXES, BehaviorConfig
     from habitus.runtime.behavior import behavior_domain_configs
 
@@ -653,16 +600,14 @@ def test_every_behaviour_override_prefix_maps_onto_its_domain_config() -> None:
 @pytest.mark.parametrize(
     ("field", "value", "accepted"),
     [
-        ("session_max_steps", 60, True),  # 领域收（配置层以前另写了上限 50）
-        ("tree_max_children_per_directory", 5_000_000, False),  # 领域拒（配置层以前另写了上限 1000 万）
+        ("session_max_steps", 60, True),
+        ("tree_max_children_per_directory", 5_000_000, False),
         ("tree_max_children_per_directory", 1, False),
         ("write_lock_ttl_seconds", 0, False),
         ("physical_max_facts", 0, False),
     ],
 )
 def test_behaviour_override_ranges_are_the_domain_ranges(field: str, value: int, accepted: bool) -> None:
-    """值域只在领域配置一处：配置层只查类型、照常读进来，组装时由领域配置判；拒了报的是配置键。"""
-
     from habitus.config.behavior import BehaviorConfig
     from habitus.runtime.behavior import behavior_domain_configs
 
@@ -675,8 +620,6 @@ def test_behaviour_override_ranges_are_the_domain_ranges(field: str, value: int,
 
 
 def test_ingress_ceilings_default_to_the_same_64_mib() -> None:
-    """分块上传拼回的一轮（最大 http.remember_parts_max_bytes）要整份放进会话源单条信封与会话日志单文件：三者默认对齐。"""
-
     from habitus.config import ConversationSourceConfig, HTTPAPIConfig
     from habitus.memory.conversation import ConversationJournalConfig
 
@@ -708,8 +651,6 @@ def test_http_max_request_bytes_outside_its_range_is_rejected(value: int) -> Non
     ],
 )
 def test_conversation_lifecycle_integers_reject_bool_text_or_float_from_yaml(tmp_path, field: str, bad: object) -> None:
-    """YAML 里 bool、文本、浮点冒充整数的生命周期字段在读入处就拒（W16：判定收进公共函数后行为不变）。"""
-
     payload = valid_mapping(tmp_path)
     group = payload["conversation"]["lifecycle"]
     *parents, name = field.split(".")
@@ -739,8 +680,6 @@ def test_from_env_treats_a_blank_config_path_as_missing(raw_path: str) -> None:
 def test_yaml_scalar_fields_with_wrong_types_are_refused_before_construction(
     tmp_path: Path, section: str, group: dict[str, object], message: str
 ) -> None:
-    """YAML 里类型写错的标量字段在 ``construct_config`` 就被拒（W16：不靠各领域配置的构造器兜）。"""
-
     mapping = valid_mapping(tmp_path)
     mapping[section] = group
     with pytest.raises(ConfigError, match=message):
@@ -757,8 +696,6 @@ def test_yaml_number_tuples_with_wrong_items_are_refused(tmp_path: Path) -> None
 
 
 def test_field_type_check_skips_multi_member_unions_and_reports_text_tuples() -> None:
-    """``require_field_types``：多成员联合不查（交给领域规则），``tuple[str, ...]`` 的坏值报 ``ConfigError``。"""
-
     from dataclasses import dataclass
 
     from habitus.config.loader import require_field_types
@@ -794,8 +731,6 @@ def test_field_type_check_skips_multi_member_unions_and_reports_text_tuples() ->
 def test_model_route_yaml_with_wrong_types_is_refused_before_construction(
     tmp_path: Path, keys: tuple[str, ...], bad: object, message: str
 ) -> None:
-    """模型路由与能力配置里类型写错的字段在解码时就被拒（W16：不靠 ``ProviderConfig`` 等构造器兜）。"""
-
     mapping = valid_mapping(tmp_path)
     group = mapping["models"]
     for key in keys[:-1]:
@@ -807,9 +742,7 @@ def test_model_route_yaml_with_wrong_types_is_refused_before_construction(
         HabitusConfig.from_mapping(mapping)
 
 
-def test_idle_commit_settings_follow_openviking_load_from_yaml_and_reject_out_of_range(tmp_path) -> None:
-    """裁定 107：闲置 1 天、可设 5 分钟到 7 天、每 10 分钟扫一遍；示例配置列全三项；越界、类型不对在读入处拒。"""
-
+def test_idle_commit_settings_load_from_yaml_and_reject_out_of_range(tmp_path) -> None:
     example = HabitusConfig.from_mapping(valid_mapping(tmp_path)).conversation.lifecycle
     assert (example.idle_commit_seconds, example.idle_scan_interval_seconds, example.idle_scan_batch_conversations) == (
         86_400,
@@ -859,8 +792,6 @@ def test_idle_commit_settings_follow_openviking_load_from_yaml_and_reject_out_of
     ],
 )
 def test_the_keys_of_the_removed_foresight_layer_are_rejected(tmp_path, section: str, key: str, value: object) -> None:
-    """旧预测层删了（预测重做片 2a）：只给建预期、递送、账本、认提问用的键不再是配置项，写了就按未知字段拒，不悄悄忽略。"""
-
     payload = valid_mapping(tmp_path)
     payload[section] = {**payload.get(section, {}), key: value}
     with pytest.raises(ConfigError, match=key):
@@ -868,8 +799,6 @@ def test_the_keys_of_the_removed_foresight_layer_are_rejected(tmp_path, section:
 
 
 def test_the_store_limits_of_the_removed_ledger_and_tables_are_rejected(tmp_path) -> None:
-    """账本、单元历史、机会表的容量闸跟着它们删了；出口自己的几道闸留着。"""
-
     payload = valid_mapping(tmp_path)
     for key in (
         "directory_max_entries",

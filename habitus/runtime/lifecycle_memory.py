@@ -1,10 +1,4 @@
-"""memory 侧挂在 LifecycleWorker 上的两个参与者：会话链维护、L2 记忆冷热维护。
-
-两个参与者：
-- 会话链：按耐久游标有界轮转全部 Conversation，逐个 ``maintain_once``，单会话失败隔离；游标只以日期与
-  conversation_id 写入 ``workflow/lifecycle/state.json``，写入受本轮全局 lease 的 fence 保护。
-- L2：调一次 ``MemoryLifecycleManager.maintain``。
-"""
+"""memory 侧挂在 LifecycleWorker 上的两个参与者：会话链维护、L2 记忆冷热维护。"""
 
 from __future__ import annotations
 
@@ -173,8 +167,6 @@ class ConversationChainParticipant:
         )
 
     def _write_cursor_fenced(self, ctx: LifecycleContext, address: ConversationAddress) -> None:
-        """只允许仍持有本轮全局 lease 的维护者推进耐久游标。"""
-
         with self.lock_store.fenced((ctx.fence_token(),), ttl_seconds=self.lease_ttl_seconds):
             self.cursor_store.write(address)
 

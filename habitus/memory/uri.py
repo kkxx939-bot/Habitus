@@ -21,12 +21,7 @@ class MemoryURINodeType(str, Enum):
 
 
 class MemoryURI:
-    """把 URI 与 ``MemoryAddress``、``MemoryDirectory``、语义层双向转换。
-
-    URI 只表达记忆树内的稳定位置，不包含 owner、租户、文档 ID 或旧 Context
-    scope。构造时允许合法的百分号编码和直接 Unicode，保存时统一为可读的
-    规范 IRI：Unicode 保持原文，保留字符使用大写百分号编码。
-    """
+    """把 URI 与 ``MemoryAddress``、``MemoryDirectory``、语义层双向转换。"""
 
     SCHEME = SCHEME
     _uri: str

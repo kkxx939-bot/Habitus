@@ -1,5 +1,3 @@
-"""LifecycleWorker 的全局 lease、参与者失败隔离、会话链耐久轮转与状态机测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -39,8 +37,6 @@ from tests.model_helpers import prepare_chat_request
 
 
 class _UnusedChatProvider:
-    """这些用例不生成 Range Summary；真被调用就说明测试前提变了。"""
-
     provider_name = "test"
     model = "test"
     is_remote = False
@@ -302,8 +298,6 @@ def test_background_start_is_idempotent_manual_run_is_blocked_and_stop_is_clean(
 
 
 def test_participant_signals_mark_the_cycle_degraded_in_observations(tmp_path: Path) -> None:
-    """参与者报的"要人看的情况"原先没人读（L10.10）：这一轮的观测事件按 degraded 记、带上条数。"""
-
     from habitus.foundation.observability import ObservationStatus
 
     events = []
@@ -325,8 +319,6 @@ def test_participant_signals_mark_the_cycle_degraded_in_observations(tmp_path: P
 
 
 def test_frequent_participants_run_every_tick_and_the_rest_once_per_maintenance_period(tmp_path: Path) -> None:
-    """裁定 107：闲置封存每一拍（这里 60 秒）都跑；其余每满维护周期（600 秒）才随一拍跑，首次也等满一个周期。"""
-
     async def scenario() -> tuple[int, int, int, int]:
         current = manager(tmp_path)
         lock_store = current.journal.path_lock.lock_store
@@ -364,7 +356,6 @@ def test_frequent_participants_run_every_tick_and_the_rest_once_per_maintenance_
         await worker.run_once()
         return (*loop_calls, fast.calls, slow.calls)
 
-    # 25 拍：第 10、20 拍各跑一次全部维护；显式 run_once 两边都跑
     assert asyncio.run(scenario()) == (25, 2, 26, 3)
 
 

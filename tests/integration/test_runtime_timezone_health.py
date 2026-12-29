@@ -1,8 +1,3 @@
-"""健康面比系统时区与配置时区（第二轮修复 G7）的接线：真 ``build_runtime`` 交给健康服务的是 ``locale.timezone``，不靠换代。
-
-配置一个此刻 UTC 偏移与系统本地时区不同的时区，``runtime.health()`` 报 ``timezone``（non-critical）；配置成与系统此刻偏移相同的
-固定偏移时区（``Etc/GMT±N``）时不报。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -19,8 +14,6 @@ from tests.lock_store import ProcessLocalLockStore
 
 
 def _etc_zone(offset: timedelta) -> str | None:
-    """整小时偏移对应的 ``Etc/GMT∓N``（符号与习惯相反）；不是整小时没有对应的。"""
-
     hours, rest = divmod(int(offset.total_seconds()), 3600)
     if rest:
         return None
@@ -47,7 +40,7 @@ def test_the_runtime_health_compares_the_configured_timezone_with_the_system_one
     system = datetime.now().astimezone().utcoffset()
     assert system is not None
     other = _etc_zone(system + timedelta(hours=5)) or "Etc/GMT+12"
-    if datetime.now(ZoneInfo(other)).utcoffset() == system:  # pragma: no cover - 只在偏移恰好相同的机器上
+    if datetime.now(ZoneInfo(other)).utcoffset() == system:
         other = "Etc/GMT-14"
     found = _checks(tmp_path / "differs", other)
     check = found["timezone"]

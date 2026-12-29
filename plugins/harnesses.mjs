@@ -47,8 +47,7 @@ const DEFINITIONS = [
     pluginAdd: ["plugin", "add", PLUGIN_ID],
     pluginRemove: ["plugin", "remove", PLUGIN_ID, "--json"],
     pluginEnable: null,
-    // 插件 hook 要宿主的特性开着才跑（OpenViking 的 Codex 安装写 `plugin_hooks = true`；Codex 0.147 起这个开关已标 removed、
-    // 并入常开的 `hooks`）。doctor 按这张表查：列出的特性必须是开着的
+    // 插件 hook 需宿主开启 hooks 特性才会执行；doctor 按此表校验必需特性
     featureInventory: {
       args: ["features", "list"],
       required: ["hooks"],
@@ -58,8 +57,7 @@ const DEFINITIONS = [
         note: "Codex CLI 的默认模式没有 request_user_input，提醒在那里问不出去；Codex Desktop 不受影响",
       }],
     },
-    // Codex 要求每条 hook 先由用户批准一次（Codex 里输入 /hooks；记在 config.toml 的 [hooks.state]），没批准的静默跳过、
-    // hook 内容一改又要重批（OpenViking 的 Codex 接入同样要这一步）。经 `codex app-server` 的 hooks/list 问 Codex 自己的判定
+    // Codex 要求每条 hook 先经用户在 /hooks 中批准（内容变更后需重新批准）；通过 `codex app-server` 的 hooks/list 查询审批状态
     hookReview: { kind: "codex-app-server", args: ["app-server"], instruction: "打开 Codex 输入 /hooks，批准 Habitus 的 hook" },
   },
   {
@@ -127,8 +125,7 @@ const DEFINITIONS = [
     pluginEnable: ["plugins", "enable", PLUGIN_ID],
   },
   {
-    // OpenCode 没有插件 marketplace：它启动时加载 `<配置目录>/opencode/plugins/` 下的 .js。注册 = 在那里放一个一行的入口文件，
-    // 转手到 marketplace 根里暂存的插件目录（与 OpenViking 源码安装的 wrapper 同一个做法）
+    // OpenCode 无插件 marketplace，启动时加载 `<配置目录>/opencode/plugins/` 下的 .js；注册时写入单行受管入口文件转发到暂存插件目录
     id: "opencode",
     aliases: ["opencode", "oc"],
     displayName: "OpenCode",

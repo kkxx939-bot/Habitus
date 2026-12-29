@@ -1,5 +1,3 @@
-"""live 追加、不可变 History 封存、高水位和生命周期释放测试。"""
-
 import json
 import re
 from dataclasses import replace
@@ -139,8 +137,6 @@ def test_delivery_id_survives_history_release_and_rejects_rebinding(tmp_path: Pa
 def test_ingress_receipt_read_rejects_wrongly_typed_fields(
     tmp_path: Path, field: str, bad: object, message: str
 ) -> None:
-    """磁盘上类型错的投递回执字段在 ``from_dict`` 解码时就被拒（W16：类型检查在边界）。"""
-
     store = journal(tmp_path)
     ingress = ConversationIngressRequest("a" * 64, "b" * 64)
     store.append(address(), ConversationBatch("conversation-1", closed_turn()), ingress=ingress)
@@ -165,8 +161,6 @@ def test_ingress_receipt_read_rejects_wrongly_typed_fields(
     ],
 )
 def test_journal_state_read_rejects_wrongly_typed_fields(tmp_path: Path, field: str, bad: object, message: str) -> None:
-    """磁盘上类型错的 ``state.json`` 字段在读回解码时就被拒。"""
-
     store = journal(tmp_path)
     store.append(address(), ConversationBatch("conversation-1", closed_turn()))
     store.seal(address(), through_sequence=1)
@@ -215,7 +209,6 @@ def test_outbox_callback_runs_before_history_publish_and_failure_leaves_live_int
 
 
 def test_history_release_is_per_segment_and_preserves_high_watermark(tmp_path: Path) -> None:
-    # 原文按段到期各自释放（阶段 3 裁定）：后一段可以先于前一段释放，释放后高水位不回退、照常往后追加
     store = journal(tmp_path)
     store.append(
         address(),
@@ -248,7 +241,6 @@ def test_history_release_rejects_changed_digest(tmp_path: Path) -> None:
 
 
 def test_journal_state_from_before_per_segment_release_is_rejected_with_a_clear_error(tmp_path: Path) -> None:
-    # 版本不对的状态文件（v1，带 released_through_sequence）：报出看得懂的错
     store = journal(tmp_path)
     store.append(address(), ConversationBatch("conversation-1", closed_turn()))
     store.seal(address(), through_sequence=1)

@@ -1,16 +1,4 @@
-"""切出来的段 + 那天的权重表 → 门禁"一段的事实"（裁定 128）。全仓库只有这一处做这个转换。
-
-- 表里有的词每一段出一条事实：自然做过几次取这张表的；每个时刻的把握 = ``entry.confidence(那一刻在场的, at=moment.at,
-  day=segment.day, segment_number=segment.number, survival_beta=table.survival_beta)``，全部时刻、不压缩；
-  答案：段上的事实 ``Segment.reminded`` 为真（他被提醒才做了）给"做了"，不看开关；否则原样用 ``Segment.answer``（裁定 130）。
-  表里没有的词只数段数。
-- "说了"从外面给进来：``{词: [(到线时刻, 被取走的时刻), …]}``。落段只看到线时刻：落到这件事"开段不晚于它的最后一段"
-  （``landing``）；落不进任何一段、落进一开段就结束的段、同一段落进的第二条起，都不挂到段上，数进 ``unplaced``
-  （``place_said_indexed``，标"被提醒才做的"用同一份）。
-- 被取走的时刻只用来定"说了的时候他已经开始做了"（裁定 129）：落进的那一段答案是做了、取走的时刻不早于这一段的结束（他开始
-  做的那一刻）。两个时刻同一台机器的钟，只在这里比；门禁的算法只收这个事实。
-- 挂上了的每一段交出落进来的那条的到线时刻（``reached``），一天怎么算拿它和晚上算出的到线时刻比。
-"""
+"""切出来的段 + 那天的权重表 → 门禁"一段的事实"。"""
 
 from __future__ import annotations
 
@@ -102,8 +90,6 @@ def place_said_indexed(
 
 
 def _with_said(fact: GateSegment, moment: SaidMoment | None, feedback: Sequence[SaidFeedback] = ()) -> GateSegment:
-    """挂上"说了"与显式反馈：取走的时刻不早于这一段的结束、答案是做了，就是说了的时候他已经开始做了。"""
-
     if moment is None:
         return replace(fact, said=False, feedback=())
     after_start = fact.answer is Answer.DONE and moment[1].astimezone(UTC) >= fact.ended_at.astimezone(UTC)
@@ -130,8 +116,6 @@ def _collect_unplaced_feedback(
     placed_indices: set[int],
     word_fb: Sequence[Sequence[SaidFeedback]],
 ) -> list[tuple[str, tuple[SaidFeedback, ...]]]:
-    """保留未挂段（含 0 宽末段、表外词）且非撞车的有效显式反馈，同时对表外词同样执行撞车与晚到回应截断校验。"""
-
     if not word_fb:
         return []
     by_number = {number: (opened_at, ended_at, answer) for number, opened_at, ended_at, answer in span_infos}

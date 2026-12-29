@@ -1,13 +1,3 @@
-"""第二步乙：节点的生命周期（预期表 C20–C34、C36、D2 的"已删"记号与退出日、D5；共享说明 3.3）。
-
-换代用组合根装好的 ``Generation.run``（可以跳着日子跑：每一代按"这一代的日子 − 最后一次被直接选中的日子 ≥ 20"数）。
-看：下一次选词提示词里的词表（删掉的不出现）、语义树概念（在用 = 没停用的行为概念；退出 / 删掉以后概念停用）、
-换代那份常驻序列读者读出来的 ``kind_token``（已删节点换成最近的活着的上级）、行为树文件（不改）、词表状态文件（按值宽口径）。
-
-时刻口径：节点"写出 / 最后被选中"的日子取那一轮的时刻（测试里的轮都在 2026-04、05，墙钟是别的日子）。
-旧代码上应当失败：会话答复带 ``new`` 不合格（不建节点），在用的词永不退出。
-"""
-
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
@@ -58,12 +48,7 @@ def _grow_x(site: GrowSite, moment: datetime) -> None:
 
 
 def _deleted_mark(site: GrowSite, token: str, parent: str, day: date) -> bool:
-    """状态文件里有一条带着这个编号、它的上级、删掉那天的条目（"已删"的记号）。"""
-
     return any(parent in flat(item) and mentions_day(item, day) for item in entries(site.state(), token))
-
-
-# ── 转在用、退出、删掉 ─────────────────────────────────────────────────────
 
 
 def test_c20_a_candidate_picked_on_two_days_is_in_use_with_the_same_id(site: GrowSite) -> None:
@@ -88,7 +73,6 @@ def test_c21_d2_a_candidate_not_picked_for_twenty_days_is_deleted_and_leaves_a_m
 
 
 def test_c22_a_deleted_nodes_record_reads_as_its_parent_and_the_tree_file_is_untouched(tmp_path: Path) -> None:
-    # 【最近的记录】只看往回几天（裁定 132）：往回看 21 天，20 天前那条才还在清单里
     def look_back(raw: dict[str, Any]) -> None:
         raw["behavior"]["kinds_recent_days"] = 21
 
@@ -107,7 +91,6 @@ def _c22(site: GrowSite) -> None:
     site.generate(d(5, 3))
     assert site.series_tokens(d(5, 4)).get(at(d(4, 13), 9)) == WRITE_DOC
     assert path.read_bytes() == original
-    # 选词器显示"最近的记录"归到哪个词也用同一个换算
     site.record("conv-later", at(d(5, 3), 10), "帮我写一份本周周报", Word(WEEKLY))
     (line,) = [item for item in record_lines(site.router.texts("pick")[-1]) if "产品需求文档" in item]
     assert line.endswith(NAMES[WRITE_DOC]) and X not in line
@@ -120,7 +103,7 @@ def test_c23_a_grown_node_in_use_not_picked_for_twenty_days_is_deleted_and_its_c
     site.record("conv-x", at(d(4, 14), 9), "再写一份需求书", Named(X))
     site.generate(d(4, 15))
     assert grown(1) in site.in_use()
-    kept = site.generate(d(5, 3))  # 词表版本记在这一代的结果上（完成标记不再记，裁定 122）
+    kept = site.generate(d(5, 3))
     assert kept.complete and kept.vocabulary_version is not None and X in names(site.probe(d(5, 3)))
     result = site.generate(d(5, 4))
     assert X not in names(site.probe(d(5, 4)))
@@ -135,7 +118,6 @@ def _x_in_use_with_a_child_picked_yesterday(site: GrowSite) -> None:
     site.record("conv-x", at(d(4, 14), 9), "再写一份需求书", Named(X))
     site.generate(d(4, 15))
     assert grown(1) in site.in_use()
-    # Y 昨天写出（这一轮记在 Y 上，是 Y 的第一个日子）：只一个日子，它自己不会在 05-04 转在用
     site.record("conv-y", at(d(5, 3), 9), "写需求书里的验收标准", Grow(X, node(Y, "写验收标准那一段")))
 
 
@@ -190,7 +172,7 @@ def test_c26_d2_an_initial_word_in_use_leaves_use_after_twenty_days_but_stays_in
     _query_in_use_then_exits(site)
     assert QUERY not in site.in_use()
     assert NAMES[QUERY] in names(site.probe(d(5, 4)))
-    assert any(mentions_day(item, d(5, 4)) for item in entries(site.state(), QUERY))  # 记着哪天退出
+    assert any(mentions_day(item, d(5, 4)) for item in entries(site.state(), QUERY))
     site.generate(d(5, 5))
     assert site.retired(QUERY)
 
@@ -200,7 +182,7 @@ def test_c27_after_leaving_use_one_more_day_does_not_bring_it_back(site: GrowSit
     assert QUERY not in site.in_use()
     site.record("conv-q", at(d(5, 5), 9), "查一下这个月的订单数", Named(NAMES[QUERY]))
     site.generate(d(5, 6))
-    assert QUERY not in site.in_use()  # 退出前的日子作废
+    assert QUERY not in site.in_use()
 
 
 def test_c28_after_leaving_use_two_new_days_bring_it_back_with_the_same_id(site: GrowSite) -> None:
@@ -220,19 +202,17 @@ def test_c29_a_deleted_name_grown_again_is_a_new_node_with_a_new_id(site: GrowSi
     assert site.token_at(at(d(5, 4), 9)) == grown(2)
     assert names(site.probe(d(5, 4))).count(X) == 1
     site.generate(d(5, 5))
-    assert grown(2) not in site.in_use()  # 从候选开始
+    assert grown(2) not in site.in_use()
 
 
 def test_c31_a_deleted_nodes_day_counts_for_its_parent_turning_in_use(site: GrowSite) -> None:
     _grow_x(site, at(d(4, 13), 9))
     site.record("conv-w", at(d(4, 20), 9), "帮我新写一份文档", Named(NAMES[WRITE_DOC]))
     site.generate(d(5, 2))
-    # 丙一 3.5（用户 2026-11-15 定）：X 还是候选时 04-13 那条也算给写文档的日子，04-13 + 04-20 两天，这一代就转了在用
-    # （原来要等 X 删掉、那条换算过来才够）
     assert WRITE_DOC in site.in_use()
-    site.generate(d(5, 3))  # X 删掉
+    site.generate(d(5, 3))
     site.generate(d(5, 4))
-    assert WRITE_DOC in site.in_use()  # 04-13（换算过来的）+ 04-20
+    assert WRITE_DOC in site.in_use()
 
 
 def test_c32_with_the_cap_full_a_word_leaving_use_makes_room_in_the_same_generation(tmp_path: Path) -> None:
@@ -250,7 +230,7 @@ def test_c32_with_the_cap_full_a_word_leaving_use_makes_room_in_the_same_generat
         site.record(f"conv-{QUERY}", at(d(4, 20), 9), "查一下退货数", Named(NAMES[QUERY]))
         waiting = site.generate(d(4, 18))
         assert (waiting.active_words, waiting.waiting_words) == (2, 1)
-        result = site.generate(d(5, 4))  # 写周报最后一次是 04-14：退出；等着的写总结同一代进来
+        result = site.generate(d(5, 4))
         assert (result.active_words, result.waiting_words) == (2, 0)
         site.generate(d(5, 5))
         assert site.in_use() == {QUERY, SUMMARY}
@@ -282,13 +262,11 @@ def test_c36_a_node_deleted_while_the_model_answers_sends_the_record_to_its_pare
 ) -> None:
     _grow_x(site, at(d(4, 13), 9))
     site.record("conv-race", at(d(5, 3), 9), "再写一份需求书", Hook(site.generate_in_thread(d(5, 3)), Named(X)))
-    assert site.router.count("pick") == 2  # 不重问
+    assert site.router.count("pick") == 2
     assert site.token_at(at(d(5, 3), 9)) == WRITE_DOC
-    assert X not in names(site.probe(d(5, 3)))  # 没有被复活
+    assert X not in names(site.probe(d(5, 3)))
     assert _deleted_mark(site, grown(1), WRITE_DOC, d(5, 3))
 
-
-# ── D5：读数 ──────────────────────────────────────────────────────────────
 
 OLD_ATTRIBUTE_KEYS = frozenset(
     {
@@ -348,7 +326,7 @@ def test_d5_the_generation_reports_deleted_left_use_and_candidate_counts(site: G
     site.generate(d(4, 15))
     for index, name in enumerate(("写测试书", "写用户书", "写运维书")):
         site.record(f"conv-new-{index}", at(d(4, 30), 10 + index), f"帮我{name}", Grow("写文档", node(name)))
-    result = site.generate(d(5, 4))  # 删 2 个、退出在用 1 个（查数据）、此刻候选 3 个
+    result = site.generate(d(5, 4))
     expected = [2, 1, 3]
 
     steps = [step.step for step in result.steps]

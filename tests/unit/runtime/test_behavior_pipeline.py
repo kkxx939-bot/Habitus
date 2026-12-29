@@ -1,5 +1,3 @@
-"""行为管线的组合根接线：可选启用、配置注入的一致性、物理 lane 的正门与端到端链路。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,11 +29,8 @@ CST = timezone(timedelta(hours=8))
 
 
 def behavior_enabled_config(tmp_path: Path, **behavior: object):
-    """在既有 fake 路由配置之上启用行为侧（窗口取唯一出处默认值 1 小时）；``behavior`` 覆盖行为侧其余字段。"""
-
     raw = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     raw["storage"]["root"] = str(tmp_path / "data")
-    # 单测不往 127.0.0.1:4318 真导出：没关掉的 Runtime 会留下每 10 秒导出一次的线程，串进后面设了代理环境变量的测试
     raw["observability"]["tracing"]["enabled"] = False
     raw["models"]["chat"]["route"].update(provider="fake", adapter="fake_chat", credential_ref="")
     raw["behavior"] = {"primary_subject": SUBJECT, **behavior}
@@ -45,8 +40,6 @@ def behavior_enabled_config(tmp_path: Path, **behavior: object):
 
 
 class ScriptedChatProvider:
-    """按脚本回放结构化输出；行为端到端里第一答词表的白天归类，之后的（语义层）拿到垃圾。"""
-
     capabilities = ProviderCapabilities()
     is_remote = False
     prepare = staticmethod(prepare_chat_request)
@@ -67,19 +60,19 @@ class ScriptedChatProvider:
             finish_reason="stop",
         )
 
-    def complete(self, request) -> ModelResponse:  # pragma: no cover
+    def complete(self, request) -> ModelResponse:
         raise NotImplementedError
 
-    def stream(self, request):  # pragma: no cover
+    def stream(self, request):
         raise NotImplementedError
 
-    def stream_async(self, request):  # pragma: no cover
+    def stream_async(self, request):
         raise NotImplementedError
 
-    def health_check(self):  # pragma: no cover
+    def health_check(self):
         return {}
 
-    async def aclose(self) -> None:  # pragma: no cover
+    async def aclose(self) -> None:
         return None
 
 
@@ -94,8 +87,6 @@ def scripted_dependencies(bodies: list[dict]):
 
 
 def physical_delivery() -> dict:
-    """手表两小时前的一份交付：洗了一次手，随后有一段在充电。时刻都早于封口视界，送到就能封口。"""
-
     base = (datetime.now(tz=CST) - timedelta(hours=3)).replace(microsecond=0)
 
     def at(seconds: int) -> str:
@@ -114,7 +105,6 @@ def physical_delivery() -> dict:
     }
 
 
-#: 物理 lane 在归约里选词：这一条答"表里没有"。
 PICK_BODY = {"pick": "missing", "new": None}
 
 
@@ -132,8 +122,6 @@ def test_behavior_stays_dark_until_a_subject_is_configured(tmp_path: Path) -> No
 
 
 def test_each_lane_gets_its_own_whole_pipeline_and_they_share_only_the_chat_client(tmp_path: Path) -> None:
-    """两条 lane 各是一整套（存储、融合、归约、行为树、词表），互不共用；模型客户端与 memory 共用同一个实例。"""
-
     providers = runtime_dependencies()
     runtime = build_runtime(
         behavior_enabled_config(tmp_path),
@@ -145,7 +133,6 @@ def test_each_lane_gets_its_own_whole_pipeline_and_they_share_only_the_chat_clie
     from habitus.behavior.reduction import DEFAULT_SWEEP_LOCK_TTL_SECONDS
 
     root = runtime.config.behavior_root
-    # 一棵 habitus 树、两支各一个视图（裁定 112）
     tree_root = runtime.config.tree_root.resolve()
     assert [(branch.lane.value, branch.tree.root, branch.tree.lane) for branch in branches] == [
         ("session", tree_root, "session"),
@@ -153,21 +140,16 @@ def test_each_lane_gets_its_own_whole_pipeline_and_they_share_only_the_chat_clie
     ]
     assert isinstance(branches.session.fusion, SessionLane)
     assert isinstance(branches.physical.fusion, PhysicalLane)
-    # 脏日日志只有语义树夜批读（只接会话一支）；这份配置没开语义树，两支都不记——没人截，记了只会一直长（L10.3）
     assert [branch.reduction_runner.dirty_days for branch in branches] == [None, None]
-    # 生命周期骨架自己的状态：会话源的恢复账与每晚重试的堆都挂进同一个清理参与者（L10.10；裁定 67）；两支的概览刷新重试账
-    # 随模型概览删了（裁定 112）
     (housekeeping,) = [
         item
         for item in runtime.components.workflow.lifecycle_worker._participants
         if item.name == "lifecycle-housekeeping"
     ]
     assert housekeeping.backlogs == ()
-    # 读不懂的进每晚重试的堆（裁定 67）；这份配置没开语义树、没有夜批来试，不建堆
     assert [branch.retry_backlog for branch in branches] == [None, None]
     assert sorted(item.owner for item in housekeeping.retries) == ["conversation-source-recovery"]
     assert branches.session.fusion.describer.client is runtime.components.models.structured_chat
-    # 会话 lane 的记录一送到就封口（裁定 31），物理 lane 仍等满窗口
     assert (branches.session.reduction_runner.seal_on_arrival, branches.physical.reduction_runner.seal_on_arrival) == (
         True,
         False,
@@ -177,21 +159,16 @@ def test_each_lane_gets_its_own_whole_pipeline_and_they_share_only_the_chat_clie
         assert behavior.fusion.recorder.primary_subject == SUBJECT
         assert behavior.fusion.recorder.coverage is behavior.coverage
         assert behavior.kind_store.catalog_path == root / behavior.lane.value / "kinds.md"
-        # 这一支选的是它自己那条 lane 的词；选词与组合根共用同一个模型客户端（另起的结构化客户端只换重问次数）
         assert behavior.reduction_runner.kinds.lane is behavior.lane and behavior.picker.vocabulary.lane is behavior.lane
         assert behavior.picker.caller.client.client is runtime.components.models.structured_chat.client
-        # 会话一支的判断都带着选词结果，归约不选；物理一支在归约里选
         expected = None if behavior.lane.value == "session" else behavior.picker
         assert behavior.reduction_runner.kinds.picker is expected
-        # sweep 锁 TTL 走 Config 边界（周尺度回填要调大它，不该改代码）；留空取领域默认
         assert behavior.reduction_runner.sweep_lock_ttl_seconds == DEFAULT_SWEEP_LOCK_TTL_SECONDS
-    # 两支不共用任何一样东西：存储、词表、归约、归约循环都各是各的
     for name in ("observations", "judgements", "receipts", "coverage", "tree", "kind_store", "reduction_runner"):
         assert getattr(branches.session, name) is not getattr(branches.physical, name)
     session_loop, physical_loop = runtime.components.behavior_loops
     assert session_loop.runner is branches.session.reduction_runner
     assert physical_loop.runner is branches.physical.reduction_runner
-    # 配置层不复制窗口默认值：BehaviorConfig 缺省为 None，由组合根从唯一出处解析
     from habitus.config.behavior import BehaviorConfig
 
     assert BehaviorConfig().context_lookback_seconds is None
@@ -199,8 +176,6 @@ def test_each_lane_gets_its_own_whole_pipeline_and_they_share_only_the_chat_clie
 
 
 def test_every_behaviour_override_reaches_the_component_that_uses_it(tmp_path: Path) -> None:
-    """E18：配置里写的保护上限真的交到用它的组件上（物理 lane、会话 lane、事件与空白的文档、文档写锁），两支都接。"""
-
     providers = runtime_dependencies()
     runtime = build_runtime(
         behavior_enabled_config(
@@ -224,12 +199,6 @@ def test_every_behaviour_override_reaches_the_component_that_uses_it(tmp_path: P
 
 
 def test_a_physical_delivery_reaches_the_tree_end_to_end_through_the_runtime(tmp_path: Path) -> None:
-    """全链路接缝：物理 lane 的正门 → 一段一条判断（不调模型）→ 归约 sweep → 行为树上的行为与「未观测」空白。
-
-    事件与空白落到 habitus 树里物理这一支的目录下；归约不调别的模型（每天的模型概览已删，裁定 112）。
-    """
-
-    # 唯一的模型调用是物理 lane 在归约里的选词：这一条答"表里没有"，落成「表外」。
     providers = scripted_dependencies([PICK_BODY])
     runtime = build_runtime(
         behavior_enabled_config(tmp_path),
@@ -244,9 +213,8 @@ def test_a_physical_delivery_reaches_the_tree_end_to_end_through_the_runtime(tmp
 
     outcomes = asyncio.run(runtime.deliver_physical(payload))
     assert [item.disposition for item in outcomes] == [UnitDisposition.RECORDED, UnitDisposition.RECORDED]
-    assert len(behavior.judgements.list()) == 2  # 一段行为、一段没在看
+    assert len(behavior.judgements.list()) == 2
     assert len(behavior.receipts.list()) == 2
-    # 幂等重投：同一段再送一遍不重复写；不合约定的整份拒收
     again = asyncio.run(runtime.deliver_physical({**payload, "delivery_id": "delivery-e2e-resend"}))
     assert {item.disposition for item in again} == {UnitDisposition.ALREADY_RECORDED}
     assert len(behavior.judgements.list()) == 2
@@ -260,21 +228,16 @@ def test_a_physical_delivery_reaches_the_tree_end_to_end_through_the_runtime(tmp
     assert [address.name for address in addresses] == ["洗手"]
     document = behavior.tree.read(addresses[0])
     assert document.fields["kind_token"] == "p-表外"
-    # 手表在充电的那一段是"没在看"，不是"看了没读懂"
     (gap,) = behavior.tree.list_addresses(BehaviorKind.GAP)
     assert behavior.tree.read(gap).fields["gap_kind"] == "未观测"
-    # 原料消费即释放：判断与凭据在发布到树后即删，真正的数据只在树上；收过哪些段另有一份小账记着，
-    # 之后再送来照样认得出。
     assert behavior.judgements.list() == ()
     assert behavior.observations.list() == ()
     late = asyncio.run(runtime.deliver_physical({**payload, "delivery_id": "delivery-e2e-late"}))
     assert {item.disposition for item in late} == {UnitDisposition.ALREADY_RECORDED}
-    # 落在物理这一支的目录下，没有任何概览文件
     tree_root = runtime.config.tree_root
     assert [path.parts[-6:-4] for path in (tree_root / "occurrences").rglob("*.md")] == [("occurrences", "physical")]
     assert [path.parts[-6:-4] for path in (tree_root / "gaps").rglob("*.md")] == [("gaps", "physical")]
     assert not [path for path in tree_root.rglob(".*.md")]
-    # 会话那一支什么都没收到：手表的行为与空白只在物理这一支上
     session = branches.session
     assert session.judgements.list() == () and session.receipts.list() == ()
     assert session.tree.list_addresses(BehaviorKind.OCCURRENCE) == ()
@@ -301,8 +264,6 @@ def test_runtime_start_and_stop_manage_behavior_workers(tmp_path: Path) -> None:
 
 
 def test_a_behavior_branch_that_cannot_start_does_not_block_the_runtime_or_the_other_branch(tmp_path: Path) -> None:
-    """行为侧失败不阻断记忆主链：一支的归约循环起不来，Runtime 照样进 RUNNING，另一支照常跑。"""
-
     from habitus.runtime import RuntimeState
 
     providers = scripted_dependencies([PICK_BODY])
@@ -328,8 +289,6 @@ def test_a_behavior_branch_that_cannot_start_does_not_block_the_runtime_or_the_o
 
 
 def test_storage_layout_follows_each_stores_root_contract(tmp_path: Path) -> None:
-    """全部存储传同一个行为根：传子目录会目录二次嵌套。"""
-
     providers = scripted_dependencies([PICK_BODY])
     runtime = build_runtime(
         behavior_enabled_config(tmp_path),
@@ -341,7 +300,6 @@ def test_storage_layout_follows_each_stores_root_contract(tmp_path: Path) -> Non
     asyncio.run(runtime.deliver_physical(physical_delivery()))
 
     root = runtime.config.behavior_root / "physical"
-    # 两支在一棵 habitus 树里各有自己的目录，旧的每支一棵树不再有（裁定 112）
     assert (runtime.config.tree_root / "occurrences" / "session").is_dir()
     assert not (runtime.config.behavior_root / "session" / "tree").exists()
     assert not (runtime.config.behavior_root / "session" / "observations").exists()
@@ -350,14 +308,11 @@ def test_storage_layout_follows_each_stores_root_contract(tmp_path: Path) -> Non
     assert (root / "fusion" / "receipts").is_dir()
     assert (root / "fusion" / "coverage").is_dir()
     assert (root / "fusion" / "physical" / "segments").is_dir()
-    assert not (root / "observations" / "observations").exists()  # 口吃布局不许回来
+    assert not (root / "observations" / "observations").exists()
     assert not (root / "fusion" / "fusion").exists()
 
 
 def test_close_stops_behavior_workers_like_stop_does(tmp_path: Path) -> None:
-    """``async with`` 的退出走 close 不走 stop——close 漏停行为循环会让它带着已关闭的
-    模型客户端继续空转（实测会泄漏）。"""
-
     providers = scripted_dependencies([PICK_BODY])
     runtime = build_runtime(
         behavior_enabled_config(tmp_path),
@@ -376,8 +331,6 @@ def test_close_stops_behavior_workers_like_stop_does(tmp_path: Path) -> None:
 
 
 def test_component_group_rejects_foreign_instances(tmp_path: Path) -> None:
-    """行为组件组的结构性契约：外来的存储实例在构造期被拒。"""
-
     from dataclasses import replace
 
     from habitus.behavior.fusion.store import BehaviorJudgementStore
@@ -393,7 +346,6 @@ def test_component_group_rejects_foreign_instances(tmp_path: Path) -> None:
     foreign = BehaviorJudgementStore(tmp_path / "elsewhere")
     with pytest.raises(ValueError, match="share one"):
         replace(branches.session, judgements=foreign)
-    # 两支不许是同一套：把物理那一支换成会话那一支的部件，构造期就拒
     with pytest.raises(TypeError, match="physical lane's components"):
         replace(branches, physical=branches.session)
 
@@ -426,13 +378,10 @@ def test_reduction_worker_treats_lock_busy_as_a_skip_not_a_failure() -> None:
 
     asyncio.run(scenario())
     assert worker.runner.calls >= 1  # type: ignore[attr-defined]
-    assert worker.last_error is None  # 让路不是故障
+    assert worker.last_error is None
 
 
 def test_the_behavior_participant_expires_physical_units_and_reports_words_in_use(tmp_path: Path) -> None:
-    """6.14：行为侧参与者挂进生命周期 Worker，每轮放掉物理一支过了补发跨度的小账、报两支在用的词数对上限
-    （裁定 101 起没有变更日志可截）。"""
-
     from datetime import UTC
 
     from habitus.behavior.fusion.lanes.physical.ledger import AcceptedSpan, SpanKind
@@ -469,9 +418,6 @@ def test_the_behavior_participant_expires_physical_units_and_reports_words_in_us
 
 
 def test_the_reduction_worker_skips_a_tick_when_a_real_runner_finds_the_sweep_lock_held(tmp_path: Path) -> None:
-    """E20：真实 runner、锁被另一持有者占着——Worker 记 ``skipped: lock_busy``、不记失败（原先 try 只包住构造上下文，
-    真正取锁时抛的裸 ``TimeoutError`` 被记成故障）。"""
-
     from habitus.foundation.observability import ObservationEvent
     from habitus.runtime.behavior_loop import BehaviorLoop
     from tests.unit.behavior.test_reduction_runner import Harness

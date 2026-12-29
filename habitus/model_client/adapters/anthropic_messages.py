@@ -1,17 +1,4 @@
-"""Anthropic Messages 协议（``POST {base_url}/v1/messages``）的同步与异步 Chat Provider。
-
-与 ``openai_compatible_chat`` 平级、实现同一个 ``ChatProvider`` 契约，只做协议转换和单次 HTTP 调用；重试、并发、
-结构化输出的失败反馈都在 Chat 运行层。不按 provider、base_url 或模型名分支：说这套协议的官方服务、网关与兼容实现
-只换配置。协议差异全在这里消化：
-
-- 认证头 ``x-api-key``，协议版本头 ``anthropic-version``（固定 ``2026-10-21``）；两者都不许从 ``extra_headers`` 覆盖；
-- 开头连续的 system/developer 消息成为顶层 ``system`` 文本块；对话开始后再出现的 system 消息直接报配置错，不挪位、不丢；
-- ``max_tokens`` 必填：取请求的 ``max_output_tokens``，否则取路由配置；路由没配就在构造时报错；
-- ``2026-10-21`` 起请求带 ``temperature``/``top_p``/``top_k`` 一律 400，所以 ``ChatRequest.temperature`` 不发送；
-- 结构化输出 ``json_schema`` → ``output_config.format``（Schema 先换成协议子集，见 ``anthropic_messages_schema``）；
-  协议没有不带 Schema 的 JSON 模式，``json_object`` 在构造时报错；``none`` 不加约束；
-- 推理意图 ``ReasoningOptions.effort`` → ``output_config.effort``（协议没有 ``minimal``）。
-"""
+"""Anthropic Messages 协议（``POST {base_url}/v1/messages``）的同步与异步 Chat Provider。"""
 
 from __future__ import annotations
 
@@ -309,8 +296,6 @@ def _visible_payload(request: ChatRequest) -> dict[str, object]:
 
 
 def _response_format(request: ChatRequest, config: ChatModelConfig) -> dict[str, object] | None:
-    """只有 ``json_schema`` 路由才把 Schema 交给协议约束；``none`` 时 Schema 只在运行层的提示词里。"""
-
     if request.response_format is None or config.structured_output_mode != "json_schema":
         return None
     return {"type": "json_schema", "schema": messages_output_schema(request.response_format.schema)}
@@ -319,8 +304,6 @@ def _response_format(request: ChatRequest, config: ChatModelConfig) -> dict[str,
 def _output_config(
     request: ChatRequest, config: ChatModelConfig, response_format: dict[str, object] | None
 ) -> dict[str, object]:
-    """路由 ``extra_body.output_config``（如 effort）+ 请求的推理意图 + 结构化输出格式，合成一个对象。"""
-
     configured = config.route.extra_body.get("output_config")
     result: dict[str, object] = dict(configured) if isinstance(configured, Mapping) else {}
     if request.reasoning is not None and request.reasoning.effort is not None:
@@ -339,8 +322,6 @@ def _output_config(
 
 
 def _split_system(messages: tuple[ChatMessage, ...]) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    """开头连续的 system/developer 成为顶层 system；之后合并同角色相邻消息（工具结果必须同在一条 user 消息里）。"""
-
     if any(message.name is not None for message in messages):
         raise ModelConfigurationError("anthropic_messages has no per-message name field")
     leading = 0

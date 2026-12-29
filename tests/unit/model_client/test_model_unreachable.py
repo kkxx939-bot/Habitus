@@ -1,6 +1,3 @@
-"""裁定 94 第 8 条：模型"整个用不了"不吞成"这一处没答成"——``ask`` 抛 ``ModelUnreachable``；夜里的探针遇网络抖动按普通调用的
-规矩先重试几次再判。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -45,7 +42,7 @@ def _ask(*errors: BaseException) -> object:
         (ModelQuotaError("quota"),),
         (ModelAuthenticationError("denied"),),
         (ModelConfigurationError("no key"),),
-        (ModelTransportError("down"),),  # "等一等可能好"在客户端一层重试用完（这里 retries=0），ask 不再重试
+        (ModelTransportError("down"),),
     ],
 )
 def test_an_unusable_model_is_raised_not_swallowed_as_a_failed_answer(errors: tuple[BaseException, ...]) -> None:

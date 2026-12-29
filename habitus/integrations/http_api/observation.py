@@ -118,8 +118,6 @@ def _isolated_span(
     attributes: Mapping[str, str | int | float | bool],
     traceparent: str | None,
 ) -> Iterator[None]:
-    """隔离 Span 后端故障，同时保留业务异常的原始传播语义。"""
-
     if span_controller is None:
         yield
         return

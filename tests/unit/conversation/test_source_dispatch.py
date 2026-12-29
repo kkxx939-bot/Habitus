@@ -94,8 +94,6 @@ def test_source_rejects_request_digest_that_is_not_the_canonical_request() -> No
 
 
 def test_an_envelope_whose_source_id_is_not_its_delivery_identity_is_rejected_even_with_consistent_digests() -> None:
-    """``source_id`` 换掉、两道摘要按换过的值重算（自洽）：摘要校验拦不住，只有身份校验认得出它不是这次交付的源。"""
-
     original = source()
     forged = "0" * 64
     payload = {**original._payload(), "source_id": forged}

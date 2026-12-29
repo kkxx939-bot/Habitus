@@ -1,5 +1,3 @@
-"""SQLite 跨进程锁的耐久 fencing、过期接管和损坏拒绝测试。"""
-
 from __future__ import annotations
 
 import sqlite3

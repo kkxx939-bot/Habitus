@@ -113,7 +113,6 @@ def test_rebind_compacted_tracks_relation_only_revision_and_ignores_mismatches(t
     store = MemoryRecoveryStore(tree, tmp_path / "workflow")
     saved_at = datetime(2026, 8, 3, 8, 0, tzinfo=UTC)
 
-    # 未保存基线（目录也不存在）安全返回 None
     assert (
         store.rebind_compacted(
             uri,
@@ -124,7 +123,6 @@ def test_rebind_compacted_tracks_relation_only_revision_and_ignores_mismatches(t
         is None
     )
 
-    # 未激活基线不重绑
     saved = store.save(detailed, saved_at=saved_at)
     assert (
         store.rebind_compacted(
@@ -138,7 +136,6 @@ def test_rebind_compacted_tracks_relation_only_revision_and_ignores_mismatches(t
 
     store.activate(saved, compacted_snap)
 
-    # 修订号、摘要、创建世代、缺失快照不匹配时一律什么都不做返回 None
     assert (
         store.rebind_compacted(
             uri,
@@ -183,7 +180,6 @@ def test_rebind_compacted_tracks_relation_only_revision_and_ignores_mismatches(t
     )
     assert store.for_compacted(compacted_snap) is not None
 
-    # 精确匹配时重绑到新压缩指纹，恢复仍无损还原原稿
     rebound = store.rebind_compacted(
         uri,
         from_revision=compacted_snap.revision,

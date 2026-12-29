@@ -1,5 +1,3 @@
-"""顶层 Runtime 对所有领域组件的唯一组装与初始化主链测试。"""
-
 import asyncio
 import os
 import sqlite3
@@ -88,7 +86,6 @@ def runtime_dependencies() -> ProviderFactory:
 def runtime_config(tmp_path: Path, *, with_credentials: bool = False) -> HabitusConfig:
     payload = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     payload["storage"]["root"] = str(tmp_path / "data")
-    # 单测不往 127.0.0.1:4318 真导出：没关掉的 Runtime 会留下每 10 秒导出一次的线程，串进后面设了代理环境变量的测试
     payload["observability"]["tracing"]["enabled"] = False
     payload["models"]["chat"]["route"].update(
         provider="fake",
@@ -145,8 +142,6 @@ def test_assembly_wires_one_shared_chain_without_touching_storage(tmp_path: Path
 
 
 def test_memory_workflow_state_is_injected_from_the_configured_workflow_root(tmp_path: Path) -> None:
-    """记忆侧树外状态由组装注入 ``config.workflow_root``；默认配置下路径与"记忆根的兄弟 workflow 目录"逐字相同。"""
-
     config = runtime_config(tmp_path)
     providers = runtime_dependencies()
     runtime = build_runtime(
@@ -221,7 +216,7 @@ def test_initialize_is_idempotent_and_creates_only_local_durable_roots(tmp_path:
     assert runtime.components.memory.lifecycle.operation_store.pending() == ()
     assert recall_store.path.exists()
     assert runtime.components.conversation.summary_use.path.exists()
-    assert runtime.components.workflow.jobs.state_path.exists()  # 永久序号高水位在初始化时建立
+    assert runtime.components.workflow.jobs.state_path.exists()
     assert not config.conversation_root.exists()
 
 
@@ -332,7 +327,6 @@ def test_runtime_public_conversation_interface_returns_pending_consistency_handl
             after_turn=False,
             delivery_id="a" * 64,
         )
-        # Source 重放正式返回首次耐久 Memory Output，而不是从当前 Journal 猜测新结果。
         assert replayed.ingest.append.status.value == "created"
         assert replayed.next_sequence == 2
         second_payload = {
@@ -379,7 +373,6 @@ def test_runtime_public_conversation_interface_returns_pending_consistency_handl
             "pi",
             "zcode",
         )
-        # 记忆树的公开浏览经同一棵树：初始化后根下只有固定分支、还没有文档
         root = await runtime.list_memory()
         assert str(root.uri) == "habitus://" and root.documents == ()
         assert "habitus://preferences" in {str(item) for item in root.directories}
@@ -393,13 +386,11 @@ def test_runtime_public_conversation_interface_returns_pending_consistency_handl
         assert capabilities.api_version == "1.0"
         assert capabilities.protocols == list(runtime.conversation_protocols())
         assert "remember_idempotency_v1" in capabilities.features
-        # 预测层没开：取口恒为空，不公布提醒出口（裁定 80 第 1 条）
         assert not runtime.reminders_enabled() and "reminders_v1" not in capabilities.features
         status, readiness = await http.readiness()
         assert status in {200, 503}
         assert readiness.status in {"healthy", "degraded", "unhealthy"}
 
-        # 插件经 HTTP 走的同一条链：写一轮、会话关闭时 flush 封段
         transport = httpx.ASGITransport(app=create_http_app(runtime))
         async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8787") as client:
             turn = {
@@ -420,7 +411,6 @@ def test_runtime_public_conversation_interface_returns_pending_consistency_handl
             )
             assert len(closed.json()["result"]["jobs"]) == 1
 
-            # 第一次写入的响应丢了，插件原样重投同一轮（同一 start_sequence）：服务端不重复追加
             retry_turn = {**turn, "conversation_id": "conversation-hook-retry"}
             assert (await client.post("/api/v1/memory/remember", json=retry_turn)).status_code == 200
             retry_address = ConversationAddress("conversation-hook-retry", date(2026, 7, 28))
@@ -452,7 +442,6 @@ def test_runtime_memory_search_facade_uses_the_real_search_service_and_lifecycle
             await runtime.search_memory("之前如何决定")
 
         runtime.initialize()
-        # 假的对话模型只回 "{}"："挑"那一步通不过结构校验，只交出档案（这里还没有档案）并写明原因
         result = await runtime.search_memory("  回答偏好  ", limit=2, kinds=(MemoryKind.PREFERENCE,))
         assert result.query == "回答偏好"
         assert result.kinds == (MemoryKind.PREFERENCE,)
@@ -470,7 +459,6 @@ def _fully_enabled_runtime(  # type: ignore[no-untyped-def]
     if lifecycle:
         payload["lifecycle"] = {**payload.get("lifecycle", {}), **lifecycle}
     payload["storage"]["root"] = str(tmp_path / "data")
-    # 单测不往 127.0.0.1:4318 真导出（同 ``runtime_config``）
     payload["observability"]["tracing"]["enabled"] = False
     for route, adapter in ((payload["models"]["chat"]["route"], "fake_chat"),):
         route.update(provider="fake", adapter=adapter, credential_ref="")
@@ -483,30 +471,19 @@ def _fully_enabled_runtime(  # type: ignore[no-untyped-def]
 
 
 def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path: Path) -> None:
-    """四组全开走一遍组合根。
-
-    这条路径此前**零覆盖**：语义层与预测层的接线测试都直接调各自的 build，从不经过
-    ``build_runtime``，于是一处恒不成立的实例同一性校验让生产配置起不来，而 634 条相关测试全绿。
-    """
-
     runtime = _fully_enabled_runtime(tmp_path)
     branches = runtime.components.behavior
     pipeline = runtime.components.pipeline("session")
     assert branches is not None and pipeline is not None
     worker = pipeline.generation
-    # 两支各一条下游管线（裁定 42，丙二）；这里看会话那一支，物理一支的另见 ``tests/unit/physical_downstream``。预测树删了（裁定 59）。
-    # 换代不是常驻 worker：这一支的归约循环每一轮归约之后调它（裁定 121）。
     assert [item.lane for item in runtime.components.pipelines] == ["session", "physical"]
     behavior = branches.session
     generation = worker.generation
     scene_root = runtime.config.scene_root / "session"
     assert generation.marks.root == scene_root / "generation"
     assert worker.reports is not None and worker.reports.root == scene_root / "generation" / "reports"
-    # span 交给组合根那一份 OTel 一侧（不落本地 trace 文件，裁定 122）；换代与模型队列各拿这一支的那一个 sink
     assert worker.spans is not None and worker.spans.backend is runtime.components.infrastructure.managed_observability
     assert pipeline.queue.spans is worker.spans
-    # 两把锁都在组合根共用的那一份 SQLite 锁库上；运维数都来自 ``config.scene.generation_*``。换代租约、预测根租约没有了：
-    # 语义树写锁沿用它的键，换代与模型队列共用同一个实例
     scene_lock = generation.scene_lock
     queue_worker = runtime.components.model_queue
     assert scene_lock is not None and queue_worker is not None and pipeline.queue.scene_lock is scene_lock
@@ -514,21 +491,18 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     assert scene_lock.lease.key.startswith("scene:generation:")
     assert pipeline.queue.lease.key.startswith("scene:model-queue:")
     assert worker.settings.kept_days == runtime.config.scene.generation_kept_days
-    # 各支的归约循环（裁定 121）：会话在前；会话一支带量空当、物理一支不带；各带这一支换代的那一眼
     session_loop, physical_loop = runtime.components.behavior_loops
     assert session_loop.lane == "session" and session_loop.runner is branches.session.reduction_runner
     assert session_loop.generation is worker and session_loop.gauge is not None
     assert physical_loop.gauge is None and physical_loop.generation is runtime.components.pipelines[1].generation
     assert session_loop.interval_seconds == runtime.config.behavior.reduction_sweep_interval_seconds
-    assert generation.generating == pipeline.queue.state.set_generating  # 换代在做的标志立在队列读的那一份状态上
-    # 换代开头的重试收尾接着两支各自的重试堆（裁定 67）；会话一支连同它的会话 lane
+    assert generation.generating == pipeline.queue.state.set_generating
     retry = generation.retry
     assert retry is not None
     from habitus.behavior.fusion.lanes.session import TurnHandler
     from habitus.behavior.reduction.failed import ChainHandler
     from habitus.behavior.retry import RetryKind
 
-    # 一支的换代只编排自己那一支的重试堆（丙二：原来会话一支的换代也收物理一支的堆）
     assert [(item.name, item.backlog, sorted(item.handlers)) for item in retry.branches] == [
         ("session", branches.session.retry_backlog, [RetryKind.CHAIN, RetryKind.TURN]),
     ]
@@ -542,9 +516,8 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     assert session_handlers[RetryKind.TURN].lane is branches.session.fusion
     assert isinstance(session_handlers[RetryKind.CHAIN], ChainHandler)
     assert session_handlers[RetryKind.CHAIN].failed is branches.session.reduction_runner.failed_chains
-    assert branches.session.fusion.tree is branches.session.tree  # 补救时认"已经落树"（裁定 68 第 5 条）
+    assert branches.session.fusion.tree is branches.session.tree
     assert runtime.reminders_enabled()
-    # 提醒出口（裁定 64）只剩传输：两支共用一个（丙二 D4），传输状态按支存；会话源的行为侧消费者不再包着它
     from habitus.conversation import ConversationSourceConsumer
     from habitus.runtime.foresight_outlet import ReminderOutlet
     from habitus.runtime.session_lane import BehaviorSessionConsumer
@@ -559,7 +532,6 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
         runtime.components.conversation.source_delivery.consumers[ConversationSourceConsumer.BEHAVIOR_SESSION]
         is consumer
     )
-    # 换代：语义树读同一棵行为树；"今天"按主体所在地算
     from habitus.runtime.generation import Generation
 
     assert isinstance(generation, Generation)
@@ -567,8 +539,6 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     assert generation.refresh_calendar is not None
     assert generation.scene.behavior_tree is behavior.tree and generation.scene.concepts.directory.parent == scene_root
     assert generation.closed_days == behavior.reduction_runner.closed_days
-    # 模型队列（A1）：做的是换代那棵语义树的活，换代读它的状态认"各类还欠着几项"；与换代共用重试堆的编排、
-    # 完成标记；租约与语义树写锁不同键
     queue_worker = runtime.components.model_queue
     assert queue_worker is not None
     queue = pipeline.queue
@@ -583,22 +553,16 @@ def test_the_whole_derived_chain_assembles_with_every_layer_switched_on(tmp_path
     assert queue.sealed.reader.tree is behavior.tree and queue.sealed.reader.name == "model_queue"
     assert generation.vocabulary.store is branches.session.kind_store
     assert worker.settings.retry_base_seconds == runtime.config.scene.generation_retry_base_seconds
-    # 量空当的记号在会话一支的根下，「未观测」写进会话一支同一套存储；触发换代看没归约的空判断（裁定 121）
     gauge = session_loop.gauge
     assert gauge.mark.path == runtime.config.behavior_root / "session" / "unwatched_mark.json"  # type: ignore[attr-defined]
     assert gauge.recorder.judgements is branches.session.judgements  # type: ignore[attr-defined]
     assert gauge.tolerance.total_seconds() == runtime.config.behavior.unwatched_tolerance_seconds  # type: ignore[attr-defined]
     assert generation.unreduced_gaps is not None and not hasattr(generation, "watermark")
-    # 序列读者按名字记脏日水位（实时化缺陷 5）
     assert generation.series.name == "generation" and generation.series.logs == (behavior.reduction_runner.dirty_days,)
-    # 模型队列不再给还没封口的判断提前选词（裁定 120）：哪儿都没有那座桥
     assert not hasattr(queue.daily, "bridge") and not hasattr(pipeline, "unsealed")
 
 
 def test_with_the_scene_on_and_foresight_off_the_behavior_loops_drive_the_generation(tmp_path: Path) -> None:
-    """只开语义树、不开预测层（配置校验允许）：换代没有自己的循环，由各支的归约循环每一轮看一眼（裁定 121）。漏接的话进程照常、
-    健康全绿，一代都不会做——组件校验拒掉；Runtime 起停各支的循环，健康面看它们活着。"""
-
     import asyncio
 
     runtime = _fully_enabled_runtime(tmp_path, foresight=False)
@@ -634,9 +598,6 @@ def test_with_the_scene_on_and_foresight_off_the_behavior_loops_drive_the_genera
 def test_the_reminder_outlet_is_built_once_before_the_behavior_side_and_only_with_foresight_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, foresight: bool
 ) -> None:
-    """出口全进程只造一个（白天的口以后和取口要用同一个实例，两边靠实例里那把锁串起来）；开关关着时不造。组装不碰盘。
-    出口给宿主看的类名按各支自己的词表取：会话一支的词编号在会话一支有名字、在物理一支没有。"""
-
     from habitus.behavior.kinds.words import initial_words
     from habitus.runtime.foresight_outlet import ReminderOutlet
 
@@ -670,9 +631,6 @@ def test_the_reminder_outlet_is_built_once_before_the_behavior_side_and_only_wit
 def test_the_outlet_and_the_session_gate_share_the_said_directory_only_with_foresight_on(
     tmp_path: Path, foresight: bool
 ) -> None:
-    """提醒"说了"的流水（裁定 129、130）：出口按支各一份（写），换代的算权重表、提醒表两步只有会话一支各接一份（读），和出口
-    写的是同一个目录；物理一支两步都不接；开关关着时两支都不接、组装不碰盘。"""
-
     runtime = _fully_enabled_runtime(tmp_path, foresight=foresight)
     generations = {pipeline.lane: pipeline.generation.generation for pipeline in runtime.components.pipelines}
     gates = {lane: generation.gate for lane, generation in generations.items()}
@@ -701,9 +659,6 @@ def test_the_outlet_and_the_session_gate_share_the_said_directory_only_with_fore
 
 @pytest.mark.parametrize("foresight", [True, False])
 def test_the_daytime_hook_publishes_into_the_outlet_the_claim_reads(tmp_path: Path, foresight: bool) -> None:
-    """白天判的口（裁定 129）写的出口就是 ``components.outlet``——取口用的那一个，同一把锁串起写清单和取；开关关着时没有口、
-    不建出口，组装不碰盘。"""
-
     from habitus.behavior.fusion.lanes.session.lane import NoTurnRecorded
     from habitus.runtime.daytime_gate import DaytimeGate
 
@@ -721,10 +676,6 @@ def test_the_daytime_hook_publishes_into_the_outlet_the_claim_reads(tmp_path: Pa
 
 
 def test_each_branch_hands_its_reduction_and_fusion_the_parameters_that_have_defaults(tmp_path: Path) -> None:
-    """装一支时那几个有默认值、漏传了也不报错的参数，逐个看拿到的是组合根给的那一份：观测者是包过这一支的 ``LaneObserver``；
-    封口视界、sweep 租约、物理一支的上限用了不是默认值的配置，漏传就会退回默认值；写锁配置、脏日日志漏传就是 None；会话
-    一支一送到就封口、物理一支不。"""
-
     from habitus.behavior.fusion.lanes.physical import PhysicalLaneConfig
     from habitus.behavior.kinds.ids import Lane
     from habitus.runtime.behavior import LaneObserver, behavior_domain_configs
@@ -754,8 +705,6 @@ def test_each_branch_hands_its_reduction_and_fusion_the_parameters_that_have_def
 
 
 def test_the_behavior_assembly_hands_its_clock_to_both_reductions(tmp_path: Path) -> None:
-    """组合根生产上不给时钟（各组件取 UTC 此刻）；给了时，两支的归约和它们的失败链拿的都是这一个。"""
-
     from datetime import UTC, datetime
 
     from habitus.runtime.behavior import build_behavior_components, vocabulary_stores
@@ -783,7 +732,6 @@ def test_the_behavior_assembly_hands_its_clock_to_both_reductions(tmp_path: Path
 
 
 def replace_loop(loop, **changes):  # type: ignore[no-untyped-def]
-    """同一个循环换掉一样部件（构造器参数），别的照旧。"""
 
     from habitus.runtime.behavior_loop import BehaviorLoop
 
@@ -801,25 +749,20 @@ def replace_loop(loop, **changes):  # type: ignore[no-untyped-def]
 
 
 def test_a_pipeline_whose_parts_are_not_wired_together_is_refused(tmp_path: Path) -> None:
-    """接线漏了的话，进程照常启动、health 全绿、新语义树的各步一代都不会跑，而配置里还开着——无处可查。"""
-
     runtime = _fully_enabled_runtime(tmp_path)
     components = runtime.components
     pipeline = components.pipeline("physical")
     assert pipeline is not None
     generation = pipeline.generation.generation
-    # A1：模型队列随换代一起有、一起没有
     with pytest.raises(ValueError, match="come with the pipelines"):
         replace(components, pipelines=())
     with pytest.raises(ValueError, match="model queue worker must drive every pipeline"):
         replace(components, model_queue=None)
-    # 换代没有自己的循环，驱动它的必须是这一支的归约循环（裁定 121）；语义树写锁换代与队列必须是同一把
     with pytest.raises(ValueError, match="each behaviour branch has one loop"):
         replace(components, behavior_loops=components.behavior_loops[:1])
     generation.scene_lock = None
     with pytest.raises(ValueError, match="share one scene write lock"):
         replace(pipeline)
-    # 一支的管线的部件必须读那一支（接反了：物理的换代读会话的树）；模型队列 worker 按支的先后驱动各支的队列
     session = components.pipeline("session")
     assert session is not None
     with pytest.raises(ValueError, match="the physical generation must read the physical behaviour tree"):
@@ -829,9 +772,6 @@ def test_a_pipeline_whose_parts_are_not_wired_together_is_refused(tmp_path: Path
 
 
 def test_the_runtime_starts_and_stops_the_generation_worker(tmp_path: Path) -> None:
-    """换代没有自己的循环：Runtime 起停的是各支的归约循环（每一轮看一眼换代，裁定 121）与模型队列；健康面上没有
-    ``generation_worker`` 一项（A2-12），循环存活看 ``behavior_reduction_worker_<支>``。"""
-
     import asyncio
     runtime = _fully_enabled_runtime(tmp_path)
     pipeline = runtime.components.pipeline("session")
@@ -846,7 +786,7 @@ def test_the_runtime_starts_and_stops_the_generation_worker(tmp_path: Path) -> N
     async def scenario() -> None:
         await runtime.start()
         await asyncio.sleep(0.05)
-        assert all(loop.running for loop in loops) and queue_worker.running  # A1：模型队列的 worker 也由 Runtime 起停
+        assert all(loop.running for loop in loops) and queue_worker.running
         report = await runtime.health()
         assert not [item for item in report.checks if item.name == "generation_worker"]
         assert check(report, "behavior_reduction_worker_session").status.value == "healthy"
@@ -855,7 +795,6 @@ def test_the_runtime_starts_and_stops_the_generation_worker(tmp_path: Path) -> N
         assert not any(loop.running for loop in loops) and not queue_worker.running
 
     asyncio.run(scenario())
-    # 放假数据有年份读不了：健康面报出来（非关键），进程照常
     worker.generation.scene.calendar.problems = ("2027.json: 写坏了",)  # type: ignore[attr-defined]
     calendar_check = check(asyncio.run(runtime.health()), "calendar")
     assert (
@@ -868,9 +807,6 @@ def test_the_runtime_starts_and_stops_the_generation_worker(tmp_path: Path) -> N
 
 
 def test_a_host_transcript_with_parallel_tools_whose_times_go_backwards_is_remembered_over_http(tmp_path: Path) -> None:
-    """ZCode / OpenCode 并行工具的时刻倒退（调用 2 早于结果 1 开始、结果 2 早于结果 1 结束）：宿主自己合法的转写，
-    本地服务收下（不是不可重试的 400、插件不会挡住这个会话），按转写顺序存、时刻不降。"""
-
     async def scenario() -> None:
         providers = runtime_dependencies()
         runtime = build_runtime(
@@ -918,9 +854,6 @@ def test_a_host_transcript_with_parallel_tools_whose_times_go_backwards_is_remem
 
 
 def test_rounds_a_host_ended_with_a_quota_error_are_remembered_and_do_not_hold_up_the_next_one(tmp_path: Path) -> None:
-    """真实 ZCode 形状（裁定 76 第 2 条）：两次工具之后 429、"继续"之后直接 429（这一轮只有他那句话），报错只在
-    ``info.error``；两轮都照出一条答复封口，后面正常的一轮照常进记忆，没有一批被挡在前一批后面。"""
-
     async def scenario() -> None:
         providers = runtime_dependencies()
         runtime = build_runtime(
@@ -968,7 +901,7 @@ def test_rounds_a_host_ended_with_a_quota_error_are_remembered_and_do_not_hold_u
                 )
                 assert remembered.status_code == 200, remembered.text
                 sequence = await runtime.conversation_cursor(ConversationAddress("zcode-quota", date(2026, 10, 1)))
-        assert sequence == 10  # 6 + 2 + 2：每一批都进了 journal，一批也没被挡住
+        assert sequence == 10
         await runtime.close()
 
     asyncio.run(scenario())
@@ -986,15 +919,12 @@ def _extreme_base(tmp_path: Path, shape: str) -> Path:
 def _real_storage_config(base: Path) -> HabitusConfig:
     payload = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     payload["storage"]["root"] = str(base / "data")
-    # 单测不往 127.0.0.1:4318 真导出（同 ``runtime_config``）
     payload["observability"]["tracing"]["enabled"] = False
     payload["models"]["chat"]["route"].update(provider="fake", adapter="fake_chat", credential_ref="")
     return HabitusConfig.from_mapping(payload)
 
 
 def _all_paths(root: Path) -> list[str]:
-    """列出根下全部路径；Windows 上用 ``\\\\?\\`` 扩展路径枚举，测试自己不先撞上 MAX_PATH。"""
-
     walk_root = str(root)
     if sys.platform == "win32":
         walk_root = "\\\\?\\" + walk_root
@@ -1007,13 +937,6 @@ def _all_paths(root: Path) -> list[str]:
 @pytest.mark.parametrize("with_service_lock", [True, False], ids=["serve-order", "runtime-only"])
 @pytest.mark.parametrize("shape", ["chinese-space-user", "beyond-max-path"])
 def test_runtime_remembers_a_turn_under_extreme_storage_roots(tmp_path: Path, shape: str, with_service_lock: bool) -> None:
-    """阶段 3 极限用例：用户名含中文与空格、存储根深到其下文件超过 Windows 260 字符时，照 ``serve`` 的顺序先取实例锁、
-    再初始化 Runtime（建根、打开 SQLite 锁库与召回状态库），收录一轮并读回。``runtime-only`` 一组不取实例锁，
-    让 Windows 上实例锁那一层若先断，Runtime 建根与 SQLite 这两层仍各自被测到。
-
-    全用真实存储：实例锁、SQLite 锁库与召回状态库。windows-latest 上关掉了系统长路径支持，这条用例在那里
-    如实反映不经耐久写入层的部分能否越过 MAX_PATH。"""
-
     base = _extreme_base(tmp_path, shape)
     config = _real_storage_config(base)
 
@@ -1031,7 +954,7 @@ def test_runtime_remembers_a_turn_under_extreme_storage_roots(tmp_path: Path, sh
             assert [item.role.value for item in live.messages] == ["prompt", "completion"]
         finally:
             await runtime.close()
-            lock.release()  # 没取到时是空操作
+            lock.release()
 
     asyncio.run(scenario())
     paths = _all_paths(base / "data")
@@ -1066,9 +989,6 @@ async def _remember_one_turn(runtime: object) -> None:
 
 
 def test_refreshing_observability_publishes_worker_and_source_gauges_and_a_snapshot_event(tmp_path: Path) -> None:
-    """可观测刷新只读：队列与锁的聚合值进一条 snapshot 事件，两个 Worker 的状态按每个状态一个 gauge 发；交付恢复之后
-    每个 Source Consumer 还卡着几条也是 gauge（漏看一次事件不等于永远看不到）。"""
-
     from habitus.foundation.observability import ObservationStatus
 
     async def scenario() -> None:
@@ -1094,8 +1014,6 @@ def test_refreshing_observability_publishes_worker_and_source_gauges_and_a_snaps
 
 
 def test_initialize_refuses_an_old_format_job_file(tmp_path: Path) -> None:
-    """版本不对的任务文件（memory_job_v4）在启动时就报出看得懂的错。"""
-
     import json
 
     config = runtime_config(tmp_path)

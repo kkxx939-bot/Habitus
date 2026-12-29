@@ -25,14 +25,7 @@ def is_sha256_hex(value: object) -> TypeGuard[str]:
 
 
 def bytes_digest(value: bytes) -> str:
-    """对已经是 UTF-8 字节的内容直接取摘要，结果与 ``text_digest`` 逐位相同。
-
-    存在的理由是省掉一次无谓的往返：手上已有字节时走 ``text_digest`` 要先 ``decode`` 出一份
-    str、函数里再 ``encode`` 回一份 bytes——同一份内容在那一刻躺着三份，纯属白做。
-
-    它不是通用的省内存手段：一旦这份字节还要被解析成对象，峰值就由对象图决定，摘要走
-    哪条路都不影响。
-    """
+    """对已经是 UTF-8 字节的内容直接取摘要，结果与 ``text_digest`` 逐位相同。"""
 
     return hashlib.sha256(value).hexdigest()
 

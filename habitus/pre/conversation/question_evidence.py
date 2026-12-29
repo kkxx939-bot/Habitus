@@ -1,16 +1,4 @@
-"""从一份会话源里取出\"agent 用宿主的提问工具问过什么、宿主回了什么、他点了什么\"（裁定 133）。
-
-只做协议层的结构解析，不认识提醒、出口与行为侧：哪一题是哪条提醒、算不算问到了由调用方（提醒出口）定。
-
-- 提问调用（``ObservedQuestionCall``）：工具名在这个协议声明的提问工具里的 ``TOOL_CALL``；参数里 ``questions[]`` 的每一题按
-  声明的 ``title_key`` 取题文，另取题号（在数组里的位置）、可选的 ``id`` 与选项（字符串或 ``{label}``）。
-- 工具结果（``ObservedToolResult``）：这一批里全部工具结果都留着，作答可能和提问分两批到（调用方按 call_id 查自己记下的提问）。
-- 异步作答（``ObservedAsyncReply``）：人说的话里 ``<send_user_message_question_reply>`` 的每一题，只收这个协议里作答晚到的
-  提问工具的。
-
-``extract_question_answers`` 按宿主把一次同步提问的结果拆成逐题的\"问到了没有、点的是不是固定选项\"：只有单选、且作答和固定选项
-一字不差才给方向，别的（自由作答、多选、自填）都不给，交给模型去判。
-"""
+"""从一份会话源里取出"agent 用宿主的提问工具问过什么、宿主回了什么、他点了什么"。"""
 
 from __future__ import annotations
 
@@ -29,7 +17,7 @@ from habitus.pre.conversation.messages import (
 )
 from habitus.pre.conversation.questions import QuestionTool, parse_question_replies
 
-#: 提醒提问的四个固定选项（所有宿主一样，裁定 64、91）。
+#: 提醒提问的四个固定选项（所有宿主一样）。
 FIXED_OPTIONS = ("现在就做", "这次不用", "知道了", "已经做过了")
 #: 固定选项 → 回应的方向（「中」不关掉这条提醒，其余三个关掉）。
 OPTION_POLARITY = {"现在就做": "正", "这次不用": "负", "知道了": "中", "已经做过了": "已做"}
@@ -43,8 +31,6 @@ _TRAILING_PUNCTUATION = "？?。！!.~～…"
 
 
 class _Envelope(Protocol):
-    """会话源信封里这里用得到的三样（``ConversationSourceEnvelope`` 按结构对上）。"""
-
     @property
     def protocol(self) -> str: ...
 
@@ -233,10 +219,7 @@ def extract_question_answers(
     *,
     replies_later: bool = False,
 ) -> dict[int, QuestionAnswerOutcome]:
-    """一次提问调用的工具结果 → 逐题结果。``protocol`` 只是给读的人看是哪个宿主：几种宿主的结果形状互不冲突，按形状认。
-
-    报错或被取消的结果不算问到；作答晚到的提问工具结果只说\"收到了\"，算问到、没有作答；同步提问的结果完成了、或状态不明但
-    有内容（宿主没写状态）算问到，作答按结构化 JSON 或 ``\"<题目>\"=\"<作答>\"`` 逐题认。"""
+    """一次提问调用的工具结果 → 逐题结果。"""
 
     if tool_status in (ConversationToolResultStatus.ERROR, ConversationToolResultStatus.CANCELLED):
         return {item.index: QuestionAnswerOutcome(False) for item in call_questions}
@@ -273,8 +256,6 @@ def extract_question_answers(
 def _pi_structured_outcomes(
     call_questions: Sequence[BoundQuestion], content: object
 ) -> dict[int, QuestionAnswerOutcome] | None:
-    """解析 Pi 部分 Esc 发射的 ``pi_ask_user_v1`` 结构化结果：按每行显式状态判定展示与极性，零文本分隔歧义。"""
-
     parsed = _json_object(content)
     if parsed is None or parsed.get("format") != _PI_STRUCTURED_FORMAT:
         return None
@@ -329,8 +310,6 @@ def _displayed(content: object, status: ConversationToolResultStatus, *, replies
 
 
 def _has_structured_answer(questions: Sequence[BoundQuestion], content: object) -> bool:
-    """状态为 ``UNKNOWN`` 时，只有真正匹配到至少一道受管提问的结构化作答载荷才算展示成功。"""
-
     parsed = _json_object(content)
     answers = parsed.get("answers") if parsed is not None else None
     if isinstance(answers, Mapping):
@@ -381,9 +360,6 @@ def _json_object(content: object) -> Mapping[str, object] | None:
 def _structured_answers_with_keys(
     questions: Sequence[BoundQuestion], content: object
 ) -> dict[int, tuple[str | None, tuple[str, ...] | None]] | None:
-    """JSON 形状的作答：DSH 的 ``answers[{id, selected, custom}]``、Codex CLI 的 ``answers{身份或题目: {answers: [...]}}`` 或按题号
-    排的 ``answers[...]``。返回 ``index -> (实际命中的答案键, 标签元组)``；不是这几种形状给 None（再按文字认）。"""
-
     parsed = _json_object(content)
     answers = parsed.get("answers") if parsed is not None else None
     if isinstance(answers, Mapping):
@@ -462,9 +438,6 @@ _PAIR_SEPARATORS = ('", "', '"\n"', '"\r\n"')
 
 
 def _text_answers(questions: Sequence[BoundQuestion], content: object) -> dict[int, tuple[str, ...] | None]:
-    """``"<题目>"="<作答>"`` 形状的作答：从正文开头按题序与闭合引号后的边界（``, `` 或换行）严格切分，
-    不扫进另一道业务题自由作答正文里伪造的 ``"<提醒>"="<选项>"``；同一次调用里两题原文一样或边界歧义就不认。"""
-
     if not isinstance(content, str):
         return {}
     ordered = sorted(questions, key=lambda item: item.index)
@@ -494,8 +467,6 @@ def _text_answers(questions: Sequence[BoundQuestion], content: object) -> dict[i
 def _next_boundary(
     body: str, pos: int, ordered: Sequence[BoundQuestion], from_index: int
 ) -> tuple[int, int, int] | str | None:
-    """从 ``pos`` 往后找下一道题的严格分隔边界（闭合引号 + ``, `` 或换行 + 下一题锚点）；同一题命中多处返回 ``"ambiguous"``。"""
-
     best: tuple[int, int, int] | None = None
     for candidate in range(from_index, len(ordered)):
         text = ordered[candidate].text

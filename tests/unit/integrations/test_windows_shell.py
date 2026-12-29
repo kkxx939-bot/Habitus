@@ -1,5 +1,3 @@
-"""doctor 的 PowerShell 执行策略检查（阶段 3）：被拦时给出不需要管理员的解法，其他平台不出检查项。"""
-
 from __future__ import annotations
 
 import subprocess

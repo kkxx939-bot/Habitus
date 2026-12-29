@@ -1,10 +1,3 @@
-"""第二步丙二：物理 lane 选词也能写新节点（预期表 D3，场景 C18–C22；共享说明 3.4）。
-
-提示词在物理那一份上加【新节点：new】一节和输出里的 ``new``，仍没有 ``none``、``continue``；模型写完以后怎么收、候选、转在用、
-删除与已删换算全部和会话一支同一套、同一组配置，物理一支的"数在用的词"在物理一支的换代里做。词表状态看这一支的
-``kinds.state.json``。改动前物理的输出只有 ``pick``，这几条在"物理一支建了节点"那一处失败（C19 是守门，改动前就成立）。
-"""
-
 from __future__ import annotations
 
 from datetime import date, timedelta
@@ -61,10 +54,10 @@ def test_c18_a_physical_pick_that_writes_first_builds_a_candidate_under_the_same
     try:
         world.router.physical.extend(
             [
-                Grow("吃药", node("吃降压药")),  # 建候选，记录挂在它上面
-                Grow("吃药", node("吃降压药")),  # 同上级同名：复用
-                Grow("吃药", node("吃很多种不同药")),  # 名字超过 6 字：不建，记录落在选的词上
-                Grow("跑步", node("吃降压药")),  # 别处已有同名：不建
+                Grow("吃药", node("吃降压药")),
+                Grow("吃药", node("吃降压药")),
+                Grow("吃药", node("吃很多种不同药")),
+                Grow("跑步", node("吃降压药")),
             ]
         )
         _reduce_day(world, D13, [("吃药", 8, 0, 10), ("吃药", 12, 0, 10), ("吃药", 20, 0, 10), ("跑步", 21, 0, 30)])
@@ -72,7 +65,7 @@ def test_c18_a_physical_pick_that_writes_first_builds_a_candidate_under_the_same
         assert len(built) == 1, world.grown("physical")
         assert built[0].get("parent") == MEDICINE
         assert not _grown_named(world, "physical", "吃很多种不同药")
-        assert built[0]["id"] not in world.in_use("physical")  # 候选不在用（在用另由换代数）
+        assert built[0]["id"] not in world.in_use("physical")
         tokens = [token for _, token in sorted(world.tokens("physical").items())]
         assert tokens == [built[0]["id"], built[0]["id"], MEDICINE, RUN]
     finally:
@@ -80,8 +73,6 @@ def test_c18_a_physical_pick_that_writes_first_builds_a_candidate_under_the_same
 
 
 def test_c19_none_or_continue_in_a_physical_answer_is_invalid_and_asked_again(tmp_path: Path) -> None:
-    """守门：改动前物理的输出就没有 ``none``、``continue``（第二步甲 C21）；加了 ``new`` 之后仍然如此。"""
-
     world = World(tmp_path, start=at(D13, 0))
     try:
         world.router.physical.extend([Pick("none"), Pick("continue"), Named("吃药")])

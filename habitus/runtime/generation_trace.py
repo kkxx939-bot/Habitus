@@ -1,11 +1,4 @@
-"""换代与模型队列的 span 交给谁：开了 OTLP 时进 OTel（``ManagedObservability``），不落本地文件。
-
-- ``SpanSink`` 给 ``foundation.tracing.open_trace`` 用：活的 span 开始时进 OTel 的当前 span（子 span、模型调用都挂在它下面），结束时
-  把子 span 里的模型调用次数折进这个 span 的属性、一并挂上；没有 backend 时只折次数（模型队列一项调了几次模型靠它数）。
-- ``ModelCallTracer`` 是一个观测后端：调用链上有 span 时，每一次模型调用（``model`` 类事件）补一个 ``model.call`` 子 span，挂在
-  发起它的那一项下面，并把调用次数按（触点, 后端, 模型）累计到各级父 span 上（没成的另计 ``model_calls_failed``）；同时按
-  （模型队列的那一类, 触点）记一条指标事件。
-"""
+"""换代与模型队列的 span 交给谁：开了 OTLP 时进 OTel（``ManagedObservability``），不落本地文件。"""
 
 from __future__ import annotations
 
@@ -82,8 +75,6 @@ class SpanSink:
 
 
 def _fold_model_calls(record: SpanRecord) -> None:
-    """子 span 里的模型调用摊进这个 span 的属性：总数、按触点、按后端 / 模型。"""
-
     if record.name == "model.call":
         return
     by_touch: dict[str, int] = {}
@@ -145,8 +136,6 @@ class ModelCallTracer:
             self._count(chain, event.status, touch)
 
     def _count(self, chain: tuple[SpanRecord, ...], status: ObservationStatus, touch: str) -> None:
-        """按（模型队列的那一类, 触点）记一条指标事件。"""
-
         assert self.metrics is not None
         category = next(
             (str(item.attributes.get("category") or "") for item in reversed(chain) if item.name == QUEUE_ITEM_SPAN),

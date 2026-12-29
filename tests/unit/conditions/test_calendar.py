@@ -1,5 +1,3 @@
-"""当地日历：日型只按放假安排答，那一年没有数据就是未知（不是普通工作日）。"""
-
 from __future__ import annotations
 
 import json
@@ -19,7 +17,6 @@ from habitus.conditions import (
 from habitus.conditions.calendar_data import load_holiday_table, parse_holiday_year
 
 CST = timezone(timedelta(hours=8))
-# 测试用的假想年份：不冒充任何一年真实的放假安排。
 YEAR = 2099
 
 
@@ -44,7 +41,7 @@ def _calendar() -> LocalCalendar:
 def test_day_type_follows_the_holiday_schedule() -> None:
     calendar = _calendar()
     assert calendar.day_type(date(YEAR, 10, 1)) is DayType.HOLIDAY
-    assert calendar.day_type(date(YEAR, 10, 10)) is DayType.MAKEUP_WORKDAY  # 调休上班
+    assert calendar.day_type(date(YEAR, 10, 10)) is DayType.MAKEUP_WORKDAY
     assert calendar.day_type(date(YEAR, 10, 12)) is DayType.WORKDAY
     assert calendar.day_type(date(YEAR, 10, 11)) is DayType.WEEKEND
 
@@ -53,7 +50,6 @@ def test_a_year_without_data_has_an_unknown_day_type_not_a_workday() -> None:
     calendar = _calendar()
     day = date(YEAR + 1, 3, 4)
     assert calendar.day_type(day) is None
-    # 建预期要名义值时另取，统计里不拿它充数
     assert nominal_day_type(day, weekend=(5, 6)) is (DayType.WORKDAY if day.weekday() < 5 else DayType.WEEKEND)
 
 
@@ -66,11 +62,11 @@ def test_empty_calendar_answers_dates_only() -> None:
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"holidays": {f"{YEAR}-10-01": "国庆节"}, "makeup_workdays": [f"{YEAR}-10-01"]},  # 同一天又放又上
-        {"holidays": {f"{YEAR + 1}-01-01": "元旦"}},  # 不在那一年
-        {"makeup_workdays": [f"{YEAR}-10-10", f"{YEAR}-10-10"]},  # 重复
+        {"holidays": {f"{YEAR}-10-01": "国庆节"}, "makeup_workdays": [f"{YEAR}-10-01"]},
+        {"holidays": {f"{YEAR + 1}-01-01": "元旦"}},
+        {"makeup_workdays": [f"{YEAR}-10-10", f"{YEAR}-10-10"]},
         {"source": ""},
-        {"extra": 1},  # 未知字段
+        {"extra": 1},
     ],
 )
 def test_bad_holiday_data_is_rejected(overrides: dict[str, object]) -> None:
@@ -94,8 +90,6 @@ def test_bad_holiday_data_is_rejected(overrides: dict[str, object]) -> None:
     ],
 )
 def test_wrong_types_in_the_holiday_file_are_rejected_when_read(field: str, bad: object, message: str) -> None:
-    """放假文件里类型错的字段在读文件时就拒（W16：类型检查在边界）。"""
-
     with pytest.raises(CalendarDataError, match=message):
         parse_holiday_year(json.dumps(_year(**{field: bad})))
 
@@ -107,7 +101,7 @@ def test_duplicate_keys_in_the_file_are_rejected() -> None:
 
 
 def test_the_calendar_directory_is_an_external_component(tmp_path: Path) -> None:
-    assert load_holiday_table("CN").years == {}  # 不给目录：没有放假数据
+    assert load_holiday_table("CN").years == {}
     (tmp_path / f"{YEAR}.json").write_text(json.dumps(_year(version="t2", holidays={})), encoding="utf-8")
     table = load_holiday_table("CN", tmp_path)
     assert table.version == "CN2099@t2"
@@ -131,8 +125,6 @@ def test_table_rejects_mixed_regions_and_mismatched_years() -> None:
 
 
 def test_regions_and_weekends_follow_where_the_person_is() -> None:
-    """日历跟着这个人在哪：新加坡没有调休上班；周末是周五、周六的地区按数据算；州一级的地区码（US-CA）也认。"""
-
     singapore = parse_holiday_year(
         json.dumps(_year(region="SG", makeup_workdays=[], holidays={f"{YEAR}-10-12": "补假"}))
     )
@@ -141,8 +133,8 @@ def test_regions_and_weekends_follow_where_the_person_is() -> None:
         json.dumps(_year(region="AE", weekend=[4, 5], holidays={}, makeup_workdays=[]))
     )
     calendar = LocalCalendar(HolidayTable({YEAR: friday_saturday}))
-    assert calendar.day_type(date(YEAR, 10, 9)) is DayType.WEEKEND  # 周五
-    assert calendar.day_type(date(YEAR, 10, 11)) is DayType.WORKDAY  # 周日
+    assert calendar.day_type(date(YEAR, 10, 9)) is DayType.WEEKEND
+    assert calendar.day_type(date(YEAR, 10, 11)) is DayType.WORKDAY
     assert parse_holiday_year(json.dumps(_year(region="US-CA", holidays={}, makeup_workdays=[]))).region == "US-CA"
     for bad in ({"region": "cn"}, {"region": "USA"}, {"weekend": [7]}, {"weekend": [5, 5]}):
         with pytest.raises(CalendarDataError):
@@ -150,13 +142,11 @@ def test_regions_and_weekends_follow_where_the_person_is() -> None:
 
 
 def test_the_runtime_reader_skips_a_bad_year_and_reports_it(tmp_path: Path) -> None:
-    """组合根用宽松读法：一份文件写错只跳过那一年（那一年日型未知），问题交出去，不拖垮进程。"""
-
     from habitus.conditions.calendar_data import read_holiday_table
 
     (tmp_path / f"{YEAR}.json").write_text(json.dumps(_year()), encoding="utf-8")
-    (tmp_path / f"{YEAR + 1}.json").write_text("{", encoding="utf-8")  # 写坏的一年
-    (tmp_path / "2098.json").write_text(json.dumps(_year()), encoding="utf-8")  # 文件名与年份对不上
+    (tmp_path / f"{YEAR + 1}.json").write_text("{", encoding="utf-8")
+    (tmp_path / "2098.json").write_text(json.dumps(_year()), encoding="utf-8")
     table, problems = read_holiday_table("CN", tmp_path)
     assert set(table.years) == {YEAR} and table.day_type(date(YEAR, 10, 1)) is DayType.HOLIDAY
     assert len(problems) == 2 and any(f"{YEAR + 1}.json" in item for item in problems)
@@ -180,8 +170,6 @@ _DEEP = "[" * 100_000 + "]" * 100_000
     ids=["weekend nested", "makeup as objects", "makeup nested", "deep nesting"],
 )
 def test_a_structurally_wrong_year_is_skipped_alone(tmp_path: Path, body: str) -> None:
-    """取值写成列表 / 对象 / 深嵌套：严格读法报成数据写错；宽松读法只跳过这一年、问题交出去，同目录写对的年份照留。"""
-
     from habitus.conditions.calendar_data import read_holiday_table
 
     with pytest.raises(CalendarDataError):
@@ -197,8 +185,6 @@ def test_a_structurally_wrong_year_is_skipped_alone(tmp_path: Path, body: str) -
 
 
 def test_the_runtime_reader_skips_a_year_of_another_region(tmp_path: Path) -> None:
-    """宽松读法也核地区：目录里混进一份新加坡的那一年，跳过并报出来，不当成这个地区的放假安排。"""
-
     from habitus.conditions.calendar_data import read_holiday_table
 
     (tmp_path / f"{YEAR}.json").write_text(json.dumps(_year(region="SG")), encoding="utf-8")

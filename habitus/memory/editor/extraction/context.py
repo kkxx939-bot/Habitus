@@ -340,8 +340,6 @@ def _seen(
     results: tuple[str, ...],
     cached: bool = False,
 ) -> MemoryRetrievalObservation:
-    """没有新读进快照的一次动作结果（列目录、搜内容、读已读过的地址）。"""
-
     return MemoryRetrievalObservation(
         iteration=iteration,
         action=action,
@@ -363,8 +361,6 @@ def _tree_searcher(reader: MemorySnapshotReader) -> MemorySearcher:
 
 
 def _directory(value: str, action: str) -> MemoryDirectory:
-    """列目录、搜内容时给的目录：必须是 preferences、entities、tools 或它们下面的目录。"""
-
     try:
         parsed = MemoryURI.parse(value)
     except (TypeError, ValueError) as exc:
@@ -382,8 +378,6 @@ def _validate_relationship_neighbor(
     expectations: dict[str, list[tuple[str, MemoryStoredLink, bool]]],
     identity: str,
 ) -> None:
-    """关联指向不存在的文件、或另一边没有记这条关联：不算错，记一条日志跳过（裁定 111，两边分开写）。"""
-
     snapshot = snapshots.get(identity)
     document = None if snapshot is None else snapshot.value
     for seed_uri, link, expect_backlink in expectations.get(identity, []):
@@ -421,8 +415,6 @@ def _fit_child_listing(
     candidates: tuple[MemoryNameEntry, ...],
     max_observation_chars: int,
 ) -> tuple[MemoryNameEntry, ...]:
-    """父目录只有子目录时按观测字符上限有界展开子目录卡片，避免大树撑爆观测上限。"""
-
     base_obs = _seen(iteration, MemoryRetrievalAction.LIST, (identity,), child_uris)
     used = len(canonical_json(base_obs.to_dict()))
     if used >= max_observation_chars:
@@ -440,11 +432,6 @@ def _fit_child_listing(
 def _fit_listing(
     initial: MemoryRelatedContext, max_tokens: int
 ) -> tuple[tuple[MemoryNameEntry, ...], int, tuple[tuple[str, int], ...]]:
-    """名字清单在 ``max_listing_tokens`` 之内放得下的前缀、没给模型看到的张数，以及按目录聚合的省略明细。
-
-    只有给模型看到的名字算暴露过；按输入预算截掉的那部分要先列目录才能读。
-    """
-
     entries, used = initial.listing, 0
     cutoff = len(entries)
     for index, entry in enumerate(entries):

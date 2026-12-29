@@ -1,16 +1,4 @@
-"""闲置封存（裁定 107）：挂在 LifecycleWorker 上、每一拍都跑的参与者。
-
-会话有没封存的内容、最后一条消息之后过了 ``idle_commit_seconds``，就当这场对话到此为止：先由系统如实收尾（没有结果的
-工具调用补终态结果、没有最终回复的轮补一条说明中断的最终回复，``memory/conversation/interruption.py``），走现有的追加
-主链写进 live；再走现有的 flush 把 live 全部封存，封出来的是普通 history 段，照样"先建任务、再发布、再激活"，按完整的轮
-抽取记忆。封完当场试着放这个地址的会话源（最后一份靠"已经全部封存"这一条放，见 ``conversation/source/release.py``）。
-
-这是一座桥，所以住在组合根：它把会话日志、Memory 的封存入口、会话源的顺序锁与释放接在一起。和这个地址正在跑的 Memory
-交付不并发：持同一把有序 Consumer 顺序锁，拿不到就是有交付在跑，这一拍跳过它（不算失败），下一拍再看。
-
-每拍从内存游标往后看 ``idle_scan_batch_conversations`` 个会话，到头了从头再来（游标不落盘：重启从头轮一遍不出错）。
-一个会话封存失败只记进这一拍的报告，不挡别的会话；它仍闲置、仍有内容，下一拍自然重试。
-"""
+"""闲置封存：挂在 LifecycleWorker 上、每一拍都跑的参与者。"""
 
 from __future__ import annotations
 
@@ -79,8 +67,6 @@ class ConversationIdleSealParticipant:
         return ParticipantReport(released=sealed, signals=signals)
 
     async def _seal(self, address: ConversationAddress, idle_since: datetime, ctx: LifecycleContext) -> int:
-        """够闲置就收尾、全部封存，返回封出的段数。"""
-
         live = await asyncio.to_thread(self.journal.read_live, address)
         if live is None or live.messages[-1].occurred_at > idle_since:
             return 0

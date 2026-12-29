@@ -1,5 +1,3 @@
-"""从完整 ConversationSegment 到摘要、写卡片、任务文件"卡片已写完"阶段与 Job 终态的主链验收测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -37,7 +35,6 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 def runtime_config(tmp_path: Path, *, max_attempts: int = 3) -> HabitusConfig:
     payload = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     payload["storage"]["root"] = str(tmp_path / "data")
-    # 单测不往 127.0.0.1:4318 真导出：没关掉的 Runtime 会留下每 10 秒导出一次的线程，串进后面设了代理环境变量的测试
     payload["observability"]["tracing"]["enabled"] = False
     payload["models"]["chat"]["route"].update(
         provider="fake",
@@ -105,7 +102,6 @@ class DispatchingChatProvider:
             payloads[response_name] = self.retrieval_script.pop(0)
         if response_name == "memory_candidate_batch":
             self.candidate_requests.append(request)
-            # 修补轮：原请求之后接着上一次的答复与错误清单；剧本用完时模型照旧答上一次的内容
             repair = len(request.messages) >= 3 and request.messages[-2].role == "assistant"
             facts = request.messages[-3] if repair else request.messages[-1]
             if self.candidate_script:
@@ -196,8 +192,6 @@ class RecordingObserver:
 def test_empty_tree_final_round_still_insufficient_commits_job_and_audits_limit(
     tmp_path: Path,
 ) -> None:
-    """主链端到端实测（Job #1 首次）：空树上两轮列目录都为空，终轮如实答不足，Job 仍要写完。"""
-
     config = runtime_config(tmp_path, max_attempts=1)
     providers, chats = dependencies()
     observer = RecordingObserver()
@@ -255,8 +249,6 @@ def _list(directory: str) -> dict[str, object]:
 
 
 def _read_unexposed() -> dict[str, object]:
-    """读一个名字清单、目录列表与一跳关系里都没出现过的地址。"""
-
     return {
         "status": "insufficient",
         "action": "memory_read",
@@ -268,8 +260,6 @@ def _read_unexposed() -> dict[str, object]:
 
 
 def _read_seeded_entity() -> dict[str, object]:
-    """名字清单里有第一场会话种下的实体，模型先把它读进来。"""
-
     return {
         "status": "insufficient",
         "action": "memory_read",
@@ -327,8 +317,6 @@ def test_reading_an_unexposed_uri_still_fails_job_instead_of_ending_at_limit(
 
 
 def _fail_semantic_refresh_once(runtime) -> None:
-    """卡片写完之后的目录 L0/L1 刷新失败一次：卡片不回滚，任务文件里已经记着"卡片已写完"。"""
-
     refresher = runtime.components.workflow.runner.committed_finalizer.semantic_refresher
     refresh = refresher.refresh_for_many
     failures = [OSError("simulated L0/L1 refresh failure")]
@@ -344,8 +332,6 @@ def _fail_semantic_refresh_once(runtime) -> None:
 def test_cards_written_job_resumes_after_semantic_refresh_failure_without_replanning(
     tmp_path: Path,
 ) -> None:
-    """卡片写完、任务没标完成时失败：重来只补刷概览和标完成，不再调模型提取。"""
-
     config = runtime_config(tmp_path, max_attempts=1)
     providers, chats = dependencies()
     runtime = build_runtime(
@@ -392,8 +378,6 @@ def test_cards_written_job_resumes_after_semantic_refresh_failure_without_replan
 def test_a_write_that_stops_part_way_keeps_written_files_and_a_retry_finishes_without_duplicates(
     tmp_path: Path,
 ) -> None:
-    """一批写两个文件，第二个写失败：第一个留在盘上、任务失败且没记"卡片已写完"；重试整条重做，能做成，没有重复卡片。"""
-
     config = runtime_config(tmp_path, max_attempts=1)
     providers, chats = dependencies()
     runtime = build_runtime(config, providers=providers, path_lock=PathLock(ProcessLocalLockStore()))
@@ -441,8 +425,6 @@ def test_a_write_that_stops_part_way_keeps_written_files_and_a_retry_finishes_wi
 def test_history_is_released_ten_days_after_its_job_ends_and_the_job_later_deleted(
     tmp_path: Path,
 ) -> None:
-    """原文在任务到终态后 10 天（默认）释放，摘要还在；原文释放、过了 30 天的任务删掉。"""
-
     config = runtime_config(tmp_path)
     providers, _chats = dependencies()
     runtime = build_runtime(
@@ -486,8 +468,6 @@ _GOOD_PREFERENCE = {"page_id": 150, "topic": "回答风格", "content": "- 偏�
 
 
 def _seed_session(_visible: dict[str, object]) -> dict[str, object]:
-    """第一场会话种下实体与 tool，供下一场会话的候选引用。"""
-
     batch = _empty_candidates()
     batch["entities"] = [
         {"page_id": 100, "category": "软件项目", "name": "Habitus", "summary": "Habitus 是长期记忆项目。"}
@@ -548,9 +528,6 @@ def _plan_events(observer: RecordingObserver) -> list[ObservationEvent]:
 def test_failing_candidate_after_repair_is_dropped_and_the_rest_of_the_batch_and_later_jobs_commit(
     tmp_path: Path,
 ) -> None:
-    """裁定 82：合格偏好 + 一条用新编号沿用已有实体地址的候选，修补后仍不合格 → 只丢那一条，Job 照常提交，
-    回执记剔除 1 条及原因，另一场会话的下一个 Job 随后提交。"""
-
     runtime, chats, observer = _seeded_runtime(tmp_path)
     same_entity_new_page = _with_good_preference(
         entities=lambda _visible: [
@@ -584,9 +561,6 @@ def test_failing_candidate_after_repair_is_dropped_and_the_rest_of_the_batch_and
 
 
 def test_a_candidate_on_an_unread_old_card_never_fails_the_job_and_later_jobs_commit(tmp_path: Path) -> None:
-    """用户 2026-11-23 定：模型没读已有实体就用新编号写它的地址。系统补读那张旧卡片、交回修补轮；修补后仍不合格只剔
-    这一条，Job 照常提交，后面的序号照常推进（原来这里字段规划永久失败、堵住队列）。"""
-
     runtime, chats, observer = _seeded_runtime(tmp_path)
     unread_entity = _with_good_preference(
         entities=lambda _visible: [
@@ -609,15 +583,13 @@ def test_a_candidate_on_an_unread_old_card_never_fails_the_job_and_later_jobs_co
 
 
 def test_failing_candidate_repaired_by_the_model_is_written_with_the_rest_of_the_batch(tmp_path: Path) -> None:
-    """裁定 82 第 1 条：修补轮改对了，两条都写进，模型被问了两次。"""
-
     runtime, chats, observer = _seeded_runtime(tmp_path)
     renamed = _with_good_preference(
         entities=lambda _visible: [{"page_id": 160, "category": "软件项目", "name": "Habitus", "summary": "补充。"}]
     )
     repaired = _with_good_preference(
         entities=lambda _visible: [
-            {"page_id": 160, "category": "软件项目", "name": "OpenViking", "summary": "OpenViking 是会话记忆项目。"}
+            {"page_id": 160, "category": "软件项目", "name": "Atlas", "summary": "Atlas 是会话记忆项目。"}
         ]
     )
     chats[0].candidate_script.extend([renamed, repaired])
@@ -631,7 +603,7 @@ def test_failing_candidate_repaired_by_the_model_is_written_with_the_rest_of_the
     assert chats[0].response_names.count("memory_candidate_batch") - calls_before == 2
     assert chats[0].candidate_script == []
     assert result.job.changed_uris == (
-        "habitus://entities/软件项目/openviking.md",
+        "habitus://entities/软件项目/atlas.md",
         "habitus://preferences/回答风格.md",
     )
     assert _plan_events(observer)[-1].attributes["source_rejected_count"] == 0
@@ -640,7 +612,6 @@ def test_failing_candidate_repaired_by_the_model_is_written_with_the_rest_of_the
 @pytest.mark.parametrize(
     ("messages", "bad"),
     [
-        # 复用旧编号却改了身份字段（实体名加了"项目"）
         (
             closed_turn,
             {
@@ -654,21 +625,18 @@ def test_failing_candidate_repaired_by_the_model_is_written_with_the_rest_of_the
                 ]
             },
         ),
-        # 已有实体用新编号再出一次
         (
             closed_turn,
             {
                 "entities": lambda _visible: [
-                    {"page_id": 160, "category": "软件项目", "name": "Habitus", "summary": "参考 OpenViking。"}
+                    {"page_id": 160, "category": "软件项目", "name": "Habitus", "summary": "参考 Atlas。"}
                 ]
             },
         ),
-        # tool 名与本段调用名写法不同
         (
             tool_turn,
             {"tools": lambda _visible: [{"page_id": 160, "tool_name": "workspace_inspect", "purpose": "检查工作区。"}]},
         ),
-        # 本段新写 failure_recovery，本段却没有"失败后成功"
         (
             tool_turn,
             {
@@ -695,8 +663,6 @@ def test_normal_model_variation_in_source_checks_no_longer_fails_the_job(
     messages: Callable[..., tuple[object, ...]],
     bad: dict[str, Callable[[dict[str, object]], list[object]]],
 ) -> None:
-    """测试工程师 B 列的模型正常波动：修补后仍不过只丢那一条，Job 不再 FAILED。"""
-
     runtime, chats, observer = _seeded_runtime(tmp_path)
     chats[0].candidate_script.append(_with_good_preference(**bad))
     chats[0].retrieval_script.append(_read_seeded_entity())
@@ -722,8 +688,6 @@ def _failed_job(runtime, conversation_id: str, day: date):
 
 
 def test_a_failed_job_no_longer_blocks_later_jobs_and_can_be_retried_while_running(tmp_path: Path) -> None:
-    """判了失败就放行：后面的任务照常做成；Runtime 在 RUNNING 时也能重试，不要求 Worker 被挡住。"""
-
     from habitus.runtime import RuntimeState
 
     config = runtime_config(tmp_path, max_attempts=1)
@@ -739,14 +703,13 @@ def test_a_failed_job_no_longer_blocks_later_jobs_and_can_be_retried_while_runni
     assert later.job is not None and later.job.status is MemoryJobStatus.COMMITTED
     assert later.job.conversation_id == "conversation-after"
     assert asyncio.run(runtime.failed_memory_jobs()) == (failed,)
-    # 健康面不再报"队列被挡住"，改报失败任务的条数与最早一条（不影响就绪）
     report = asyncio.run(runtime.health())
     check = next(item for item in report.checks if item.name == "memory_failed_jobs")
     assert check.detail.startswith(f"failed=1;oldest={failed.memory_sequence}:") and not check.critical
     queue = next(item for item in report.checks if item.name == "memory_queue")
     assert "failed" not in queue.detail
 
-    runtime._state = RuntimeState.RUNNING  # 只拨状态、不起 Worker：重试不再看 Worker 是不是被挡住
+    runtime._state = RuntimeState.RUNNING
     try:
         retried = asyncio.run(runtime.retry_failed_memory_job(failed))
     finally:
@@ -758,8 +721,6 @@ def test_a_failed_job_no_longer_blocks_later_jobs_and_can_be_retried_while_runni
 
 
 def test_a_failed_job_whose_history_was_released_cannot_be_retried_but_can_be_abandoned(tmp_path: Path) -> None:
-    """原文释放后失败任务没有东西可重做：重试报出看得懂的原因；人工放弃照常。"""
-
     from habitus.runtime import RuntimeStateError
 
     config = runtime_config(tmp_path, max_attempts=1)
@@ -782,8 +743,6 @@ def test_a_failed_job_whose_history_was_released_cannot_be_retried_but_can_be_ab
 
 
 def test_a_segment_whose_extraction_failed_still_has_its_summary_on_disk(tmp_path: Path) -> None:
-    """提取失败的段：摘要生成即落盘，不等卡片；后面的摘要压缩与查记忆都用得上。"""
-
     config = runtime_config(tmp_path, max_attempts=1)
     providers, chats = dependencies()
     runtime = build_runtime(config, providers=providers, path_lock=PathLock(ProcessLocalLockStore()))
@@ -800,9 +759,6 @@ def test_a_segment_whose_extraction_failed_still_has_its_summary_on_disk(tmp_pat
 
 
 def test_a_failed_job_whose_history_was_never_published_can_be_retried_through_runtime(tmp_path: Path) -> None:
-    """封存时 history 发布一直失败、STAGED 阶段就判了 FAILED：原文还在 live 里，Runtime 人工重试照常放行，
-    重开后由 STAGED 恢复补发 history 并做成（Codex 复核第 2 条）。"""
-
     config = runtime_config(tmp_path, max_attempts=1)
     providers, chats = dependencies()
     runtime = build_runtime(config, providers=providers, path_lock=PathLock(ProcessLocalLockStore()))

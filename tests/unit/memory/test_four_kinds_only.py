@@ -1,5 +1,3 @@
-"""长期记忆只有四类（裁定 109）：事件与"打算做的事"在各个边界上都被明确拒绝，旧盘面启动即报错。"""
-
 from __future__ import annotations
 
 import json

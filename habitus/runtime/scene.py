@@ -1,18 +1,4 @@
-"""语义树与换代在组合根的组装。
-
-一支一份 ``SceneStep``：词表口是行为树那一支的词表（``VocabularyCatalog``），概念集住这一支的语义树根
-``<scene_root>/<lane>``（裁定 42：``scene/<lane>/``，两支各一整套，不共用任何东西）；算复现的时间尺子只认
-``config.temporal``。未启用时返回 None。
-
-换代的串法（重读放假数据 → 重试收尾 → 读序列 → 数在用的词 → 语义树 → 算权重表 → 提醒表（顺带和白天记的对账）→ 关系卡片 → 习惯卡片 → 完成标记）在 ``runtime.generation.Generation``，由 ``build_generation`` 装好、``build_generation_runner`` 包成换代的那一眼
-（``runtime.generation_runner.GenerationRunner``：连续定稿到昨天、没有开头早于今天的未归约空判断时做今天这一代），交给这一支的
-归约循环每一轮归约之后调（``runtime.behavior_loop``，裁定 121）。完成标记与每代报告
-都在这一支的 ``<scene_root>/<lane>/generation`` 下；span 交给 ``SpanSink``（开了 OTLP 时进 OTel，不落本地文件）。换代里没有模型调用：调模型的活（出错重试）
-由模型队列做（``runtime.model_queue``，``build_model_queue``
-装好、交给 ``ModelQueueWorker``）；两边共用一份 ``ModelQueueState``——换代读"各类还欠着几项"，
-队列读"换代是不是在做"——与一把语义树写锁（``runtime.scene_lock``）。这几样都是一支一份：两支的换代、队列、锁、租约、
-完成标记各按自己的根派生，一支的失败、退避只算这一支的（``assemble_branch``）。
-"""
+"""语义树与换代在组合根的组装。"""
 
 from __future__ import annotations
 
@@ -85,7 +71,7 @@ def build_scene_step(
 
 
 def rhythm_rulers(config: HabitusConfig) -> Rulers:
-    """算时间规律（复现）的尺子只认 ``config.temporal``（裁定 59）；时段读数与密度只看最近 ``temporal.recent_days`` 个发生日（裁定 57）。"""
+    """算时间规律（复现）的尺子只认 ``config.temporal``；时段读数与密度只看最近 ``temporal.recent_days`` 个发生日。"""
 
     temporal = config.temporal
     return Rulers(
@@ -149,7 +135,7 @@ def build_generation(
 
 def foresight_wired(config: HabitusConfig, lane: str) -> bool:
     """换代接不接预测层的文件（白天判的文件、"说了"的流水）：预测层开着、而且是会话一支（物理一支不说话）。算权重表、
-    提醒表两步都按这一个条件（裁定 130）。"""
+    提醒表两步都按这一个条件。"""
 
     return config.foresight.enabled and lane == Lane.SESSION.value
 
@@ -157,7 +143,7 @@ def foresight_wired(config: HabitusConfig, lane: str) -> bool:
 def lane_weights(config: HabitusConfig, lane: str) -> LaneWeights:
     """一支的权重表：存在这一支的语义树根下（``<scene_root>/<lane>/weights/<lane>/``），最晚一代之外留
     ``lifecycle.fallback_generations`` 代（预测层开启的会话一支至少保留 ``FEEDBACK_REPLAY_DAYS + 1`` 代备用表以支撑
-    24h 补证窗回放）。接了预测层的会话一支另接"说了"的流水与显式反馈审计流水（出口写、这里读），标出被提醒才做的（裁定 130、P7a）。"""
+    24h 补证窗回放）。接了预测层的会话一支另接"说了"的流水与显式反馈审计流水（出口写、这里读），标出被提醒才做的。"""
 
     from habitus.runtime.generation_gate import FEEDBACK_REPLAY_DAYS
 
@@ -174,11 +160,7 @@ def lane_weights(config: HabitusConfig, lane: str) -> LaneWeights:
 
 
 def lane_gate(config: HabitusConfig, lane: str) -> LaneGate:
-    """一支的提醒表（裁定 128）：记录存在这一支的语义树根下（``<scene_root>/<lane>/gate/<lane>/``），和权重表读同一个根；
-    门禁的规矩从 ``scene.gate`` 抄。接了预测层的会话一支另接白天判的文件（``<foresight_root>/<lane>/gate/``，这一步
-    顺带对账）、"说了"的流水（``<foresight_root>/<lane>/said/``）和显式反馈审计流水（``<foresight_root>/<lane>/feedback/``，
-    出口写、这里读，裁定 129、130、P7a）。记录和白天的文件由换代在这一代写成以后按 ``scene.generation_kept_days`` 清
-    （裁定 122）；流水不清（裁定 130）。"""
+    """一支的提醒表：记录存在这一支的语义树根下（``<scene_root>/<lane>/gate/<lane>/``），和权重表读同一个根；门禁的规矩从 ``scene.gate`` 抄。"""
 
     root = scene_branch_root(config, lane)
     wired = foresight_wired(config, lane)
@@ -212,7 +194,7 @@ def relation_cards(config: HabitusConfig, lane: str) -> RelationCards:
 
 
 def habit_cards(config: HabitusConfig, lane: str) -> HabitCards:
-    """一支的习惯卡片（``habitus/habits/<支>/``，裁定 113）：只做记录，目录子项与单个文件的上限沿用事件与空白那一组
+    """一支的习惯卡片（``habitus/habits/<支>/``）：只做记录，目录子项与单个文件的上限沿用事件与空白那一组
     （``behavior.tree_max_children_per_directory``、``behavior.document_max_encoded_bytes``），不另设。"""
 
     domain = behavior_domain_configs(config.behavior)
@@ -235,7 +217,7 @@ def assemble_branch(
     lock_store: LockStore,
     observer: Observer,
 ) -> ScenePipeline | None:
-    """组合根的那一段，一支一份（裁定 102：两条独立管线）：这一支的语义树 + 换代（那一眼由这一支的归约循环带动）+ 模型队列。
+    """组合根的那一段，一支一份（两条独立管线）：这一支的语义树 + 换代（那一眼由这一支的归约循环带动）+ 模型队列。
     根、锁、租约、完成标记、重试账、队列状态都是这一支的，重试的堆只编排这一支的。"""
 
     lane = branch.lane.value
@@ -350,8 +332,6 @@ def model_queue_settings(config: HabitusConfig) -> QueueSettings:
 
 
 def _closed_at(stamp: str | None) -> datetime | None:
-    """定稿日账上那一天的定稿时刻（ISO 文本）；没有或认不出是 None。"""
-
     if stamp is None:
         return None
     try:

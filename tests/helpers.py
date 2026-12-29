@@ -1,5 +1,3 @@
-"""测试使用的严格领域对象工厂；不替代任何生产校验。"""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
@@ -33,8 +31,6 @@ def message(
     tool_status: ConversationToolResultStatus | None = None,
     content_mode: ConversationToolResultContentMode | None = None,
 ) -> ConversationMessage:
-    """构造时间和序号严格递增的一条测试消息。"""
-
     return ConversationMessage(
         message_id=f"message-{sequence}",
         sequence=sequence,
@@ -49,8 +45,6 @@ def message(
 
 
 def closed_turn(*, start_sequence: int = 0, prompt: str = "请记住我喜欢简洁回答") -> tuple[ConversationMessage, ...]:
-    """构造不含工具调用的完整一轮对话。"""
-
     return (
         message(start_sequence, ConversationMessageRole.PROMPT, prompt),
         message(start_sequence + 1, ConversationMessageRole.COMPLETION, "好的，我会保持简洁。"),
@@ -60,8 +54,6 @@ def closed_turn(*, start_sequence: int = 0, prompt: str = "请记住我喜欢简
 def tool_turn(
     *, start_sequence: int = 0, status: ConversationToolResultStatus = ConversationToolResultStatus.COMPLETED
 ) -> tuple[ConversationMessage, ...]:
-    """构造工具调用与唯一终态结果均闭合的一轮对话。"""
-
     return (
         message(start_sequence, ConversationMessageRole.PROMPT, "检查项目状态"),
         message(
@@ -158,8 +150,6 @@ def document(
 
 
 def memory_snapshot(value: MemoryDocument) -> VersionedSnapshot[MemoryDocument]:
-    """为已校验文档构造完整旧记忆快照。"""
-
     from habitus.memory.uri import MemoryURI
 
     return VersionedSnapshot(
@@ -178,8 +168,6 @@ def snapshot_batch(*documents: MemoryDocument) -> SnapshotBatch[MemoryDocument]:
 
 
 def page_ids_from(snapshots: SnapshotBatch[MemoryDocument]) -> MemoryPageIdMap:
-    """按快照顺序给存在的旧记忆分编号，和提取上下文读入旧记忆时的做法一样（``extraction/context.py``）。"""
-
     page_ids = MemoryPageIdMap()
     for snapshot in snapshots.snapshots:
         if snapshot.exists:

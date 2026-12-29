@@ -26,11 +26,7 @@ MAX_BEHAVIOR_NAME_UTF8_BYTES = _MAX_SEMANTIC_NAME_UTF8_BYTES - 8
 
 
 class BehaviorKind(str, Enum):
-    """行为语义树中拥有独立 L2 文档的节点类型。
-
-    ``OCCURRENCE`` 是一次被观测到的行为单位（可提醒或可代劳的那种；``goal`` 可空，空非空不
-    决定它算不算一条）；``GAP`` 是一段观测空白（没读懂 / 未观测），与行为共享同一条时间轴。
-    """
+    """行为语义树中拥有独立 L2 文档的节点类型。"""
 
     OCCURRENCE = "occurrence"
     GAP = "gap"
@@ -120,11 +116,7 @@ def behavior_local_timestamp(value: object, field_name: str) -> datetime:
 
 
 def behavior_identity_name(name: object, started_at: object, field_name: str) -> str:
-    """从可读语义名称和事实开始时间生成唯一的地址叶名。
-
-    往返只保证还原到规范身份（NFC+casefold 后的名字）——原始写法保存在文档的 ``name``
-    字段里，不从叶名还原。地址相等性按规范身份比较，与此一致。
-    """
+    """从可读语义名称和事实开始时间生成唯一的地址叶名。"""
 
     resolved_name = semantic_name(name, field_name)
     resolved_started_at = behavior_local_timestamp(started_at, f"{field_name} started_at")

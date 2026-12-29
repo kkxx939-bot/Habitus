@@ -1,13 +1,3 @@
-"""经组合根装一份全开的运行时，会话一支写十来天记录，跑一代换代（预测重做片 3）：
-
-- 写周报、写方案的上级"写作"（``s-k0001``）也在用：上下级从语义树一步交出的概念集来；
-- 权重表落在 ``<scene_root>/session/weights/session/<昨天>.json``，读回来和"拿同一份序列、同一份上下级、同一个日历，直接调
-  ``train_table``"得到的表逐项相同；
-- 关系卡片 ``habitus/relations/session/<词的编号>.md``：表里自己做过至少一次的词各一张，出现过不到 ``card_min_segments`` 段的
-  信息不在卡片上；
-- ``relations/session/`` 下有子目录、不认识的文件时，关系卡片一步照常做完（``done``），那两样原样留着。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -52,7 +42,6 @@ def _runtime(tmp_path: Path):  # type: ignore[no-untyped-def]
 
 
 def _generate(runtime) -> tuple[date, Any]:  # type: ignore[no-untyped-def]
-    """每天 9:00 看邮件、9:30 回邮件；单数日 10:00 写周报，逢 3 的日子 15:00 写方案（写方案只出现过几次）。"""
 
     branch = runtime.components.behavior.session
     tree = branch.tree
@@ -76,7 +65,6 @@ def _generate(runtime) -> tuple[date, Any]:  # type: ignore[no-untyped-def]
 
 
 def _expected(runtime, today: date):  # type: ignore[no-untyped-def]
-    """不经换代，拿同一份序列、上下级、日历直接训练。"""
 
     config = runtime.config
     branch = config.scene_root / "session"
@@ -126,7 +114,6 @@ def test_the_table_on_disk_is_the_table_trained_directly_and_the_cards_follow_it
         assert (branch / "weights" / "session" / f"{yesterday}.json").is_file()
         stored = WeightStore(branch, lane="session", fallback_generations=2).read(yesterday)
         assert stored == _expected(runtime, today)
-        # 写作没有自己的记录，只因为当上级进表；它自己没做过，不出卡片
         assert set(stored.words) == {*NAMES, WRITING} and stored.words[WRITING].natural_count == 0
 
         cards = runtime.config.tree_root / "relations" / "session"
@@ -145,7 +132,6 @@ def test_the_table_on_disk_is_the_table_trained_directly_and_the_cards_follow_it
             shown = {item["signal"] for side in ("raising", "lowering") for item in fields[side]}
             assert not {" ".join(signal) for signal in rare} & shown
         assert listed > 0
-        # "今天做过 X"写的是名字
         assert "今天做过 看邮件" in (cards / f"{REPLY}.md").read_text(encoding="utf-8")
     finally:
         asyncio.run(runtime.close())

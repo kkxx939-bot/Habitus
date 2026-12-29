@@ -48,7 +48,7 @@ function resetsPending(record, strippedRecord) {
 }
 
 // Claude Code 把一条答复的每个内容块（thinking、text、tool_use）各写成一条记录，每条都带这条答复的 stop_reason：
-// 后面紧跟着同一 message.id 的记录时，这条答复还没写完（裁定 69：一轮不拆开）。段尾那条看不到后面：这一段停在读取额度上
+// 后面紧跟着同一 message.id 的记录时，这条答复还没写完（一轮不拆开）。段尾那条看不到后面：这一段停在读取额度上
 // （more，后面还有没读到的记录）时当它还没写完，不在它后面切；读到了文件末尾才按它自己算
 function continuesMessage(records, index, more) {
   const id = records[index]?.message?.id;
@@ -241,7 +241,7 @@ export const claudeCodeAdapter = Object.freeze({
   protocol: "claude_code",
   requireWorkspaceScope: true,
   isolateReminderBudget: true,
-  // agent 向人提问、等人作答的工具（裁定 64）
+  // agent 向人提问、等人作答的工具
   questionTool: "AskUserQuestion",
   renderReminderInstruction: createPathYReminderRenderer({
     questionTool: "AskUserQuestion",

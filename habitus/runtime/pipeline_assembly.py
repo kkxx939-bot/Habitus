@@ -1,4 +1,4 @@
-"""一支的下游管线在组合根的组装（裁定 102，裁定 42 两条独立管线）：``assemble_downstream`` 对行为侧的每一支调一次
+"""一支的下游管线在组合根的组装（两条独立管线）：``assemble_downstream`` 对行为侧的每一支调一次
 ``assemble_pipeline``——这一支的完成标记、交 span 的那一处，再交 ``runtime.scene.assemble_branch`` 装语义树、换代与模型队列。代码一套，
 按支各装一份、各用各的根；这一支发出的观测事件都带上 lane。换代那一眼由各支的归约循环带动（``runtime.behavior_loop``）。"""
 
@@ -69,11 +69,7 @@ def assemble_downstream(
     calendar: DayTypeCalendar | None,
     outlet: ReminderOutlet | None,
 ) -> Downstream:
-    """behavior 关着而 scene / foresight 开着的组合已经在配置层被硬拒（见 HabitusConfig 的跨域校验），所以行为侧为 None 时
-    换代与预测层必然都没开。两支各一条下游管线（裁定 102）：代码一套，按支各装一份、各用各的根；两支只共用模型队列 worker
-    （每一轮依次做两支，会话在前）、当地日历与提醒出口。``calendar`` 是组合根最上面建的那一份（行为侧也用它），两支的
-    语义树读同一个对象，换代开头重读放假数据时一起换。``outlet`` 是组合根在行为侧之前造的那一个（预测层没开是 None），
-    这里不另造。"""
+    """behavior 关着而 scene / foresight 开着的组合已经在配置层被硬拒（见 HabitusConfig 的跨域校验），所以行为侧为 None 时换代与预测层必然都没开。"""
 
     branches = () if behavior is None else tuple(behavior)
     pipelines = tuple(

@@ -1,4 +1,4 @@
-// 跨宿主共享的按需工作区召回核心（M1）：
+// 跨宿主共享的按需工作区召回核心：
 // - 工具名匹配覆盖原生名（habitus_recall_workspace）与各宿主 MCP 命名空间前缀（mcp__*__habitus_recall_workspace、habitus_habitus_recall_workspace）；
 // - 支持进程内带会话态（Pi）与独立 stdio MCP 无会话锁直查（Claude Code / Codex / ZCode / OpenCode / DSH / 通用开源 Agent）；
 // - 严格分仓 + fail_closed + <history_reference trust="untrusted-data-only"> 防闭合注入转义。

@@ -1,5 +1,3 @@
-"""Job 文件里的时间固定写满六位微秒并以 Z 结尾（S1 把格式化并到 ``foundation.timestamps.format_utc_z``）。"""
-
 import json
 import re
 from datetime import date

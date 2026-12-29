@@ -118,16 +118,12 @@ def _sample(raw: object, index: int) -> BenchmarkSample:
 
 
 def _answer_text(value: object) -> str:
-    """官方 LongMemEval 计数题的 answer 可能是 int/float，统一转为非空字符串。"""
-
     if type(value) in {int, float}:
         return str(value)
     return text_value(value, "LongMemEval answer")
 
 
 def _monotonic_start(raw_started: datetime, prev_end: datetime | None) -> datetime:
-    """保持原始会话顺序，仅对同日随机时分倒流在当日内做单调夹逼。"""
-
     if prev_end is None or raw_started > prev_end:
         return raw_started
     day_cap = datetime(raw_started.year, raw_started.month, raw_started.day, 23, 59, 50, tzinfo=UTC)
@@ -142,8 +138,6 @@ def _session_messages(
     session_index: int,
     started_at: datetime,
 ) -> tuple[BenchmarkMessage, ...]:
-    """规范化空消息、首条 assistant 切片与未闭合尾轮，保证每段满足完整轮次契约。"""
-
     times = ordered_times(started_at, len(messages_raw) + 2)
     messages: list[BenchmarkMessage] = []
     time_cursor = 0

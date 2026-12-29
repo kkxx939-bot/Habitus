@@ -1,7 +1,3 @@
-"""权重表落盘（``habitus.scene.weights/v3``）：``<这一支的根>/weights/<lane>/<截止日>.json``，规范 JSON、只认当前版本；
-按代存、只许往后写或重写最晚那一代，留最晚一代加 ``fallback_generations`` 代；读回来和写进去的是同一张表；坏文件与旧版
-（v1 / v2）各自明确报错、点出 lane 和日子，读"最晚一张"时坏的或旧版跳过、往前退一代。"""
-
 from __future__ import annotations
 
 import json
@@ -21,8 +17,6 @@ CONFIG = WeightsConfig()
 
 
 def table(through: date = D1) -> WeightTable:
-    """一张真训练出来的表：带上下级、被提醒、没选上词的事。"""
-
     records = [
         E("w", "8:00", day=through - timedelta(days=1)),
         E("x", "9:00", day=through - timedelta(days=1)),

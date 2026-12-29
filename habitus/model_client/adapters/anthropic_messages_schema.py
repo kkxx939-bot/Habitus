@@ -1,17 +1,4 @@
-"""把结构化输出与严格工具的 JSON Schema 换成 Anthropic Messages 能编译的子集。
-
-Messages 协议的 ``output_config.format`` 与 ``strict`` 工具只接受 JSON Schema 的一个子集：对象必须
-``additionalProperties: false``，不支持数值、字符串长度与多数数组约束，``minItems`` 只认 0 与 1，字符串 ``format``
-只认固定几种，不支持递归和外部 ``$ref``；带了不支持的关键字服务端直接回 400。这里只做协议转换：
-
-- 不支持的约束从发出去的 Schema 里拿掉，原样写进该节点的 ``description``（``{minLength: 1}``），让模型仍看得到；
-- 没写 ``additionalProperties`` 的对象补 ``false``；``oneOf`` 改写成 ``anyOf``；带 ``$ref`` 的节点只留 ``$ref``；
-- 写了 ``additionalProperties: true`` 或一个子 Schema（字典字段）、没声明 ``properties`` 的开放对象、带
-  ``patternProperties`` / ``propertyNames`` 的对象、递归引用、外部或找不到的引用，协议表达不了，补成 ``false``
-  会让模型只能交空对象、静默改了语义，所以直接报配置错误。
-
-完整约束仍由结构化输出运行层（``model_client/structured.py``）按原 Schema 在客户端校验，这里不承担校验职责。
-"""
+"""把结构化输出与严格工具的 JSON Schema 换成 Anthropic Messages 能编译的子集。"""
 
 from __future__ import annotations
 
@@ -119,8 +106,6 @@ def _describe(existing: object, moved: Mapping[str, object]) -> str:
 
 
 def _reject_unexpressible_references(schema: Mapping[str, object]) -> None:
-    """外部引用、找不到的引用和递归引用协议都编不了；在发请求前报清楚是哪一个。"""
-
     definitions: dict[str, object] = {}
     for key in _DEFINITION_KEYS:
         value = schema.get(key)

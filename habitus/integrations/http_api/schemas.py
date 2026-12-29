@@ -24,9 +24,6 @@ RetryAfterSeconds = Annotated[int, Field(strict=True, ge=0, le=3_600)]
 
 
 def _conversation_id_within_limit(value: str) -> str:
-    """会话号会成为会话目录名：按 UTF-8 字节卡上限，与领域 ``ConversationAddress`` 同一个常数、同一个量法——
-    原文与归一身份（目录名，casefold 可能变长）取大的。"""
-
     try:
         size = len(value.encode("utf-8"))
     except UnicodeEncodeError as exc:

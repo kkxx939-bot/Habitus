@@ -1,8 +1,4 @@
-"""``scene/concepts/`` 这一支的存储：一个概念一份 ``<身份>.md``，按身份覆写。
-
-没有完成标记、没有代：概念不是按天产出的作业，写一份就是一份。另有一个点文件（列目录时归为噪音跳过）：
-``.vocabulary-version`` 记"同步词表同步到了哪一版"，换代据此判断这一版是否已同步过。
-"""
+"""``scene/concepts/`` 这一支的存储：一个概念一份 ``<身份>.md``，按身份覆写。"""
 
 from __future__ import annotations
 
@@ -34,8 +30,6 @@ class ConceptStore(SceneStore):
         self._ensure_directory(self.directory)
         return self.directory
 
-    # ── 写 ──────────────────────────────────────────────────────────────────
-
     def write(self, definition: ConceptDefinition) -> Path:
         """原子写、回读比对。同身份覆写（同步词表改类名、改判据时就是这样更新行为概念的）。"""
 
@@ -51,8 +45,6 @@ class ConceptStore(SceneStore):
             raise ConceptStoreError("vocabulary version must be a non-negative integer")
         self.initialize()
         self._atomic_write(self.directory / SYNCED_FILENAME, f"{version}\n".encode(), maximum=64)
-
-    # ── 读 ──────────────────────────────────────────────────────────────────
 
     def synced_version(self) -> int:
         """上次同步到的词表版本；从没同步过是 0。"""
@@ -99,8 +91,6 @@ class ConceptStore(SceneStore):
 
     def path_for(self, name: str) -> Path:
         return self._inside(Path(CONCEPTS_SEGMENT, f"{self._identity(name)}.md"))
-
-    # ── 内部 ────────────────────────────────────────────────────────────────
 
     @staticmethod
     def _identity(name: object) -> str:

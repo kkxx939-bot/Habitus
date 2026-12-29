@@ -22,12 +22,7 @@ _PROXY_CREDENTIALS_HINT = (
 
 
 def is_loopback_host(hostname: str) -> bool:
-    """``localhost`` 或回环 IP 字面量（不做 DNS 解析）：IPv4 的 127.0.0.0/8 与 IPv6 的 ``::1``。
-
-    IPv4 映射的 IPv6 地址（``::ffff:127.0.0.1``）与带作用域的 ``::1%lo0`` 不算：插件那一侧（Node 的 URL 解析）不认它们，
-    本地服务若绑在这种地址上，插件读到的连接地址会被拒收。两侧按同一张判例表判
-    （``plugins/memory-plugin-shared/test/fixtures/service-contract.json`` 的 ``loopback_hosts``）。
-    """
+    """``localhost`` 或回环 IP 字面量（不做 DNS 解析）：IPv4 的 127.0.0.0/8 与 IPv6 的 ``::1``。"""
 
     if hostname.casefold() == "localhost":
         return True
@@ -55,14 +50,7 @@ class HttpxClientOptions:
 
 @dataclass(frozen=True)
 class OutboundSettings:
-    """调模型服务（chat）时的出站设置；不可变、可哈希，SSL context 按设置缓存。
-
-    - ``trust_store``：见 ``TRUST_STORES``。
-    - ``ca_bundle``：在证书库之上额外信任的 PEM 文件（公司代理做 TLS 解密时的根证书）。
-    - ``proxy``：配了就用它、覆盖 ``HTTPS_PROXY`` 等环境变量；没配就照 httpx 默认读环境变量。
-      回环地址（``is_loopback_host``）不论代理来自配置还是环境变量都直连：公司代理到不了用户电脑上的
-      回环地址，自部署在本机的模型服务不能被送进去。
-    """
+    """调模型服务（chat）时的出站设置；不可变、可哈希，SSL context 按设置缓存。"""
 
     trust_store: str = "system"
     ca_bundle: Path | None = None
@@ -86,12 +74,7 @@ class OutboundSettings:
         )
 
     def httpx_options(self, target_url: str) -> HttpxClientOptions:
-        """连 ``target_url`` 这个模型服务的 httpx 客户端参数。
-
-        配了代理就传 ``proxy``；没配时不传，httpx 照旧读环境变量。目标是回环地址时再用 ``mounts`` 把这个主机
-        挂成直连（值 ``None`` = 不经代理的默认传输）：httpx 按主机匹配的挂载优先于 ``all://``、``https://``
-        这类代理挂载，所以配置的代理和环境变量代理都绕得开。
-        """
+        """连 ``target_url`` 这个模型服务的 httpx 客户端参数。"""
 
         context = self.ssl_context()
         hostname = (urlsplit(target_url).hostname or "").casefold()
@@ -120,11 +103,7 @@ def check_ca_bundle(path: Path) -> None:
 def build_ssl_context(
     trust_store: str, ca_bundle: Path | None, environ: Mapping[str, str] | None = None
 ) -> ssl.SSLContext:
-    """不经缓存现建一个客户端 SSL context（doctor 用它查"此刻建得出来吗"）。
-
-    httpx 默认 ``verify=True`` 会读 ``SSL_CERT_FILE``（没有时 ``SSL_CERT_DIR``），有人靠它让公司根证书生效；
-    这里照同样的先后读这两个环境变量，叠加在证书库之上，让这种做法仍然有效。
-    """
+    """不经缓存现建一个客户端 SSL context（doctor 用它查"此刻建得出来吗"）。"""
 
     if ca_bundle is not None:
         check_ca_bundle(ca_bundle)
@@ -185,8 +164,6 @@ def redact_proxy_url(url: str) -> str:
 
 
 def _validate_proxy_url(value: str) -> None:
-    """配置层已保证是字符串；这里只判 URL 的形状。"""
-
     if not value:
         raise OutboundSettingsError("proxy must not be empty; omit it or use null for no configured proxy")
     if value != value.strip() or any(character.isspace() for character in value):

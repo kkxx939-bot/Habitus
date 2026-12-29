@@ -1,6 +1,3 @@
-"""换代报告（裁定 123）：``unwatched`` 收开头落在 [上一份完成标记的那一天, 昨天] 的「未观测」段，没有上一份标记只收昨天，
-每一段恰好进一份报告；报告的 ``schema`` 是 ``generation_report_v2``。"""
-
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
@@ -27,7 +24,6 @@ def _wired(tmp_path: Path):  # type: ignore[no-untyped-def]
     site, run = assembled(
         tmp_path, clock=clock, closed_days=lambda: sealed_through(clock.moment.date() - timedelta(1))()
     )
-    # 08-14 20:00 合盖，08-15 整天没开，08-16 09:00 打开：一条空白，读序列时切成三段
     publish_gap(site.behavior_tree, CLOSED, (20, 0), (9, 0), end_day=OPENED)
     return clock, run
 
@@ -47,7 +43,6 @@ def test_a_day_without_a_generation_hands_its_evening_to_the_next_report_and_no_
     clock, run = _wired(tmp_path)
     first = _run(clock, run, CLOSED)
     assert first.complete and _starts(first) == []
-    # 08-15 没开机：没有那一代
     opened = _run(clock, run, OPENED)
     assert opened.complete
     assert _starts(opened) == [at(CLOSED, 20, 0), at(OFF, 0, 0)]
@@ -77,9 +72,9 @@ def test_unreadable_marks_take_only_yesterday_like_the_readiness_check_does(tmp_
     for path in marks.iterdir():
         path.unlink()
     marks.rmdir()
-    marks.symlink_to(tmp_path)  # 标记目录换成符号链接：读不了（``GenerationMarkError``）
+    marks.symlink_to(tmp_path)
     clock.moment = at(OPENED, 1, 0)
-    assert run.ready().day == OPENED  # 触发照样把它当没有标记
+    assert run.ready().day == OPENED
     assert _starts(generate(run, OPENED)) == [at(OFF, 0, 0)]
 
 

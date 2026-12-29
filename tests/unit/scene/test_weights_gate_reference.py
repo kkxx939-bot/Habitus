@@ -1,6 +1,3 @@
-"""极简门禁（v2）在原始冻结输入 ``tests/fixtures/scene_weights/{,mixed_}gate_segments.json.gz``（7797 段 / 73 天与
-661 段 / 28 天，原始夹具一字不改）上与独立洁净室参考实现（``oracle_replay_night``）逐段、逐晚对齐。"""
-
 from __future__ import annotations
 
 import gzip

@@ -40,8 +40,6 @@ _APPEND_LOCKS: dict[str, _PathAppendLock] = {}
 
 @contextmanager
 def _append_path_lock(path: Path) -> Iterator[None]:
-    """进程内按规范路径串行化只追加写（保护容量判断、短写补写与关闭窗口，引用计数归零即回收）。"""
-
     key = os.path.normcase(os.path.abspath(os.fspath(path)))
     with _APPEND_LOCKS_GUARD:
         entry = _APPEND_LOCKS.get(key)

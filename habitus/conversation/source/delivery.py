@@ -149,11 +149,7 @@ class ConversationConsumerDelivery:
         source: ConversationSourceEnvelope,
         consumer: ConversationSourceConsumer,
     ) -> ConversationConsumerEnsureResult:
-        """确保交付到达终态，并把结果记为一条观察事件。
-
-        观察挂在这里而不是某个调用方，因为前台写入、启动恢复和显式恢复三条
-        路径全都汇合于此；挂在调用方就必然漏掉没挂的那条。
-        """
+        """确保交付到达终态，并把结果记为一条观察事件。"""
 
         return await self._observed(source, consumer, _execute)
 
@@ -407,12 +403,6 @@ class ConversationConsumerDelivery:
         source: ConversationSourceEnvelope,
         consumer: ConversationSourceConsumer,
     ) -> None:
-        """同一地址里更早的源都得先终态。只读本地址的标记，不列全部信封。
-
-        标记在、信封不在：地址水位盖住了它就是已经释放过（释放时它两边都已终态，等价于 COMMITTED——
-        这只因 Memory 不会 SKIPPED 才成立，有序 Consumer 至今只有 Memory）；没盖住就是 put 还没写完，按等待处理。
-        """
-
         address = SourceAddress.of(source)
         for marker in self.ledger.earlier(source):
             predecessor = self.sources.read(marker.source_id)
@@ -442,12 +432,6 @@ class ConversationConsumerDelivery:
 
     @staticmethod
     def _failure_status(error: BaseException) -> ObservationStatus:
-        """区分"等前序完成"和"这条来源已经废了"。
-
-        前者是有序 Consumer 的正常等待，重试即可推进；后者不会自愈，必须由
-        人工处置，两者混成同一个状态会让真正的损坏淹没在排队噪音里。
-        """
-
         if isinstance(error, ConversationOrderedPredecessorPendingError):
             return ObservationStatus.DEGRADED
         return ObservationStatus.FAILURE
@@ -460,8 +444,6 @@ class ConversationConsumerDelivery:
         started: float,
         attributes: dict[str, str | int | float | bool],
     ) -> None:
-        """记录一条有界事件；观测后端失败绝不影响交付结果。"""
-
         record_observation(
             self.observer,
             _OBSERVATION_CATEGORY,

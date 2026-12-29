@@ -1,8 +1,4 @@
-"""基准测量用的进程与机器内存读数（平台相关的部分都收在这里）。
-
-POSIX 用 ``resource`` / ``/proc`` / ``ps`` / ``sysconf``；Windows 没有这些，用标准库 ctypes 调
-``GetProcessMemoryInfo`` 读工作集，物理内存总量读不到时明确返回 ``None``。基准是 eval 工具、不进产品运行时。
-"""
+"""基准测量用的进程与机器内存读数（平台相关的部分都收在这里）。"""
 
 from __future__ import annotations
 

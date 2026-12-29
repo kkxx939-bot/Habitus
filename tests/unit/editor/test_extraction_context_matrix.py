@@ -1,5 +1,3 @@
-"""记忆提取上下文的列目录、读取和关系扩展场景矩阵。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -48,8 +46,6 @@ def read_decision(*uris: str) -> MemoryRetrievalDecision:
 
 
 def related_documents(*, consistent: bool = True):
-    """构造带有一条双向持久关系的偏好和实体文档。"""
-
     source_base = document(
         MemoryKind.PREFERENCE,
         fields={"topic": "回答风格", "content": "- 偏好简洁回答"},
@@ -87,8 +83,6 @@ def extraction_context(
     config: MemoryExtractionConfig | None = None,
     reader_config: SnapshotReadConfig | None = None,
 ) -> tuple[MemoryExtractionContext, MemoryTree, MemorySnapshotReader]:
-    """使用真实 MemoryTree 和 SnapshotReader 构造提取上下文；``listing`` 是第一轮给出的名字清单。"""
-
     tree = MemoryTree(tmp_path / "memory")
     for current in documents:
         tree.write(current)
@@ -350,8 +344,6 @@ def test_read_expands_one_hop_relations_of_newly_read_document(tmp_path: Path) -
 
 
 def test_inconsistent_one_hop_relation_is_skipped_with_a_log(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """提取补一跳这条读路径：对方没记另一边的关联不再中止，记一条日志跳过（阶段 3，两边分开写）。"""
-
     source, target, _relation = related_documents(consistent=False)
     with caplog.at_level(logging.WARNING):
         context, _tree, _reader = extraction_context(
@@ -483,8 +475,6 @@ def test_reingesting_same_snapshot_is_idempotent_but_changed_snapshot_is_rejecte
 
 
 def test_names_cut_from_the_listing_by_its_token_budget_are_not_readable_until_listed(tmp_path: Path) -> None:
-    """名字清单按 ``max_listing_tokens`` 截断：没给模型看到的地址不算暴露过，列过目录之后才能读。"""
-
     shown, cut = preference("看得到"), preference("被截掉的偏好主题名字很长" * 4)
     uris = tuple(MemoryURI.from_address(item.address) for item in (shown, cut))
     context, _tree, _reader = extraction_context(
@@ -507,8 +497,6 @@ def test_names_cut_from_the_listing_by_its_token_budget_are_not_readable_until_l
 def test_list_on_parent_entities_directory_bounds_child_cards_by_max_observation_chars_round_robin(
     tmp_path: Path,
 ) -> None:
-    """BUG-14：列 habitus://entities 一跳带出跨类别轮询的子目录卡片，且严格受 max_observation_chars 有界约束。"""
-
     docs = [
         *(
             document(
@@ -543,7 +531,6 @@ def test_list_on_parent_entities_directory_bounds_child_cards_by_max_observation
     assert any(uri.startswith("habitus://entities/人物/") for uri in listed_uris)
     assert any(uri.startswith("habitus://entities/项目/") for uri in listed_uris)
     assert set(listed_uris) <= set(context.allowed_read_uris)
-    # 一跳后无需再列子目录，直接读子目录卡片成功
     read_obs = asyncio.run(context.execute(read_decision(listed_uris[0]), iteration=2))
     assert read_obs.added_uris == (listed_uris[0],)
 

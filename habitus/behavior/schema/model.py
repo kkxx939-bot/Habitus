@@ -1,10 +1,4 @@
-"""行为语义树的声明式 Schema 模型。
-
-字段按面声明角色：``address`` 构成身份，
-``numeric`` 是数字面（经 ``series`` 读成事件序列，``temporal`` 与语义树用；机器类型白名单、全部必填），``semantic`` 是语义面
-（语义关联读，允许可空与自由文本），``system`` 是溯源（不渲染进正文）。分组的唯一权威在
-schema 声明，物理 JSON 块保持扁平，数据不重复承载分组信息。
-"""
+"""行为语义树的声明式 Schema 模型。"""
 
 from __future__ import annotations
 

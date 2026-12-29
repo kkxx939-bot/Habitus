@@ -1,6 +1,3 @@
-"""W10a：Chat 默认不绑厂商。非交互 init 写出占位模板，doctor 与启动前检查报"还是占位值"；向导可在
-OpenAI 兼容与 Anthropic Messages 两种协议间选，选 Anthropic Messages 后得到能直接组装运行时的严格配置。"""
-
 from __future__ import annotations
 
 import builtins
@@ -210,8 +207,6 @@ def test_chat_wizard_offers_both_protocols_and_rejects_anthropic_placeholders(
 def test_doctor_and_preflight_reject_an_anthropic_route_the_protocol_cannot_honor(
     tmp_path: Path, chat_overrides: dict[str, object], message: str
 ) -> None:
-    """把模板里的 adapter 改成 anthropic_messages、却留着它不支持的设置：doctor 与启动前检查当场报原因，不拖到组装运行时。"""
-
     selection = replace(
         default_cloud_selection(),
         chat=ProfileSelection("chat.anthropic_messages.custom", _ANTHROPIC_VALUES),

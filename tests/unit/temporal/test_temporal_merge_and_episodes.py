@@ -1,5 +1,3 @@
-"""扎堆合并按开始时刻的秒数（45 分钟）链式连接；一次是不是自然发生看第一条；按天归的发生。"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -15,7 +13,6 @@ WINDOW = 2700
 
 def test_merge_is_by_seconds_and_chains() -> None:
     assert merge_starts([at(WED, 17, 0), at(WED, 17, 44)], window_seconds=WINDOW) == ((0, 1),)
-    # 46 分钟：按秒不合（按"槽号差 ≤3"会合，17:00 与 17:46 是第 68、70 槽）
     assert merge_starts([at(WED, 17, 0), at(WED, 17, 46)], window_seconds=WINDOW) == ((0,), (1,))
     chained = [at(WED, 17, 0), at(WED, 17, 40), at(WED, 18, 20)]
     assert merge_starts(chained, window_seconds=WINDOW) == ((0, 1, 2),)
@@ -27,7 +24,7 @@ def test_merge_is_by_seconds_and_chains() -> None:
 def test_an_episode_is_natural_when_its_first_record_was_not_prompted() -> None:
     records = [
         record(at(WED, 17, 0), reminded=True),
-        record(at(WED, 17, 10)),  # 同一次里接着做的，跟着第一条走
+        record(at(WED, 17, 10)),
         record(at(date(2026, 1, 14), 17, 0)),
     ]
     found = episodes_of(records, window_seconds=WINDOW)
@@ -39,8 +36,6 @@ def test_an_episode_is_natural_when_its_first_record_was_not_prompted() -> None:
 
 
 def test_episodes_merge_a_group_of_kinds() -> None:
-    """汇总概念：几个成员类的发生合在一起再扎堆。"""
-
     found = episodes_of([record(at(WED, 9)), record(at(WED, 9, 20), "s-k0002")], window_seconds=WINDOW)
     assert len(found) == 1 and len(found[0].uris) == 2
 
@@ -61,7 +56,5 @@ def test_series_gives_one_kinds_timeline_without_pending_records() -> None:
 
 
 def test_starts_exactly_one_window_apart_are_one_occurrence() -> None:
-    """合并窗口是"隔不到或恰好 45 分钟"：17:00 与 17:45 相隔恰好 2700 秒，合成一次。"""
-
     day = date(2026, 8, 17)
     assert merge_starts([at(day, 17, 0), at(day, 17, 45)], window_seconds=2700) == ((0, 1),)

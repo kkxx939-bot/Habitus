@@ -40,10 +40,7 @@ class MemoryCandidateContextValidator:
         old_memories: MemorySnapshotBatch,
         page_ids: MemoryPageIdMap,
     ) -> tuple[MemoryCandidateViolation, ...]:
-        """逐条列出通不过来源校验的候选、关系与身份提议。
-
-        page_id 表与本批完整旧快照不一致是系统自身的错，不落到哪一条上，直接明确失败。
-        """
+        """逐条列出通不过来源校验的候选、关系与身份提议。"""
 
         expected_old_uris = {snapshot.identity for snapshot in old_memories.snapshots if snapshot.exists}
         mapped_old_uris = {uri for _page_id, uri in page_ids.existing_items()}
@@ -101,8 +98,6 @@ class MemoryCandidateContextValidator:
                 )
 
     def _identity_relation_violations(self) -> Iterator[MemoryCandidateViolation]:
-        """待退休来源不能同时参与显式关系变更。"""
-
         retired_sources = {proposal.source_page_id for proposal in self.batch.identity_proposals}
         for relation in self.batch.relations:
             if relation.from_page_id in retired_sources or relation.to_page_id in retired_sources:
@@ -115,8 +110,6 @@ class MemoryCandidateContextValidator:
         old_memories: MemorySnapshotBatch,
         page_ids: MemoryPageIdMap,
     ) -> Iterator[MemoryCandidateViolation]:
-        """REMOVE 必须逐字命中已完整读取且双向一致的旧关系。"""
-
         for relation in self.batch.relations:
             if relation.action is not MemoryRelationAction.REMOVE:
                 continue
@@ -156,11 +149,6 @@ class MemoryCandidateContextValidator:
         segment: ConversationSegment,
         old_memories: MemorySnapshotBatch,
     ) -> Iterator[MemoryCandidateViolation]:
-        """工具候选要有本段成功调用；本段新写的 failure_recovery 要有本段"失败后成功"。
-
-        与同一旧工具记忆逐值相同、原样带过来的 failure_recovery 已有来源，不再要求本段证据。
-        """
-
         calls = {
             message.tool_call_id: message
             for message in segment.messages
@@ -202,8 +190,6 @@ class MemoryCandidateContextValidator:
 
 
 def _old_field_value(candidate: MemoryCandidate, old_memories: MemorySnapshotBatch, field_name: str) -> object:
-    """返回候选同一 URI 的完整旧记忆里该字段的值；没有旧节点或旧字段时返回缺失标记。"""
-
     snapshot = old_memories.get(str(MemoryURI.from_address(candidate.address)))
     if snapshot is None or not snapshot.exists or snapshot.value is None:
         return _MISSING

@@ -1,5 +1,3 @@
-"""全部可运维配置字段的类型、嵌套对象和未知字段契约矩阵。"""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
@@ -98,7 +96,6 @@ INTEGER_FIELDS = tuple(
     for field in fields(instance)
     if isinstance(getattr(instance, field.name), int) and not isinstance(getattr(instance, field.name), bool)
 )
-#: 整数键各拿这几样去试；注解里带 ``None`` 的键（``scene.gate.daily_limit``：``null`` 是不限）不拿 ``None`` 去试。
 INTEGER_CASES = tuple(
     (instance, name, invalid)
     for instance, name in INTEGER_FIELDS
@@ -126,8 +123,6 @@ NESTED_FIELDS = tuple(
 
 
 def _decoder(model_type: type[object]) -> Callable[[Mapping[str, object]], object]:
-    """YAML 读进来走的那条解码路径：坏类型由解码器在构造前拒（W16），不再靠值对象构造器。"""
-
     if model_type is ConversationSummaryCompactionConfig:
         return lambda data: ConversationLifecycleConfig.from_mapping({"summary_compaction": data})
     from_mapping: Callable[[Mapping[str, object]], object] | None = getattr(model_type, "from_mapping", None)

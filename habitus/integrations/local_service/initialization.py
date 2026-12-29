@@ -243,8 +243,6 @@ def _load_mapping(payload: object) -> HabitusConfig:
 
 
 def _validated(config: HabitusConfig) -> HabitusConfig:
-    """覆盖项的值域归领域配置（配置层只查类型）：写配置前一并走一遍，越界值拒绝写入、报错带配置键。"""
-
     from habitus.runtime import validate_domain_configs
 
     validate_domain_configs(config)

@@ -1,5 +1,3 @@
-"""确保直接从源码工作区收集测试，不依赖预先安装发行包。"""
-
 import sys
 from pathlib import Path
 

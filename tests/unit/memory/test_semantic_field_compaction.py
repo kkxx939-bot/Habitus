@@ -90,7 +90,5 @@ def test_operation_shape_is_strict(operation: dict[str, object]) -> None:
     ],
 )
 def test_model_output_with_wrong_types_is_refused_by_the_decoder(operation: dict[str, object], message: str) -> None:
-    """模型答复里类型错的 content/items 在 ``model_validate`` 就被拒（W16：类型检查在边界）。"""
-
     with pytest.raises(SemanticFieldOperationError, match=message):
         batch(operation)

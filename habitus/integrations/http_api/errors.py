@@ -115,9 +115,6 @@ def _exception_chain(exc: BaseException) -> tuple[BaseException, ...]:
 
 
 def _model_error_spec(exc: ModelClientError) -> HTTPErrorSpec:
-    """按模型层统一的三条规则映射（裁定 108）：等一等可能好 → 可重试；要人处理 → 前置条件不满足（额度用完 → 资源耗尽）；
-    这一条输入有问题 → 前置条件不满足；不是调用失败的（结构化输出不合格）→ 内部错误。"""
-
     retry_after = _bounded_retry_after(exc.retry_after_seconds)
     kind = exc.opened_by if isinstance(exc, ModelCircuitOpenError) else exc.kind
     if kind is None:
@@ -170,8 +167,6 @@ def _lock_lost_spec(_exc: BaseException) -> HTTPErrorSpec:
 
 
 def _message_spec(code: HTTPErrorCode) -> Callable[[Any], HTTPErrorSpec]:
-    """把异常自身的文字当作对外消息、不可重试的映射。"""
-
     return lambda exc: HTTPErrorSpec(code, str(exc), False)
 
 

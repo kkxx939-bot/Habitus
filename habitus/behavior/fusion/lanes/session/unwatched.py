@@ -1,13 +1,4 @@
-"""会话一支的「未观测」：系统没在跑的那一段（关机、合盖、进程没起来）写成一条空判断（裁定 99、121）。
-
-会话一支的归约循环每一轮先量空当（``judge_unwatched`` 是判法），离确知在看到的那一刻超过容差，就把 ``[那一刻, 此刻)`` 交到
-这里：一条 behavior 为空、依据写着"没在看"（``unobserved``）的判断，两条凭据（这一段的开头与结尾），回执与覆盖照常落——与物理
-一支写没在看的时段同一种写法（``fusion/writing.py``），之后由会话一支的归约落成「未观测」空白（``reduction.payloads``）。这里
-不碰行为树，也不拿 sweep 锁。
-
-身份只由这一段的起止派生（判定时刻取结尾），同一段重写幂等；凭据已被回执覆盖的不再写。写到一半的（凭据落了、覆盖记录没落）
-由 ``complete`` 沿用盘上那份信封补完：只落了凭据的那一份会一直钉住封口视界。
-"""
+"""会话一支的「未观测」：系统没在跑的那一段（关机、合盖、进程没起来）写成一条空判断。"""
 
 from __future__ import annotations
 
@@ -157,8 +148,6 @@ class SessionUnwatchedRecorder:
     def _evidence(
         self, key: str, started_at: datetime, ended_at: datetime
     ) -> tuple[BehaviorObservation, BehaviorObservation]:
-        """两条凭据：这一段的开头与结尾。两条都在结尾那一刻才可用（那时才知道这一段没在看）。"""
-
         available = ended_at.astimezone(self.zone)
 
         def mark(occurred_at: datetime, edge: str) -> BehaviorObservation:

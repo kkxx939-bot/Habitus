@@ -76,7 +76,7 @@ function megabytes(bytes) {
   return `${(bytes / MiB).toFixed(1)} MiB`;
 }
 
-// 把这一段增量的各轮按请求体上限贪心拼成几批：一轮绝不拆开（裁定 69），每批都以一轮结束收尾；
+// 把这一段增量的各轮按请求体上限贪心拼成几批：一轮绝不拆开，每批都以一轮结束收尾；
 // 单独一轮就超限的自成一批，送的时候把这一批的请求体分块上传（remember-parts.mjs）
 function groupTurns(turns, envelopeBytes, limit) {
   const groups = [];
@@ -789,7 +789,7 @@ export class PluginCore {
     });
   }
 
-  // 向服务拉这一轮的提醒，返回形状可用的那些（还没去重）。只在 UserPromptSubmit 取（裁定 64 第 9 条）；
+  // 向服务拉这一轮的提醒，返回形状可用的那些（还没去重）。只在 UserPromptSubmit 取；
   // 失败、超时、服务没这个特性一律当这一轮没有提醒
   async #fetchReminders(adapter, input, turn) {
     if (!adapter.prompt(input)) return [];

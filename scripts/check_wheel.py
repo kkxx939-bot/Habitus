@@ -1,14 +1,6 @@
 #!/usr/bin/env python3
 """校验构建出的 wheel 与源码树、pyproject 声明是否一致。
 
-历史上这里是一串写死的文件名断言（"behavior/tree/store.py 必须在 wheel 里"），
-每次重构目录就会过期，CI 因此红过四次。这个脚本改为按规则校验，重构目录时自动跟着变：
-
-1. 受控包内每一个纳入版本库的 .py，都必须出现在 wheel 里（漏打包）；packages.find 排除的包（开发工具）反过来一个都不许进；
-2. wheel 里每一个 .py，都必须在源码树里存在（删掉的模块被陈旧构建产物带进来）；
-3. [tool.setuptools.package-data] 声明的每条 glob 至少命中一个文件，且命中的文件都在 wheel 里；
-4. [tool.setuptools.data-files] 声明的每条 glob 同上，落点为声明的 share 路径。
-
 用法：python scripts/check_wheel.py [wheel 路径]；省略路径时取 dist/ 下最新的那个。
 """
 

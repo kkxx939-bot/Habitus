@@ -20,11 +20,7 @@ class BehaviorDocumentIntegrityError(ValueError):
 
 
 class BehaviorDocumentCodec:
-    """使用同一个 Schema 构造地址、正文和末尾结构字段。
-
-    Schema 注册表不是可替换的策略：它强制 path_template 必须逐字等于代码里的
-    规范路径，本身就是行为树的领域单例不变量，因此这里直接依赖具体类型。
-    """
+    """使用同一个 Schema 构造地址、正文和末尾结构字段。"""
 
     def __init__(self, registry: BehaviorSchemaRegistry) -> None:
         self.registry = registry

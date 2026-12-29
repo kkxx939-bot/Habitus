@@ -1,11 +1,4 @@
-"""把事件序列、日历、上下级转成这个包的纯值。包里只有这一处认识 ``SeriesRecord``、``SeriesGap``。
-
-- 「表外」「待定」（``classified`` 为假）是没选上词的事：词是 ``None``，不带上级。
-- 序列记录上的 ``reminded`` 不抄：``events_of``（白天也用）出来的事都不算被提醒；``lane_history`` 出来的事只按交进来的
-  "说了"现标（``reminded.mark_reminded``，裁定 130），这是它唯一的来源。
-- 上下级由调用方以普通映射给：词 → 它在用的上级们（停用的上级调用方已经去掉）。
-- ``SeriesGap`` 没有 lane（哪条都看不见），给要的那条 lane 抄一份；三种空白一样扣。
-"""
+"""把事件序列、日历、上下级转成这个包的纯值。"""
 
 from __future__ import annotations
 

@@ -1,5 +1,3 @@
-"""Anthropic Messages 协议适配器的请求编码、响应解码、流式、结构化输出、健康探测与错误映射契约。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -92,8 +90,6 @@ def body_of(provider: AnthropicMessagesProvider, logical_request: ChatRequest, *
 
 
 def sse(*events: dict[str, object]) -> bytes:
-    """按 Messages SSE 的真实形状拼出 ``event:`` + ``data:`` 帧。"""
-
     frames = [f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events]
     return "".join(frames).encode("utf-8")
 
@@ -133,9 +129,6 @@ def _end(stop_reason: str = "end_turn", output_tokens: int = 7) -> list[dict[str
         },
         {"type": "message_stop"},
     ]
-
-
-# ---- 注册与构造 ----
 
 
 def test_factory_builds_anthropic_messages_chat_provider_from_builtin_registry() -> None:
@@ -211,9 +204,6 @@ def test_construction_rejects_configuration_the_protocol_cannot_honor(
 ) -> None:
     with pytest.raises(ModelConfigurationError, match=message):
         AnthropicMessagesProvider(chat_config(**overrides))
-
-
-# ---- 请求编码 ----
 
 
 def test_request_uses_messages_headers_and_shape_without_sampling_fields() -> None:
@@ -398,8 +388,6 @@ def test_unknown_tool_choice_is_rejected(choice: object) -> None:
         provider.prepare(request(tools=(tool,), tool_choice=choice), stream=False)
 
 
-# ---- 结构化输出与推理 ----
-
 _SCHEMA = {
     "type": "object",
     "properties": {"name": {"type": "string", "minLength": 1}, "count": {"type": "integer", "minimum": 0}},
@@ -497,15 +485,11 @@ def test_structured_client_validates_messages_response_against_original_schema()
         result = structured.complete_json("give me data", schema=schema, name="result")
     finally:
         provider._sync_client.close()
-    # 第一次 name 为空违反原 Schema 的 minLength（只在客户端校验），运行层反馈后第二次合格
     assert result.value == {"name": "ok", "count": 1}
     assert result.validation_attempts == 2
     assert len(bodies) == 2
     assert bodies[0]["system"][0]["type"] == "text"
     assert bodies[1]["messages"][-1]["role"] == "user"
-
-
-# ---- 响应解码 ----
 
 
 @pytest.mark.parametrize(
@@ -588,7 +572,6 @@ def test_complete_rejects_malformed_or_empty_messages(payload: dict[str, object]
 @pytest.mark.parametrize(
     ("status", "retry_after", "expected_type", "expected_delay"),
     [
-        # 协议错误代码 overloaded_error 优先于状态码：都是服务故障（裁定 108）
         (429, "2.5", ModelServiceError, 2.5),
         (500, None, ModelServiceError, None),
         (529, "1", ModelServiceError, 1.0),
@@ -632,9 +615,6 @@ def test_response_over_byte_bound_is_rejected() -> None:
             provider.complete(provider.prepare(request(), stream=False))
     finally:
         provider._sync_client.close()
-
-
-# ---- 流式 ----
 
 
 def _stream(wire: bytes, *, status: int = 200) -> tuple:
@@ -702,11 +682,9 @@ def test_stream_emits_tool_call_identity_then_argument_fragments() -> None:
     [
         sse(_start(), *_text_block(0, "partial")),
         sse(_start(), *_text_block(0, "partial"), {"type": "message_stop"}),
-        # 有 message_delta（stop_reason）却没有 message_stop：连接在收尾前断开，仍算截断
         sse(_start(), *_text_block(0, "partial"), _end()[0]),
         sse(_start(), *_text_block(0, "x"), *_end(), *_text_block(1, "late")),
         sse(_start(), {"type": "content_block_delta", "index": 3, "delta": {"type": "text_delta", "text": "x"}}),
-        # 块已经 content_block_stop 之后又来增量：乱序，拒绝
         sse(
             _start(),
             *_text_block(0, "x"),
@@ -768,9 +746,6 @@ def test_stream_over_byte_bound_is_rejected() -> None:
             tuple(provider.stream(provider.prepare(request(), stream=True)))
     finally:
         provider._sync_client.close()
-
-
-# ---- 健康探测与异步 ----
 
 
 def test_health_check_sends_one_minimal_messages_call() -> None:
@@ -851,9 +826,6 @@ def test_prepared_stream_mode_must_match_operation() -> None:
             provider.complete(provider.prepare(request(), stream=True))
     finally:
         provider._sync_client.close()
-
-
-# ---- Schema 子集转换 ----
 
 
 def test_schema_subset_moves_unsupported_constraints_into_description_without_mutating_input() -> None:
@@ -950,8 +922,6 @@ def test_schema_subset_rejects_shapes_the_protocol_cannot_express(schema: dict, 
     ],
 )
 def test_doctor_chat_probe_path_reports_messages_health(status: int, payload: dict, expected: dict) -> None:
-    """doctor 的 chat_probe 走 ``ChatClient.health_check_async``：成功给 ok，鉴权失败给稳定错误码。"""
-
     provider = AnthropicMessagesProvider(chat_config())
     client = ChatClient(provider.config, provider)
 
@@ -968,9 +938,6 @@ def test_doctor_chat_probe_path_reports_messages_health(status: int, payload: di
 
 
 def test_protocol_context_overflow_is_an_input_problem_not_a_service_failure() -> None:
-    """Messages 协议的上下文超长是 400 + invalid_request_error：报错文字不参与归类（裁定 108），按状态码归"请求不合法"，
-    与"太长"同属"这一条输入有问题"（不重发、走调用方的降级）。"""
-
     error = HTTPStatusError(
         "prompt is too long: 210000 tokens > 200000 maximum",
         status_code=400,
@@ -1009,8 +976,6 @@ def test_error_payload_in_a_success_response_is_classified_by_its_type() -> None
     ],
 )
 def test_complete_rejects_blank_or_non_text_identity_fields(payload: dict[str, object], message: str) -> None:
-    """外部 Messages 响应里空白或非文本的 stop_reason、工具 id/name 在解码处被拒（W16）。"""
-
     provider = sync_provider(lambda _item: httpx.Response(200, json=payload))
     try:
         with pytest.raises(ModelResponseError, match=message):

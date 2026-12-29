@@ -1,8 +1,3 @@
-"""会话 lane 的融合：拆轮、取材料、抹密钥、输出校验、一轮一条判断。
-
-依据是方案第五、六节与裁定 31–37；每条用例对应其中一条规则，用例名写的就是那条规则。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -51,9 +46,6 @@ def one_turn(*messages: SessionMessage) -> SessionTurn:
     return turn
 
 
-# ── 拆轮 ─────────────────────────────────────────────────────────────────────────────
-
-
 def test_a_turn_runs_from_one_instruction_to_just_before_the_next() -> None:
     turns = split_turns(
         CONVERSATION,
@@ -67,7 +59,6 @@ def test_a_turn_runs_from_one_instruction_to_just_before_the_next() -> None:
     )
     assert [(turn.start_sequence, turn.end_sequence) for turn in turns] == [(0, 1), (2, 4)]
     assert [turn.key for turn in turns] == [f"{CONVERSATION}#0-1", f"{CONVERSATION}#2-4"]
-    # 开始是人开口的时刻，结束是助手做完的时刻。
     assert (turns[1].instructed_at, turns[1].completed_at) == (at(4), at(9))
 
 
@@ -77,8 +68,6 @@ def test_three_instructions_in_the_same_second_are_a_replay_not_speech() -> None
 
 
 def test_wake_notices_in_the_same_second_do_not_make_his_one_sentence_a_replay() -> None:
-    """后台任务的通知常和他开口落在同一秒；重放只数人说的话，他真说的那一句照样开轮。"""
-
     (turn,) = split_turns(
         CONVERSATION,
         (
@@ -105,11 +94,7 @@ def test_a_turn_without_any_reply_or_call_is_unanswered() -> None:
     )
     assert not interrupted.answered
     assert answered.answered
-    # 只有调用、没有文字答复，也算助手动了手。
     assert one_turn(prompt(0, "继续"), call(1, "bash", "ls", call_id="c1")).answered
-
-
-# ── 取材料 ───────────────────────────────────────────────────────────────────────────
 
 
 def test_material_keeps_everything_but_tool_result_bodies() -> None:
@@ -125,10 +110,10 @@ def test_material_keeps_everything_but_tool_result_bodies() -> None:
         )
     )
     assert "他说：查一下 CI 为什么失败" in text
-    assert "我先看远端的运行记录。" in text  # 中途的答复留着：流程就在这里
+    assert "我先看远端的运行记录。" in text
     assert "bash gh run view 123" in text
-    assert "这里是一大段成功的输出正文" not in text  # 成功的结果正文不给模型
-    assert "bash ruff check . → 失败：E501 line too long" in text  # 失败的留报错开头
+    assert "这里是一大段成功的输出正文" not in text
+    assert "bash ruff check . → 失败：E501 line too long" in text
     assert "助手最后说：是 ci.yml 里的路径没跟着改名。" in text
 
 
@@ -164,8 +149,6 @@ def test_too_many_interim_replies_keep_only_the_head_and_tail_ones() -> None:
 
 
 def test_answering_the_assistants_question_stays_in_the_turn() -> None:
-    """一轮 = 宿主的一轮：助手问、他答、助手接着做完，是同一件事的一轮；作答翻成一句人说的话留在这一轮里（用户 2026-10-22）。"""
-
     (turn,) = split_turns(
         CONVERSATION,
         (
@@ -192,9 +175,6 @@ def test_answering_the_assistants_question_stays_in_the_turn() -> None:
 
 
 def test_an_answer_at_the_head_of_a_batch_cut_mid_turn_belongs_to_the_earlier_turn() -> None:
-    """一批从一轮中间切起、开头就是他对提问的作答：这一轮的开头在更早一批里，作答和同位置的其余残留一样不在这一批开轮
-    （记忆主链也只从人说的话开轮，裁定 69）。"""
-
     turns = split_turns(
         CONVERSATION,
         (
@@ -210,9 +190,6 @@ def test_an_answer_at_the_head_of_a_batch_cut_mid_turn_belongs_to_the_earlier_tu
 
 
 def test_what_he_says_while_the_assistant_works_stays_in_that_turn() -> None:
-    """他 10-12 一场 Desktop 会话的形状：一轮里作答、补一句、叫停（适配器按宿主的轮次标 mid_turn），都是这一件事；
-    同样的话若不是插在中间（上一轮已经答完）就自己开一轮。"""
-
     reply_message = (
         "<send_user_message_question_reply>\n"
         '[{"questionItemId":"[\\"request_user_input_async\\",\\"call_1\\",0]","question":"走哪条路？","answer":"云助手"}]\n'
@@ -245,7 +222,6 @@ def test_what_he_says_while_the_assistant_works_stays_in_that_turn() -> None:
     ) in material
     assert "他说：看一下能不能写个脚本连我的云电脑" in material
 
-    # Desktop 的作答在上一轮答完之后才到（他回来点了选项，宿主为它开了新的一轮）：自己开一轮
     asked, answered = split_turns(
         CONVERSATION,
         (
@@ -258,10 +234,9 @@ def test_what_he_says_while_the_assistant_works_stays_in_that_turn() -> None:
         ),
         question_tools=("AskUserQuestion", "request_user_input"),
     )
-    assert (asked.start_sequence, asked.end_sequence) == (0, 3)  # "收到了"不是作答
+    assert (asked.start_sequence, asked.end_sequence) == (0, 3)
     assert answered.instruction == f"{ANSWER_PREFIX}走哪条路？ → 云助手"
     assert answered.instructed_at == at(6) and answered.completed_at == at(7)
-    # 组合根没认出作答（形状不对）：照旧当一句人说的话
     (turn,) = split_turns(
         CONVERSATION,
         (
@@ -293,7 +268,6 @@ def test_other_tool_results_never_open_a_turn() -> None:
         (prompt(0, "跑测试"), call(1, "bash", "pytest", call_id="c1"), result(2, "ok", call_id="c1", name="bash")),
     )
     assert turn.end_sequence == 2
-    # 提问工具的作答也不开轮：它在宿主的这一轮里
     (asked,) = split_turns(
         CONVERSATION,
         (prompt(0, "跑"), call(1, "Ask", "{}", call_id="c"), result(2, "选 1", call_id="c", name="Ask")),
@@ -318,11 +292,11 @@ def test_work_done_after_being_woken_is_its_own_turn() -> None:
         ),
     )
     assert [(turn.start_sequence, turn.end_sequence) for turn in turns] == [(0, 2), (3, 5), (6, 6), (7, 8)]
-    assert turns[0].completed_at == at(2)  # 上一轮到助手停下为止
+    assert turns[0].completed_at == at(2)
     woken = turns[1]
     assert (woken.instructed_at, woken.completed_at) == (at(300), at(302))
     assert woken.instruction.startswith(WAKE_LABEL) and woken.answered
-    assert not turns[2].answered  # 被叫醒之后什么也没做：不出记录
+    assert not turns[2].answered
 
 
 def test_a_source_that_starts_with_a_wake_up_still_yields_its_turn() -> None:
@@ -354,8 +328,6 @@ def test_secrets_never_reach_the_model() -> None:
 
 
 def test_a_secret_is_redacted_before_the_text_around_it_is_cut_short() -> None:
-    """先截再抹的话，被截掉后半截的密钥不再是密钥的形状，开头几位会漏给模型。"""
-
     secret = "sk-bff31c8581df478187656abcd"
     config = SessionLaneConfig(tool_argument_chars=30, tool_error_chars=30)
     text = render_turn(
@@ -373,9 +345,6 @@ def test_a_secret_is_redacted_before_the_text_around_it_is_cut_short() -> None:
         (prompt(0, "<task-notification>" + "进度 " * 95 + secret + "</task-notification>"), reply(1, "看到了。")),
     )
     assert "sk-bff" not in woken.instruction
-
-
-# ── 抹密钥 ───────────────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -401,11 +370,8 @@ def test_assignment_shaped_secrets_keep_the_name_and_lose_the_value() -> None:
 @pytest.mark.parametrize(
     ("text", "cleaned"),
     [
-        # 密钥紧跟在中文后面
         ("密钥是sk-bff31c8581df478187656abcd。", f"密钥是{REDACTED}。"),
-        # 名字是更长的变量名的结尾
         ("ARK_API_KEY=0f8fad5b-d9cb-469f-a165-70867728950e", f"ARK_API_KEY={REDACTED}"),
-        # JSON，以及再转义一层的 JSON
         ('{"api_key":"0f8fad5b-d9cb-469f-a165-70867728950e"}', f'{{"api_key":"{REDACTED}"}}'),
         ('{\\"api_key\\": \\"0f8fad5b-d9cb-469f\\"}', f'{{\\"api_key\\": \\"{REDACTED}\\"}}'),
         ("apikey：0f8fad5b-d9cb-469f-a165-70867728950e", f"apikey：{REDACTED}"),
@@ -418,7 +384,7 @@ def test_secrets_are_recognised_wherever_they_sit(text: str, cleaned: str) -> No
 @pytest.mark.parametrize(
     "text",
     [
-        "token: /Users/a/.config/tool/token.json",  # 放密钥的地方，不是密钥
+        "token: /Users/a/.config/tool/token.json",
         "password=~/.secrets/password.txt",
         "max_tokens: 123456789012345",
         "tokenizer: sentencepiece_model_v2",
@@ -429,12 +395,9 @@ def test_text_that_only_looks_like_a_secret_is_left_alone(text: str) -> None:
     assert redact(text) == text
 
 
-# ── 输出校验 ─────────────────────────────────────────────────────────────────────────
-
-
 def test_the_output_shape_has_no_decision_about_other_turns() -> None:
     schema = session_json_schema()
-    assert set(schema["properties"]) == {"name", "summary", "goal", "steps"}  # 融合只描述，不判归属
+    assert set(schema["properties"]) == {"name", "summary", "goal", "steps"}
     assert schema["additionalProperties"] is False
 
 
@@ -451,7 +414,7 @@ def test_a_description_is_capped_and_redacted_before_it_is_stored() -> None:
     assert "sk-bff31c8581df478187656abcd" not in described.summary
     assert len(described.summary) <= 40
     assert described.goal is None
-    assert described.steps == ("第一步第一步第一步…", "第二步", "第三步")  # 空步骤丢掉，最多 3 条，每条封顶
+    assert described.steps == ("第一步第一步第一步…", "第二步", "第三步")
 
 
 def test_text_over_its_cap_is_cut_at_a_pause_and_marked() -> None:
@@ -460,7 +423,7 @@ def test_text_over_its_cap_is_cut_at_a_pause_and_marked() -> None:
         description(summary="他要求把配置拆成两层，助手照做并跑通了检查；随后又补了三处遗漏的引用并重新验证。"),
         config=config,
     )
-    assert described.summary == "他要求把配置拆成两层，助手照做并跑通了检查…"  # 截在停顿上，不从词中间切
+    assert described.summary == "他要求把配置拆成两层，助手照做并跑通了检查…"
 
 
 def test_path_symbols_in_a_name_are_replaced_not_sent_back_to_the_model() -> None:
@@ -495,9 +458,6 @@ def test_malformed_descriptions_are_rejected_so_the_model_is_asked_again(body: o
     ],
 )
 def test_text_the_tree_could_not_hold_is_rejected_at_the_fusion_entry(field: str, value: object) -> None:
-    """E3：融合入口与行为树 schema 同一条文本规则——零宽字符、ANSI 控制符这里就拒（模型重答），不放行之后在树上永远
-    落不了。"""
-
     from habitus.behavior.schema.fields import text
     from habitus.behavior.schema.model import BehaviorSchemaError
 
@@ -507,13 +467,10 @@ def test_text_the_tree_could_not_hold_is_rejected_at_the_fusion_entry(field: str
         text(value[0] if isinstance(value, list) else value, field)
 
 
-# ── 一轮一条判断 ─────────────────────────────────────────────────────────────────────
-
-
 def test_one_turn_becomes_one_judgement_spanning_instruction_to_completion(tmp_path: Path) -> None:
     stores = Stores(tmp_path)
     session, provider = lane(stores, [description()])
-    turn = one_turn(prompt(0, "查看我本地 m2bos 有多少行代码？"), reply(1, "8,792 行。", minutes=117))
+    turn = one_turn(prompt(0, "查看我本地项目有多少行代码？"), reply(1, "8,792 行。", minutes=117))
 
     (outcome,) = asyncio.run(session.consume((turn,)))
 
@@ -522,17 +479,14 @@ def test_one_turn_becomes_one_judgement_spanning_instruction_to_completion(tmp_p
     (judgement,) = stores.judgements.list()
     assert judgement["judgement_id"] == outcome.judgement_id
     assert judgement["behavior"] == "统计本地项目代码行数"
-    assert "relations" not in judgement  # 不判续、不合并：一轮一条，互不相认，判断里没有关系这一项
+    assert "relations" not in judgement
     assert judgement["prompt_version"] == SESSION_PROMPT_VERSION
-    # 开始是人开口的时刻，最后所见是助手做完的时刻，都带本地偏移。
     assert datetime.fromisoformat(judgement["started_at"]) == START.astimezone(ZONE)
     assert datetime.fromisoformat(judgement["last_observed_at"]) == at(117).astimezone(ZONE)
     assert judgement["started_at"].endswith("+08:00")
 
 
 def test_a_turn_keeps_the_host_spelling_but_its_identity_is_case_folded(tmp_path: Path) -> None:
-    """W1 第 4 项 A1：轮记录保留宿主原文会话号；轮的身份、观察者、交付号按归一身份（与会话目录同一口径）。"""
-
     messages = (prompt(0, "统计一下代码行数"), reply(1, "一共 1200 行"))
     (upper,) = split_turns("Codex-Rollout-ABC", messages)
     (lower,) = split_turns("codex-rollout-abc", messages)
@@ -559,11 +513,11 @@ def test_the_evidence_holds_times_and_a_reference_but_no_conversation_content(tm
 
     (envelope,) = stores.observations.list()
     assert envelope.protocol == SESSION_PROTOCOL
-    assert envelope.observer_id == session_observer(CONVERSATION)  # 会话身份带在凭据的来源上
+    assert envelope.observer_id == session_observer(CONVERSATION)
     opened, closed = sorted(envelope.batch.observations, key=lambda item: item.occurred_at)
     assert (opened.occurred_at, closed.occurred_at) == (turn.instructed_at, turn.completed_at)
     for observation in (opened, closed):
-        assert observation.evidence_refs == (turn.key,)  # 指向会话源：哪个会话、第几条到第几条
+        assert observation.evidence_refs == (turn.key,)
         assert "这句话不该出现在凭据里" not in observation.semantics
         assert "这句答复也不该出现" not in observation.semantics
 
@@ -578,7 +532,6 @@ def test_an_unanswered_turn_produces_no_record_and_no_model_call(tmp_path: Path)
 
     outcomes = asyncio.run(session.consume((interrupted, resent)))
 
-    # 被打断后原样重发：只有得到答复的那一次出记录，不另设"重发去重"。
     assert [item.disposition for item in outcomes] == [TurnDisposition.UNANSWERED, TurnDisposition.RECORDED]
     assert provider.calls == 1
     assert len(stores.judgements.list()) == 1
@@ -594,14 +547,11 @@ def test_redoing_a_turn_does_not_write_it_twice(tmp_path: Path) -> None:
 
     assert first[0].disposition is TurnDisposition.RECORDED
     assert again[0].disposition is TurnDisposition.ALREADY_RECORDED
-    assert provider.calls == 1  # 写过的轮连模型都不再问
+    assert provider.calls == 1
     assert len(stores.judgements.list()) == 1
 
 
 def test_an_answer_of_the_wrong_shape_is_set_aside_as_an_error_for_the_generation(tmp_path: Path) -> None:
-    """裁定 94 错误分类：模型答了但格式不合（结构化校验用尽）——白天放一边：这一轮当场落「错误」、进夜里待处理的堆（原因
-    ``INVALID``，夜里前置处理再试一次），不抛给会话源反复重做。"""
-
     from habitus.behavior.retry import RetryCause
 
     stores = Stores(tmp_path)
@@ -627,19 +577,14 @@ def test_the_model_sees_this_turn_only_and_never_the_person_s_secrets(tmp_path: 
     asyncio.run(session.consume((first, second)))
 
     assert "abcdefghijklmnop1234" not in provider.prompts[0]
-    assert "【这一轮】2026-07-26 17:58" in provider.prompts[0]  # 时刻按本地时间给
-    assert "登录" not in provider.prompts[1]  # 不带别的轮：没有清单，没有上文
-
-
-# ── 写到一半崩了，重做时接着写完 ─────────────────────────────────────────────────────
+    assert "【这一轮】2026-07-26 17:58" in provider.prompts[0]
+    assert "登录" not in provider.prompts[1]
 
 
 @pytest.mark.parametrize("crash_at", ["receipts.put", "coverage.record"])
 def test_a_turn_interrupted_after_its_judgement_is_finished_not_judged_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, crash_at: str
 ) -> None:
-    """判断落了盘、回执还没落就崩了：重做时再问模型，措辞一变就是第二条判断。认回原来那条，补上回执。"""
-
     stores = Stores(tmp_path)
     session, provider = lane(stores, [description("第一次的说法"), description("第二次的说法")])
     turn = one_turn(prompt(0, "继续"), reply(1, "拆完了。"))
@@ -653,13 +598,13 @@ def test_a_turn_interrupted_after_its_judgement_is_finished_not_judged_again(
         with pytest.raises(RuntimeError):
             asyncio.run(session.consume((turn,)))
 
-    stores.now = at(200)  # 重做发生在另一个时刻
+    stores.now = at(200)
     (outcome,) = asyncio.run(session.consume((turn,)))
 
     assert outcome.disposition is TurnDisposition.ALREADY_RECORDED
     assert [item["behavior"] for item in stores.judgements.list()] == ["第一次的说法"]
     assert outcome.judgement_id == stores.judgements.list()[0]["judgement_id"]
-    assert provider.calls == 1  # 没有重问模型
+    assert provider.calls == 1
     assert session.recorder.is_recorded(turn)
     assert len(stores.receipts.list()) == 1
 
@@ -667,8 +612,6 @@ def test_a_turn_interrupted_after_its_judgement_is_finished_not_judged_again(
 def test_a_turn_interrupted_before_a_prompt_upgrade_is_finished_under_the_version_it_was_written_with(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """判断落了、回执没落就崩了，重启前升级了提示词：仍按凭据认出那条判断，照它落盘时的版本补上回执，不再写第二条。"""
-
     from habitus.behavior.fusion.lanes.session import recorder as recorder_module
 
     stores = Stores(tmp_path)
@@ -701,9 +644,6 @@ def test_a_turn_interrupted_before_a_prompt_upgrade_is_finished_under_the_versio
 def test_a_turn_resumed_under_another_identity_is_refused_not_written_twice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """S02（段 4 E19 探针，防御检查）：接着写完时算出的身份与落盘那条对不上（例如认出那条之后主体名改了）——抛错，
-    不静默写出第二条判断。"""
-
     from habitus.behavior.fusion.lanes.session import SessionTurnRecorder
 
     stores = Stores(tmp_path)
@@ -726,9 +666,9 @@ def test_a_turn_resumed_under_another_identity_is_refused_not_written_twice(
         zone=ZONE,
         clock=lambda: stores.now,
     )
-    interrupted = session.recorder.interrupted(turn)  # 改名之前认出的那一条
+    interrupted = session.recorder.interrupted(turn)
     assert interrupted is not None
-    for envelope in stores.observations.list():  # 凭据随主体名变：旧的那份不在了，新的才落得下
+    for envelope in stores.observations.list():
         stores.observations.discard(envelope.source_id)
 
     with pytest.raises(BehaviorFusionError, match="could not be resumed under its identity"):
@@ -756,8 +696,6 @@ def test_a_turn_interrupted_before_its_judgement_is_simply_judged(
 
 
 def test_coverage_is_read_once_for_a_batch_of_turns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """覆盖记录每轮读一遍的话，读的量随已有记录数涨，一份长会话越做越慢。"""
-
     stores = Stores(tmp_path)
     session, _ = lane(stores, [description(f"第 {index} 件事") for index in range(4)])
     turns = split_turns(
@@ -783,15 +721,10 @@ def test_coverage_is_read_once_for_a_batch_of_turns(tmp_path: Path, monkeypatch:
     checks: list[int] = []
     asyncio.run(session.consume(turns, before_each=lambda: checks.append(1)))
     assert reads == 1
-    assert len(checks) == 4  # 每一轮之前都问一次调用方还该不该接着做
-
-
-# ── 还开着的提醒（裁定 61 第 5 条、62 第 2 条） ─────────────────────────────────
+    assert len(checks) == 4
 
 
 class _Reminders:
-    """接口的一个假实现：给定几条开着的提醒，记下写回来的回应。"""
-
     def __init__(self, pending: tuple) -> None:  # type: ignore[type-arg]
         self.pending = pending
         self.asked: list[datetime] = []
@@ -826,7 +759,6 @@ def test_open_reminders_go_into_the_material_and_the_answer_names_which_one_he_a
     assert render_reminders((), zone=ZONE) == ""
     secret = PendingReminder("x", at(0), "token=sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456 要吗", at(10))
     assert "sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456" not in render_reminders((secret,), zone=ZONE)
-    # 没带提醒：输出里不要 responses；带了：必须有，编号只认带进去的、一条最多一项、方向只认正 / 中 / 负
     assert "responses" not in session_json_schema()["required"]
     schema = session_json_schema(reminder_numbers=(1, 2))
     assert "responses" in schema["required"]
@@ -835,7 +767,6 @@ def test_open_reminders_go_into_the_material_and_the_answer_names_which_one_he_a
         {**description(), "responses": [{"reminder": 2, "polarity": "负"}]}, reminder_numbers=(1, 2)
     )
     assert described.responses == ((2, "负"),)
-    # 「已做」（他说这一次已经做过了，裁定 91 第 3 条②）是第四个方向：形状与校验都收
     from habitus.behavior.fusion.lanes.session import SESSION_SYSTEM_PROMPT
 
     assert schema["properties"]["responses"]["items"]["properties"]["polarity"]["enum"] == ["正", "中", "负", "已做"]
@@ -843,7 +774,6 @@ def test_open_reminders_go_into_the_material_and_the_answer_names_which_one_he_a
         {**description(), "responses": [{"reminder": 1, "polarity": "已做"}]}, reminder_numbers=(1, 2)
     )
     assert done.responses == ((1, "已做"),)
-    # 提示词 v7：说已经做过了的落「已做」，不再落「正」
     assert "已做：他说这一次已经做过了" in SESSION_SYSTEM_PROMPT
     assert "说已经做了的照他说的算" not in SESSION_SYSTEM_PROMPT
     assert assemble_description(description(), reminder_numbers=(1, 2)).responses == ()
@@ -856,7 +786,7 @@ def test_open_reminders_go_into_the_material_and_the_answer_names_which_one_he_a
         with pytest.raises(BehaviorFusionError):
             assemble_description({**description(), "responses": bad}, reminder_numbers=(1, 2))
     with pytest.raises(BehaviorFusionError):
-        assemble_description({**description(), "responses": [{"reminder": 1, "polarity": "正"}]})  # 没带提醒：不认
+        assemble_description({**description(), "responses": [{"reminder": 1, "polarity": "正"}]})
 
 
 def test_a_turn_is_judged_once_against_the_open_reminders_and_the_response_is_written_after_the_record(
@@ -871,12 +801,9 @@ def test_a_turn_is_judged_once_against_the_open_reminders_and_the_response_is_wr
     (outcome,) = asyncio.run(session.consume((turn,)))
 
     assert outcome.disposition is TurnDisposition.RECORDED and provider.calls == 1
-    # 问的是他在这一轮里最后一次开口时开着的提醒（一轮 = 宿主的一轮，提醒可能就在这一轮里问出口、他也在这一轮里作答；
-    # 不按这一轮结束：最晚时限可能落在一轮中间，他是在时限前回的）
     assert reminders.asked == [turn.last_said_at]
     assert "【还开着的提醒】" in provider.prompts[-1] and "订完机票" in provider.prompts[-1]
     assert reminders.responses == [(turn.key, "hotel", "中", turn.last_said_at)]
-    # 重放：这一轮已经记录过，不再问模型、不再写回应（一轮只判一次）
     (again,) = asyncio.run(session.consume((turn,)))
     assert again.disposition is TurnDisposition.ALREADY_RECORDED and provider.calls == 1
     assert len(reminders.responses) == 1
@@ -892,9 +819,6 @@ def test_without_the_feedback_port_the_model_is_asked_nothing_about_reminders(tm
 
 
 def test_the_prompt_and_the_output_shape_agree_on_when_responses_exists() -> None:
-    """没带提醒时输出形状不收 responses 字段（additionalProperties: false），系统提示词说的必须是同一件事；
-    模型照提示词答出来的两种输出都要过真实的形状校验。"""
-
     from habitus.behavior.fusion.lanes.session import SESSION_SYSTEM_PROMPT, session_json_schema
     from habitus.model_client.schema_validation import JSONSchemaValidationError, validate_json_schema
 
@@ -909,8 +833,6 @@ def test_the_prompt_and_the_output_shape_agree_on_when_responses_exists() -> Non
 
 
 def test_the_response_is_written_only_after_the_turn_is_recorded(tmp_path: Path) -> None:
-    """回应落账本在记录落定之后：记录失败这一轮会重来，回应先写了就会在重来时再判一次。"""
-
     stores = Stores(tmp_path)
     session, _provider = lane(stores, [{**description(), "responses": [{"reminder": 1, "polarity": "正"}]}])
     recorded_when_responding: list[int] = []
@@ -942,8 +864,6 @@ def test_he_last_spoke_when_his_last_words_in_the_round_were_said() -> None:
 
 
 def test_a_notice_that_arrives_inside_the_hosts_turn_does_not_wake_a_new_round() -> None:
-    """宿主说通知插在这一轮中间（助手中途说过话也一样）：助手还在这一轮里，不算叫醒、不另开一轮。"""
-
     (turn,) = split_turns(
         CONVERSATION,
         (
@@ -957,8 +877,6 @@ def test_a_notice_that_arrives_inside_the_hosts_turn_does_not_wake_a_new_round()
 
 
 def test_a_batch_cut_inside_a_turn_leaves_his_leftover_words_to_no_round() -> None:
-    """一批从一轮中间切起：开头那一截（含他插的话）属于更早一批里的那一轮，不拿来另开一轮（不出碎片）。"""
-
     turns = split_turns(
         CONVERSATION,
         (
@@ -971,9 +889,6 @@ def test_a_batch_cut_inside_a_turn_leaves_his_leftover_words_to_no_round() -> No
         ),
     )
     assert [turn.instruction for turn in turns] == ["下一个问题"]
-
-
-# ── P1 (A1 + A2) + BUG-29：安全边界脱敏、工具行保真、6 阶单调有界收缩 ────────────
 
 
 @pytest.mark.parametrize(
@@ -1030,10 +945,10 @@ def test_tool_arguments_ast_redaction_tier1_reordering_and_metadata_suffix_exemp
         ),
         config=SessionLaneConfig(tool_argument_chars=260),
     )
-    assert '"/repo/src/auth.py"' in rendered  # Tier-1 键前置，避开大 content 截断
-    assert '"/etc/ssl/token.pem"' in rendered  # _path 元数据后缀豁免
-    assert '"client-12345"' in rendered  # _id 元数据后缀豁免
-    assert "中文原样保留" in rendered  # ensure_ascii=False
+    assert '"/repo/src/auth.py"' in rendered
+    assert '"/etc/ssl/token.pem"' in rendered
+    assert '"client-12345"' in rendered
+    assert "中文原样保留" in rendered
     assert "raw-secret-value-998877" not in rendered
     assert "nested-secret-value-556677" not in rendered
     assert "sk-bff31c8581df478187656abcd" not in rendered
@@ -1065,8 +980,8 @@ def test_tool_dedup_uses_pre_truncation_canonical_signature() -> None:
         ),
         config=SessionLaneConfig(tool_argument_chars=120),
     )
-    assert rendered.count("  - Write ") == 2  # 截前签名不同，绝不假合并
-    assert rendered.count("  - Read ") == 1 and "（连续 2 次）" in rendered  # 真重复照常折叠
+    assert rendered.count("  - Write ") == 2
+    assert rendered.count("  - Read ") == 1 and "（连续 2 次）" in rendered
 
 
 def test_malformed_json_tool_arguments_redact_multiline_orphan_pem_before_line_collapse() -> None:
@@ -1097,8 +1012,6 @@ def test_tool_error_strips_trailing_closers_and_preserves_tail_root_cause() -> N
 
 
 def test_oversized_turn_6_stage_shrink_converges_monotonically_without_cross_section_hollowing() -> None:
-    """P1 (A2)：12 失败工具 + 30 条插话 + 20 条中途答复 + 极小行（Stage 5b 单调性）严格收敛且零跨节挖空。"""
-
     msgs: list[SessionMessage] = [prompt(0, "重构认证与存储双链路，确保回滚安全：" + "需求详情 " * 300)]
     seq = 1
     for idx in range(30):
@@ -1124,11 +1037,7 @@ def test_oversized_turn_6_stage_shrink_converges_monotonically_without_cross_sec
             assert header in rendered
 
 
-# ── BUG-07：REPLAY_BURST 精准过滤，不误删同秒真话与无逐条时间戳批次 ───────────
-
-
 def test_same_second_mid_turn_followups_and_same_timestamp_batches_are_not_deleted_as_replay() -> None:
-    # 1) 同一秒内 3+ 条 mid_turn=True 补话绝不当重放删掉
     (with_followups,) = split_turns(
         CONVERSATION,
         (
@@ -1143,7 +1052,6 @@ def test_same_second_mid_turn_followups_and_same_timestamp_batches_are_not_delet
     assert (with_followups.start_sequence, with_followups.end_sequence) == (0, 5)
     assert "最后补单测" in render_turn(with_followups)
 
-    # 2) 无逐条时间戳的通用 OpenAI/Anthropic >=3 轮批次（共享同一秒）全部保留
     generic_batch = (
         prompt(0, "第一问"),
         reply(1, "第一答"),
@@ -1157,7 +1065,6 @@ def test_same_second_mid_turn_followups_and_same_timestamp_batches_are_not_delet
     generic_turns = split_turns(CONVERSATION, generic_batch)
     assert [turn.instruction for turn in generic_turns] == ["第一问", "第二问", "第三问", "第四问"]
 
-    # 3) 真实轮与同秒 3 条连续重放突发相邻：真实轮必须正确 close() 保留，突发及其后尾回复被丢弃且不粘到真实轮
     mixed_same_second = (
         prompt(0, "真实第一问"),
         reply(1, "真实第一答"),
@@ -1176,8 +1083,6 @@ def test_same_second_mid_turn_followups_and_same_timestamp_batches_are_not_delet
 
 
 def test_camelcase_and_acronym_sensitive_keys_redacted_and_metadata_exempted() -> None:
-    """P1 (A1) 复审回归：camelCase / 缩写敏感键必须脱敏，camelCase 元数据后缀必须豁免。"""
-
     import json
 
     from habitus.behavior.fusion.lanes.session.redaction import redact_tool_arguments, redact_tool_error

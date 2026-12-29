@@ -1,5 +1,3 @@
-"""生命周期账的三样小存储：标记、还没终态、地址水位。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -32,8 +30,6 @@ def test_watermark_only_moves_forward(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("bad", [True, "5", 5.0, None, -1])
 def test_a_watermark_read_back_with_a_non_integer_value_is_invalid(tmp_path: Path, bad: object) -> None:
-    """盘上水位不是非负整数（``true``、字符串、浮点、空、负数）：读回时就拒。"""
-
     watermarks = source_ledger(tmp_path).watermarks
     watermarks.advance(ADDRESS, 5)
     path = long_path(watermarks._path(ADDRESS))  # noqa: SLF001 - 直接改盘上的字节
@@ -92,9 +88,6 @@ def test_participant_releases_and_reports_capacity(tmp_path: Path) -> None:
 
 
 def test_marks_beyond_the_bounds_are_refused_at_write_time(tmp_path: Path) -> None:
-    """枚举按上限读、超了就抛：写进去的不能比它多。新地址、同地址的新标记、新的"还没终态"到了上限就拒收，已有的
-    重复标记照常幂等；拒收之后枚举与容量读数都还读得出来（L10.6；原先写入不查、读端一超就整支卡死）。"""
-
     from habitus.conversation.source import ConversationSourceCapacityError, PendingSources, SourceIndex
 
     index = SourceIndex(tmp_path, max_addresses=2, max_markers_per_address=2)
@@ -103,7 +96,7 @@ def test_marks_beyond_the_bounds_are_refused_at_write_time(tmp_path: Path) -> No
     for envelope in (first, second):
         index.mark(envelope)
         pending.mark(envelope)
-    index.mark(first)  # 重复：幂等，不算新的
+    index.mark(first)
     with pytest.raises(ConversationSourceCapacityError):
         index.mark(source(conversation_id="c"))
     index.mark(source(conversation_id="a", sequence=1, delivery_seed="a1"))
@@ -118,8 +111,6 @@ def test_marks_beyond_the_bounds_are_refused_at_write_time(tmp_path: Path) -> No
 
 
 def test_release_walks_the_addresses_in_batches_with_a_cursor(tmp_path: Path) -> None:
-    """一轮最多看 ``batch_addresses`` 个地址，下一轮从游标往后接着看，到头了从头再来（L10.6）。"""
-
     async def scenario() -> None:
         service, _memory, _behavior, releaser, ctx = _setup(tmp_path)
         for name in ("a", "b", "c"):

@@ -184,8 +184,6 @@ def _trace_fields() -> dict[str, str]:
 
 
 def _safe_message(value: str) -> str:
-    """脱敏后超过上限的消息保留头尾、省掉中间：头上说在做什么，末尾常是栈的最后一行（真正的异常）。"""
-
     text = redact_sensitive_text(value)
     if len(text) <= _MESSAGE_LIMIT:
         return text

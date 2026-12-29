@@ -1,10 +1,4 @@
-"""权重表的落盘形状：一条 lane 一代一份规范 JSON（``foundation.integrity.canonical_json``：键排序、紧凑、不转义中文）。
-
-信息是字符串元组，写成列表；以信息为键的权重、在场计数写成按信息排好的 ``[信息, 值]`` 列表；日子写成 ISO 字符串；
-全段经验贝叶斯尾生存曲线写成按时段桶从 0 到 B−1 排好的浮点列表 ``survival`` / ``survival_repeat``。
-只认当前这一版（``SCHEMA = "habitus.scene.weights/v3"``），别的版本（含 v1 / v2）直接拒（表每代整张重写，不迁移）。
-读的时候按"版本 → 字段 → lane 和日子与文件名一致 → 重新编码和原文逐字节相同"查，哪一步不对都是坏文件，不做"尽力解析"。
-"""
+"""权重表的落盘形状：一条 lane 一代一份规范 JSON（``foundation.integrity.canonical_json``：键排序、紧凑、不转义中文）。"""
 
 from __future__ import annotations
 

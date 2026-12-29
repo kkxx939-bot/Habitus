@@ -93,10 +93,7 @@ def collect_stripped_pi_call_ids(records: Sequence[Mapping[str, object]]) -> fro
 
 
 def strip_pi_assistant_content(content: object) -> tuple[object, int, bool]:
-    """从 Pi assistant 内容块中剥离 habitus_recall_workspace 的 toolCall 块，保留其余文本与其他工具调用。
-
-    返回 ``(保留后的 content, 被剥离块数, 是否被剥离后变空)``。
-    """
+    """从 Pi assistant 内容块中剥离 habitus_recall_workspace 的 toolCall 块，保留其余文本与其他工具调用。"""
 
     if not isinstance(content, Sequence) or isinstance(content, str):
         return content, 0, False

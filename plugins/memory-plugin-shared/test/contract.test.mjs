@@ -1,5 +1,3 @@
-// 插件与本地服务之间的契约：插件这一侧的常量逐项对着与服务端共用的 fixture 断言。
-// 服务端那一半在 tests/unit/integrations/test_service_contract.py，对着同一份 fixture；任何一侧单独改了契约，两边至少一边失败。
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -25,7 +23,6 @@ import { HabitusServiceClient } from "../lib/service-client.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CONTRACT = JSON.parse(await readFile(join(HERE, "fixtures", "service-contract.json"), "utf8"));
 
-// 每个宿主在 hook 进程里实际用的适配器（ZCode 与 Claude Code 共用一个插件目录，按环境变量换适配器）
 const ADAPTERS = {
   codex: codexAdapter,
   "claude-code": claudeCodeAdapter,
@@ -35,7 +32,6 @@ const ADAPTERS = {
   dsh: dshAdapter,
 };
 
-// 认得出子代理的宿主：hook 输入里哪个字段说明这是子代理（Codex 另从转写开头的 session_meta 认，见 hook-runner.test）
 const SUBAGENT_INPUTS = {
   codex: { session_id: "parent", agent_id: "child" },
   "claude-code": { session_id: "parent", agent_id: "child" },
@@ -70,8 +66,6 @@ test("the features the plugin requires are features the service declares, under 
   }
 });
 
-// 分块上传（remember_parts_v1）：插件把这一批请求体切成的块逐字等于 fixture，每块都在上限以内；
-// 服务端那一半（收下这几块拼回原请求体、按 remember 处理）在 tests/unit/integrations/test_service_contract.py
 test("a batch over the request limit is cut into exactly the parts of the shared fixture, each under the limit", () => {
   const { feature, max_request_bytes: limit, body, parts } = CONTRACT.remember_parts;
   assert.equal(feature, REMEMBER_PARTS_FEATURE);
@@ -82,7 +76,6 @@ test("a batch over the request limit is cut into exactly the parts of the shared
   assert.equal(Buffer.concat(cut.map((part) => Buffer.from(part.data, "base64"))).toString("utf8"), body);
 });
 
-// 子代理的会话插件一概不送（服务端会话 lane 另按 subagent_mark 跳过，那一半在服务端的契约测试里）
 test("every host that can tell a subagent session recognises it, and its main session is not mistaken for one", () => {
   for (const [id, input] of Object.entries(SUBAGENT_INPUTS)) {
     const adapter = ADAPTERS[id];
@@ -105,7 +98,6 @@ test("the plugin accepts exactly the loopback hosts of the shared table", () => 
   }
 });
 
-// 每一块 POST 到 fixture 里的路径、请求体逐字是 fixture 的那一块；服务端按同一个路径收
 test("each remember part is posted to the path the shared fixture names, with the fixture's part as its body", async () => {
   const { path, parts } = CONTRACT.remember_parts;
   const requests = [];
@@ -118,7 +110,6 @@ test("each remember part is posted to the path the shared fixture names, with th
   assert.deepEqual(requests, parts.map((part) => ({ url: `http://127.0.0.1:8787${path}`, method: "POST", body: rememberPartBody(part) })));
 });
 
-// 服务给的 max_request_bytes 不是正整数时按默认上限拆批
 test("a request limit that is not a positive integer falls back to the default", () => {
   for (const value of [0, -1, 1.5, "16777216", null]) {
     assert.equal(maxRequestBytes({ max_request_bytes: value }), DEFAULT_MAX_REQUEST_BYTES, String(value));
@@ -126,8 +117,6 @@ test("a request limit that is not a positive integer falls back to the default",
   assert.equal(maxRequestBytes({ max_request_bytes: 1024 }), 1024);
 });
 
-// 插件 hooks.json 里挂的每个 hook 都得是共用这个插件目录的某个宿主的必需 hook
-// （ZCode 借 Claude Code 的插件、只认其中一部分事件），每个宿主的必需 hook 都挂在 hooks.json 里；doctor 的 manifests 检查才拦得住少挂了一个的插件
 test("the hooks a plugin's hooks.json registers are the required hooks of the harnesses sharing that plugin", async () => {
   const byDirectory = new Map();
   for (const item of HARNESS_REGISTRY.list().filter((value) => value.hooksManifest)) {
@@ -140,7 +129,6 @@ test("the hooks a plugin's hooks.json registers are the required hooks of the ha
   }
 });
 
-// 提示项要有 name 与 note，缺了是定义错误
 test("a harness whose advisory feature lacks a name or a note is a definition error", () => {
   const codex = HARNESS_REGISTRY.resolve("codex");
   for (const advisory of [[{ name: "x" }], [{ note: "y" }], "x"]) {
@@ -166,8 +154,6 @@ async function listen(t, handler) {
   return server;
 }
 
-// README：本地服务只认回环地址。插件的请求不跟随重定向。回环端口上回 3xx 的，转写不会被送到 Location 指的别处，
-// 当成这一次请求失败
 test("the plugin never follows a redirect: a 3xx from the loopback port is a failed request and nothing reaches its target", async (t) => {
   const received = [];
   const target = await listen(t, (request, response) => {
@@ -195,7 +181,6 @@ test("the plugin never follows a redirect: a 3xx from the loopback port is a fai
   assert.deepEqual(received, []);
 });
 
-// audio / input_audio 的 base64 也换成占位
 test("audio payloads are replaced by placeholders like images", () => {
   for (const type of ["audio", "input_audio"]) {
     const data = "U".repeat(4000);

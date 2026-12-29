@@ -1,4 +1,4 @@
-"""会话 lane 选词【最近的记录】的挑法（裁定 132；跨会话挂上的线程算这场对话的，裁定 132 修订 ④）。"""
+"""会话 lane 选词【最近的记录】的挑法（跨会话挂上的线程算这场对话的）。"""
 
 from __future__ import annotations
 
@@ -50,8 +50,6 @@ def is_mine(past: Listed, conversation: str, bound: frozenset[str]) -> bool:
 
 
 def _is_listable(token: str, missing: str) -> bool:
-    """只有词编号或「表外」可进【最近的记录】；「待定」（``pending``）等占位标记绝不列出。"""
-
     if token in _PENDING_TOKENS:
         return False
     return is_word(token) or (token == missing and token in _MISSING_TOKENS)
@@ -82,8 +80,6 @@ def select_records(
 
 
 def _display_word(vocabulary: Vocabulary, token: str | None) -> str:
-    """最近的记录归到的词：删掉的节点显示它换算后的上级。"""
-
     if token is not None and is_word(token):
         word_id = ClassId.parse(vocabulary.resolve_token(token))
         if word_id in vocabulary:

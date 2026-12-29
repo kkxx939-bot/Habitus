@@ -1,8 +1,3 @@
-"""W1 第 4 项 A1：会话号凡参与算键、摘要、路径、锁、去重、回执号，一律用归一身份（NFC + casefold）。
-
-原始 ``conversation_id`` 照原文保存，只是不再参与算身份。全小写的会话号（例如 UUID）改动前后算出的键完全一样。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -68,8 +63,6 @@ def _envelope(conversation_id: str, *, start_sequence: int = 0, prompt: str = "�
 
 
 def _keys(conversation_id: str) -> dict[str, object]:
-    """一个会话号在各处算出来的身份键。"""
-
     address = ConversationAddress(conversation_id, DAY)
     envelope = _envelope(conversation_id)
     return {
@@ -90,9 +83,7 @@ def _keys(conversation_id: str) -> dict[str, object]:
     [
         ("Conv-ABC", "conv-abc"),
         ("Conv-ABC", "CONV-abc"),
-        # 同一个中文会话号的 NFC / NFD 两种写法（带一个可分解的字母）
         (unicodedata.normalize("NFC", "会话-café"), unicodedata.normalize("NFD", "会话-café")),
-        # 韩文：NFD 会拆成字母
         (unicodedata.normalize("NFC", "대화-1"), unicodedata.normalize("NFD", "대화-1")),
     ],
 )
@@ -102,8 +93,6 @@ def test_case_and_normalization_variants_compute_the_same_identity_keys(left: st
 
 
 def test_lowercase_uuid_keys_are_byte_for_byte_what_they_were_before() -> None:
-    """全小写 UUID 的归一身份就是原文：这些公式的结果与改动前（拿原文算）完全一样。"""
-
     keys = _keys(UUID)
     assert keys["source_digest"] == canonical_digest(
         {"schema": "conversation_source_address_v1", "conversation_id": UUID, "started_on": DAY.isoformat()}
@@ -135,13 +124,11 @@ def test_the_original_conversation_id_is_kept_verbatim_in_records() -> None:
     assert address.to_dict() == {"conversation_id": "Conv-ABC", "started_on": DAY.isoformat()}
     assert SourceAddress.from_dict(address.to_dict()).conversation_id == "Conv-ABC"
     assert _envelope("Conv-ABC").to_dict()["conversation_id"] == "Conv-ABC"
-    (turn,) = session_turns(_envelope("Conv-ABC"))  # 行为侧的轮记录也保留原文，只有轮的身份按归一身份
+    (turn,) = session_turns(_envelope("Conv-ABC"))
     assert (turn.conversation_id, turn.key) == ("Conv-ABC", "conv-abc#0-1")
 
 
 def test_one_watermark_serves_both_spellings(tmp_path: Path) -> None:
-    """水位文件按归一身份命名、按归一身份认：大写写进去的，小写读得出来，不会被判成"别的地址"。"""
-
     watermarks = AddressWatermarks(tmp_path)
     watermarks.advance(SourceAddress("Conv-ABC", DAY), 5)
     assert watermarks.released_through(SourceAddress("conv-abc", DAY)) == 5
@@ -156,7 +143,6 @@ def _pending(envelope: ConversationSourceEnvelope) -> ConversationSourceRecovery
 
 def test_recovery_orders_both_spellings_as_one_conversation() -> None:
     later_upper = _pending(_envelope("Conv-ABC", start_sequence=2))
-    # 中间夹一个按原文排会落在两者之间的会话号（"Conv-ABC" < "Conv-ABD" < "conv-abc"）
     other = _pending(_envelope("Conv-ABD", start_sequence=0))
     earlier_lower = _pending(_envelope("conv-abc", start_sequence=0))
     ordered = _in_recovery_order((later_upper, other, earlier_lower), lambda consumer: True)
@@ -183,20 +169,17 @@ def test_one_conversation_sent_under_two_spellings_is_one_source_stream_and_one_
         await runtime.append_conversation(lower, ConversationBatch("conv-abc", closed_turn(start_sequence=2)))
 
         conversation = runtime.components.conversation
-        # 一条来源流：一个地址目录、两份标记，按序号排；信封里各自保留原文
         (directory,) = conversation.source_ledger.index.address_directories()
         markers = conversation.source_ledger.index.markers_in(directory)
         assert [marker.start_sequence for marker in markers] == [0, 2]
         envelopes = [conversation.sources.read(marker.source_id) for marker in markers]
         assert [envelope.conversation_id for envelope in envelopes if envelope is not None] == ["Conv-ABC", "conv-abc"]
-        # 一个会话目录、一份 live
         day_directory = conversation.journal.layout.messages_root() / "2026" / "08" / "07"
         assert [path.name for path in day_directory.iterdir()] == ["conv-abc"]
         live = await runtime.read_live_conversation(upper)
         assert live is not None and [message.sequence for message in live.messages] == [0, 1, 2, 3]
         assert conversation.journal.layout.lock_key(upper) == conversation.journal.layout.lock_key(lower)
 
-        # 同一轮以另一种写法重投：按重放处理，不加消息、不加 Job
         replay = await runtime.append_conversation(upper, ConversationBatch("Conv-ABC", closed_turn(start_sequence=2)))
         assert replay.append.appended_count == 0
 
@@ -211,8 +194,6 @@ def test_one_conversation_sent_under_two_spellings_is_one_source_stream_and_one_
 
 
 def test_two_different_conversations_differing_only_in_case_reject_the_second(tmp_path: Path) -> None:
-    """不另造冲突检测：第二个按同一会话的后续算，被序号连续性拦下；报错写明会话号与原因。"""
-
     async def scenario() -> None:
         runtime = _runtime(tmp_path)
         await runtime.append_conversation(

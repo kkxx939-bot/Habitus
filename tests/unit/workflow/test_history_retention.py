@@ -1,9 +1,3 @@
-"""对话原文按段到期释放、任务保留期与摘要压缩跨过空档（阶段 3 裁定）。
-
-一段的记忆任务到终态（做成、跳过、判失败）满 ``history_retention_days`` 天就释放这一段原文，每段各算各的；
-任务到了终态、原文也释放了，再过 ``job_retention_days`` 天删。任务存储的时钟在测试里手动推进，终态时刻可控。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -38,8 +32,6 @@ def _queued(manager, source: ConversationSegment):  # type: ignore[no-untyped-de
 
 
 def test_each_segment_is_released_when_its_own_job_has_been_terminal_long_enough(tmp_path: Path) -> None:
-    """（1）更早的段到终态更晚、还没到期，更晚的段先到期先释放；不要求从最旧的开始连续。"""
-
     manager = lifecycle_manager(tmp_path, compaction_enabled=False)
     _at(manager, BASE_TIME)
     earlier, later = _sealed(manager, 0), _sealed(manager, 2)
@@ -60,8 +52,6 @@ def test_each_segment_is_released_when_its_own_job_has_been_terminal_long_enough
 
 
 def test_failed_and_skipped_segments_without_summary_are_released_by_the_same_rule(tmp_path: Path) -> None:
-    """（2）判了失败的段、跳过且没有摘要的段，到终态满 N 天同样释放；还没到期、还没到终态的不动。"""
-
     manager = lifecycle_manager(tmp_path, compaction_enabled=False)
     _at(manager, BASE_TIME)
     failed_source, skipped_source, pending_source = _sealed(manager, 0), _sealed(manager, 2), _sealed(manager, 4)
@@ -83,8 +73,6 @@ def test_failed_and_skipped_segments_without_summary_are_released_by_the_same_ru
 def test_failed_job_is_kept_while_its_history_remains_and_deleted_after_release_plus_retention(
     tmp_path: Path,
 ) -> None:
-    """（4）原文还在的失败任务不按时间删（人工还能重试）；原文释放后过任务保留期才删。"""
-
     manager = lifecycle_manager(tmp_path, compaction_enabled=False)
     _at(manager, BASE_TIME)
     source = _sealed(manager, 0)
@@ -104,8 +92,6 @@ def test_failed_job_is_kept_while_its_history_remains_and_deleted_after_release_
 
 
 def test_abandoned_job_releases_history_counted_from_its_abandonment(tmp_path: Path) -> None:
-    """人工放弃的失败任务没有 Job 文件了，原文从放弃的时刻起算保留期。"""
-
     manager = lifecycle_manager(tmp_path, compaction_enabled=False)
     _at(manager, BASE_TIME)
     source = _sealed(manager, 0)
@@ -120,9 +106,6 @@ def test_abandoned_job_releases_history_counted_from_its_abandonment(tmp_path: P
 
 
 def test_compaction_crosses_a_released_summaryless_gap_but_not_a_retained_one(tmp_path: Path) -> None:
-    """（3）两份摘要之间隔着一段永久没有摘要的段：它的原文还在时不能跨（以后可能还会有摘要），释放后能接成一组，
-    父摘要的来源照实只有那两份。"""
-
     config = ConversationSummaryCompactionConfig(
         enabled=True,
         segment_to_range=ConversationSegmentSummaryCompactionConfig(min_age_days=1, min_source_count=2),
@@ -142,9 +125,6 @@ def test_compaction_crosses_a_released_summaryless_gap_but_not_a_retained_one(tm
 
 
 def test_abandonment_record_goes_with_its_released_history(tmp_path: Path) -> None:
-    """人工放弃记录只为给原文计时：放弃满 history_retention_days 天、原文释放的同一次维护里一起删，不等 30 天；
-    之前一致性状态是"已放弃"，删掉之后是 UNKNOWN（用户 2026-11-23：「感觉可以 10 天删除呀」）。"""
-
     manager = lifecycle_manager(tmp_path, compaction_enabled=False)
     _at(manager, BASE_TIME)
     source = _sealed(manager, 0)
@@ -167,8 +147,6 @@ def test_abandonment_record_goes_with_its_released_history(tmp_path: Path) -> No
 
 
 def test_abandonment_of_a_segment_never_published_as_history_is_deleted_after_the_same_days(tmp_path: Path) -> None:
-    """STAGED 阶段就失败、原文从没发布成 history 的段被放弃：没有原文文件可释放，放弃满同样的天数就删放弃记录。"""
-
     manager = lifecycle_manager(tmp_path, compaction_enabled=False)
     _at(manager, BASE_TIME)
     manager.journal.append(ADDRESS, ConversationBatch("conversation-1", closed_turn(start_sequence=0)))

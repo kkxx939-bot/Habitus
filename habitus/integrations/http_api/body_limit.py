@@ -19,13 +19,7 @@ class RequestBodyLimitExceeded(RuntimeError):
 
 
 class RequestBodyLimitMiddleware:
-    """按实际字节数限制请求体。
-
-    带 Content-Length 的请求由路由前的边界按声明长度先拒绝，这里只按实际读到的字节兜底；
-    不带 Content-Length（分块）的请求先把请求体读完，超限就在路由执行前拒绝，
-    不超限再把读到的消息原样交给路由。Host / Origin 不合格的请求一个字节也不读，
-    直接交给路由前的边界按同一判法拒绝。
-    """
+    """按实际字节数限制请求体。"""
 
     def __init__(self, app: ASGIApp, *, max_body_bytes: int) -> None:
         if max_body_bytes <= 0:

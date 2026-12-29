@@ -1,9 +1,4 @@
-"""权重表进来、出去的纯值：事、看不到的时段、某一天的日历、一条 lane 的历史，和每条 lane 一张的权重表。
-
-一样"信息"是一个字符串元组：第一个字是哪一类，后面是取值，例如 ``("今天做过", "看邮件")``、``("自己昨天做过",)``、
-``("自己离上次", "2–8 天")``。名字会写进权重表文件和给人看的卡片，所以是中文原样。常数项与全段 6 桶经验贝叶斯尾生存曲线
-单独存。
-"""
+"""权重表进来、出去的纯值：事、看不到的时段、某一天的日历、一条 lane 的历史，和每条 lane 一张的权重表。"""
 
 from __future__ import annotations
 
@@ -70,12 +65,7 @@ def _validate_table_entry(entry: WordEntry, through: date, survival_buckets: int
 
 @dataclass(frozen=True)
 class Event:
-    """一条记录（还没并成一次）。
-
-    ``word`` 是 ``None`` 的是没选上词的事（「表外」「待定」）：不切段、不当信息，只算进一天开始、当天结束和交叠判断。
-    ``parents``：这件事对哪些上级词算"下级做了"（调用方给的，已经只剩在用的上级）。
-    ``reminded``：被提醒才做的；生产上只由 ``lane_history`` 按"说了"现标（``reminded.mark_reminded``，裁定 130）。
-    """
+    """一条记录（还没并成一次）。"""
 
     word: str | None
     lane: str
@@ -136,11 +126,7 @@ class DayCalendar:
 
 @dataclass(frozen=True)
 class LaneHistory:
-    """一条 lane 的历史：事、看不到的时段、日历。有事的日子都得有日历。
-
-    ``excluded_segments``：训练侧显式屏蔽为 ``Answer.UNKNOWN`` 的 ``(日子, 词, 段号)``（如 P7a 有效「已做」反馈段），
-    不影响 ``cut_day`` 供给门禁的真实行为答案。
-    """
+    """一条 lane 的历史：事、看不到的时段、日历。"""
 
     lane: str
     events: tuple[Event, ...]
@@ -164,12 +150,7 @@ class LaneHistory:
 
 @dataclass(frozen=True)
 class WordEntry:
-    """一个词在权重表里的全部内容。
-
-    ``presence``：每样信息 → (在场过几段, 其中做了几段)，只数答案是做了 / 没做的段。
-    ``recent_days``：截止日往前 7 天里（含截止日）这个词自己做过的日子；``last_day`` 是最近一次。
-    ``survival`` / ``survival_repeat``：第 1 段与第 2+ 段各自独立的经验贝叶斯尾生存曲线（空元组表示未启用生存项）。
-    """
+    """一个词在权重表里的全部内容。"""
 
     word: str
     bias: float
@@ -280,10 +261,7 @@ class Answer(str, Enum):
 
 @dataclass(frozen=True)
 class Moment:
-    """一段里的一个时刻：``new`` 是这一刻新出现的那几样，``present`` 是到这一刻为止这一段出现过的全部（按出现先后）。
-
-    ``source_started_at``：带出这个时刻的那件事的开始时刻（一天开始那一刻是当天第一件事的开始）。
-    """
+    """一段里的一个时刻：``new`` 是这一刻新出现的那几样，``present`` 是到这一刻为止这一段出现过的全部（按出现先后）。"""
 
     at: datetime
     new: tuple[Signal, ...]
@@ -297,11 +275,7 @@ class Moment:
 
 @dataclass(frozen=True)
 class Segment:
-    """一个词某一天的一段。``ended_at``、``answer`` 在这一段还没结束时（白天读）是 ``None``。
-
-    ``done_before``：开这一段时今天已经切了几次段（自己做的、被提醒的、下级做了的都算）。
-    ``reminded``：这一段以他被提醒才做这件事结束（只有这个词自己直接的那一次才可能为真，不看开关；裁定 130）。
-    """
+    """一个词某一天的一段。"""
 
     word: str
     day: date

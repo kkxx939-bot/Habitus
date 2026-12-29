@@ -30,11 +30,13 @@ def build_anthropic_messages_provider(
 
 
 def _config(context: ProviderBuildContext, expected: type[_Config], adapter: str) -> _Config:
-    """各 builder 共用的能力配置核对：工厂按 ``(capability, adapter)`` 分发，配错能力的配置在这里报清楚。"""
-
     config = context.config
     if not isinstance(config, expected):
         raise ModelConfigurationError(f"{adapter} adapter requires {expected.__name__}")
+    if context.route.credential_ref and not context.api_key.strip():
+        raise ModelConfigurationError(
+            f"{adapter} adapter requires a non-empty api_key for credential reference: {context.route.credential_ref}"
+        )
     return config
 
 

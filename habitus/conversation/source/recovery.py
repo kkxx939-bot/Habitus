@@ -1,12 +1,4 @@
-"""按 Source/Consumer 独立恢复缺失的首次耐久 Outcome。
-
-恢复由生命周期周期驱动，启动时也跑一遍。每次尝试的失败记进重试账：可重试的按退避推迟，次数用完或
-确定性的放弃、等人工修复之后 ``forgive``。一批只取"现在该试"的——损坏、退避中、已放弃的都不占批，所以更早的坏条目
-挡不住更新的待恢复项。"等前序"不是失败，是有序 Consumer 的正常排队：不记账，下一轮再看。
-
-放弃之后：能放弃的 Consumer（Behavior）按自己的方式落终态——还没写进树的轮写成没读懂空白，不按失败
-种类再分，账判放弃就写；不能放弃的（Memory）停在那里等人工修复。
-"""
+"""按 Source/Consumer 独立恢复缺失的首次耐久 Outcome。"""
 
 from __future__ import annotations
 
@@ -71,7 +63,7 @@ class ConversationSourceRecoveryPlan:
     #: 信封或"还没终态"标记读不出来（损坏）的源：没法恢复，也不能让它拖垮这一轮，记下等人工处置。
     corrupt: tuple[str, ...] = ()
     #: 读不出来的账本条目，按 ``source/`` 下的相对路径：认不出的"还没终态"文件（``pending/<文件名>``）与索引读不出来的
-    #: 地址（``index/<地址目录>``）。坏条目只挡它自己（裁定 60）：坏索引只挡它那个地址，别的地址照常恢复。
+    #: 地址（``index/<地址目录>``）。坏条目只挡它自己：坏索引只挡它那个地址，别的地址照常恢复。
     unreadable: tuple[str, ...] = ()
 
 
@@ -111,19 +103,7 @@ class ConversationSourceRecovery:
         self._clock = clock if clock is not None else lambda: datetime.now(UTC)
 
     def _scan(self) -> tuple[tuple[ConversationSourceRecoveryEntry, ...], tuple[str, ...], tuple[str, ...]]:
-        """只看"还没终态"的标记，不列全部信封；读不出来的信封与标记进 ``corrupt``，读不出来的账本条目进 ``unreadable``。
-        顺手清四种残留标记：
-
-        - 两个消费者都已终态（行为侧的账坏了、已补救的算终态）：标记本该删掉，惰性地在这里删；
-        - 信封已经不在、地址水位盖住了它：释放删到一半留下的；
-        - 信封不在、水位也没盖住、标记已超过宽限期：put 写到一半崩溃、再没重投的孤儿。它的索引标记一起删，
-          不然同地址更早的源永远"还在记录"，有序 Consumer 与释放都会卡在它前面；
-        - 还有源没终态的地址上，只剩索引标记（没有"还没终态"标记、没有信封、水位没盖住）且超过宽限期的：put 打完索引
-          标记、还没打"还没终态"标记就失败（容量闸、进程被杀），再没重投的孤儿。同地址后面的有序 Consumer 等的就是它。
-
-        还在宽限期内的不动：那可能是正在进行的 put，同一份源重投时会补上信封。一个地址的索引读不出来（坏标记、杂文件），
-        只跳过这个地址的清理；它的源照常进这一轮，交付时自己报错、记重试账。
-        """
+        """只看"还没终态"的标记，不列全部信封；读不出来的信封与标记进 ``corrupt``，读不出来的账本条目进 ``unreadable``。"""
 
         ledger = self.delivery.ledger
         entries: list[ConversationSourceRecoveryEntry] = []
@@ -203,9 +183,6 @@ class ConversationSourceRecovery:
         pending: tuple[ConversationSourceRecoveryEntry, ...],
         busy: Collection[tuple[str, ConversationSourceConsumer]],
     ) -> dict[tuple[SourceAddress, ConversationSourceConsumer], int]:
-        """有序 Consumer（现在是 Memory）在每个地址上被挡在哪个序号：那一份坏了、在退避、或正在交付，同地址后面的只会报
-        "等前序"，不该占这一批，否则别的地址的新源进不来。"""
-
         held: dict[tuple[SourceAddress, ConversationSourceConsumer], int] = {}
         for entry in pending:
             if not self.delivery.ordered(entry.consumer):
@@ -268,8 +245,6 @@ class ConversationSourceRecovery:
         return ConversationSourceRecoveryResult(entry.envelope, entry.consumer, ensured.outcome, None)
 
     async def _abandon(self, entry: ConversationSourceRecoveryEntry) -> ConversationSourceRecoveryResult:
-        """放弃没成（本地读写出错）就照旧挂着放弃，下一轮再补；成了就清账。"""
-
         found = self.retries.entry(entry.key)
         reason = "recovery given up" if found is None else f"recovery given up after {found.attempts} attempts"
         try:
@@ -307,9 +282,6 @@ class ConversationSourceRecovery:
         return ConversationSourceRecoveryResult(entry.envelope, entry.consumer, None, error)
 
     def _released(self, source_id: str, address: SourceAddress) -> bool:
-        """标记总是先建索引再建"还没终态"，释放总是先删索引再删"还没终态"：所以索引标记不在，或者在但已被
-        地址水位盖住，都说明这份源已经释放过。"""
-
         ledger = self.delivery.ledger
         markers = [marker for marker in ledger.index.markers(address) if marker.source_id == source_id]
         return not markers or all(ledger.released(address, marker.end_sequence) for marker in markers)
@@ -344,7 +316,7 @@ class ConversationSourceRecovery:
 
 
 def source_unfinished(recovery: ConversationSourceRecovery, consumer: ConversationSourceConsumer) -> bool:
-    """这个 Consumer 有没有已经交进来、还没到终态的会话源（宿主来取提醒那一刻用，裁定 104）：判法与 ``_scan`` 同一个，
+    """这个 Consumer 有没有已经交进来、还没到终态的会话源（宿主来取提醒那一刻用）：判法与 ``_scan`` 同一个，
     "还没终态"标记是两个 Consumer 共用、惰性清除的，所以逐份看这个 Consumer 自己的状态。只读，不清标记；读不出来的信封跳过
     （``_scan`` 把它记进 ``corrupt``，它挡不住别的源，也不该挡提醒）。"""
 
@@ -383,8 +355,6 @@ def _in_recovery_order(
     entries: Iterable[ConversationSourceRecoveryEntry],
     ordered: Callable[[ConversationSourceConsumer], bool],
 ) -> tuple[ConversationSourceRecoveryEntry, ...]:
-    """有序 Consumer 按会话、起始日、序号排（必须先前后后），其余按记录时刻。"""
-
     def order(entry: ConversationSourceRecoveryEntry) -> tuple[object, ...]:
         envelope = entry.envelope
         if ordered(entry.consumer):

@@ -13,14 +13,7 @@ from habitus.pre.conversation import (
 
 @dataclass(frozen=True)
 class MemoryTurnContext:
-    """同一轮里本段以外的材料，只帮模型理解这一段在做什么，不是事实来源。
-
-    - ``opening_prompts``：这一轮开头他说的话（本段就从开轮处起时为空，那几句已在本段里）；
-    - ``earlier_summaries``：这一轮前面各段的段摘要（各段 Job 生成的那份），按先后排；
-    - ``earlier_segment_count``：这一轮前面一共几段，摘要没读到或因预算没带上的按差额如实告诉模型。
-
-    前面各段的事实由它们各自的 Job 抽取。
-    """
+    """同一轮里本段以外的材料，只帮模型理解这一段在做什么，不是事实来源。"""
 
     opening_prompts: tuple[ConversationMessage, ...]
     earlier_summaries: tuple[ConversationSegmentSummary, ...]

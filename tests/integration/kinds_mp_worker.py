@@ -1,14 +1,3 @@
-"""词表状态多进程测试用的一个进程（``test_kinds_multiprocess.py`` 起它）。
-
-用法：``python kinds_mp_worker.py <root> <mode> <worker_id> <count>``；开跑前等 ``<root>/go`` 出现（几个进程同时起跑），做完写
-``<root>/<worker_id>.done``。几个进程共用 ``<root>/tree`` 这棵树的词表状态与 ``<root>/locks.sqlite3`` 这个锁库，和生产里两个 Runtime
-开在同一个根上一样。
-
-- ``grow``：像会话 lane 选词那样，一轮建一个节点（``grow.settle``），名字带 ``worker_id``，一共 ``count`` 个；上级轮着用前 ``count``
-  个第 1 层初始词（每个上级的候选位置不会满，不挤）。
-- ``count``：像换代数词表那样，每一次 ``count_active`` 都让一个新的初始第 2 层词凑够两个日子转在用，一共 ``count`` 次。
-"""
-
 from __future__ import annotations
 
 import sys

@@ -1,5 +1,3 @@
-"""Batch 1A 工作区事实源、ConversationSourceEnvelope 兼容性与 ConversationWorkspaceStore 对抗单测。"""
-
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
@@ -75,9 +73,7 @@ def test_strict_workspace_rejects_temp_non_git_and_files_while_keeping_d2_compat
     regular_file = git_dir / "README.md"
     regular_file.write_text("hi", encoding="utf-8")
 
-    # D2 兼容函数允许普通非 Git 目录
     assert canonicalize_workspace(str(plain_dir), home=home) == plain_dir.resolve().as_posix()
-    # 严格工作区校验拒绝非 Git 目录、普通文件、系统临时目录与泛目录
     assert canonicalize_strict_workspace(str(git_dir), home=home) == git_dir.resolve().as_posix()
     assert canonicalize_strict_workspace(str(plain_dir), home=home) is None
     assert canonicalize_strict_workspace(str(regular_file), home=home) is None
@@ -119,11 +115,9 @@ def test_source_envelope_v2_backward_compat_and_zero_upgrade_409(tmp_path: Path)
     assert "batch_workspaces" not in raw_legacy
     assert ConversationSourceEnvelope.from_dict(raw_legacy) == env_legacy
 
-    # 显式 null 必须被拒收，避免重编码字节漂移
     with pytest.raises(ValueError, match="batch_workspaces"):
         ConversationSourceEnvelope.from_dict({**raw_legacy, "batch_workspaces": None})
 
-    # 附带 batch_workspaces 时，request_digest 绑定工作区元数据（与无工作区旧请求及异仓请求区分），且 14 键可无损往返
     repo_b = _git_repo(home, "repo-b")
     bw = BatchWorkspaceRecord(
         batch_state=WorkspaceEntryState.EXPLICIT_WORKSPACE,
@@ -179,7 +173,6 @@ def test_workspace_ledger_idempotency_conflict_idle_seal_prune_and_overflow(tmp_
     store = _store(tmp_path)
     addr = ConversationAddress("conv-ledger", date(2026, 4, 14))
 
-    # 1) 切分逻辑 ID 锚定 + 同 delivery_id 崩溃恢复重放幂等
     b1 = ConversationBatch(
         "conv-ledger",
         (
@@ -197,7 +190,6 @@ def test_workspace_ledger_idempotency_conflict_idle_seal_prune_and_overflow(tmp_
     assert replayed == first
     assert store.resolve_range_workspace(addr, 0, 1) == repo_a
 
-    # 2) 不同 delivery_id 携带冲突仓标覆盖已写序号必须拒收
     bw_conflict = BatchWorkspaceRecord(
         batch_state=WorkspaceEntryState.EXPLICIT_WORKSPACE,
         batch_workspace=repo_b,
@@ -205,13 +197,11 @@ def test_workspace_ledger_idempotency_conflict_idle_seal_prune_and_overflow(tmp_
     with pytest.raises(ConversationWorkspaceConflictError):
         store.record_appended(addr, b1, bw_conflict, delivery_id="d-conflict")
 
-    # 3) 空闲封口合成中断消息（batch_workspaces=None）应沿用尾部工作区态，不毒化会话
     idle_msgs = interruption_messages(b1, at=datetime(2026, 4, 14, 11, 0, tzinfo=UTC))
     assert len(idle_msgs) == 1
     store.record_appended(addr, ConversationBatch("conv-ledger", idle_msgs), None, delivery_id="d-idle")
     assert store.resolve_range_workspace(addr, 0, 2) == repo_a
 
-    # 4) 切入 repo-b 后的跨仓区间返回 None，单仓区间各自通过 verify_range
     b2 = ConversationBatch("conv-ledger", (_msg(3, "p3"), _msg(4, "p4")))
     store.record_appended(
         addr,
@@ -226,7 +216,6 @@ def test_workspace_ledger_idempotency_conflict_idle_seal_prune_and_overflow(tmp_
     assert store.verify_range(addr, 3, 4, policy_b).allowed is True
     assert store.verify_range(addr, 0, 4, policy_a).allowed is False
 
-    # 5) 乱序退休裁剪：只折叠严格 < min_alive_sequence(3) 的明细，repo-b 仍存活区间不受污染
     pruned = store.prune_retired(addr, 3)
     assert pruned is not None
     assert pruned.carry_workspace == repo_a
@@ -234,7 +223,6 @@ def test_workspace_ledger_idempotency_conflict_idle_seal_prune_and_overflow(tmp_
     assert store.verify_range(addr, 3, 4, policy_b).allowed is True
     assert store.verify_range(addr, 0, 2, policy_a).allowed is False
 
-    # 6) 文件超出 max_file_bytes 时折叠并标记 overflowed=True，verify_range / resolve_range_workspace 全部 Fail-Closed
     tiny_store = _store(tmp_path / "tiny", max_file_bytes=260)
     tiny_addr = ConversationAddress("conv-overflow", date(2026, 4, 14))
     msgs = tuple(_msg(i, f"m{i}") for i in range(10))
@@ -280,7 +268,6 @@ def test_workspace_ledger_spaces_gap_no_inherit_corrupt_fail_closed_and_atomic_a
         WorkspaceScopeMode.STRICT_WORKSPACE, repo_space, include_profile=False, exclude_tools=True
     )
 
-    # 1) 原子写：冲突的工作区在写 live.jsonl 之前拒收，绝不留脏消息
     b0 = ConversationBatch("conv-atomic", (_msg(0, "p0"), _msg(1, "p1")))
     bw0 = BatchWorkspaceRecord(batch_state=WorkspaceEntryState.EXPLICIT_WORKSPACE, batch_workspace=repo_space)
     d0 = "a" * 64
@@ -304,7 +291,6 @@ def test_workspace_ledger_spaces_gap_no_inherit_corrupt_fail_closed_and_atomic_a
             before_live_write=lambda: store.validate_appended_unlocked(addr, b_conflict, bw_conflict),
             after_live_write=lambda: store.record_appended_unlocked(addr, b_conflict, bw_conflict, delivery_id=d_bad),
         )
-    # seq=2 绝未写入 live.jsonl，且不会遗留孤立 PREPARED 回执导致 list_history / 后续追加砖掉！
     assert journal.next_sequence(addr) == 2
     assert journal.list_history(addr) == ()
     b_ok_next = ConversationBatch("conv-atomic", (_msg(2, "p2-ok"),))
@@ -319,15 +305,12 @@ def test_workspace_ledger_spaces_gap_no_inherit_corrupt_fail_closed_and_atomic_a
     assert journal.next_sequence(addr) == 3
     assert journal.list_history(addr) == ()
 
-    # 2) 物理序号断层（0..1 后跳过 2..4 直接写 5..6 且 batch_workspaces=None）：拒收跨断层继承，
-    #    既不把 5..6 错归 repo_space，也不永久毒化成 EXPLICIT_UNSCOPED；待 2..4 补齐为 repo_b 后 5..6 正确继承 repo_b！
     gap_addr = ConversationAddress("conv-gap", date(2026, 4, 14))
     store.record_appended(gap_addr, ConversationBatch("conv-gap", (_msg(0, "a0"), _msg(1, "a1"))), bw0, delivery_id="g1")
     with pytest.raises(ConversationWorkspaceConflictError):
         store.record_appended(
             gap_addr, ConversationBatch("conv-gap", (_msg(5, "a5"), _msg(6, "a6"))), None, delivery_id="g2"
         )
-    # 账本上 2..4 缺失的区间 verify_range 必须标 degraded=True
     assert store.verify_range(gap_addr, 0, 2, policy_space).degraded is True
     bw_b = BatchWorkspaceRecord(batch_state=WorkspaceEntryState.EXPLICIT_WORKSPACE, batch_workspace=repo_b)
     store.record_appended(
@@ -337,7 +320,6 @@ def test_workspace_ledger_spaces_gap_no_inherit_corrupt_fail_closed_and_atomic_a
     assert store.resolve_range_workspace(gap_addr, 0, 1) == repo_space
     assert store.resolve_range_workspace(gap_addr, 5, 6) == repo_b
 
-    # 2b) P0-1 崩溃恢复：live.jsonl 已落盘（PREPARED 回执在盘）但工作区账本尚未写入 → 重试 append 必须补写账本并提交回执！
     crash_addr = ConversationAddress("conv-crash", date(2026, 4, 14))
     b_crash = ConversationBatch("conv-crash", (_msg(0, "c0"), _msg(1, "c1")))
     d_crash = "c" * 64
@@ -359,7 +341,6 @@ def test_workspace_ledger_spaces_gap_no_inherit_corrupt_fail_closed_and_atomic_a
     )
     assert store.resolve_range_workspace(crash_addr, 0, 1) == repo_space
 
-    # 3) 账本文件损坏或串会话（foreign conversation_id / overlapping intervals）必须 Fail-Closed
     ledger_path = store.workspace_path(gap_addr)
     raw = json.loads(ledger_path.read_text(encoding="utf-8"))
     raw["conversation_id"] = "other-conv"
@@ -370,7 +351,6 @@ def test_workspace_ledger_spaces_gap_no_inherit_corrupt_fail_closed_and_atomic_a
     assert degraded is True
     assert addr in addrs and gap_addr not in addrs
 
-    # 4) with_locked_min_alive + prune_retired_unlocked 单锁原子裁剪无死锁
     pruned_seen: list[int | None] = []
     journal.with_locked_min_alive(
         addr,
@@ -391,7 +371,6 @@ def test_windows_workspace_keys_normalize_to_posix_unc_and_scope_guard_blocks_ba
     from habitus.memory.editor.scope_guard import _pollutes_shared_tool, _steals_sibling_repo_entity
     from habitus.memory.model import MemoryKind
 
-    # 1) 2A 跨平台键归一：Windows 盘符统一大写且转正斜杠，剥离 \\?\ 与 \\?\UNC\ 扩展前缀
     assert _key(PureWindowsPath(r"c:\Users\Alice\my-repo")) == "C:/Users/Alice/my-repo"
     assert _key(PureWindowsPath(r"D:\Work\My Repo")) == "D:/Work/My Repo"
     assert _key(PureWindowsPath(r"\\?\c:\Users\Alice\my-repo")) == "C:/Users/Alice/my-repo"
@@ -399,7 +378,6 @@ def test_windows_workspace_keys_normalize_to_posix_unc_and_scope_guard_blocks_ba
     assert _key(PureWindowsPath(r"\\?\UNC\server\share\my-repo")) == "//server/share/my-repo"
     assert _validated_key(PureWindowsPath(r"\\?\Volume{1234}\repo")) is None
 
-    # 2) is_valid_card_scope 在任何 OS 上都拒绝 .. 穿越、扩展前缀 \\?\、空根与残缺 UNC，接受标准 UNC 与盘符路径
     assert is_valid_card_scope("workspace:C:/Users/Alice/my-repo") is True
     assert is_valid_card_scope(r"workspace:C:\Users\Alice\my-repo") is True
     assert is_valid_card_scope("workspace://server/share/my-repo") is True
@@ -420,7 +398,6 @@ def test_windows_workspace_keys_normalize_to_posix_unc_and_scope_guard_blocks_ba
     assert is_valid_card_scope("workspace:C:/") is False
     assert is_valid_card_scope("workspace:C://a") is False
 
-    # 3) scope_guard 对正斜杠/反斜杠/混合分隔符（含单字符仓库名）均正确取基名并拦截仓库私有路径写进共享工具卡
     tool_win = MemoryCandidate(
         page_id=9001,
         kind=MemoryKind.TOOL,
@@ -447,7 +424,6 @@ def test_windows_workspace_keys_normalize_to_posix_unc_and_scope_guard_blocks_ba
         is True
     )
 
-    # 4) 升级兼容：历史 Windows 反斜杠存量数据（L2 卡片、工作区账本、D2 线程）读取时自动归一匹配 C:/...，不冲突不丢可见性
     import json
     import os
 
@@ -513,7 +489,6 @@ def test_windows_workspace_keys_normalize_to_posix_unc_and_scope_guard_blocks_ba
     )
     assert mut is not None and mut.workspace == "C:/Users/Alice/X"
 
-    # 5) _append_path_lock 等待锁时收到 KeyboardInterrupt 绝不泄漏 waiters 引用计数
     class _InterruptLock:
         def acquire(self) -> bool:
             raise KeyboardInterrupt
@@ -561,7 +536,6 @@ def test_posix_backslash_repo_isolation_upgrade_redelivery_and_retry_turn_normal
     from habitus.memory.uri import MemoryURI
     from habitus.runtime.d2_threads import D2ThreadStore
 
-    # 1) POSIX 目录下反斜杠属于文件名字符：/a\b 与 /a/b 在键、卡片可见性与 D2 目录标签上绝不碰撞
     assert normalize_workspace_key(r"/a\b") == r"/a\b"
     assert normalize_workspace_key("/a/b") == "/a/b"
     assert workspace_label(r"/a\b") == r"a\b"
@@ -579,7 +553,6 @@ def test_posix_backslash_repo_isolation_upgrade_redelivery_and_retry_turn_normal
     assert document_visible_for_workspace(doc_bs, "/a/b") is False
     assert document_visible_for_workspace(doc_bs, r"/a\b") is True
 
-    # 2) 直接用历史反斜杠构造 ScopePolicy：卡片可见性、账本区间、地址索引与旧摘要筛选四项完全一致
     layout = ConversationLayout(tmp_path / "conv", max_conversation_tree_entries=10_000)
     path_lock = PathLock(SQLiteLockStore(tmp_path / "locks.sqlite3"))
     store = ConversationWorkspaceStore(layout, path_lock)
@@ -600,7 +573,6 @@ def test_posix_backslash_repo_isolation_upgrade_redelivery_and_retry_turn_normal
     )
     assert has_older is True and older_degraded is False
 
-    # 2b) 更新历史 Windows 卡片时允许原样保留旧反斜杠 scope 或升级为正斜杠；新建卡片仍强制规范正斜杠
     legacy_card = MemoryDocumentCodec(MemorySchemaRegistry.load_default()).build(
         MemoryKind.ENTITY,
         {"category": "project", "name": "winx", "summary": "v1", "scope": r"workspace:C:\Users\Alice\X"},
@@ -654,8 +626,6 @@ def test_posix_backslash_repo_isolation_upgrade_redelivery_and_retry_turn_normal
         == 1
     )
 
-    # 3) 升级重投（同一 delivery_id，C:\Users\Alice\X -> C:/Users/Alice/X）：
-    #    (a) 信封尚在：ConversationSourceStore.put 幂等返回旧信封，绝不抛 Conflict；异仓 Y 与 POSIX /a\b 仍冲突
     did = "c" * 64
     req_legacy = conversation_source_request_digest(
         conversation_id=addr.conversation_id,
@@ -732,7 +702,6 @@ def test_posix_backslash_repo_isolation_upgrade_redelivery_and_retry_turn_normal
     with pytest.raises(ConversationSourceConflictError):
         source_store.put(env_other)
 
-    # POSIX /a\b vs /a/b 同 delivery_id 必须仍判冲突
     did_posix = "d" * 64
     ws_p1 = BatchWorkspaceRecord(WorkspaceEntryState.EXPLICIT_WORKSPACE, r"/a\b")
     ws_p2 = BatchWorkspaceRecord(WorkspaceEntryState.EXPLICIT_WORKSPACE, "/a/b")
@@ -780,7 +749,6 @@ def test_posix_backslash_repo_isolation_upgrade_redelivery_and_retry_turn_normal
     with pytest.raises(ConversationSourceConflictError):
         source_store.put(env_p2)
 
-    #    (b) 信封已释放但回执仍在：Journal.append 幂等返回 UNCHANGED，异仓 Y 与 POSIX /a\b vs /a/b 均报 Conflict
     journal = ConversationMessageJournal(tmp_path / "conv", path_lock)
     journal.append(addr, batch, ingress=ConversationIngressRequest(did, req_legacy))
     replayed = journal.append(
@@ -807,7 +775,6 @@ def test_posix_backslash_repo_isolation_upgrade_redelivery_and_retry_turn_normal
             ),
         )
 
-    # 4) 旧重试轮 decode_turn 与 D2ThreadStore.candidates 均归一旧反斜杠键，绝不漏选线程
     decoded_turn = decode_turn(
         {
             "conversation_id": "conv-retry",
@@ -860,7 +827,6 @@ def test_posix_backslash_repo_isolation_upgrade_redelivery_and_retry_turn_normal
     )
     assert len(cands) == 1 and cands[0].thread_id == "th-1"
 
-    # 5) 非法混合 UNC 直接传入读策略、提取可见性与 D2 线程筛选均绝不命中合法 //host/share/repo
     unc_addr = ConversationAddress("conv-unc", date(2026, 4, 14))
     unc_batch = ConversationBatch("conv-unc", (_msg(0, "u0"),))
     store.record_appended(
@@ -908,7 +874,6 @@ def test_posix_backslash_repo_isolation_upgrade_redelivery_and_retry_turn_normal
             recorded_starts=frozenset({("conv-unc-prev", datetime(2026, 4, 14, 9, 0, tzinfo=UTC))}),
         )
         assert bad_cands == ()
-    # 对照组：合法纯反斜杠 UNC \\host\share\repo 仍完整匹配
     good_unc_policy = ScopePolicy(WorkspaceScopeMode.STRICT_WORKSPACE, r"\\host\share\repo", include_profile=False)
     assert good_unc_policy.workspace == "//host/share/repo"
     assert good_unc_policy.allows_card("entity", "workspace://host/share/repo") is True
@@ -927,12 +892,6 @@ def test_posix_backslash_repo_isolation_upgrade_redelivery_and_retry_turn_normal
 
 
 def test_overflowed_ledger_isolates_unrelated_repos_and_bounds_known_workspaces_history(tmp_path: Path) -> None:
-    """回归覆盖 S4 与仓名表上限：
-    1) Repo B 账本溢出且保留完整 known_workspaces 时，绝不连坐 Repo A 降级，但 Repo B 自身仍 Fail-Closed 降级；
-    2) 当 known_workspaces_history 本身超过 max_file_bytes 时，强制裁剪并落盘 known_workspaces_truncated=True，
-       确保文件不超过上限、可正常解析，并对所有仓保持 Fail-Closed 降级。
-    """
-
     def _batch(conv_id: str, seqs: tuple[int, ...]) -> ConversationBatch:
         return ConversationBatch(conv_id, tuple(_msg(seq, f"p-{seq}", at_second=seq % 60) for seq in seqs))
 
@@ -947,14 +906,12 @@ def test_overflowed_ledger_isolates_unrelated_repos_and_bounds_known_workspaces_
     addr_a = ConversationAddress("conv-a", day)
     addr_b = ConversationAddress("conv-b", day)
 
-    # Repo A 正常单仓账本
     store.record_appended(
         addr_a,
         _batch("conv-a", (0, 1)),
         BatchWorkspaceRecord(batch_state=WorkspaceEntryState.EXPLICIT_WORKSPACE, batch_workspace=repo_a),
         delivery_id="del-a1",
     )
-    # Repo B 写入大量分段触发 overflowed=True，但完整保留 known_workspaces={repo_b}
     for seq in range(0, 24, 2):
         ws_val = repo_b if (seq // 2) % 2 == 0 else None
         state_val = WorkspaceEntryState.EXPLICIT_WORKSPACE if ws_val else WorkspaceEntryState.EXPLICIT_UNSCOPED
@@ -968,7 +925,6 @@ def test_overflowed_ledger_isolates_unrelated_repos_and_bounds_known_workspaces_
     assert ledger_b is not None and ledger_b.overflowed is True and ledger_b.known_workspaces_truncated is False
     assert repo_b in ledger_b.known_workspaces() and repo_a not in ledger_b.known_workspaces()
 
-    # S4 核心断言：查询 Repo A 绝不被 Repo B 溢出连坐（scoped_addresses / has_older / verify_range 三处一致）！
     addrs_a, deg_a = store.scoped_addresses(policy_a)
     assert addr_a in addrs_a and deg_a is False
     has_old_a, deg_old_a = store.has_older_scoped_summaries(policy_a, day + timedelta(days=1), lambda a: a == addr_a)
@@ -976,13 +932,11 @@ def test_overflowed_ledger_isolates_unrelated_repos_and_bounds_known_workspaces_
     verdict_a_on_b = store.verify_range(addr_b, 0, 1, policy_a)
     assert verdict_a_on_b.allowed is False and verdict_a_on_b.degraded is False
 
-    # 对照断言：查询受影响的 Repo B 必须继续 Fail-Closed 降级！
     _addrs_b, deg_b = store.scoped_addresses(policy_b)
     assert deg_b is True
     verdict_b_on_b = store.verify_range(addr_b, 0, 1, policy_b)
     assert verdict_b_on_b.allowed is False and verdict_b_on_b.degraded is True
 
-    # Codex P1-5: has_older_scoped_summaries 不因先扫到正常摘要而短路漏报后面的本仓溢出/损坏账本
     addr_z_corrupt = ConversationAddress("conv-zzz-corrupt", day)
     corrupt_path = store.workspace_path(addr_z_corrupt)
     corrupt_path.parent.mkdir(parents=True, exist_ok=True)
@@ -992,7 +946,6 @@ def test_overflowed_ledger_isolates_unrelated_repos_and_bounds_known_workspaces_
     )
     assert has_old_after_corrupt is True and deg_after_corrupt is True
 
-    # 仓名集合自身超限时：落盘可读回且 known_workspaces_truncated=True（全仓 Fail-Closed），并支持截断后幂等重放
     tiny_layout = ConversationLayout(tmp_path / "conv-tiny", max_conversation_tree_entries=10_000)
     tiny_store = ConversationWorkspaceStore(
         tiny_layout, PathLock(SQLiteLockStore(tmp_path / "locks2.sqlite3")), max_file_bytes=520
@@ -1015,7 +968,6 @@ def test_overflowed_ledger_isolates_unrelated_repos_and_bounds_known_workspaces_
     _addrs_any, deg_any = tiny_store.scoped_addresses(policy_a)
     assert deg_any is True
 
-    # Carbon P1-1: known_workspaces_truncated=True 后幂等重放历史批次与尾批次不得误抛 ConversationWorkspaceConflictError
     tiny_store.record_appended(
         addr_many,
         _batch("conv-many", (0,)),
@@ -1029,7 +981,6 @@ def test_overflowed_ledger_isolates_unrelated_repos_and_bounds_known_workspaces_
         delivery_id="dm-11-replay",
     )
 
-    # Codex P1-4 + Carbon P1-1: 极小 max_file_bytes + 超长 conversation_id 溢出落盘仍可正常读回不锁死账本
     ultra_store = ConversationWorkspaceStore(
         ConversationLayout(tmp_path / "conv-ultra", max_conversation_tree_entries=10_000),
         PathLock(SQLiteLockStore(tmp_path / "locks3.sqlite3")),

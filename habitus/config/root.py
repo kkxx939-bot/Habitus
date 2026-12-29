@@ -48,7 +48,7 @@ class HabitusConfig:
     scene: SceneConfig = field(default_factory=SceneConfig)
     foresight: ForesightConfig = field(default_factory=ForesightConfig)
     temporal: TemporalConfig = field(default_factory=TemporalConfig)
-    # 统一生命周期：Worker 调度、重试账、权重表留几代、容量告警（裁定 60）。
+    # 统一生命周期：Worker 调度、重试账、权重表留几代、容量告警。
     lifecycle: LifecycleConfig = field(default_factory=LifecycleConfig)
     # 主体所在地：权重表标日型、各处定本地日界，必须同一个地方，所以单独一组。
     locale: LocaleConfig = field(default_factory=LocaleConfig)
@@ -68,7 +68,7 @@ class HabitusConfig:
 
     @property
     def tree_root(self) -> Path:
-        """一棵 habitus 树的根（四类卡片与两支的事件、空白都在里面，裁定 112）：存储根下固定的子目录，不可配置。"""
+        """一棵 habitus 树的根（四类卡片与两支的事件、空白都在里面）：存储根下固定的子目录，不可配置。"""
 
         return tree_root(self.storage_root)
 

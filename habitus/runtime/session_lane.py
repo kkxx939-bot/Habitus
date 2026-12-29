@@ -1,21 +1,6 @@
-"""会话源 → 会话 lane 的桥：行为侧在会话源上的消费者。
+"""会话源 → 会话 lane 的桥：行为侧在会话源上的消费者。"""
 
-这是一座桥，所以住在组合根：会话源不认识行为侧，行为侧的会话 lane（``behavior/fusion/lanes/session``）
-也不认识会话源。桥上做三件事：
-
-1. 把一份会话源信封里的消息翻成会话 lane 的输入形状，按"人说的话"拆成一轮一轮；
-2. 一轮一轮交给会话 lane（描述 + 写判断）；
-3. 给这份源留一份回执（``conversation/behavior_session``），供会话源的交付契约判定"处理完了"。
-
-另有会话一支的量空当（``UnwatchedGauge``，裁定 121）：会话一支的归约循环每一轮开头调一次，把系统没在跑的那一段写成「未观测」。
-会话 lane 的选词口（``SessionPicks``）也在这里：把选词器接成会话 lane 要的 ``TurnPicker``。
-
-失败怎么办：某一轮的模型调用失败就让异常抛出去，这份源不落终态，由会话源的恢复按重试账之后重做；重做时已经写过判断的
-轮会被认出来，不重复写。重试账放弃了（怎么失败的都一样）就走 ``abandon``：还没写进树的轮写成没读懂空白、落终态
-（缺失必须记录，否则下游把"看了没读懂"读成"没做"）。
-"""
-
-# TODO(BHV-SESSION-LANE-001): 只挡得住子代理的会话，脚本调起、定时触发的会话还认不出来（裁定 37）。
+# TODO(BHV-SESSION-LANE-001): 只挡得住子代理的会话，脚本调起、定时触发的会话还认不出来。
 
 from __future__ import annotations
 
@@ -116,11 +101,7 @@ logger = logging.getLogger("habitus.behavior.unwatched")
 
 
 class UnwatchedGauge:
-    """会话一支的量空当（归约循环每一轮第 ① 步，裁定 121）：补完写到一半的 → 原样重写欠着的那一段 → 读记号 → 判法
-    （``judge_unwatched``）→ 超过容差就写「未观测」→ 推记号。记号坏了、在一分钟以后：报出（WARNING 日志与一条观测事件）、
-    当没有，不抛。写空判断或写记号没成就抛（这一轮不看换代）；写空判断没成的那一段记成欠着的，下一轮原样再写。
-
-    "欠着的那一段"只在这个进程里；进程死了，写到一半的由补完认回来。全是同步的文件读写，循环放到线程里调。"""
+    """会话一支的量空当（归约循环每一轮第 ① 步）：补完写到一半的 → 原样重写欠着的那一段 → 读记号 → 判法（``judge_unwatched``）→ 超过容差就写「未观测」→ 推记号。"""
 
     def __init__(
         self,
@@ -209,10 +190,7 @@ def session_turns(
     async_tools: frozenset[str] | None = None,
     accepted_questions: frozenset[AnsweredQuestion] = frozenset(),
 ) -> tuple[SessionTurn, ...]:
-    """把一份会话源信封拆成一轮一轮。子代理的会话一轮也不出。
-
-    信封开头若是上一轮剩下的消息（没有人说的话打头），它们不属于这份信封里的任何一轮，丢掉。
-    """
+    """把一份会话源信封拆成一轮一轮。"""
 
     if _SUBAGENT_MARK in envelope.conversation_id:
         return ()
@@ -279,8 +257,6 @@ def _message(message: ConversationMessage, async_tools: frozenset[str]) -> Sessi
 
 
 class _OutletReminderFeedback:
-    """提醒出口 → 会话 lane 反馈口的薄桥（裁定 133）：行为侧不认识出口，转换只发生在这座桥上。"""
-
     def __init__(self, outlet: ReminderOutlet) -> None:
         self.outlet = outlet
 
@@ -424,9 +400,6 @@ class BehaviorSessionConsumer:
     async def _prepare(
         self, envelope: ConversationSourceEnvelope
     ) -> tuple[SessionTurn, ...] | ConversationConsumerRunResult:
-        """这份源要处理的轮：行为没开、子代理直接跳过；其余先从原始信封提提醒展示与固定选项证据，再拆轮（避免无完整轮的
-        批首作答或异步作答被 ``SKIP_NO_TURNS`` 吞掉，裁定 133）。"""
-
         if self.lane is None:
             return _skipped(SKIP_BEHAVIOR_DISABLED)
         if _SUBAGENT_MARK in envelope.conversation_id:
@@ -483,7 +456,7 @@ def session_salvager(
     workspaces: WorkspaceLog | None = None,
 ) -> Callable[[ConversationSourceEnvelope], None]:
     """会话源"处理完了没有"的账坏了时由会话源那一侧调（``conversation.source.salvage``）：先提原始信封里的提醒展示与固定
-    作答证据，再把这份源拆成轮交给会话 lane 逐轮补救（裁定 67、133）。行为侧没启用就什么都不做。"""
+    作答证据，再把这份源拆成轮交给会话 lane 逐轮补救。行为侧没启用就什么都不做。"""
 
     if lane is None:
         return lambda _envelope: None

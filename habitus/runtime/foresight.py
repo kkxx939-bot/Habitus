@@ -1,8 +1,4 @@
-"""预测层在组合根的组装：只剩提醒出口（``build_outlet``：两支共用一个，宿主来取）。
-
-两支各一份传输状态（裁定 102）：在 ``storage.root/foresight/<lane>/outlet``；各一份"说了"的流水（裁定 129）：在
-``storage.root/foresight/<lane>/said``。出口的钟是服务端的 UTC 此刻。
-"""
+"""预测层在组合根的组装：只剩提醒出口（``build_outlet``：两支共用一个，宿主来取）。"""
 
 from __future__ import annotations
 
@@ -28,7 +24,7 @@ def build_outlet(
     question_tools: Sequence[QuestionTool] | None = None,
     observer: Observer | None = None,
 ) -> ReminderOutlet:
-    """提醒出口：两支共用一个（出口只有宿主里的会话，裁定 102），传输状态按支存在 ``<foresight_root>/<lane>/outlet``、
+    """提醒出口：两支共用一个（出口只有宿主里的会话），传输状态按支存在 ``<foresight_root>/<lane>/outlet``、
     "说了"的流水按支在 ``<foresight_root>/<lane>/said``；类名按那一支的词表（``kind_stores``）取。"""
 
     foresight = config.foresight

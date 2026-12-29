@@ -1,11 +1,3 @@
-"""第二步乙阶段 C 补的测试：状态文件的对抗读、两个写者并发、预测层按天读树的换算（C35）。
-
-- 对抗：状态文件里每一种不自洽都要明确报错并点出文件（共享说明 3.2、第 4 节；``Vocabulary.__post_init__`` 的不变量）。
-- 并发：两条线程同时在同一个上级下面建不同名字的节点，同时换代在数词表，状态文件不丢任何一方的修改（重复跑）。
-- C35：预测层按天读树（形成预期、结算、重结、诊断共用 ``day_cache``）读到挂在已删节点上的记录，读成最近的活着的上级，
-  和序列读出来的一致；``runtime`` 里的按天索引只经 ``day_cache`` 一处建（四个调用方都过同一个换算口）。
-"""
-
 from __future__ import annotations
 
 import json
@@ -36,8 +28,6 @@ MOMENT = datetime(2026, 4, 13, 9, tzinfo=CST)
 
 
 def _grown_state(tmp_path: Path) -> tuple[BehaviorKindStore, dict[str, Any]]:
-    """一份合法的状态：写文档下面 X（s-k0280）、X 下面 Y（s-k0281）、写文档下面 Z（s-k0282，随后删掉），查数据在用。"""
-
     store = BehaviorKindStore(
         tmp_path,
         lane=Lane.SESSION,
@@ -50,7 +40,7 @@ def _grown_state(tmp_path: Path) -> tuple[BehaviorKindStore, dict[str, Any]]:
         vocabulary, _ = settle(
             vocabulary, DOC, (Proposal("写需求书", "写需求书这一种"), Proposal("写验收段", "写验收段这一种")),
             at=MOMENT, config=CONFIG,
-        )  # fmt: skip
+        )
         vocabulary, z = settle(vocabulary, DOC, (Proposal("写设计书", "写设计书这一种"),), at=MOMENT, config=CONFIG)
         vocabulary = vocabulary.without(z, on=date(2026, 4, 14))
         return vocabulary.with_active({QUERY: date(2026, 4, 15)})
@@ -121,7 +111,7 @@ def test_a_state_file_that_does_not_hold_together_is_refused_and_names_the_file(
     with pytest.raises(BehaviorKindStoreError) as caught:
         store.read()
     assert str(store.state_path) in str(caught.value)
-    with pytest.raises(BehaviorKindStoreError):  # 写者也读不过去，不在坏状态上接着写
+    with pytest.raises(BehaviorKindStoreError):
         store.update(lambda vocabulary: vocabulary.with_active({}))
 
 
@@ -131,7 +121,7 @@ def _grow(store: BehaviorKindStore, name: str, start: threading.Barrier) -> Call
 
         def change(vocabulary: Vocabulary) -> Vocabulary:
             settled, _ = settle(vocabulary, DOC, (Proposal(name, f"{name}这一种"),), at=MOMENT, config=CONFIG)
-            time.sleep(0.005)  # 拉长"读 → 改"之间的窗口，让三个写者真的撞上
+            time.sleep(0.005)
             return settled
 
         store.update(change)
@@ -173,7 +163,7 @@ def test_two_growing_turns_and_a_generation_writing_at_once_lose_nothing(tmp_pat
         def target() -> None:
             try:
                 run()
-            except BaseException as exc:  # pragma: no cover - 失败在主线程报
+            except BaseException as exc:
                 failures.append(exc)
 
         return target
@@ -194,4 +184,4 @@ def test_two_growing_turns_and_a_generation_writing_at_once_lose_nothing(tmp_pat
     assert len(set(names.values())) == 2 and set(names.values()) == {ClassId.parse(grown(1)), ClassId.parse(grown(2))}
     assert set(final.active) == {QUERY} and final.revision == 1
     raw = json.loads(store.state_path.read_text(encoding="utf-8"))
-    assert raw["sequence"] == 3  # 三次写各写了一次
+    assert raw["sequence"] == 3

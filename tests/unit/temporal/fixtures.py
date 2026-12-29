@@ -1,5 +1,3 @@
-"""temporal 测试共用的造数：一条 lane 上某一类的记录，时刻都带 +08:00。"""
-
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
@@ -32,9 +30,6 @@ def record(
 
 
 def with_sessions(records: list[SeriesRecord], *, cutoff: date) -> list[SeriesRecord]:
-    """``records`` 加上从最早那天起到截止日前每天 06:00 一条叫不出名的「待定」：每天都开过会话。会话 lane 一整天没有会话算
-    没在看（裁定 89 第 2 条），要"在看、只是没做"的日子就得有它；「待定」不是类，不进任何一类的发生与间隔。"""
-
     if not records:
         return list(records)
     day, found = min(item.day for item in records), list(records)

@@ -266,16 +266,12 @@ class MemoryExtractionPromptBuilder:
 
     @staticmethod
     def _name_listing(context: MemoryExtractionContext) -> str:
-        """偏好主题与实体名字清单（已按 ``max_listing_tokens`` 截好）；放不下的写明各目录张数，可以直接列对应目录找。"""
-
         lines = [entry.line() for entry in context.shown_listing]
         if context.omitted_listing:
             lines.append(_omitted_listing_note(context.omitted_listing, context.omitted_by_directory))
         return "\n".join(lines) or "（还没有偏好或实体卡片）"
 
     def _local_segment(self, segment: ConversationSegment) -> dict[str, object]:
-        """片段的规范字典，只把每条消息的时刻换成主体所在地的本地时间（带偏移）。"""
-
         payload = segment.to_dict()
         payload["messages"] = [self._local_message(message) for message in segment.messages]
         return payload
@@ -306,8 +302,6 @@ def _display_document(
     document: MemoryDocument,
     cold_expander: Callable[[MemoryDocument], MemoryDocument] | None,
 ) -> MemoryDocument:
-    """展示 COLD_2 卡片时叠加活动恢复基线的完整字段与正文，保留当前盘上的元数据与双向关联。"""
-
     return expand_cold_document(document, cold_expander)
 
 

@@ -1,10 +1,4 @@
-"""哪些判断还没归约：判断存储里有、消费账本里没有的那些，分成待落树的行为与空白段。
-
-归约每轮的第一步就是它；白天读还没落树的判断（``runtime/unsealed.py``）也是它。两处共用
-这一个口径，"封没封口"就只有一种答法：归约改了判据，读口跟着变，不必再抄一份。
-
-坏记录单条隔离：一条污染不许瘫痪整轮归约。读不出的原记录交给调用方（``rejected``），由它从存储撤下、留信号，不每轮报同一句。
-"""
+"""哪些判断还没归约：判断存储里有、消费账本里没有的那些，分成待落树的行为与空白段。"""
 
 from __future__ import annotations
 
@@ -20,11 +14,7 @@ from habitus.behavior.reduction.record import ReducibleJudgement, parse_judgemen
 
 @dataclass(frozen=True)
 class PendingJudgements:
-    """还没归约的判断，以及这一轮被隔离的坏记录（一条一句）。
-
-    ``occurrences`` 是可读判断（每条落成一条 occurrence），按 ``order_key`` 排；``gaps`` 是空判断（每条落成一段空白），
-    按 ``(evidence_ready_at, judgement_id)`` 排。输入相同则输出逐位相同。
-    """
+    """还没归约的判断，以及这一轮被隔离的坏记录（一条一句）。"""
 
     occurrences: tuple[ReducibleJudgement, ...]
     gaps: tuple[ReducibleJudgement, ...]

@@ -1,5 +1,3 @@
-"""统一启动入口、配置初始化和 Harness 委托的产品边界测试。"""
-
 from __future__ import annotations
 
 import errno
@@ -116,8 +114,6 @@ def test_force_initialization_preserves_previous_config_in_private_backup(tmp_pa
 
 
 def test_initializer_refuses_to_write_an_out_of_range_override(tmp_path: Path) -> None:
-    """值域归领域配置（配置层只查类型）：init 写配置前照旧拒越界值，报错带配置键，什么都不写。"""
-
     payload = yaml.safe_load(EXAMPLE_CONFIG.read_text(encoding="utf-8"))
     payload["behavior"] = {"kinds_active_cap": 0}
     source = tmp_path / "source.yaml"
@@ -145,8 +141,6 @@ def test_init_through_a_symbolic_link_directory_exits_with_one_line_naming_the_p
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """配置目录途经符号链接：拒绝写入，一行原因带被拒的目录，不打栈。"""
-
     real = tmp_path / "real"
     real.mkdir()
     link = tmp_path / "link"
@@ -173,8 +167,6 @@ def test_init_with_plugin_state_through_a_symbolic_link_exits_with_one_line_nami
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """默认插件状态目录途经符号链接：连接文件那一步同样一行原因带目录。"""
-
     real = tmp_path / "real-home"
     real.mkdir()
     link = tmp_path / "home"
@@ -202,7 +194,6 @@ def test_default_cloud_setup_generates_a_strict_vendor_neutral_chat_config() -> 
 
     config = HabitusConfig.from_mapping(payload)
 
-    # Chat 不预置厂商：写出的是通用协议加占位值，等用户填
     assert config.models.chat.route.adapter == "openai_compatible_chat"
     assert config.models.chat.route.provider == "custom"
     assert config.models.chat.route.model == "example.chat-model"
@@ -360,8 +351,6 @@ def test_mapping_initializer_rejects_an_oversized_config_before_writing(
 
 
 def _real_chat_answers(label: str, default: str | None, **_kwargs: object) -> str:
-    """交互式 init 里 Chat 的必填项：用户填的是真实端点与模型（向导模板只有占位值）。"""
-
     assert default is None, f"placeholder must not be offered as the default for {label}"
     return {
         "Chat model": "chat-model-1",
@@ -373,7 +362,6 @@ def test_cloud_wizard_default_path_selects_the_cloud_chat_route(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    # 每个菜单都直接回车：取向导标出的默认项
     monkeypatch.setattr(cli, "_prompt_choice", lambda *_args, default, **_kwargs: default)
     monkeypatch.setattr(cli, "_prompt_text", lambda _prompt, default: default)
     monkeypatch.setattr(cli, "_prompt_positive_int", lambda _prompt, default: default)
@@ -469,9 +457,6 @@ def test_noninteractive_init_hands_harness_installs_to_the_npm_command(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """插件装在 npm 包里：装了 ``habitus`` 命令就替用户跑 ``habitus plugin install``，宿主名原样转手；没装、
-    或 PATH 上的 ``habitus`` 是早先 pip 留下的 Python 入口，就说怎么装，安装提示只打一遍。"""
-
     destination = tmp_path / "config" / "habitus.yaml"
     npm_command = tmp_path / "bin" / "habitus.mjs"
     npm_command.parent.mkdir()
@@ -611,9 +596,7 @@ def test_server_release_extra_closes_the_first_use_dependency_set() -> None:
 
     for dependency in ("fastapi", "uvicorn", "json-repair", "jsonschema"):
         assert dependency in server
-    # 分组 11-06 由 cloud 改名为 server：向量库已不在云上，旧名不留别名
     assert "\ncloud = [" not in source
-    # 向量库已整体退出：只服务它的 numpy 不再是基础依赖，云上向量库的 SDK 也不是任何分组的依赖
     base = source.split("dependencies = [", maxsplit=1)[1].split("]", maxsplit=1)[0]
     assert '"numpy' not in base
     assert "volcengine" not in source
@@ -634,7 +617,7 @@ def test_interactive_init_uses_cloud_wizard_before_prompting_selected_credential
     monkeypatch.setattr(cli, "_prompt_cloud_setup", prompt)
     monkeypatch.setattr(cli, "_configure_missing_credentials", credentials)
     monkeypatch.setattr(cli, "_confirm", Mock(return_value=False))
-    monkeypatch.setattr(cli, "_prompt_text", lambda _prompt, default: default)  # W3：新建配置时多一问时区，回车接受
+    monkeypatch.setattr(cli, "_prompt_text", lambda _prompt, default: default)
 
     cli.main(
         [
@@ -683,7 +666,6 @@ def test_interactive_cloud_update_preserves_existing_config_in_backup(
 
     backup = destination.with_name("config.bak.yaml")
     assert HabitusConfig.from_file(destination).http.port == 8799
-    # 向导按默认选择重写 Chat，旧配置原样留在备份里
     assert HabitusConfig.from_file(destination).models.chat.route.model == "example.chat-model"
     assert HabitusConfig.from_file(backup).models.chat.route.model == "chat-model-1"
 
@@ -749,8 +731,6 @@ def test_exec_serve_replaces_process_with_module_bootstrap(monkeypatch: pytest.M
 
 
 def test_init_keeps_the_permissions_of_an_existing_config_directory(tmp_path: Path) -> None:
-    """配置放进用户已有的目录（如 ~/Documents，0755）：init 不改它的权限；只有自己新建的 agent-plugin/ 是 0700。"""
-
     documents = tmp_path / "Documents"
     documents.mkdir()
     grant_everyone_read(documents)
@@ -840,8 +820,6 @@ def test_plugin_connection_brackets_an_ipv6_loopback_host(tmp_path: Path) -> Non
 
 
 def test_plugin_connection_keeps_the_permissions_of_an_existing_directory(tmp_path: Path) -> None:
-    """连接文件写进用户已有的目录（如 0755 的 ~/.config/habitus）：只写文件本身 0600，不收紧那个目录。"""
-
     existing = tmp_path / "habitus-config"
     existing.mkdir()
     grant_everyone_read(existing)
@@ -857,8 +835,6 @@ def test_init_exits_with_the_plugin_installer_exit_code_when_it_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """``habitus plugin install`` 失败（非零退出码）时 init 以同一个退出码结束，不当作装好了。"""
-
     npm_command = tmp_path / "bin" / "habitus.mjs"
     npm_command.parent.mkdir()
     npm_command.write_text("#!/usr/bin/env node\n")
@@ -926,8 +902,6 @@ def test_config_and_plugin_state_paths_directly_under_the_filesystem_root_are_re
 
 
 def test_mapping_initializer_repairs_the_permissions_of_an_existing_config_it_keeps(tmp_path: Path) -> None:
-    """不加 --force 时沿用已有配置，但它若被放宽到组或其他人可读，就收回成 0600（配置里有密钥），内容一字不动。"""
-
     destination = tmp_path / "config" / "habitus.yaml"
     payload = yaml.safe_load(EXAMPLE_CONFIG.read_text(encoding="utf-8"))
     initialize_config_from_mapping(destination, payload)
@@ -952,8 +926,6 @@ _NPM_CMD_SHIM = (
 
 @pytest.mark.parametrize(("content", "recognized"), [(_NPM_CMD_SHIM, True), ("@ECHO off\r\npython -m x %*\r\n", False)])
 def test_npm_windows_cmd_shim_is_recognized_by_its_node_call(tmp_path: Path, content: str, recognized: bool) -> None:
-    """阶段 3：Windows 上 PATH 里找到的是 npm 生成的 ``habitus.cmd``（首行 ``@ECHO off``），要看整个批处理里是否调 node。"""
-
     shim = tmp_path / "npm" / "habitus.cmd"
     shim.parent.mkdir()
     shim.write_bytes(content.encode("utf-8"))
@@ -966,13 +938,10 @@ def test_npm_windows_cmd_shim_is_recognized_by_its_node_call(tmp_path: Path, con
 def test_plugin_install_really_runs_the_npm_cmd_shim_from_a_chinese_spaced_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """阶段 3 极限用例：用户名含中文与空格时，``subprocess.run([habitus.cmd, ...])`` 真能调起批处理、参数原样到达。"""
-
     bin_directory = tmp_path / "Users" / "张三 李四" / "AppData" / "Roaming" / "npm"
     bin_directory.mkdir(parents=True)
     received = bin_directory / "received.txt"
     shim = bin_directory / "habitus.cmd"
-    # 批处理本身只含 ASCII（cmd.exe 按 OEM 代码页读脚本）；中文与空格只出现在它所在的路径里，由 %~dp0 展开。
     shim.write_bytes(b'@ECHO off\r\nREM node\r\n> "%~dp0received.txt" ECHO %*\r\n')
     monkeypatch.setenv("PATH", f"{bin_directory}{os.pathsep}{os.environ['PATH']}")
 
@@ -982,8 +951,6 @@ def test_plugin_install_really_runs_the_npm_cmd_shim_from_a_chinese_spaced_path(
 
 
 def test_force_backup_keeps_the_previous_config_byte_for_byte_including_crlf(tmp_path: Path) -> None:
-    """阶段 3：Windows 上 ``os.open`` 不带 O_BINARY 是 CRT 文本模式，会把 CRLF 读成 LF；备份必须逐字节等于原文件。"""
-
     destination = tmp_path / "config" / "habitus.yaml"
     initialize_config(destination, source=EXAMPLE_CONFIG)
     windows_edited = EXAMPLE_CONFIG.read_bytes().replace(b"\n", b"\r\n").replace(b"port: 8787", b"port: 8799", 1)
@@ -996,8 +963,6 @@ def test_force_backup_keeps_the_previous_config_byte_for_byte_including_crlf(tmp
 
 
 def test_config_reader_refuses_a_directory_alias_in_place_of_the_config(tmp_path: Path) -> None:
-    """Windows 没有 O_NOFOLLOW：读配置前先拒别名（符号链接 / 目录联接），两平台都报同一种错。"""
-
     target = tmp_path / "real"
     target.mkdir()
     alias = tmp_path / "habitus.yaml"

@@ -1,11 +1,4 @@
-"""把一轮的描述与选词结果写成判断记录（确定性，不调模型）。
-
-一轮一条判断，不带任何续接关系（裁定 32）：落到行为树上也是一轮一条。落盘序列与"写到一半"的认法与物理 lane 共用
-（``fusion/writing.py``），之后由同一个归约封口落树。
-
-每一轮留两条凭据观测（人开口的时刻一条、助手做完的时刻一条），只存时刻和指向会话源的引用，不存内容（裁定 33）。
-判断的开始与最后所见由这两条派生：开始是人开口的时刻，最后所见是助手做完的时刻（裁定 31）。
-"""
+"""把一轮的描述与选词结果写成判断记录（确定性，不调模型）。"""
 
 from __future__ import annotations
 
@@ -38,13 +31,13 @@ from habitus.behavior.observation import (
     BehaviorObservationStore,
 )
 
-# 版本里带上选词提示词的版本，判断上看得出是哪版选词写的（裁定 101）。
+# 版本里带上选词提示词的版本，判断上看得出是哪版选词写的。
 SESSION_FUSION_VERSION = f"behavior_session_fusion_v2+{SESSION_PROMPT_VERSION}+{PICK_PROMPT_VERSION}"
 _OBSERVER_PREFIX = "session/"
 
 
 def session_observer(conversation_id: str) -> str:
-    """凭据的来源身份：哪个会话。会话身份就带在这里（裁定 37）。"""
+    """凭据的来源身份：哪个会话。会话身份就带在这里。"""
 
     return f"{_OBSERVER_PREFIX}{conversation_id}"
 
@@ -96,20 +89,13 @@ class SessionTurnRecorder:
         return self.coverage.covered_observation_ids()
 
     def is_recorded(self, turn: SessionTurn, covered: frozenset[str] | None = None) -> bool:
-        """这一轮是不是已经写完了（崩溃后重做同一份会话源时用）。
-
-        凭据观测的身份只由这一轮的内容派生，所以重做时算出来的是同一组；它们已被某份回执覆盖，就是写完了。
-        """
+        """这一轮是不是已经写完了（崩溃后重做同一份会话源时用）。"""
 
         evidence = {item.observation_id for item in self._evidence(turn)}
         return evidence <= (self.covered() if covered is None else covered)
 
     def interrupted(self, turn: SessionTurn) -> InterruptedRecord | None:
-        """这一轮上一次是不是写到一半：判断落盘了，回执没落。
-
-        判断的身份里有模型写的描述，重做时再问一遍模型，措辞一变就是另一条判断——所以回执没落的那条
-        必须认回来接着写完，不能重问。凭据是最先落的；凭据都不在，就是从没写过，不用去翻判断。
-        """
+        """这一轮上一次是不是写到一半：判断落盘了，回执没落。"""
 
         evidence = self._evidence(turn)
         if self.observations.read(self._envelope(turn, evidence).source_id) is None:
@@ -226,10 +212,10 @@ class SessionTurnRecorder:
         self, turn: SessionTurn, *, sources: tuple[str, ...] = (), versions: FusionVersions | None = None
     ) -> str:
         """这一轮系统出了问题没读成（模型调不通、答了格式不合、内容安全拦下、我们自己写不成、会话源账坏）：写成一段「错误」
-        （空判断、依据 ``error``，裁定 94；会话 lane 的模型要么给出描述、要么失败，没有"读了给不出结论"的那一种），
+        （空判断、依据 ``error``，会话 lane 的模型要么给出描述、要么失败，没有"读了给不出结论"的那一种），
         返回那条判断的编号。
 
-        已经落盘、但回执没落的可读判断一并撤下，否则它照样会被归约落树；这一轮整轮进了重试堆（裁定 67），撤下的那条
+        已经落盘、但回执没落的可读判断一并撤下，否则它照样会被归约落树；这一轮整轮进了重试堆，撤下的那条
         不必另存。凭据由这份回执覆盖，封口前沿不再被钉住。判定时刻取这一轮做完的时刻，重来时身份不变、幂等。
         """
 
@@ -273,8 +259,6 @@ class SessionTurnRecorder:
         )
 
     def _evidence(self, turn: SessionTurn) -> tuple[BehaviorObservation, BehaviorObservation]:
-        """这一轮的两条凭据：人开口、助手做完。两条都在这一轮结束时才可用。"""
-
         available = turn.completed_at.astimezone(self.zone)
 
         def mark(occurred_at: datetime, what: str) -> BehaviorObservation:

@@ -1,7 +1,4 @@
-"""以独立 SQLite 状态保存 L2 记忆的实际使用和冷记忆生命周期事实。
-
-插件化交付下这个 SQLite 文件的去向见 ``runtime/assembly.py`` 的 ``TODO(PLUGIN-NO-SQLITE-001)``。
-"""
+"""以独立 SQLite 状态保存 L2 记忆的实际使用和冷记忆生命周期事实。"""
 
 from __future__ import annotations
 
@@ -43,8 +40,6 @@ _Update = Callable[[MemoryRecallState | None, MemoryRecallTarget], MemoryRecallS
 
 
 def _row_count(row: sqlite3.Row, name: str) -> int:
-    """数据库行里的计数列在构造前确认是整数，文字照抄 ``MemoryRecallState.__post_init__``。"""
-
     value = row[name]
     if not is_int(value):
         raise ValueError(f"memory recall state {name} must be non-negative")

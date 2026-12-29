@@ -402,9 +402,7 @@ class ConversationSummaryCompactionPlanner:
             protected_source_ids=protected_source_ids,
             blocked=blocked,
         )
-        chains = tuple(
-            chain for chain in chains if refusal_key(stage, _refs(chain)) not in refused
-        )  # 拒收过的组不再排（裁定 108）
+        chains = tuple(chain for chain in chains if refusal_key(stage, _refs(chain)) not in refused)  # 拒收过的组不再排
         for chain in chains:
             if len(chain) >= stage_config.min_source_count:
                 return ConversationSummaryCompactionPlan(
@@ -640,7 +638,7 @@ class ConversationSummaryCompactor:
         now: datetime,
     ) -> ConversationSummaryCompactionPlan | None:
         frontier, refused = self.frontier(address), self.refusals.keys(address)
-        # 空档里既没有还在的原文、也没有别的前沿摘要：那几段永远不会再有摘要，压缩可以跨过去（裁定 111）
+        # 空档里既没有还在的原文、也没有别的前沿摘要：那几段永远不会再有摘要，压缩可以跨过去
         blocked = (
             *self.journal.retained_history_ranges(address),
             *((i.start_sequence, i.end_sequence) for i in frontier.active),

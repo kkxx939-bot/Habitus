@@ -1,4 +1,4 @@
-"""白天判的一行和第二天的对账（裁定 128、129，纯函数）：白天记下的每一条，在晚上算的那一天的记录里找同一个词"开段不晚于
+"""白天判的一行和第二天的对账（纯函数）：白天记下的每一条，在晚上算的那一天的记录里找同一个词"开段不晚于
 白天看到的时刻"的最后一段（``gate_facts.landing``，和"说了"落段同一个函数；这里喂的是看到的时刻），按它落在哪一段数，不按
 同一刻对；"晚上到线"是那一段按上一晚该词生效门槛有到线的时刻；晚上到了线、没有任何一条落进去的段分"一开就结束的"和别的；白天用的
 权重表、提醒表和晚上那一份不一样的另数；对账不读白天的判定。读写记录文件不在这里（``runtime.daytime_log``）。"""
@@ -93,8 +93,6 @@ def reconcile(lines: Sequence[DaytimeLine], unreadable: int, record: GateDay) ->
 
 
 def _afterwards(segment: GateEntry, seen_at: datetime) -> str:
-    """之后做了（他开始做的时刻晚于白天看到的时刻）/ 看到时他其实已经开始做了 / 没做 / 不知道。"""
-
     if segment.answer is Answer.DONE:
         return "done_after" if segment.ended_at.astimezone(UTC) > seen_at.astimezone(UTC) else "already_started"
     return "not_done" if segment.answer is Answer.NOT_DONE else "unknown"

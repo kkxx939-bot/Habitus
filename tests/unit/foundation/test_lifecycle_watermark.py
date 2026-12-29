@@ -1,5 +1,3 @@
-"""连续前缀水位：乱序处理，只按连续前缀推进。"""
-
 from datetime import date, timedelta
 
 import pytest

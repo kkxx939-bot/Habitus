@@ -1,10 +1,4 @@
-"""跨宿主按需召回工具（``habitus_recall_workspace``）识别、剥离与协议辅助规则。
-
-同时覆盖进程内原生工具名（``habitus_recall_workspace``）以及各宿主 MCP 命名空间变体：
-- Claude Code 插件内置 MCP：``mcp__plugin_habitus-memory_habitus__habitus_recall_workspace``
-- Codex / DSH / 通用 MCP：``mcp__habitus__habitus_recall_workspace``
-- OpenCode MCP：``habitus_habitus_recall_workspace``
-"""
+"""跨宿主按需召回工具（``habitus_recall_workspace``）识别、剥离与协议辅助规则。"""
 
 from __future__ import annotations
 

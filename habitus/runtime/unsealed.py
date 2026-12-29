@@ -1,12 +1,4 @@
-"""还没归约的判断的只读读法（跨包的桥，所以住在组合根）：判断存储里尚未归约的（存储里有且账本里没有，``reduction.pending_judgements``
-——归约每轮第一步用的同一个函数）。桥上一个判断都不发明、不问模型。
-
-- 白天判（裁定 119、128、129）的 ``WordedFromJudgements.worded``：还没归约、判断上带着选词结果的可读判断，只交普通值，不剔除、
-  不换算、不认词（那几条规矩在 ``series.reader``，这里不抄第二份）。行为侧装会话一支时就造。
-- 换代的 ``unreduced_gaps``：截止日之前还没归约的空判断条数（换代触发的第四条与报告都读它，裁定 121）。
-
-物理一支没带选词结果的判断只在归约封口时选一次词；提前替它选的那一次裁定 120 删了。
-"""
+"""还没归约的判断的只读读法（跨包的桥，所以住在组合根）：判断存储里尚未归约的（存储里有且账本里没有，``reduction.pending_judgements``——归约每轮第一步用的同一个函数）。"""
 
 from __future__ import annotations
 
@@ -45,7 +37,7 @@ class WordedFromJudgements:
 def unreduced_gaps(
     judgements: BehaviorJudgementStore, ledger: BehaviorReductionLedger, *, cutoff: date, zone: tzinfo
 ) -> int:
-    """截止日之前（本地日）还没归约的空判断条数：不是 0 时换代不做（读序列会漏掉没在看的空白，裁定 121）。"""
+    """截止日之前（本地日）还没归约的空判断条数：不是 0 时换代不做（读序列会漏掉没在看的空白）。"""
 
     return sum(
         1 for gap in pending_judgements(judgements, ledger).gaps if gap.started_at.astimezone(zone).date() < cutoff

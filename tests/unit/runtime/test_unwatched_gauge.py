@@ -1,6 +1,3 @@
-"""量空当那一块（``runtime/session_lane.py`` 的 ``UnwatchedGauge``，裁定 121）：照"量空当的规矩"那张表逐步测；记号文件的读写
-与解码校验。用真实的行为侧存储与 ``SessionUnwatchedRecorder``，钟由测试拨。"""
-
 from __future__ import annotations
 
 import json
@@ -45,8 +42,6 @@ class Site:
         self.gauge = UnwatchedGauge(self.recorder, self.mark, tolerance=TOLERANCE, observer=self.events)
 
     def spans(self) -> list[tuple[datetime, datetime]]:
-        """判断存储里的「未观测」空判断（起、止）。"""
-
         return sorted(
             (datetime.fromisoformat(payload["started_at"]), datetime.fromisoformat(payload["last_observed_at"]))
             for payload in self.stores.judgements.list()
@@ -59,9 +54,6 @@ class Site:
 
 def fail(*_args: object, **_kwargs: object) -> None:
     raise OSError("disk hiccup")
-
-
-# ── 记号文件 ──
 
 
 def test_the_mark_round_trips_one_field_and_is_absent_on_a_first_start(tmp_path: Path) -> None:
@@ -95,9 +87,6 @@ def test_a_mark_that_cannot_be_read_is_refused(tmp_path: Path, raw: str) -> None
         mark.read()
 
 
-# ── 那张表 ──
-
-
 def test_step_4_a_first_start_writes_the_mark_and_no_span(tmp_path: Path) -> None:
     site = Site(tmp_path)
     site.measure(T0)
@@ -117,7 +106,7 @@ def test_step_5_prime_a_short_stretch_moves_the_mark_only_forward(tmp_path: Path
     site.mark.write(T0)
     site.measure(T0 + timedelta(minutes=20))
     assert site.spans() == [] and site.mark.read() == T0 + timedelta(minutes=20)
-    site.measure(T0 + timedelta(minutes=19))  # 钟往回拨了一点
+    site.measure(T0 + timedelta(minutes=19))
     assert site.mark.read() == T0 + timedelta(minutes=20)
 
 
@@ -140,10 +129,10 @@ def test_step_5_a_failed_write_is_owed_raised_and_leaves_the_mark(
         with pytest.raises(OSError):
             site.measure(woke)
         assert site.mark.read() == T0
-        with pytest.raises(OSError):  # 第 2 步：欠着的那一段原样再写，又没成
+        with pytest.raises(OSError):
             site.measure(woke + timedelta(minutes=5), finished=woke)
     site.measure(woke + timedelta(minutes=10), finished=woke + timedelta(minutes=5))
-    assert site.spans() == [(T0, woke)]  # 原样补的是同一段，没有往后延长
+    assert site.spans() == [(T0, woke)]
     assert site.mark.read() == woke + timedelta(minutes=10)
 
 
@@ -158,7 +147,7 @@ def test_step_1_a_half_written_span_is_completed_before_the_mark_is_read(
         with pytest.raises(OSError):
             site.measure(woke)
     restarted = UnwatchedGauge(site.recorder, site.mark, tolerance=TOLERANCE, observer=site.events)
-    site.mark.path.write_text("hello", encoding="utf-8")  # 记号坏了也照补
+    site.mark.path.write_text("hello", encoding="utf-8")
     site.now = woke + timedelta(hours=3)
     restarted.measure(None)
     assert site.spans() == [(T0, woke), (woke, woke + timedelta(hours=3))]

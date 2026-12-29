@@ -1,5 +1,3 @@
-"""精确节点匹配、YAML 字段合并和最终身份安全规划测试。"""
-
 from pathlib import Path
 
 import pytest
@@ -119,8 +117,6 @@ def test_final_identity_map_rejects_merge_without_live_target_and_duplicate_live
 
 
 def test_mutation_read_conflict_is_a_retryable_runtime_error_not_a_value_error(tmp_path: Path) -> None:
-    """BUG-16① 回归：并发写入导致旧快照变化时抛出的 MemoryMutationReadConflictError 不继承 ValueError。"""
-
     tree = MemoryTree(tmp_path / "memory")
     old = document(MemoryKind.PREFERENCE)
     tree.write(old)
@@ -142,8 +138,6 @@ def test_mutation_read_conflict_is_a_retryable_runtime_error_not_a_value_error(t
 
 
 def test_mutation_planner_merges_cold2_card_against_expanded_baseline_without_losing_details() -> None:
-    """BUG-12b：COLD_2 卡片在 planner 合并时基于展开基线字段比较和 patch，保留压缩前细节，无变化判 NOOP。"""
-
     full = document(
         MemoryKind.ENTITY,
         fields={
@@ -165,7 +159,6 @@ def test_mutation_planner_merges_cold2_card_against_expanded_baseline_without_lo
     page_ids = page_ids_from(batch)
     planner = MemoryMutationPlanner(cold_expander=lambda doc: full if doc == compacted else doc)
 
-    # 模型输出与压缩前基线完全一致 -> 判 NOOP，不乱写
     same = MemoryCandidate(1, MemoryKind.ENTITY, full.fields)
     noop = planner.plan(
         MemoryCandidateBatch(entities=(same,)),
@@ -175,7 +168,6 @@ def test_mutation_planner_merges_cold2_card_against_expanded_baseline_without_lo
     assert noop.mutations[0].action is MemoryMutationAction.NOOP
     assert noop.changed_mutations == ()
 
-    # 模型仅更新 summary 并省略 PATCH 可选字段 details -> 合并结果保留压缩前完整 details
     updated = MemoryCandidate(
         1,
         MemoryKind.ENTITY,
@@ -190,5 +182,4 @@ def test_mutation_planner_merges_cold2_card_against_expanded_baseline_without_lo
     assert plan.mutations[0].changed_fields == ("summary",)
     assert plan.mutations[0].fields["summary"] == "支持多轮检索的个人长期记忆系统。"
     assert plan.mutations[0].fields["details"] == full.fields["details"]
-    # 读集快照本身保持盘上压缩快照（revision=2），不污染 CAS
     assert plan.read_set.target_memories.get(compacted_snap.identity) == compacted_snap

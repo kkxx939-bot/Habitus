@@ -1,7 +1,3 @@
-"""``scene.gate``：极简门禁（v2）的七个数。类型在 YAML 加载时按注解查（整数不收小数和布尔、数不收布尔），取值在
-配置层查；不写这一组用默认值；``example.yaml`` 列出每一项；"一件事一天最多说几次"许 ``null``（不限）。旧版棘轮/连错静默键
-均为未知字段。"""
-
 from __future__ import annotations
 
 import dataclasses
@@ -64,8 +60,8 @@ def test_wrong_types_are_refused_when_the_yaml_is_loaded(field: str, value: obje
         ({"target": 0.3}, "target"),
         ({"ceiling": float("nan")}, "ceiling"),
         ({"offset_step": float("inf")}, "offset_step"),
-        ({"ceiling": 0.69}, "ceiling"),  # 低于 target=0.2 对应基准线 0.70
-        ({"target": 0.15, "ceiling": 0.74}, "ceiling"),  # 低于 target=0.15 对应基准线 0.75
+        ({"ceiling": 0.69}, "ceiling"),
+        ({"target": 0.15, "ceiling": 0.74}, "ceiling"),
         ({"ceiling": 1.0}, "ceiling"),
         ({"offset_step": -0.01}, "offset_step"),
         ({"offset_step": 1.0}, "offset_step"),

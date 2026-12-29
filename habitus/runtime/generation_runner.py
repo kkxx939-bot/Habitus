@@ -1,21 +1,4 @@
-"""换代的那一眼：不是常驻 worker——这一支的归约循环每一轮归约之后调它看一眼（``runtime.behavior_loop`` 第 ③ 步，裁定 121）。
-没有自己的循环、没有自己的租约："同一个根同一天只换一次"由完成标记加 HTTP 服务的实例锁保证。
-
-一眼（``look``）：
-
-1. 进程起来后第一眼：上一次中途被杀剩下的重试项撤回（裁定 96 第 4 条，``clean_leftovers``；等锁的状态只在进程里）；
-2. 看能不能换代（``Generation.ready``）：连续定稿到昨天、没有开头早于今天的未归约空判断、今天的完成标记还没有。这一眼看到
-   定稿日不连续，``stuck`` 就是卡住的那一天（健康面报出），下一眼连续了就消掉；
-3. 能就做一代（``Generation.run``）。必须成的那一步没成：按退避（``scene.generation_retry_*``）在之后的轮再试；还没准备好（锁被
-   占）不算失败、不退避，下一轮再看。
-
-``attempt`` 是归约循环调的口：一眼抛了只记 ``last_error`` 与观测，不往外抛。
-
-可查的痕迹：这一代一个 ``generation.run`` span、每步一个子 span（交给 ``SpanSink``：开了 OTLP 时进 OTel）；每步一条指标事件
-（耗时、结局）、每代一条（写成没有、多久、从昨天定稿到写出隔多久）；开始 / 结束各一行 INFO 日志；每代一份报告（没写成的
-也写）。写成了的那一代之后按留的天数清旧文件（完成标记、报告、提醒表记录、白天判的文件）。健康面读这里的 ``last_result``、
-``stuck``、``rewound``、``retry_at``、``last_error`` 与最新的完成标记。
-"""
+"""换代的那一眼：不是常驻 worker——这一支的归约循环每一轮归约之后调它看一眼（``runtime.behavior_loop`` 第 ③ 步）。"""
 
 from __future__ import annotations
 
@@ -166,8 +149,6 @@ class GenerationRunner:
             return await self.generation.run(day)
 
     def _after(self, result: GenerationResult) -> None:
-        """做完一代：报告、指标、日志、留存清理、健康面的 ``last_error``。都是旁路：出错只记观测。"""
-
         self.last_result = result
         self._retries.count(result, self._clock())
         if self.reports is not None:
@@ -232,9 +213,6 @@ class GenerationRunner:
         )
 
     def _prune(self, day: date) -> None:
-        """这一代写成以后清旧文件，只在这一处：完成标记、报告按今天算天数，提醒表记录与白天判的文件按昨天算
-        （最晚一份读得出的提醒表记录不删，``GateStore.prune``）；"说了"的流水不清（裁定 130）。"""
-
         kept = self.settings.kept_days
         try:
             self.generation.marks.prune(day, kept)
@@ -246,8 +224,6 @@ class GenerationRunner:
             self._observe("prune", ObservationStatus.FAILURE, {"error_type": type(exc).__name__})
 
     def _refresh_health(self, result: GenerationResult) -> None:
-        """``last_error``：这一代没写成、或走了退路就挂上（健康面另读 ``last_result`` 给出原因）。"""
-
         problems: list[str] = []
         if not result.complete and result.held is None:
             problems.append(f"generation {result.day} not written: {result.failed} {result.reason}")

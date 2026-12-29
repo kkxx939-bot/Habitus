@@ -1,8 +1,4 @@
-"""把真实 SearchService 结果转换为有界、可追踪的回答上下文。
-
-与 ``MemoryContextAssembler`` 保持一致：预算容得下时直接复用 ``result.context``（含时效/覆盖提示与陈旧度说明）；
-超出预算时按“直接卡片 → 每一轮的记录 → 会话摘要 → 一跳关联邻居”的同一优先级整块裁剪。
-"""
+"""把真实 SearchService 结果转换为有界、可追踪的回答上下文。"""
 
 from __future__ import annotations
 

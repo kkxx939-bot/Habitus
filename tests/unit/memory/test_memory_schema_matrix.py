@@ -1,5 +1,3 @@
-"""四类长期记忆 Schema 声明、字段、路径、渲染和注册表完整性矩阵。"""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -491,8 +489,6 @@ fields:
     ],
 )
 def test_schema_loader_requires_a_valid_overview_line(overview: str, message: str) -> None:
-    """四份 Schema 都必须声明目录概览里每张卡片取哪些字段作说明、最多多少字。"""
-
     valid = _OVERVIEW_SCHEMA_SOURCE.replace("OVERVIEW", "overview_line:\n  fields: [content]\n  max_chars: 160")
     assert registry_module._load_schema(valid, "profile.yaml").overview_fields == ("content",)
     with pytest.raises(MemorySchemaError, match=message):
@@ -537,8 +533,6 @@ def test_overview_line_skips_fields_with_only_non_printable_characters_or_headin
 
 @pytest.mark.parametrize("bad", ['"true"', "1", "null", "[true]"])
 def test_schema_loader_rejects_non_boolean_required_flag_before_building_the_field(bad: str) -> None:
-    """YAML 里 ``required`` 类型错时在字段解码器就被拒（W16：类型检查在边界）。"""
-
     source = """
 memory_type: profile
 description: description
@@ -616,8 +610,6 @@ def _typed_schema_source(**overrides: str) -> str:
 def test_schema_loader_rejects_wrongly_typed_scalars_before_building_the_schema(
     placeholder: str, bad: str, message: str
 ) -> None:
-    """Schema YAML 里类型写错的标量在解码器就被拒（W16：构造器不再查类型）。"""
-
     assert registry_module._load_schema(_typed_schema_source(), "profile.yaml").kind is MemoryKind.PROFILE
     with pytest.raises(MemorySchemaError, match=message):
         registry_module._load_schema(_typed_schema_source(**{placeholder: bad}), "profile.yaml")

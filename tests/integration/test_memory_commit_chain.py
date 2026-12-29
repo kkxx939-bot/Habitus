@@ -1,5 +1,3 @@
-"""候选节点、最终身份、双向关系与逐个原子写的主链测试（阶段 3：没有多文件事务）。"""
-
 import logging
 from pathlib import Path
 from threading import Event, Thread
@@ -90,8 +88,6 @@ def _create_plan(profile: MemoryCandidate, preference: MemoryCandidate) -> Memor
 
 
 def test_workflow_state_follows_the_injected_root_not_the_memory_root_parent(tmp_path: Path) -> None:
-    """记忆根挪到别处、工作目录不动：L2 生命周期状态落在注入的工作目录，不再从记忆根推。"""
-
     tree = MemoryTree(tmp_path / "elsewhere" / "memory", document_codec=codec())
     workflow_root = tmp_path / "data" / "workflow"
     path_lock = PathLock(ProcessLocalLockStore())
@@ -140,7 +136,6 @@ def test_create_two_nodes_with_link_and_backlink_then_reject_a_stale_plan(tmp_pa
     assert stored_profile.metadata.revision == stored_preference.metadata.revision == 1
     assert not (tmp_path / "workflow").exists()
 
-    # 同一份计划读到的是"文件还不存在"，写之前发现已经存在：不盖，交回调用方重做
     with pytest.raises(MemoryCommitConflictError):
         writer.commit(plan)
 
@@ -162,8 +157,6 @@ def test_reads_are_not_refused_while_a_batch_is_being_written(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """阶段 3 去掉"有未完成事务就拒读"：写到一半时读树照常返回，看到的是每个文件各自的新旧状态。"""
-
     tree = MemoryTree(tmp_path / "memory", document_codec=codec())
     profile = MemoryCandidate(100, MemoryKind.PROFILE, memory_fields(MemoryKind.PROFILE))
     preference = MemoryCandidate(101, MemoryKind.PREFERENCE, memory_fields(MemoryKind.PREFERENCE))
@@ -209,7 +202,7 @@ def test_reads_are_not_refused_while_a_batch_is_being_written(
 
     assert not worker.is_alive()
     assert failures == []
-    assert sum(during) == 1  # 只写成了一个文件，读照样返回
+    assert sum(during) == 1
     assert len(listed) == 1
 
 
@@ -226,8 +219,6 @@ def _stored(tree: MemoryTree, kind: MemoryKind, fields: dict[str, object], *, li
 
 
 def _messy_graph(tree: MemoryTree):
-    """A 记着三条坏关联：指向不存在的实体、对 B 只有正向（B 没记反向）、来自 C 的反向（C 没记正向）。"""
-
     a_fields = {"topic": "回答风格", "content": "- 偏好简洁直接的回答"}
     b_fields = {"category": "项目", "name": "Habitus", "summary": "Habitus 是用户正在重构的记忆系统。"}
     c_fields = {"category": "项目", "name": "看板", "summary": "看板显示记忆来自哪一段对话。"}
@@ -248,8 +239,6 @@ def test_writing_a_card_repairs_its_dangling_and_one_sided_relations(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """关联规划这条读路径：坏关联不报错、记日志；写到这张卡时修掉，正向为准。"""
-
     tree = MemoryTree(tmp_path / "memory", document_codec=codec())
     a, a_uri, b_uri, c_uri, to_ghost, to_b, from_c = _messy_graph(tree)
     reader = MemorySnapshotReader(tree)
@@ -279,8 +268,8 @@ def test_writing_a_card_repairs_its_dangling_and_one_sided_relations(
     assert stored_a.fields["content"] == new_fields["content"]
     assert to_ghost not in stored_a.links
     assert to_b in stored_a.links
-    assert to_b in tree.read(b_uri.to_address()).backlinks  # 正向有、反向缺：给对方补上
-    assert from_c not in stored_a.backlinks  # 反向有、对方没有正向：丢掉
+    assert to_b in tree.read(b_uri.to_address()).backlinks
+    assert from_c not in stored_a.backlinks
     assert from_c not in tree.read(c_uri.to_address()).links
     assert "memory relation skipped" in caplog.text
 
@@ -289,11 +278,8 @@ def test_cold_retirement_of_a_card_with_bad_relations_does_not_fail(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """冷热退休这条读路径：要删的卡带着悬空与单边关联也照常删，邻居身上指向它的关联清掉。"""
-
     tree = MemoryTree(tmp_path / "memory", document_codec=codec())
     a, a_uri, b_uri, c_uri, *_ = _messy_graph(tree)
-    # B 补上对 A 的反向，退休 A 时它要被清掉
     b = tree.read(b_uri.to_address())
     _stored(
         tree,

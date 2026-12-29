@@ -1,4 +1,4 @@
-// 只读工作区记忆查询工具（M1）：向本地 Habitus 服务发起严格分仓 + fail_closed 查询，
+// 只读工作区记忆查询工具：向本地 Habitus 服务发起严格分仓 + fail_closed 查询，
 // 返回带 <history_reference trust="untrusted-data-only" outcome="..." workspace="..."> 包裹的本仓/全局历史参考。
 // 缺 cwd、服务无 workspace_scope_v1 或检索降级时明确返回 degraded 说明，不猜测、不越仓。
 

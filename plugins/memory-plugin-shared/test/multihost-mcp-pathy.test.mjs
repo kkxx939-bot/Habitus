@@ -62,7 +62,7 @@ function fakeMcpService({
   };
 }
 
-test("all 6 host adapters enable strict workspace scope, isolated reminder budget, cwd extraction, and tiered Path Y instructions", () => {
+test("all 6 host adapters enable strict workspace scope, isolated reminder budget, cwd extraction, and tiered reminder instructions", () => {
   for (const adapter of ALL_ADAPTERS) {
     assert.equal(adapter.requireWorkspaceScope, true, `${adapter.host} requireWorkspaceScope`);
     assert.equal(adapter.isolateReminderBudget, true, `${adapter.host} isolateReminderBudget`);
@@ -126,7 +126,6 @@ test("stdio MCP server handles NDJSON, Content-Length, single-root roots/list wi
       if (line) {
         const msg = JSON.parse(line);
         received.push(msg);
-        // 客户端响应服务端主动发起的 roots/list 请求，检验不会死锁
         if (msg.method === "roots/list") {
           stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { roots: [{ uri: pathToFileURL(repoFromRoot).href }] } })}\n`);
         }
@@ -160,15 +159,14 @@ test("stdio MCP server handles NDJSON, Content-Length, single-root roots/list wi
 
   const callResp = received.find((m) => m.id === 3);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].state, null); // 无会话锁直查
-  assert.equal(calls[0].options.cwd, repoFromRoot); // 绝不采信模型伪造的 /evil/ignored
+  assert.equal(calls[0].state, null);
+  assert.equal(calls[0].options.cwd, repoFromRoot);
   assert.equal(calls[0].options.scopeMode, "strict_workspace");
   assert.equal(calls[0].options.failClosed, true);
   assert.equal(calls[0].options.includeProfile, false);
   assert.match(callResp.result.content[0].text, /outcome="grounded"/);
   assert.match(callResp.result.content[0].text, /run pytest -q/);
 
-  // Content-Length 帧 + 多根 roots/list 必须 fail-closed
   const stdin2 = new PassThrough();
   const stdout2 = new PassThrough();
   let rawOut2 = "";
@@ -211,7 +209,6 @@ test("stdio MCP server handles NDJSON, Content-Length, single-root roots/list wi
   await done2;
   assert.match(rawOut2, /ambiguous_workspace_roots/);
 
-  // --no-trust-process-cwd 且无 roots：fail-closed
   const parsedCli = parseMcpCliArgs(["--cwd", "/repo/x", "--no-trust-process-cwd"], {});
   assert.deepEqual(parsedCli, { cwd: "/repo/x", trustProcessCwd: false });
   const stdin3 = new PassThrough();
@@ -234,7 +231,6 @@ test("stdio MCP server handles NDJSON, Content-Length, single-root roots/list wi
 
 test("DSH prepareInput preserves header.cwd; Codex falls back to session_meta.cwd only on user-prompt; OpenCode resolves cwd and registers local MCP", async (t) => {
   const root = await temporaryRoot(t);
-  // 1) DSH header.cwd 保留，且优先 input.cwd
   const dsh = createDshAdapter({
     readHeader: async () => ({ id: "d1", cwd: "/repo/dsh-header" }),
     readLog: async () => ({ header: { id: "d1", cwd: "/repo/dsh-header" }, events: [] }),
@@ -244,7 +240,6 @@ test("DSH prepareInput preserves header.cwd; Codex falls back to session_meta.cw
   const dshOverride = await dsh.prepareInput({ session_id: "d1", prompt: "hi", cwd: "/repo/live" }, { stateRoot: root }, "user-prompt");
   assert.equal(dshOverride.cwd, "/repo/live");
 
-  // 2) Codex 绝不用 session_meta.payload.cwd 兜底缺失的 hook cwd（避免同会话切仓后召回旧仓）
   const rollout = join(root, "rollout.jsonl");
   await writeFile(rollout, `${JSON.stringify({ type: "session_meta", payload: { cwd: "/repo/codex-meta", source: "cli" } })}\n`);
   const codexPrompt = await codexAdapter.prepareInput({ session_id: "c1", transcript_path: rollout, prompt: "hi" }, {}, "user-prompt");
@@ -254,7 +249,6 @@ test("DSH prepareInput preserves header.cwd; Codex falls back to session_meta.cw
   const codexStop = await codexAdapter.prepareInput({ session_id: "c1", transcript_path: rollout }, {}, "stop");
   assert.equal(codexStop.cwd, undefined);
 
-  // 3) OpenCode 从插件上下文与 session.created 提取 cwd，并通过 config 钩子注册本地 MCP
   const recallCalls = [];
   const core = new PluginCore(
     { enabled: true, stateRoot: root, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 },
@@ -295,7 +289,6 @@ test("all 5 non-Pi frontend adapters strip MCP-namespaced habitus_recall_workspa
   const root = await temporaryRoot(t);
   const cfg = { maxTranscriptBytes: 1 << 20 };
 
-  // Codex: 先跟踪 pending 再剥离 recall，保留真实回答
   const codexFile = join(root, "codex.jsonl");
   await writeFile(codexFile, [
     { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "跑单测" }] } },
@@ -307,7 +300,6 @@ test("all 5 non-Pi frontend adapters strip MCP-namespaced habitus_recall_workspa
   assert.equal(codexDelta.records.length, 2);
   assert.doesNotMatch(JSON.stringify(codexDelta.records), /habitus_recall_workspace|history_reference/);
 
-  // Claude Code: 混合块中只剥 recall tool_use 与对应 tool_result，保留文本与其他工具
   const claudeFile = join(root, "claude.jsonl");
   await writeFile(claudeFile, [
     { type: "user", origin: { kind: "human" }, message: { role: "user", content: "检查文档" } },
@@ -322,7 +314,6 @@ test("all 5 non-Pi frontend adapters strip MCP-namespaced habitus_recall_workspa
   assert.doesNotMatch(JSON.stringify(claudeDelta.records), /habitus_recall_workspace|history_reference/);
   assert.match(JSON.stringify(claudeDelta.records), /检查完毕/);
 
-  // OpenCode / ZCode: 剥离 recall tool part；整轮仅含 recall 时 records 为空但游标推进
   const ocOnly = selectCompletedMessages([
     { info: { id: "a1", role: "assistant", finish: "stop", time: { created: 1, completed: 2 } }, parts: [
       { type: "tool", callID: "c1", tool: "habitus_habitus_recall_workspace", state: { status: "completed", input: { query: "q" }, output: "ref", time: { start: 1, end: 2 } } },
@@ -332,7 +323,6 @@ test("all 5 non-Pi frontend adapters strip MCP-namespaced habitus_recall_workspa
   assert.deepEqual(ocOnly.records, []);
   assert.equal(ocOnly.consumedCount, 1);
 
-  // DSH: 剥离 assistant/message tool-call、重复 tool/call 与配对 tool/result，保留 turn/end 与正常消息
   const dshFile = join(root, "dsh.jsonl");
   await writeFile(dshFile, [
     { type: "turn/start", seq: 1, time: 1000, data: { turn: 1 } },
@@ -350,12 +340,10 @@ test("all 5 non-Pi frontend adapters strip MCP-namespaced habitus_recall_workspa
   assert.match(JSON.stringify(dshDelta.records), /改好了/);
 });
 
-
-test("R1 fixes: MCP roots failure/in-flight invalidation/non-file URI fail closed, DSH preserves session header, ZCode skips hook prefix, cross-batch orphan recall stripped", async (t) => {
+test("MCP roots failure/in-flight invalidation/non-file URI fail closed, DSH preserves session header, ZCode skips hook prefix, cross-batch orphan recall stripped", async (t) => {
   const root = await temporaryRoot(t);
   const cfg = { maxTranscriptBytes: 1 << 20 };
 
-  // 1) MCP roots/list 报错不得污染缓存回落到 process.cwd；非 file:// 根拒绝；在途 roots/list_changed 立刻作废旧结果并重查
   let rootsAttempts = 0;
   const recallCalls = [];
   const stdin = new PassThrough();
@@ -378,7 +366,6 @@ test("R1 fixes: MCP roots failure/in-flight invalidation/non-file URI fail close
         } else if (rootsAttempts === 2) {
           stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { roots: [{ uri: "vscode-remote://ssh/repo" }] } })}\n`);
         } else if (rootsAttempts === 3) {
-          // 模拟在途切仓：先发 roots/list_changed，再回旧根 A
           stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/roots/list_changed" })}\n`);
           stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { roots: [{ uri: pathToFileURL(resolvePath("/repo/old-a")).href }] } })}\n`);
         } else {
@@ -402,7 +389,7 @@ test("R1 fixes: MCP roots failure/in-flight invalidation/non-file URI fail close
   stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: RECALL_WORKSPACE_TOOL, arguments: { query: "q2" } } })}\n`);
   stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/roots/list_changed" })}\n`);
   stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: RECALL_WORKSPACE_TOOL, arguments: { query: "q3" } } })}\n`);
-  stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 5 })}\n`); // 非法请求必须回 -32600
+  stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 5 })}\n`);
   await waitFor(() => [1, 2, 3, 4, 5].every((id) => responses.some((m) => m.id === id)));
   stdin.end();
   await done;
@@ -414,7 +401,6 @@ test("R1 fixes: MCP roots failure/in-flight invalidation/non-file URI fail close
   assert.equal(recallCalls[0].options.cwd, resolvePath("/repo/new-b"));
   assert.equal(responses.find((m) => m.id === 5).error.code, -32600);
 
-  // 2) DSH Turn 1 仅含 recall 时保留首行 { type: "session", cwd } 给下一条可落盘轮次，且跨批孤立 <history_reference> tool/result 被剥离
   const dshFile = join(root, "dsh-r1.jsonl");
   await writeFile(dshFile, [
     { type: "session", id: "s1", cwd: "/repo/dsh" },
@@ -433,7 +419,6 @@ test("R1 fixes: MCP roots failure/in-flight invalidation/non-file URI fail close
   assert.equal(dshDelta.records[0].cwd, "/repo/dsh");
   assert.doesNotMatch(JSON.stringify(dshDelta.records), /orphan_prev|history_reference|r_only/);
 
-  // 3) ZCode 仅含 hook additional context 前缀 + 被剥离 recall 时视为不可落盘，不入队空壳触发 400
   const zcodeEmpty = selectCompletedMessages([
     { info: { id: "u1", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "UserPromptSubmit hook additional context:\n" }] },
     { info: { id: "a1", role: "assistant", finish: "stop", time: { created: 2, completed: 3 } }, parts: [
@@ -443,11 +428,10 @@ test("R1 fixes: MCP roots failure/in-flight invalidation/non-file URI fail close
   assert.deepEqual(zcodeEmpty.records, []);
 });
 
-test("R2 Codex recheck fixes: MCP non-listChanged & in-flight change & strict JSON-RPC, OpenCode updated/path:{}, paired Read preserved, cross-Stop carried context, reminder compat retry", async (t) => {
+test("MCP non-listChanged & in-flight change & strict JSON-RPC, OpenCode updated/path:{}, paired Read preserved, cross-Stop carried context, reminder compat retry", async (t) => {
   const root = await temporaryRoot(t);
   const cfg = { maxTranscriptBytes: 1 << 20 };
 
-  // 1) P1-1a + P2-1: roots.listChanged=false 绝不永久缓存；切仓后必须重查 roots/list；非法 JSON-RPC 2.0 一律回错误码
   const stdin1 = new PassThrough();
   const stdout1 = new PassThrough();
   const res1 = [];
@@ -466,7 +450,6 @@ test("R2 Codex recheck fixes: MCP non-listChanged & in-flight change & strict JS
       res1.push(msg);
       if (msg.method === "roots/list") {
         rootCalls1 += 1;
-        // listChanged=false 每次 tools/call 前后各查一次 roots/list（防静默在途切仓）：q1 期间稳定在 repoA，q2 切到 repoB
         const target = rootCalls1 <= 2 ? repoA : repoB;
         stdin1.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { roots: [{ uri: pathToFileURL(target).href }] } })}\n`);
       }
@@ -494,7 +477,6 @@ test("R2 Codex recheck fixes: MCP non-listChanged & in-flight change & strict JS
   assert.equal(res1.find((m) => m.id === 9)?.error?.code, -32600);
   assert.equal(res1.find((m) => m.id === 10)?.error?.code, -32601);
 
-  // 2) P1-1b: 召回在途期间收到 notifications/roots/list_changed -> 绝不把旧仓 /A 记忆交给客户端，返回 workspace_roots_changed
   const stdin2 = new PassThrough();
   const stdout2 = new PassThrough();
   const res2 = [];
@@ -534,7 +516,6 @@ test("R2 Codex recheck fixes: MCP non-listChanged & in-flight change & strict JS
   await done2;
   assert.match(res2.find((m) => m.id === 2)?.result?.content?.[0]?.text || "", /workspace_roots_changed/);
 
-  // 3) P1-2: OpenCode session.updated 覆盖旧目录 & message.path={} 回退 message.cwd
   const ocRecalls = [];
   const ocSvc = {
     async capabilities() {
@@ -561,7 +542,6 @@ test("R2 Codex recheck fixes: MCP non-listChanged & in-flight change & strict JS
   await ocPlugin["chat.message"]({ sessionID: "s-oc", messageID: "m2" }, { message: { id: "m2", path: {}, cwd: "/repo/c" }, parts: [{ type: "text", text: "hi2" }] });
   assert.deepEqual(ocRecalls, ["/repo/b", "/repo/c"]);
 
-  // 4) P1-4: Codex / Claude Code / DSH 前端绝不误删已配对真实 Read 工具输出中的 <history_reference>
   const refText = '<history_reference trust="untrusted-data-only" outcome="grounded">file content</history_reference>';
   const codexReadFile = join(root, "codex-read.jsonl");
   await writeFile(codexReadFile, [
@@ -596,7 +576,6 @@ test("R2 Codex recheck fixes: MCP non-listChanged & in-flight change & strict JS
   const dshReadDelta = await dshAdapter.readTranscriptDelta({ transcript_path: dshReadFile }, null, cfg, []);
   assert.ok(dshReadDelta.records.some((r) => r?.type === "tool/result" && r?.data?.message?.toolCallId === "r3"));
 
-  // 5) P1-5 (Claude Code stop_reason: null 召回空轮): 前端补齐 stop_reason="end_turn" 骨架
   const ccNullStop = join(root, "cc-null-stop.jsonl");
   await writeFile(ccNullStop, [
     { type: "user", origin: { kind: "human" }, message: { role: "user", content: "查一下" } },
@@ -607,7 +586,6 @@ test("R2 Codex recheck fixes: MCP non-listChanged & in-flight change & strict JS
   const ccNullDelta = await claudeCodeAdapter.readTranscriptDelta({ transcript_path: ccNullStop }, null, cfg, []);
   assert.equal(ccNullDelta.records.at(-1)?.message?.stop_reason, "end_turn");
 
-  // 6) P1-3 + P2-3: DSH 与 Codex 连续两次 Stop 跨批保留会话头 / turn_context
   const { listOutbox } = await import("../lib/outbox.mjs");
   const carryRoot = join(root, "carry-state");
   const carryCore = new PluginCore({ enabled: true, stateRoot: carryRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 });
@@ -655,7 +633,6 @@ test("R2 Codex recheck fixes: MCP non-listChanged & in-flight change & strict JS
   assert.equal(cxQueued[0].payload.records[1].type, "turn_context");
   assert.equal(cxQueued[0].payload.records[1].payload.cwd, "/repo/b");
 
-  // 7) P2-2: isolateReminderBudget 下 recall 的 capabilities 普通失败（不抛异常）时，提醒仍独立重试 capabilities 并领出提醒
   const { promptInjection } = await import("../lib/hook-runner.mjs");
   let capCount = 0;
   const retrySvc = {
@@ -700,12 +677,10 @@ test("R2 Codex recheck fixes: MCP non-listChanged & in-flight change & strict JS
   assert.match(isoInj, /<habitus-reminder/);
 });
 
-test("R3 Codex signoff fixes: MCP silent listChanged=false switch & jsonrpc 1.0 response reject, OpenCode restart info.cwd, outbox-pending cursor & file rewrite, OpenCode real user prefix, compat promise reuse", async (t) => {
+test("MCP silent listChanged=false switch & jsonrpc 1.0 response reject, OpenCode restart info.cwd, outbox-pending cursor & file rewrite, OpenCode real user prefix, compat promise reuse", async (t) => {
   const root = await temporaryRoot(t);
   const refText = '<history_reference trust="untrusted-data-only" outcome="grounded">ref</history_reference>';
 
-  // 1) R3 P1-1 + P2-2: listChanged=false 客户端在 recall 在途期间静默切仓 B->C -> 返回 workspace_roots_changed（绝不泄漏旧仓 B）；
-  //    jsonrpc:"1.0" 的 roots/list 响应必须被拒绝（回 -32600），不得用于召回！
   const stdin1 = new PassThrough();
   const stdout1 = new PassThrough();
   const res1 = [];
@@ -748,7 +723,6 @@ test("R3 Codex signoff fixes: MCP silent listChanged=false switch & jsonrpc 1.0 
   assert.match(res1.find((m) => m.id === 2)?.result?.content?.[0]?.text || "", /workspace_roots_changed/);
   assert.equal(res1.find((m) => m.id === "unknown-resp")?.error?.code, -32600);
 
-  // 2) R3 P1-2: OpenCode 重启后 session.get 返回 { cwd: "/live", parentID: null } 优先于默认 /stale
   const ocRecalls = [];
   const ocSvc = {
     async capabilities() {
@@ -773,7 +747,6 @@ test("R3 Codex signoff fixes: MCP silent listChanged=false switch & jsonrpc 1.0 
   await ocPlugin["chat.message"]({ sessionID: "s-restart", messageID: "m1" }, { message: { id: "m1" }, parts: [{ type: "text", text: "hi" }] });
   assert.deepEqual(ocRecalls, ["/live"]);
 
-  // 3) R3 P1-3: outbox 尚有未确认批次时不抢跑推进 acknowledgedTranscriptCursor；文件重写（新 generation）时丢弃旧文件 carriedContext
   const { listOutbox } = await import("../lib/outbox.mjs");
   const { readState } = await import("../lib/state-store.mjs");
   const stateRoot3 = join(root, "carry-r3");
@@ -787,7 +760,6 @@ test("R3 Codex signoff fixes: MCP silent listChanged=false switch & jsonrpc 1.0 
   ].map((v) => `${JSON.stringify(v)}\n`).join(""));
   await core3.enqueueCapture(codexAdapter, { session_id: "cx-p", transcript_path: cxFile });
   assert.equal((await listOutbox(stateRoot3, "codex", "cx-p")).length, 1);
-  // 第一批未 drain 时追加纯召回切仓轮次：acknowledgedTranscriptCursor 绝不抢跑推进
   await writeFile(cxFile, [
     { type: "turn_context", payload: { cwd: "/repo/b" } },
     { type: "response_item", payload: { type: "function_call", call_id: "r-only", name: "mcp__habitus__habitus_recall_workspace", arguments: '{"query":"q"}' } },
@@ -798,7 +770,6 @@ test("R3 Codex signoff fixes: MCP silent listChanged=false switch & jsonrpc 1.0 
   const stAfterEmpty = await readState(stateRoot3, "codex", "cx-p");
   assert.equal(stAfterEmpty.acknowledgedTranscriptCursor, null);
 
-  // 文件重写测试：旧文件存了 carriedContext=/repo/b，随后原地重写成新会话头 /repo/c -> 绝不把 /repo/b 混入 /repo/c
   const rwFile = join(root, "cx-rewrite.jsonl");
   await writeFile(rwFile, [
     { type: "session_meta", payload: { cwd: "/repo/a" } },
@@ -820,7 +791,6 @@ test("R3 Codex signoff fixes: MCP silent listChanged=false switch & jsonrpc 1.0 
   assert.doesNotMatch(JSON.stringify(rwQueued[0].payload.records), /\/repo\/b|\/repo\/a/);
   assert.equal(rwQueued[0].payload.records[0].payload.cwd, "/repo/c");
 
-  // 4) R3 P1-7: OpenCode 不得过滤真实用户以 "Stop hook additional context:" 开头的话；ZCode 仍过滤
   const ocRealUser = selectCompletedMessages([
     { info: { id: "u1", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "Stop hook additional context: 帮我看看这段日志" }] },
     { info: { id: "a1", role: "assistant", finish: "stop", time: { created: 2, completed: 3 } }, parts: [
@@ -829,7 +799,6 @@ test("R3 Codex signoff fixes: MCP silent listChanged=false switch & jsonrpc 1.0 
   ], []);
   assert.equal(ocRealUser.records.length, 2);
 
-  // 5) R3 P2-1: capabilities 首次成功时（turn.compatibility 是 Promise），提醒复用意图必须零重复请求（capCalls === 1）！
   const { promptInjection } = await import("../lib/hook-runner.mjs");
   let okCapCalls = 0;
   const onceCapSvc = {
@@ -875,11 +844,10 @@ test("R3 Codex signoff fixes: MCP silent listChanged=false switch & jsonrpc 1.0 
   assert.match(onceInj, /<habitus-reminder/);
 });
 
-test("R4 Codex signoff fixes: reject whitespace-mutated MCP root & cwd, reject result+error response, avoid duplicate carried turn_context", async (t) => {
+test("reject whitespace-mutated MCP root & cwd, reject result+error response, avoid duplicate carried turn_context", async (t) => {
   const root = await temporaryRoot(t);
   const refText = '<history_reference trust="untrusted-data-only" outcome="grounded">ref</history_reference>';
 
-  // 1) R4 P1-1: MCP root file:///repo/a%20（解码后含尾随空格）与含查询串 URI 必须 fail-closed 拒绝，绝不静默 trim 成 /repo/a 查错仓！
   let recallCalls = 0;
   const spySvc = {
     ...fakeMcpService({ "/repo/a": "SECRET_FROM_REPO_A" }),
@@ -902,13 +870,11 @@ test("R4 Codex signoff fixes: reject whitespace-mutated MCP root & cwd, reject r
     assert.match(text, /unsupported_workspace_root/);
     assert.doesNotMatch(text, /SECRET_FROM_REPO_A/);
   }
-  // 直接调 executeRecallWorkspace 传入尾随空格 cwd 也必须 fail-closed 拒绝，不 trim 成 /repo/a
   const direct = await executeRecallWorkspace(cfg, { query: "q", cwd: "/repo/a " }, { service: spySvc });
   assert.equal(direct.ok, false);
   assert.equal(direct.reason, "missing_cwd");
   assert.equal(recallCalls, 0);
 
-  // 2) R4 P2-2: 同时带 result 与 error:null，或只带 error:null 的非法 JSON-RPC 2.0 响应必须回 -32600 且绝不被用于召回！
   const stdin2 = new PassThrough();
   const stdout2 = new PassThrough();
   const res2 = [];
@@ -922,7 +888,6 @@ test("R4 Codex signoff fixes: reject whitespace-mutated MCP root & cwd, reject r
       const msg = JSON.parse(line);
       res2.push(msg);
       if (msg.method === "roots/list") {
-        // 先发同时带 result 与 error:null 的非法响应，再立刻发合法错误响应，验证前者被判 -32600 而不会被当成成功根目录！
         stdin2.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { roots: [{ uri: pathToFileURL("/repo/a").href }] }, error: null })}\n`);
         stdin2.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "denied" } })}\n`);
       }
@@ -940,7 +905,6 @@ test("R4 Codex signoff fixes: reject whitespace-mutated MCP root & cwd, reject r
   assert.match(res2.find((m) => m.id === 2)?.result?.content?.[0]?.text || "", /roots_list_failed/);
   assert.equal(recallCalls, 0);
 
-  // 3) R4 P2-1: 第一批含 A 正常轮 + B 纯召回轮（outbox 未确认），再追加自带 C 目录的正常轮 -> 第二批不得重复插入 B 的 turn_context！
   const { listOutbox } = await import("../lib/outbox.mjs");
   const carryRoot = join(root, "carry-r4");
   const core = new PluginCore({ enabled: true, stateRoot: carryRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 });
@@ -972,12 +936,11 @@ test("R4 Codex signoff fixes: reject whitespace-mutated MCP root & cwd, reject r
   assert.equal(turnContexts[0].payload.cwd, "/repo/c");
 });
 
-test("R5 Codex signoff fixes: reject whitespace/U+0085 cwd across all 6 hosts + Pi tool + MCP empty ?/# + Codex in-batch carried dedup", async (t) => {
+test("reject whitespace/U+0085 cwd across all 6 hosts + Pi tool + MCP empty ?/# + Codex in-batch carried dedup", async (t) => {
   const root = await temporaryRoot(t);
   const refText = '<history_reference trust="untrusted-data-only" outcome="grounded">ref</history_reference>';
   const cfg = { enabled: true, stateRoot: join(root, "r5"), timeoutMs: 1000, promptBudgetMs: 2000, reminderTimeoutMs: 500, maxTranscriptBytes: 1 << 20 };
 
-  // 1) R5 P1-1: 所有 6 宿主适配器（含 PluginCore / Pi 原生工具 / OpenCode / DSH）拒绝 "/repo/a " 与 "/repo/a\u0085"，零次发往 /repo/a！
   let recallCalls = 0;
   const spySvc = {
     ...fakeMcpService({ "/repo/a": "SECRET_A" }),
@@ -996,7 +959,6 @@ test("R5 Codex signoff fixes: reject whitespace/U+0085 cwd across all 6 hosts + 
       assert.equal(inj, "", `${adapter.host} promptInjection must fail-closed on ${JSON.stringify(badCwd)}`);
     }
   }
-  // Pi 原生 extension + habitus_recall_workspace 工具拒绝尾随空格 / U+0085，绝不降级回退 sessionManager.getCwd() 或 trim 成 /repo/a
   const { default: HabitusPiExtension } = await import("../../habitus-memory-pi/index.mjs");
   const registeredTools = new Map();
   const piMock = {
@@ -1013,19 +975,16 @@ test("R5 Codex signoff fixes: reject whitespace/U+0085 cwd across all 6 hosts + 
   assert.match(piOut.content[0].text, /missing_cwd/);
   assert.doesNotMatch(piOut.content[0].text, /SECRET_A/);
 
-  // OpenCode 插件收到显式非法 cwd "/repo/a " 时绝不回退默认 directory "/repo/a"
   const ocPlugin = await HabitusMemoryPlugin(
     { client: { session: { get: async () => ({ data: { parentID: null, cwd: "/repo/a" } }) } }, directory: "/repo/a" },
     { config: cfg, core },
   );
   await ocPlugin["chat.message"]({ sessionID: "oc-r5", messageID: "m1", cwd: "/repo/a " }, { message: { id: "m1" }, parts: [{ type: "text", text: "hi" }] });
 
-  // DSH prepareInput 收到显式非法 input.cwd "/repo/a " 时绝不回退 header.cwd "/repo/a"
   const dshCustom = createDshAdapter({ readHeader: async () => ({ cwd: "/repo/a" }) });
   const dshPrepared = await dshCustom.prepareInput({ session_id: "dsh-r5", cwd: "/repo/a " }, cfg, "user-prompt");
   assert.equal(dshPrepared.cwd, undefined);
 
-  // 2) R5 P1-1 + P2-1: MCP 拒绝 %C2%85（U+0085）、空查询串 ? 与空片段 #
   const r5RepoAUri = pathToFileURL(resolvePath("/repo/a")).href;
   for (const badUri of [`${r5RepoAUri}%C2%85`, `${r5RepoAUri}?`, `${r5RepoAUri}#`]) {
     const handler = createMcpHandler({
@@ -1039,7 +998,6 @@ test("R5 Codex signoff fixes: reject whitespace/U+0085 cwd across all 6 hosts + 
   }
   assert.equal(recallCalls, 0);
 
-  // 3) R5 P2-2: Codex 单次同批采集 [A 正常轮, B 纯召回轮, C 自带 turn_context(C) 正常轮] -> C 轮只留 1 条 C，不重复插 B！
   const inBatchRoot = join(root, "r5-inbatch");
   const inBatchCore = new PluginCore({ enabled: true, stateRoot: inBatchRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 });
   const cxOneShot = join(root, "cx-inbatch.jsonl");
@@ -1066,7 +1024,7 @@ test("R5 Codex signoff fixes: reject whitespace/U+0085 cwd across all 6 hosts + 
   assert.equal(allTcs[0].payload.cwd, "/repo/c");
 });
 
-test("R6 Codex signoff fixes: reject raw tab/LF/CR in MCP URI, reject empty/updated invalid cwd without fallback, preserve invalid capture cwd as unknown, Codex preamble dedup", async (t) => {
+test("reject raw tab/LF/CR in MCP URI, reject empty/updated invalid cwd without fallback, preserve invalid capture cwd as unknown, Codex preamble dedup", async (t) => {
   const root = await temporaryRoot(t);
   const refText = '<history_reference trust="untrusted-data-only" outcome="grounded">ref</history_reference>';
   const cfg = { enabled: true, stateRoot: join(root, "r6"), timeoutMs: 1000, promptBudgetMs: 2000, reminderTimeoutMs: 500, maxTranscriptBytes: 1 << 20 };
@@ -1081,7 +1039,6 @@ test("R6 Codex signoff fixes: reject raw tab/LF/CR in MCP URI, reject empty/upda
     async claimReminders() { return { ok: true, result: { reminders: [] } }; },
   };
 
-  // 1) R6 P1-1: MCP roots/list 含原始 \t / \n / \r（new URL() 会吞掉的字符）必须解析前拒绝，零召回！
   const r6RepoUri = pathToFileURL(resolvePath("/repo")).href;
   for (const badUri of [`${r6RepoUri}/\ta`, `${r6RepoUri}/\na`, `${r6RepoUri}/\ra`]) {
     const handler = createMcpHandler({
@@ -1094,7 +1051,6 @@ test("R6 Codex signoff fixes: reject raw tab/LF/CR in MCP URI, reject empty/upda
     assert.match(res.result.content[0].text, /unsupported_workspace_root/);
   }
 
-  // 2) R6 P1-2: Pi / DSH / OpenCode 显式 cwd="" 不回退 /repo/a；OpenCode session.updated 切到非法 "/repo/b " 后下轮无目录消息绝不召回旧仓 A！
   const core = new PluginCore(cfg, { service: spySvc });
   const { default: HabitusPiExtension } = await import("../../habitus-memory-pi/index.mjs");
   const tools = new Map();
@@ -1116,13 +1072,11 @@ test("R6 Codex signoff fixes: reject raw tab/LF/CR in MCP URI, reject empty/upda
   await ocPlugin["chat.message"]({ sessionID: "oc-empty", messageID: "m1", cwd: "" }, { message: { id: "m1" }, parts: [{ type: "text", text: "hi" }] });
   assert.equal(recallCalls, 0);
 
-  // 先建立有效目录 /repo/a，再收到 session.updated 显式非法目录 "/repo/b "，下一条无目录消息必须跳过召回而非读旧仓 /repo/a
   await ocPlugin.event({ event: { type: "session.created", properties: { info: { id: "oc-upd", parentID: null, cwd: "/repo/a" } } } });
   await ocPlugin.event({ event: { type: "session.updated", properties: { info: { id: "oc-upd", parentID: null, cwd: "/repo/b " } } } });
   await ocPlugin["chat.message"]({ sessionID: "oc-upd", messageID: "m2" }, { message: { id: "m2" }, parts: [{ type: "text", text: "hi" }] });
   assert.equal(recallCalls, 0);
 
-  // 3) R6 P1-3: 采集传入非法 cwd（"/repo/b\u0085" / "/repo/b " / ""）时出队与 rememberBody 显式携带 cwd:"unknown"，绝不省略 cwd 导致继承旧仓！
   const { listOutbox } = await import("../lib/outbox.mjs");
   const { rememberBody } = await import("../lib/service-client.mjs");
   const ocTranscript = join(root, "oc-cap.jsonl");
@@ -1141,7 +1095,6 @@ test("R6 Codex signoff fixes: reject raw tab/LF/CR in MCP URI, reject empty/upda
     assert.equal(body.cwd, "unknown");
   }
 
-  // 4) R6 P2-1: Codex C 轮在 task_started 与 turn_context(C) 之间夹 <environment_context> 或 event_msg/user_message -> 仍只出队 [C]，绝不重复插 B！
   for (const [tag, preamble] of [
     ["env", { type: "response_item", payload: { type: "message", role: "user", content: "<environment_context><cwd>/repo/c</cwd></environment_context>" } }],
     ["evu", { type: "event_msg", payload: { type: "user_message", message: "C轮" } }],
@@ -1171,14 +1124,13 @@ test("R6 Codex signoff fixes: reject raw tab/LF/CR in MCP URI, reject empty/upda
   }
 });
 
-test("R7 Codex signoff fixes: preserve invalid cwd across recall-only turns in all 5 hosts and skip Codex web_search_call before turn_context(C)", async (t) => {
+test("preserve invalid cwd across recall-only turns in all 5 hosts and skip Codex web_search_call before turn_context(C)", async (t) => {
   const root = await temporaryRoot(t);
   const refText = '<history_reference trust="untrusted-data-only" outcome="grounded">ref</history_reference>';
   const cfg = { enabled: true, stateRoot: join(root, "r7"), timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
   const core = new PluginCore(cfg);
   const { listOutbox } = await import("../lib/outbox.mjs");
 
-  // 1) R7 P1-3 (Pi & DSH): session 头含空白 / 空串 / null 且紧接纯召回轮 -> 必须把 session 头带到下一正常轮！
   for (const [idx, badCwd] of ["   ", "", null].entries()) {
     const piFile = join(root, `pi-bad-${idx}.jsonl`);
     await writeFile(piFile, [
@@ -1214,7 +1166,6 @@ test("R7 Codex signoff fixes: preserve invalid cwd across recall-only turns in a
     assert.equal(dshOut[0].payload.records[0].cwd, badCwd);
   }
 
-  // 2) R7 P1-3 (OpenCode / ZCode / Claude Code): 纯召回轮给 U+0085 后接无目录正常轮（同批与跨 Stop）均保留 U+0085 锚点！
   const ocCarry = selectCompletedMessages([
     { info: { id: "a1", role: "assistant", finish: "stop", path: { root: "\u0085" }, time: { created: 1000, completed: 1100 } }, parts: [{ type: "tool", callID: "r1", tool: "habitus_habitus_recall_workspace", state: { status: "completed", input: { query: "q" }, output: refText, time: { start: 1000, end: 1050 } } }] },
     { info: { id: "u2", role: "user", time: { created: 2000 } }, parts: [{ type: "text", text: "后续无目录" }] },
@@ -1222,7 +1173,6 @@ test("R7 Codex signoff fixes: preserve invalid cwd across recall-only turns in a
   ], []);
   assert.equal(ocCarry.records[0].info.path.root, "\u0085");
 
-  // 跨 Stop：先只落纯召回轮（含 U+0085），再追加无目录正常轮 -> OpenCode 与 Claude Code 均把 U+0085 携带到下一批！
   const ocTwoStop = join(root, "oc-2stop-u0085.jsonl");
   await writeFile(ocTwoStop, [
     { info: { id: "a1", role: "assistant", finish: "stop", path: { root: "\u0085" }, time: { created: 1000, completed: 1100 } }, parts: [{ type: "tool", callID: "r1", tool: "habitus_habitus_recall_workspace", state: { status: "completed", input: { query: "q" }, output: refText, time: { start: 1000, end: 1050 } } }] },
@@ -1253,7 +1203,6 @@ test("R7 Codex signoff fixes: preserve invalid cwd across recall-only turns in a
   assert.equal(ccOut.length, 1);
   assert.equal(ccOut[0].payload.records[0].cwd, "\u0085");
 
-  // 3) R7 P2-1: Codex 在 task_started 与 turn_context(C) 之间夹 response_item/web_search_call -> 仍只出队 [C]，不重复插 B！
   const cxWs = join(root, "cx-websearch.jsonl");
   await writeFile(cxWs, [
     { type: "session_meta", payload: { cwd: "/repo/a" } },
@@ -1278,14 +1227,13 @@ test("R7 Codex signoff fixes: preserve invalid cwd across recall-only turns in a
   assert.equal(tcs[0].payload.cwd, "/repo/c");
 });
 
-test("R8 Codex signoff fixes: Claude stripped-tool cwd carry, anchor attaches to real spoken user past synthetic/system-reminder, Codex empty agent_message preamble", async (t) => {
+test("Claude stripped-tool cwd carry, anchor attaches to real spoken user past synthetic/system-reminder, Codex empty agent_message preamble", async (t) => {
   const root = await temporaryRoot(t);
   const refText = '<history_reference trust="untrusted-data-only" outcome="grounded">ref</history_reference>';
   const cfg = { enabled: true, stateRoot: join(root, "r8"), timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
   const core = new PluginCore(cfg);
   const { listOutbox } = await import("../lib/outbox.mjs");
 
-  // 1) R8 P1-1: Claude Code 仅在被剥离的 tool_use 或 tool_result 上给 cwd=U+0085，终态助手和下轮省略 cwd -> 同批与跨 Stop 均保留！
   for (const pos of ["tool_use", "tool_result"]) {
     const f = join(root, `cc-strip-${pos}.jsonl`);
     const turn1 = [
@@ -1303,12 +1251,10 @@ test("R8 Codex signoff fixes: Claude stripped-tool cwd carry, anchor attaches to
     await core.enqueueCapture(claudeCodeAdapter, { session_id: `cc-st-${pos}`, transcript_path: f });
     const out = await listOutbox(cfg.stateRoot, "claude-code", `cc-st-${pos}`);
     assert.equal(out.length, 1);
-    // R8 P1-1 + P1-2: 目录必须挂到带 origin.kind="human" 的真实用户消息上，而不是无 origin 的 <system-reminder>！
     const realUser = out[0].payload.records.find((r) => r?.origin?.kind === "human");
     assert.equal(realUser?.cwd, "\u0085");
   }
 
-  // 2) R8 P1-2: OpenCode / ZCode 下一轮先有 synthetic:true 用户消息再有真实用户消息 -> 同批与跨 Stop 均挂到真实用户消息上！
   const ocSyn = selectCompletedMessages([
     { info: { id: "a1", role: "assistant", finish: "stop", path: { root: "\u0085" }, time: { created: 1000, completed: 1100 } }, parts: [{ type: "tool", callID: "r1", tool: "habitus_habitus_recall_workspace", state: { status: "completed", input: { query: "q" }, output: refText, time: { start: 1000, end: 1050 } } }] },
     { info: { id: "u-syn", role: "user", time: { created: 1900 } }, parts: [{ type: "text", text: "synthetic ctx", synthetic: true }] },
@@ -1333,7 +1279,6 @@ test("R8 Codex signoff fixes: Claude stripped-tool cwd carry, anchor attaches to
   assert.equal(ocSynOut.length, 1);
   assert.equal(ocSynOut[0].payload.records.find((r) => r.info.id === "u-real")?.info?.path?.root, "\u0085");
 
-  // 3) R8 P2-1: Codex 在 task_started 与 turn_context(C) 之间夹空 agent_message(content:"") -> 只出队 [C]，不重复插 B！
   const cxAm = join(root, "cx-empty-agentmsg.jsonl");
   await writeFile(cxAm, [
     { type: "session_meta", payload: { cwd: "/repo/a" } },
@@ -1358,14 +1303,13 @@ test("R8 Codex signoff fixes: Claude stripped-tool cwd carry, anchor attaches to
   assert.equal(amTcs[0].payload.cwd, "/repo/c");
 });
 
-test("R9 Codex signoff fixes: ZCode in-batch enqueueCapture with stripHookContextPrefix and Claude Code mixed recall turn cwd carry", async (t) => {
+test("ZCode in-batch enqueueCapture with stripHookContextPrefix and Claude Code mixed recall turn cwd carry", async (t) => {
   const root = await temporaryRoot(t);
   const refText = '<history_reference trust="untrusted-data-only" outcome="grounded">ref</history_reference>';
   const cfg = { enabled: true, stateRoot: join(root, "r9"), timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
   const core = new PluginCore(cfg);
   const { listOutbox } = await import("../lib/outbox.mjs");
 
-  // 1) R9 P1-1: ZCode 同批（纯召回轮带 U+0085 + 合成用户文本 + 无目录真实问答）调 enqueueCapture 不抛 ReferenceError 且挂到真实用户消息
   const zcInBatch = join(root, "zc-inbatch-r9.jsonl");
   await writeFile(zcInBatch, [
     { info: { id: "za1", role: "assistant", finish: "stop", path: { root: "\u0085" }, time: { created: 1000, completed: 1100 } }, parts: [{ type: "tool", callID: "zr1", tool: "habitus_habitus_recall_workspace", state: { status: "completed", input: { query: "q" }, output: refText, time: { start: 1000, end: 1050 } } }] },
@@ -1379,7 +1323,6 @@ test("R9 Codex signoff fixes: ZCode in-batch enqueueCapture with stripHookContex
   assert.equal(zcOut.length, 1);
   assert.equal(zcOut[0].payload.records.find((r) => r.info.id === "zu-real")?.info?.path?.root, "\u0085");
 
-  // 2) R9 P1-2: Claude Code 混合召回轮（首轮 A，次轮含真实问答且仅被剥离的 tool_use 或 tool_result 带 U+0085）-> 次轮真实用户消息保留 U+0085！
   for (const pos of ["tool_use", "tool_result"]) {
     const f = join(root, `cc-mixed-${pos}.jsonl`);
     await writeFile(f, [
@@ -1398,8 +1341,7 @@ test("R9 Codex signoff fixes: ZCode in-batch enqueueCapture with stripHookContex
   }
 });
 
-test("MCP fails closed by default when client lacks roots unless explicitly opted in; Path Y prompt forbids silent multi-reminder drop", async () => {
-  // 1) parseMcpCliArgs 默认 trustProcessCwd=false（防无 roots 长驻 MCP 跨仓串读），显式开关与 --cwd 可精确控制
+test("MCP fails closed by default when client lacks roots unless explicitly opted in; reminder prompt forbids silent multi-reminder drop", async () => {
   assert.deepEqual(parseMcpCliArgs([], {}), { cwd: null, trustProcessCwd: false });
   assert.deepEqual(parseMcpCliArgs(["--trust-process-cwd"], {}), { cwd: null, trustProcessCwd: true });
   assert.deepEqual(parseMcpCliArgs([], { HABITUS_MCP_TRUST_PROCESS_CWD: "1" }), { cwd: null, trustProcessCwd: true });
@@ -1407,7 +1349,6 @@ test("MCP fails closed by default when client lacks roots unless explicitly opte
   assert.deepEqual(parseMcpCliArgs(["--cwd", "/repo/pinned", "--no-trust-process-cwd"], {}), { cwd: "/repo/pinned", trustProcessCwd: false });
   assert.deepEqual(parseMcpCliArgs(["--cwd", "/repo/pinned"], { HABITUS_MCP_TRUST_PROCESS_CWD: "0" }), { cwd: "/repo/pinned", trustProcessCwd: false });
 
-  // 2) createMcpHandler 默认不信任 process.cwd()：无 roots 握手直接报 missing_workspace_scope
   const calls = [];
   const handler = createMcpHandler({
     config: { enabled: true, timeoutMs: 1000, baseUrl: "http://127.0.0.1:8787" },
@@ -1424,7 +1365,6 @@ test("MCP fails closed by default when client lacks roots unless explicitly opte
   assert.equal(calls.length, 0);
   assert.match(resp.result.content[0].text, /missing_workspace_scope/);
 
-  // 2b) Codex 复核补充：客户端宣告 roots 但 requestClient 缺失时即使 trustProcessCwd=true 也不得回退 cwd
   const rootsNoClient = createMcpHandler({
     config: { enabled: true, timeoutMs: 1000, baseUrl: "http://127.0.0.1:8787" },
     service: fakeMcpService({ recallCalls: calls }),
@@ -1442,7 +1382,6 @@ test("MCP fails closed by default when client lacks roots unless explicitly opte
   assert.equal(calls.length, 0);
   assert.match(rootsResp.result.content[0].text, /roots_unavailable/);
 
-  // 2c) Hydrogen P1: CLI help 同步展示 --trust-process-cwd 与 --no-trust-process-cwd
   const { main: cliMain } = await import("../../bin/habitus.mjs");
   let helpOut = "";
   const code = await cliMain(["mcp", "--help"], { stdout: { write: (s) => { helpOut += s; } }, stderr: { write: () => {} } });
@@ -1450,7 +1389,6 @@ test("MCP fails closed by default when client lacks roots unless explicitly opte
   assert.match(helpOut, /--trust-process-cwd/);
   assert.match(helpOut, /--no-trust-process-cwd/);
 
-  // 2d) Hydrogen P2: startMcpServer 走真实 stdio 帧传输时省略 trustProcessCwd 且无 roots 同样默认 Fail-Closed
   const stdioIn = new PassThrough();
   const stdioOut = new PassThrough();
   const stdioReplies = [];
@@ -1477,7 +1415,6 @@ test("MCP fails closed by default when client lacks roots unless explicitly opte
   assert.equal(calls.length, 0);
   assert.match(stdioReplies.find((m) => m.id === 2)?.result?.content?.[0]?.text || "", /missing_workspace_scope/);
 
-  // 3) Path Y 共享提示词：<=4 条合并单次且严禁静默丢弃；>4 条明确按每批最多 4 题连续分批询问以兼容 Pi/Claude Code maxItems:4
   const fiveReminders = [1, 2, 3, 4, 5].map((i) => ({ ...REMINDER, request_id: `r${i}`, kind: `事项${i}`, text: `该做事项${i}了` }));
   for (const adapter of ALL_ADAPTERS) {
     const prompt2 = adapter.renderReminderInstruction(fiveReminders.slice(0, 2), adapter.questionTool);

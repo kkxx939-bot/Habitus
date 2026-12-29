@@ -1,10 +1,3 @@
-"""白天判、写进出口、被取走记"说了"、晚上读回来（v3 预测层 + v2 极简门禁），经真实组合根（预测层、语义树都开着）走整条链。
-
-- 权重表手工造（只有写周报 w 一个词：一天开始时把握约 0.27、在线下；写总结（a）做完那一刻约 0.731 > 基准线 0.70 到线；
-  他做完 w 以后新开的一段只有"自己今天做过"，又在线下），每晚换代跑完以后把它重写成截止到昨天的同一张。
-- 规矩是默认极简门禁配置：目标 0.20→基准 0.70、逐词软偏移步长 0.08、上限 0.30、负反馈冷却 7 天、一天最多 1 次。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,7 +24,7 @@ from tests.unit.runtime.daytime_site import DaytimeSite
 from tests.unit.word_pick.site import CST
 
 START = date(2026, 4, 6)
-WEEKLY, OTHER = "s-k0002", "s-k0003"  # 写周报、写总结（别的一件事）
+WEEKLY, OTHER = "s-k0002", "s-k0003"
 SENTENCE = "该写周报了"
 TARGET, BASE_LINE = 0.2, 0.70
 
@@ -50,8 +43,6 @@ def request_id(day: date, number: int = 1) -> str:
 
 
 class World:
-    """一份装好的运行时和手工的表；``turn`` 记一轮、``claim`` 取、``night`` 归约并跑一代。"""
-
     def __init__(self, tmp_path: Path, **options: Any) -> None:
         self.site = DaytimeSite(tmp_path, **options)
         self.config = self.site.config
@@ -194,7 +185,7 @@ def test_one_day_moment_by_moment_said_right_and_said_after_he_started(world: Wo
     assert record.table.gate_of(WEEKLY) == WordGate(0.0, None)
     assert world.said_report(first) == {
         "unplaced": 0, "mismatched": 0, "after_start": 0, "shifted": 0, "unreadable": 0, "failed_days": 0, "no_table": 0,
-    }  # fmt: skip
+    }
 
     world.turn(e, "14:00", "14:15", OTHER)
     (got,) = world.claim(e, "14:25:00")
@@ -210,15 +201,8 @@ def test_one_day_moment_by_moment_said_right_and_said_after_he_started(world: Wo
 
 
 def test_several_days_soft_offset_step_up_and_natural_pre_action_recovery(world: World) -> None:
-    """经真实组合根验证极简门禁闭环：
-    - Day 0：说了且做了 → offset 保持 0.0；
-    - Day 1：说了但没做 → offset 0.0 → 0.08（生效门槛升至 0.78 > 0.731）；
-    - Day 2：把握 0.731 < 0.78 白天不打扰（不挂出口），但用户在 15:00 自然做了（事前 0.731 >= 基准 0.70）→ 当晚自动回调 offset 0.08 → 0.0；
-    - Day 3：解冻回调后 0.731 >= 0.70 正常恢复提醒，且取走晚于开做算撞车（不算、不改状态）。"""
-
     d0, d1, d2, d3 = (day_of(i) for i in range(4))
 
-    # Day 0: 说了且做了
     world.turn(d0, "8:30", "9:00", OTHER)
     assert [item.text for item in world.claim(d0, "9:05:03")] == [SENTENCE]
     assert world.ask(d0, "9:05:10") == 1
@@ -226,7 +210,6 @@ def test_several_days_soft_offset_step_up_and_natural_pre_action_recovery(world:
     world.night(d1)
     assert world.record(d0).table.gate_of(WEEKLY) == WordGate(0.0, None)
 
-    # Day 1: 说了但没做 → offset 0.08
     world.turn(d1, "8:30", "9:00", OTHER)
     assert [item.text for item in world.claim(d1, "9:05:03")] == [SENTENCE]
     assert world.ask(d1, "9:05:10") == 1
@@ -234,7 +217,6 @@ def test_several_days_soft_offset_step_up_and_natural_pre_action_recovery(world:
     world.night(d2)
     assert world.record(d1).table.gate_of(WEEKLY) == WordGate(0.08, None)
 
-    # Day 2: 0.731 < 0.78 不打扰；但 15:00 自然完成且事前 0.731 >= 0.70 → 当晚回调到 0.0
     world.turn(d2, "8:30", "9:00", OTHER)
     assert world.site.rows() == []
     assert world.verdicts(d2) == []
@@ -244,7 +226,6 @@ def test_several_days_soft_offset_step_up_and_natural_pre_action_recovery(world:
     assert (seg2.bucket.value, seg2.said) == ("第2关", False)
     assert world.record(d2).table.gate_of(WEEKLY) == WordGate(0.0, None)
 
-    # Day 3: 恢复可提醒，撞车不算
     world.turn(d3, "14:00", "14:15", OTHER)
     assert [row["request_id"] for row in world.site.rows()] == [request_id(d3)]
     assert [item.text for item in world.claim(d3, "14:30:03")] == [SENTENCE]
@@ -255,16 +236,12 @@ def test_several_days_soft_offset_step_up_and_natural_pre_action_recovery(world:
 
 
 def test_a_late_morning_uses_the_older_record_then_the_new_one(world: World) -> None:
-    """Day 0 说错抬高软偏移至 0.08（门槛 0.78 > 0.731）；Day 1 上午换代还没跑时用旧表（门槛 0.70）判说并问出，
-    随后换代写出 Day 0 的新表；Day 1 晚上算账按事实记说错（offset 0.08 -> 0.16），重算不过第 2 关 → mismatched=1、other_gate=1。"""
-
     d0, d1, d2 = day_of(0), day_of(1), day_of(2)
     world.turn(d0, "8:30", "9:00", OTHER)
     assert len(world.claim(d0, "9:05:03")) == 1
     assert world.ask(d0, "9:05:10") == 1
     world.site.reduce()
 
-    # Day 1 09:00 开机时盘上最晚的提醒表还是 START-1（offset=0）
     world.turn(d1, "8:58", "9:00", OTHER)
     assert world.verdicts(d1) == [(1, "说", (START - timedelta(1)).isoformat())]
     assert [item.request_id for item in world.claim(d1, "9:05:03")] == [request_id(d1)]
@@ -350,8 +327,6 @@ def test_a_reminder_taken_before_he_starts_is_marked_through_the_real_runtime(tm
 
 
 def test_claimed_without_ask_writes_no_said_and_never_pollutes_night_gate(world: World) -> None:
-    """只领未问绝不写 SaidLine，夜间门禁绝不抬高软偏移也不标 reminded；超补证窗后才记 expired。"""
-
     for index in range(2):
         d = day_of(index)
         if index:
@@ -383,12 +358,8 @@ def test_claimed_without_ask_writes_no_said_and_never_pollutes_night_gate(world:
 
 
 def test_full_runtime_p7a_reject_cooldown_already_done_and_live_survival(tmp_path: Path) -> None:
-    """补齐全链路集成盲点：经真实 ``World.ask(answer=...)`` + ``ReminderOutlet`` + ``FeedbackLog`` + ``LaneGate`` + ``DaytimeGate``
-    驱动「已经做过了」（已做）与「这次不用」（负）完整闭环，验证 7 天独立冷却不被自然完成缩短、第 8 天自动解冻，并带非空尾生存曲线。"""
-
     world = World(tmp_path)
     try:
-        # 写入带真实 6 桶尾生存曲线的权重表（上午桶 2 R=1.0 把握 0.881，晚间桶 5 R=0.10 把握 0.650 < 0.70）
         def write_surv_table(through: date) -> None:
             entry = WordEntry(
                 WEEKLY,
@@ -415,7 +386,6 @@ def test_full_runtime_p7a_reject_cooldown_already_done_and_live_survival(tmp_pat
 
         write_surv_table(START - timedelta(days=1))
 
-        # Day 0: 上午 09:00 过线 → 用户选「已经做过了」（已做）→ UNCOUNTED、不动 offset、不冷却
         d0 = day_of(0)
         world.turn(d0, "8:30", "9:00", OTHER)
         assert len(world.claim(d0, "9:05:00")) == 1
@@ -426,7 +396,6 @@ def test_full_runtime_p7a_reject_cooldown_already_done_and_live_survival(tmp_pat
             WordGate(0.0, None),
         )
 
-        # Day 1: 上午 09:00 过线 → 用户选「这次不用」（负），随后 15:00 自然做了 → WRONG、offset=0.08、muted_until=d1+7
         d1 = day_of(1)
         world.turn(d1, "8:30", "9:00", OTHER)
         assert len(world.claim(d1, "9:05:00")) == 1
@@ -439,7 +408,6 @@ def test_full_runtime_p7a_reject_cooldown_already_done_and_live_survival(tmp_pat
             WordGate(0.08, until),
         )
 
-        # Day 2（冷却期内）：白天判第 3 关不挂出口，即便自然完成也不缩短冷却或削减 offset
         d2 = day_of(2)
         world.turn(d2, "8:30", "9:00", OTHER)
         assert world.site.rows() == []
@@ -448,7 +416,6 @@ def test_full_runtime_p7a_reject_cooldown_already_done_and_live_survival(tmp_pat
         night_with_surv(day_of(3))
         assert world.record(d2).table.gate_of(WEEKLY) == WordGate(0.08, until)
 
-        # Day 9（d1 + 8，冷却已过）：上午 09:00（桶 2，p=0.881 >= 0.78）自动解冻恢复 SAY；若直接晚间 21:00（桶 5，p=0.650 < 0.78）不挂
         d9 = d1 + timedelta(days=8)
         world.turn(d9, "8:30", "9:00", OTHER)
         assert [row["request_id"] for row in world.site.rows()] == [request_id(d9)]

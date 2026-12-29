@@ -1,5 +1,3 @@
-"""跨 Conversation 全局有序 Job、耐久租约、退避、失败不挡后面与人工恢复入口测试。"""
-
 import json
 from datetime import date, timedelta
 from pathlib import Path
@@ -123,7 +121,6 @@ def test_retryable_failure_uses_exponential_backoff_then_exhausts_and_manual_ret
     second_lease = jobs.claim(retry, "worker-1")
     failed = jobs.fail(second_lease, RuntimeError("still broken"), retryable=True)
     assert failed.status is MemoryJobStatus.FAILED
-    # 判了失败就是终态：队列里不再有它，也不能再认领
     assert jobs.oldest_unfinished() is None
     with pytest.raises(MemoryJobError, match="oldest unfinished"):
         jobs.claim(failed, "worker-1")
@@ -194,16 +191,13 @@ def test_retry_delay_is_bounded_exponential() -> None:
 
 
 def test_waiting_for_the_model_uses_its_own_long_backoff_and_never_exhausts_attempts(tmp_path: Path) -> None:
-    """模型此刻用不了（余额、鉴权、断网）：长退避排回队列、不计入 max_attempts，停多久都不进 FAILED；模型恢复后
-    下一次认领照常跑，别的失败把"等模型"清零、照旧按 max_attempts 收（裁定 80 问题 2）。"""
-
     clock = Clock()
     jobs = store(tmp_path, clock, max_attempts=2)
     address = ConversationAddress("conversation-a", date(2026, 7, 1))
     job = jobs.activate(jobs.stage(address, source("conversation-a", 0)))
 
     delays = []
-    for _ in range(12):  # 远多于 max_attempts=2
+    for _ in range(12):
         waiting = jobs.fail(jobs.claim(job, "worker"), RuntimeError("Insufficient Balance"), waits_for_model=True)
         assert waiting.status is MemoryJobStatus.QUEUED and waiting.waiting_for_model
         assert waiting.attempts == 0
@@ -214,9 +208,8 @@ def test_waiting_for_the_model_uses_its_own_long_backoff_and_never_exhausts_atte
         clock.advance(seconds=int(delays[-1]))
         job = waiting
     assert delays[:4] == [60, 120, 240, 480] and delays[-1] == 86_400
-    assert jobs.oldest_unfinished() == job  # 落盘后读回同一份（含 model_waits）
+    assert jobs.oldest_unfinished() == job
 
-    # 恢复之后别的失败：等模型清零，照旧按 max_attempts 收
     retried = jobs.fail(jobs.claim(job, "worker"), RuntimeError("temporary"), retryable=True)
     assert retried.status is MemoryJobStatus.QUEUED and retried.model_waits == 0 and retried.attempts == 1
     clock.advance(seconds=1)
@@ -243,8 +236,6 @@ def test_waiting_for_the_model_uses_its_own_long_backoff_and_never_exhausts_atte
 def test_job_file_with_wrongly_typed_field_is_rejected_by_the_decoder(
     tmp_path: Path, field: str, bad: object, message: str
 ) -> None:
-    """磁盘读回的 Job 字段类型错时在解码器就被拒（W16：类型检查在边界，不靠 ``MemoryJob`` 构造器）。"""
-
     jobs = store(tmp_path, Clock())
     jobs.stage(ConversationAddress("conversation-a", date(2026, 7, 1)), source("conversation-a", 0))
     job_path = next(path for path in jobs.jobs_root.glob("*.json") if path.name != "state.json")
@@ -272,8 +263,6 @@ def test_job_file_with_wrongly_typed_field_is_rejected_by_the_decoder(
     ],
 )
 def test_job_file_with_wrongly_typed_time_is_rejected_by_the_decoder(tmp_path: Path, field: str, bad: object) -> None:
-    """磁盘读回的 Job 时间与日期字段类型错时在解码器就被拒（W16：``MemoryJob`` 构造器不再查类型）。"""
-
     jobs = store(tmp_path, Clock())
     jobs.stage(ConversationAddress("conversation-a", date(2026, 7, 1)), source("conversation-a", 0))
     job_path = next(path for path in jobs.jobs_root.glob("*.json") if path.name != "state.json")
@@ -309,8 +298,6 @@ def test_job_file_with_wrongly_typed_written_stage_is_rejected_by_the_decoder(
 
 
 def test_old_memory_job_v4_file_is_rejected_with_a_readable_schema_message(tmp_path: Path) -> None:
-    """（9）版本不对的任务文件：报错点出文件用的 schema 与这一版只认的 schema。"""
-
     jobs = store(tmp_path, Clock())
     jobs.stage(ConversationAddress("conversation-a", date(2026, 7, 1)), source("conversation-a", 0))
     job_path = next(path for path in jobs.jobs_root.glob("*.json") if path.name != "state.json")
@@ -327,8 +314,6 @@ def test_old_memory_job_v4_file_is_rejected_with_a_readable_schema_message(tmp_p
 
 
 def test_exhausted_failure_no_longer_holds_later_jobs_but_automatic_retry_still_does(tmp_path: Path) -> None:
-    """（6）自动重试期间（QUEUED、退避未到）后面的任务等着；重试用完判 FAILED 后，后面的任务照常认领、做成。"""
-
     clock = Clock()
     jobs = store(tmp_path, clock, max_attempts=2)
     first = jobs.activate(
@@ -357,8 +342,6 @@ def test_exhausted_failure_no_longer_holds_later_jobs_but_automatic_retry_still_
 
 
 def test_manual_retry_while_a_later_job_runs_waits_for_it_without_breaking_its_lease(tmp_path: Path) -> None:
-    """（7）更晚的任务正在跑（租约有效）时人工重试更早的失败任务：能重开；认领要等那条做完，那条续约、完成都不受影响。"""
-
     clock = Clock()
     jobs = store(tmp_path, clock)
     first = jobs.activate(
@@ -382,8 +365,6 @@ def test_manual_retry_while_a_later_job_runs_waits_for_it_without_breaking_its_l
 
 
 def test_record_written_keeps_the_stage_and_addresses_through_retry_and_completion(tmp_path: Path) -> None:
-    """"卡片已写完"与改动地址跟着失败重试保留下来，直到完成。"""
-
     clock = Clock()
     jobs = store(tmp_path, clock)
     queued = jobs.activate(

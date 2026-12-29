@@ -1,12 +1,4 @@
-"""一棵 habitus 树的顶层布局：树根在存储根下的位置，以及根下允许出现的条目。
-
-只列名字，不认识名字背后的领域类型：四类卡片（``profile.md``、``preferences``、``entities``、``tools``）由记忆读写，
-事件与空白（``occurrences``、``gaps``，下面再按支分 ``session`` / ``physical``）由行为读写；习惯卡片（``habits``，同样按支分）
-由换代写，只做记录（裁定 113）；``relations``（关系卡片，同样按支分）也由换代写、只做记录；``reminders`` 现在没有代码写，
-只留名字（盘上旧目录照样认得）。
-各自校验自己那部分的结构；
-根目录只许出现这里列出的条目，多出来的读写时明确报错。
-"""
+"""一棵 habitus 树的顶层布局：树根在存储根下的位置，以及根下允许出现的条目。"""
 
 from __future__ import annotations
 
@@ -26,7 +18,7 @@ REMINDERS_DIRECTORY = "reminders"
 #: 树根下的关系卡片目录（换代写，只做记录）。
 RELATION_CARDS_DIRECTORY = "relations"
 
-#: 目录 L0 / L1 的侧车文件名；只有卡片目录生成它们，事件与空白的目录不生成（裁定 112）。
+#: 目录 L0 / L1 的侧车文件名；只有卡片目录生成它们，事件与空白的目录不生成。
 ABSTRACT_FILENAME = ".abstract.md"
 OVERVIEW_FILENAME = ".overview.md"
 SIDECAR_FILENAMES = frozenset({ABSTRACT_FILENAME, OVERVIEW_FILENAME})

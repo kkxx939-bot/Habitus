@@ -1,18 +1,4 @@
-"""极简门禁（v2，G7_Fixed70_SoftOff + P7a「负」独立冷却，默认 7 天）：两个纯函数，每件事的软偏移与冷却截止日只在晚上更新。
-
-- ``judge_open_segment``：白天，一段还开着的段到此刻为止能不能说。用昨晚的表，按 1（自然次数）→ 2（该词生效门槛
-  ``min(ceiling, round(line + offset_w, 10))``）→ 4（当日上限）→ 3（显式「负」冷却 ``day <= muted_until``）的次序查。
-- ``doing_now``：白天，这个词此刻是不是他正在做的（自己或下级仍在进行或刚结束在窗口内），正在做的不挂。
-- ``settle_gate_day``：晚上，拿当天每一段的事实（含"说了"、显式反馈与未挂段有效显式反馈）按 (词, 段号) 记账并逐词独立更新软偏移与冷却：
-  - 绝不维护全局单向棘轮，绝不用未说段的 ``NOT_DONE`` 污染任何词；
-  - 显式有效 P7a「负」反馈（无论段长、自然次数、是否挂段、是否后续自然完成）：无条件抬高软偏移 ``offset ← min(offset_cap, offset + offset_step)``，
-    若 ``reject_cooldown_days > 0`` 额外写入 ``muted_until = max(existing, day + reject_cooldown_days)``；
-  - 说了且行为 ``NOT_DONE``（非撞车、非「已做」、满足第 1 关 ``natural_count >= min_occurrences``）：抬高软偏移；
-  - 说了且行为 ``DONE``（非撞车、非「已做」/「负」、未处冷却期、满足第 1 关且事前把握达基准线）：回调软偏移 ``offset ← max(0, offset - offset_step)``；
-  - 未说段但自然完成且事前把握已达基准线（满足第 1 关、未处冷却期、当日无任何说错或显式「负」惩罚）：仅平滑回调昨晚遗留的 ``offset``，
-    绝不抵消当日任何段（无论先后或未挂段）触发的惩罚，同时杜绝历史偏移永久锁死；
-  - 冷却期内自然完成绝不缩短或清除 ``muted_until``，也不削减 ``offset``；冷却期满当晚自动清除过期的 ``muted_until``。
-"""
+"""极简门禁（基准校准门槛 + 软偏移 + 显式「负」独立冷却，默认 7 天）：两个纯函数，每件事的软偏移与冷却截止日只在晚上更新。"""
 
 from __future__ import annotations
 
@@ -87,7 +73,7 @@ def doing_now(
     *,
     active: Iterable[ActiveSpan] = (),
 ) -> bool:
-    """白天判的"他正在做"（裁定 131）：这个词自己、或它的下级（``parents`` 里有它）在 ``events`` 或 ``active`` 里有一条
+    """白天判的"他正在做"：这个词自己、或它的下级（``parents`` 里有它）在 ``events`` 或 ``active`` 里有一条
     此刻已经开始（``started_at <= now``）且最后所见距 ``now`` 不超过 ``window_seconds`` 秒（两头都含，覆盖进行中与刚结束在
     窗口内；未来开始的不算）。统一换成 UTC 算真实经过的秒数，夏令时回拨那一小时也按真实秒数算。"""
 
@@ -180,12 +166,6 @@ def _said(
     feedback: Sequence[SaidFeedback] = (),
     ended_at: datetime | None = None,
 ) -> tuple[Result, bool, bool, WordGate, bool]:
-    """说了的段（P7a 解耦）：结果、是否有效计分、是否显式撞车、走过以后的词状态、是否触发了当晚惩罚。
-
-    优先级：显式撞车（做了且取走不早于开始）→ 有效显式反馈「负」（无论后来做没做、自然次数多少一律说错，抬高软偏移并设独立冷却期）
-    /「已做」（不算、不撞车、不动状态）→ 行为答案口径（满足第 1 关才更新行为偏移：说对且事前把握达基准线且入今日前未处冷却期时回调；
-    说错抬高软偏移）。"""
-
     if answer is Answer.DONE and after_start:
         return Result.UNCOUNTED, False, True, current, False
     effective = resolve_feedback(feedback, behavior_done=answer, ended_at=ended_at)
@@ -217,8 +197,6 @@ def _said(
 
 
 class _Night:
-    """一晚的账本：每件事独立的软偏移与冷却截止日、今天已占次数。"""
-
     def __init__(self, rules: GateRules, last_night: GateTable) -> None:
         self.rules = rules
         self.last_night = last_night

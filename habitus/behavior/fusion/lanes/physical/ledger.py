@@ -1,17 +1,4 @@
-"""物理 lane 收过什么：上游的段编号 → 当时收下的内容；以及每块设备哪些时间收过行为、哪些时间记成了没在看。
-
-两件事要一直成立，而凭据观测在落树之后就释放、覆盖记录过了窗口也会清，靠它们只认得出最近的：
-
-- 同一段再送一遍不重复写、上游改判不收：按"哪台设备的哪一段"记下当时内容的摘要
-  （``fusion/physical/segments/<这一段开始的 UTC 日>/<编号摘要>.json``）。摘要只由上游给的字段算，不含本机的时区、
-  主体名、代码里的措辞。
-- 后来的交付不许和收下的矛盾：行为树只增不改，一条行为落在已经记成"没在看"的时段里，下游就读不了这棵树了。
-  所以按设备、按日另记收过的时段（``fusion/physical/spans/<设备摘要>/<UTC 日>/<单位摘要>.json``），新交付进来时对一遍。
-
-两份都是一个单位一个小文件，没有行为内容；都按 UTC 日分目录、整日过期：上游最多补发
-``physical_max_backfill_days`` 天，再多留一个 UTC 日的余量（时区边界）；更早的单位整份交付拒收（``PhysicalLane``），
-所以过期的那几天再也用不上。
-"""
+"""物理 lane 收过什么：上游的段编号 → 当时收下的内容；以及每块设备哪些时间收过行为、哪些时间记成了没在看。"""
 
 from __future__ import annotations
 
@@ -165,8 +152,6 @@ class PhysicalSegmentLedger:
         return self.segment_root / _utc(started_at).date().isoformat() / f"{_digest(f'{device}#{unit}')}.json"
 
     def _remove_directory(self, directory: Path) -> None:
-        """一个只放小文件的目录整个删掉：逐个走受控删除，再删空目录（留着别的东西就留着目录）。"""
-
         for entry in self._entries(directory):
             if entry.is_file():
                 durable_unlink(directory / entry.name, artifact_root=self.root)

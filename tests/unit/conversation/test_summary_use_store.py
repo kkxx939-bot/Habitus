@@ -83,8 +83,6 @@ def test_summary_use_coverage_cleanup_paginates_beyond_batch_limit(tmp_path) -> 
 
 
 def test_summary_use_rows_are_keyed_by_the_case_folded_conversation(tmp_path) -> None:
-    """W1 第 4 项 A1：只差大小写的会话号是同一个会话，用一种写法记下的使用，用另一种写法也清得掉。"""
-
     store = SQLiteConversationSummaryUseStore(tmp_path / "summary_use.sqlite3")
     written = ConversationAddress("Conv-ABC", BASE_TIME.date())
     source = segment(segment_id="000000000000-000000000001")
@@ -106,8 +104,6 @@ def test_summary_use_rows_are_keyed_by_the_case_folded_conversation(tmp_path) ->
 def test_summary_use_store_rejects_wrongly_typed_sqlite_columns(
     tmp_path, column: str, bad: object, message: str
 ) -> None:
-    """SQLite 表不是 STRICT（BLOB、非整数仍可落进列里），类型错的列在 ``_state`` 解码时就被拒（W16）。"""
-
     address = ConversationAddress("conversation-1", BASE_TIME.date())
     reference = summary_reference(address, segment_summary())
     path = tmp_path / "summary_use.sqlite3"
@@ -123,8 +119,6 @@ def test_summary_use_store_rejects_wrongly_typed_sqlite_columns(
 
 
 def test_summary_use_coverage_cleanup_rejects_non_text_summary_id(tmp_path) -> None:
-    """覆盖范围清理读回的 ``summary_id`` 不是文本时，在进入 ``segment_range`` 之前被拒。"""
-
     address = ConversationAddress("conversation-1", BASE_TIME.date())
     reference = summary_reference(address, segment_summary())
     path = tmp_path / "summary_use.sqlite3"

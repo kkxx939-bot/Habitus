@@ -1,6 +1,3 @@
-"""``habitus memory`` 的服务端只读口：``GET /api/v1/memory/tree`` 列目录、``GET /api/v1/memory/document`` 读文档或语义层；
-特性 ``memory_tree_v1``；只给 ``habitus://`` 地址，不给文件路径；没有的地址 404、正在发布时 503 可重试。"""
-
 from __future__ import annotations
 
 from unittest.mock import AsyncMock

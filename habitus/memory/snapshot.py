@@ -71,8 +71,6 @@ class MemorySnapshotReader:
 
     @staticmethod
     def _serialize(document: MemoryDocument) -> bytes:
-        """序列化完整规范内容，生成与读取版本绑定的稳定摘要输入。"""
-
         payload = {
             "memory_type": document.kind.value,
             "address": str(MemoryURI.from_address(document.address)),

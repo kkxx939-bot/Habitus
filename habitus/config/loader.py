@@ -26,8 +26,7 @@ class ConfigError(ValueError):
     """配置文件、配置对象或跨领域约束不合法。"""
 
 
-class _StrictSafeLoader(yaml.SafeLoader):
-    """在 SafeLoader 基础上拒绝重复映射键。"""
+class _StrictSafeLoader(yaml.SafeLoader): ...
 
 
 def load_config_object(path: str | Path) -> dict[str, object]:
@@ -147,11 +146,7 @@ _SCALAR_CHECKS: dict[object, tuple[Callable[[object], bool], str, str]] = {
 
 
 def require_field_types(model_type: type[object], data: Mapping[str, object], *, path: str) -> None:
-    """YAML 读进来的标量字段按 dataclass 注解查类型，构造值对象之前就拒（类型检查在边界）。
-
-    只查注解（去掉 ``None`` 后）恰为 ``bool``/``int``/``float``/``str`` 或其 ``tuple[..., ...]`` 的字段；多成员联合、
-    嵌套配置、枚举、``Literal``、映射由各自的解码或取值规则负责。``int`` 不收 ``bool``，``float`` 收整数不收 ``bool``。
-    """
+    """YAML 读进来的标量字段按 dataclass 注解查类型，构造值对象之前就拒（类型检查在边界）。"""
 
     hints = get_type_hints(model_type)
     for name, value in data.items():
@@ -198,11 +193,7 @@ def construct_overrides(
     path: str,
     prefix: str = "",
 ) -> _ConfigValue:
-    """用配置里写了的覆盖项构造一份领域配置；值域只由领域配置校验，拒了就包成指得出配置键的 ``ConfigError``。
-
-    领域的报错只认它自己的字段名（``batch_size must ...``），这里把报错里出现的覆盖项还原成配置键
-    （``config.behavior.kinds_active_cap``）；一个都认不出（例如几项之间互相矛盾、报错没点名写了的那项）时指到这一组。
-    """
+    """用配置里写了的覆盖项构造一份领域配置；值域只由领域配置校验，拒了就包成指得出配置键的 ``ConfigError``。"""
 
     try:
         return factory(**overrides)
@@ -226,8 +217,6 @@ def _construct_unique_mapping(
     node: MappingNode,
     deep: bool = False,
 ) -> dict[object, object]:
-    """在展平 YAML merge key 后仍拒绝任何重复键。"""
-
     loader.flatten_mapping(node)
     result: dict[object, object] = {}
     for key_node, value_node in node.value:
@@ -248,8 +237,6 @@ def _reject_non_finite_numbers(
     path: str,
     active: set[int] | None = None,
 ) -> None:
-    """拒绝 YAML `.nan` 和无穷值，并防止递归 alias 无限遍历。"""
-
     if isinstance(value, float) and not math.isfinite(value):
         raise ConfigError(f"'{path}' cannot contain a non-finite number")
     if not isinstance(value, Mapping | Sequence) or isinstance(value, str | bytes):

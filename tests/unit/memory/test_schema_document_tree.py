@@ -1,5 +1,3 @@
-"""四类 Schema、规范 Markdown 文档和物理记忆树组合测试。"""
-
 from dataclasses import replace
 from datetime import timedelta
 

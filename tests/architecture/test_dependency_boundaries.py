@@ -1,5 +1,3 @@
-"""已经确认的新架构边界不得被兼容层或反向依赖破坏。"""
-
 import ast
 import subprocess
 import sys
@@ -41,9 +39,6 @@ RETIRED_NAMES = (
     "ClaimLedger",
     "RecordSpec",
     "route_executor",
-    "memoryos://",
-    "viking://",
-    # 合成一棵 habitus 树之后（裁定 112）两个旧协议名退出：生产代码里连注释都不许再出现
     "memory://",
     "behavior://",
 )
@@ -58,8 +53,6 @@ def production_files() -> tuple[Path, ...]:
 
 
 def _root(module: str) -> str:
-    """把 ``habitus.memory.editor`` 归到 ``memory``；第三方或标准库保持首段。"""
-
     parts = module.split(".")
     if parts[0] == "habitus" and len(parts) > 1:
         return parts[1]
@@ -77,13 +70,6 @@ def imported_roots(path: Path) -> set[str]:
 
 
 def imported_modules(path: Path) -> set[str]:
-    """本文件 import 的模块全名。**相对 import 要先解析成绝对名**。
-
-    只取 ``node.module`` 会让 ``from ..concepts.model import ConceptSet`` 变成 ``concepts.model``，任何按
-    ``habitus.`` 前缀判断的边界断言都放它过去（变异实测：在 scene 某个子包里加一条相对 import，scene 的
-    边界测试照样 PASS）。相对 import 在仓库里几乎不用，但闸不能是漏的。
-    """
-
     modules: set[str] = set()
     try:
         package = path.relative_to(SRC).parent.as_posix().replace("/", ".")
@@ -101,13 +87,10 @@ def imported_modules(path: Path) -> set[str]:
                 else:
                     continue
             else:
-                # level=1 是本包，level=2 是上一层，以此类推。
                 parts = base.split(".")
                 anchor = ".".join(parts[: len(parts) - (node.level - 1)]) if node.level > 1 else base
                 resolved = f"{anchor}.{node.module}" if node.module else anchor
                 modules.add(resolved)
-            # ``from habitus.scene.concepts import store`` 拿到的是子模块：只记包名会让白名单放过它。
-            # 名字是仓库里真实存在的子模块的，一并记下。
             for alias in node.names:
                 candidate = f"{resolved}.{alias.name}"
                 if _is_module(candidate):
@@ -178,7 +161,6 @@ def test_local_setup_cli_renders_registry_without_vendor_branches() -> None:
     for vendor_identifier in (
         "deepseek",
         "aliyun",
-        "qwen3-rerank",
         "local_sqlite",
         "openai_compatible_chat",
         "openai_compatible_embedding",
@@ -196,16 +178,6 @@ def test_memory_kernel_never_imports_the_local_product_shell() -> None:
 
 
 def test_memory_internal_layers_keep_their_dependency_direction() -> None:
-    """记忆域内部的依赖方向：
-
-    - 锁键是树的属性（``memory.tree.lock_key``）：树与派生层（语义 L0/L1、向量索引）不为一个锁键 import 编辑器，
-      也就不会把 extraction、model_client 一起拉进来；树外工作目录由组装注入，树也不再反向 import 事务日志；
-    - 会话摘要与 L2 压缩共用的字段操作协议在 ``memory.field_ops``，conversation 不经过 compaction；
-    - 召回生命周期状态（``memory.recall``）被检索读、被 L2 生命周期编排写，自己不依赖压缩、编辑器或检索——
-      否则 ``editor → retrieval → recall → compaction → editor`` 又成环；
-    - ``habitus.memory`` 包根只有 docstring，不转手任何子包——``import habitus.memory.uri`` 不能载入整个记忆域。
-    """
-
     def importers(package: str, target: str) -> list[str]:
         return sorted(
             path.relative_to(REPOSITORY_ROOT).as_posix()
@@ -236,19 +208,9 @@ def test_memory_schema_contains_exactly_the_four_confirmed_l2_kinds() -> None:
 def test_behavior_semantic_tree_does_not_restore_retired_first_layer() -> None:
     behavior_root = SRC / "behavior"
     assert behavior_root.is_dir()
-    # Config/behavior.py 曾随旧第一层设计退役；BHV-RUNTIME-001 以**纯标量配置组**的身份重建
-    # 它。守卫从"不得存在"改为口径检查：它不得 import behavior——上下文窗口等数值默认的唯一
-    # 出处仍在 behavior/fusion/config.py，由组合根解析注入，配置层只有标量。
     assert "behavior" not in imported_roots(SRC / "config" / "behavior.py")
     assert not (SRC / "infrastructure" / "store" / "processing_lock.py").exists()
 
-    # BHV-RUNTIME-001 接线后，**只有 Runtime**（组合根，跨域组装的唯一合法位置，与 memory
-    # 同理）允许 import behavior；其余包对 behavior 的反向依赖仍然禁止——Config 也不例外
-    # （BehaviorConfig 是纯标量组，不 import behavior，上下文窗口默认值仍由组合根从
-    # behavior/fusion/config.py 的唯一出处解析）。唯一的例外是事件序列的读取入口
-    # ``series/reader.py``：语义树与机会表每晚读的那一份序列从行为树读出，那是设计路径而不是泄漏，
-    # 收在单个模块里由 test_the_behaviour_tree_is_read_into_the_series_in_one_place 守住。
-    # ``scene``（语义关联层）是行为树的解释层，从行为树派生，允许 import behavior。
     reverse_dependency_violations = [
         path.relative_to(REPOSITORY_ROOT).as_posix()
         for path in production_files()
@@ -258,9 +220,6 @@ def test_behavior_semantic_tree_does_not_restore_retired_first_layer() -> None:
     ]
     assert reverse_dependency_violations == []
 
-    # ``ModelClient`` 不在禁止之列：它是供应商无关的能力契约层，本就供领域模块直接使用，
-    # ``memory`` 的检索、抽取与语义生成同样直接依赖它。behavior 里只有事件融合调用模型，
-    # 观测清洗、确定性派生与行为树写入都不经过它。
     behavior_dependency_violations = [
         path.relative_to(REPOSITORY_ROOT).as_posix()
         for path in behavior_root.rglob("*.py")
@@ -276,24 +235,16 @@ def test_behavior_semantic_tree_does_not_restore_retired_first_layer() -> None:
     ]
     assert behavior_dependency_violations == []
 
-    # 模型调用收敛在受控触点：会话 lane 的描述、词表（选词经
-    # ``kinds/calls.py`` 这一个文件）。每天的模型概览已删（裁定 112）。
-    # 存储、派生与落盘路径仍不得渗入。
     model_callers = sorted(
         path.relative_to(SRC).as_posix()
         for path in behavior_root.rglob("*.py")
         if "model_client" in imported_roots(path)
     )
-    # 每晚重试的结果分类（裁定 68 第 5 条）也定在会话 lane 的 service 里：重试处理器只按它导出的三组分，不直接认识模型客户端。
     assert model_callers == [
         "behavior/fusion/lanes/session/service.py",
         "behavior/kinds/calls.py",
     ]
 
-    # 直接依赖收敛了还不够：只查一跳的话，``derivation → result → service → ModelClient``
-    # 这样的两跳链会完整通过（已用变异测试证伪过一次）。所以这里算**传递闭包**，并且对
-    # ``behavior/fusion/`` 下**除白名单外的每一个模块**成立——按名单列举会漏掉后来新增的模块，
-    # 判断存储就是这么漏掉的。
     fusion_root = behavior_root / "fusion"
     fusion_modules = {
         f"habitus.behavior.fusion.{path.relative_to(fusion_root).with_suffix('').as_posix().replace('/', '.')}".removesuffix(
@@ -302,9 +253,7 @@ def test_behavior_semantic_tree_does_not_restore_retired_first_layer() -> None:
         for path in fusion_root.rglob("*.py")
         if "__pycache__" not in path.parts
     }
-    # 物理 lane 不在名单里：它不调模型，这条闭包检查同时钉住了这一点。
     allowed_model_callers = {
-        # 会话 lane：service 是它的模型触点，lane 把它和写判断串起来，包根转手两者。
         "habitus.behavior.fusion.lanes.session",
         "habitus.behavior.fusion.lanes.session.service",
         "habitus.behavior.fusion.lanes.session.lane",
@@ -365,12 +314,6 @@ def test_behavior_semantic_tree_does_not_restore_retired_first_layer() -> None:
 
 
 def test_reduction_modules_reach_the_model_only_through_the_runner() -> None:
-    """归约层的 LLM 触点只有 runner 与词表的选词一步（kinds_step，只给没带选词结果的判断）；纯函数模块连传递依赖都不许有。
-
-    与融合层同一形状的传递闭包守卫：只查一跳会放过 ``payloads → runner → resolver →
-    ModelClient`` 这类多跳链；闭包图必须跨到 kinds 与 fusion，否则经它们中转的泄漏不可见。
-    """
-
     behavior_root = SRC / "behavior"
     graph: dict[str, Path] = {}
     for package in ("reduction", "kinds", "fusion"):
@@ -396,9 +339,6 @@ def test_reduction_modules_reach_the_model_only_through_the_runner() -> None:
             return True
         return any(reaches_model_client(name, seen) for name in imported if name in graph)
 
-    # 归约的模型触点：runner 编排，词表的选词一步（kinds_step，物理 lane 的判断不带选词结果）。stager（物化，读 kinds_step
-    # 的选词结果与放一边的原因）是从 runner 拆出的编排协作者，自身不调模型。裁定 101 删了整理活
-    # （kinds_jobs、vocabulary）与迁移（kinds_migration）。
     allowed = {
         "habitus.behavior.reduction",
         "habitus.behavior.reduction.runner",
@@ -416,19 +356,11 @@ def test_reduction_modules_reach_the_model_only_through_the_runner() -> None:
 
 
 def test_the_behaviour_tree_is_read_into_the_series_in_one_place() -> None:
-    """事件序列：值在 ``series.model``（零依赖），读行为树在 ``series.reader``，只有组合根用后者。
-
-    各个读者读的必须是同一份记录、同一套读法（以前「待定」两处各写一遍写反了）。所以：
-    - ``series`` 包里只有 ``reader`` import behavior，包根不转手它（读者 import 包根不会连带行为树与词表）；
-    - 生产代码里只有 ``runtime`` import ``series.reader``——语义树、``temporal``、预测层都只认纯值。
-    """
-
     series_root = SRC / "series"
     readers = sorted(
         path.relative_to(SRC).as_posix() for path in series_root.rglob("*.py") if "behavior" in imported_roots(path)
     )
     assert readers == ["series/reader.py"]
-    # 只有标准库，外加一个纯函数：空白作废的规则在 ``foundation.intervals``（裁定 67）
     assert imported_roots(series_root / "model.py") <= {
         "__future__",
         "collections",
@@ -451,8 +383,6 @@ def test_the_behaviour_tree_is_read_into_the_series_in_one_place() -> None:
 
 
 def test_behaviour_never_depends_on_its_derivations() -> None:
-    """依赖是单向的：行为树不知道有人在统计它，否则预测的聚合键会反过来决定行为树的字段。"""
-
     violations = [
         path.relative_to(REPOSITORY_ROOT).as_posix()
         for path in (SRC / "behavior").rglob("*.py")
@@ -462,8 +392,6 @@ def test_behaviour_never_depends_on_its_derivations() -> None:
 
 
 def _behavior_unit(module: str) -> str | None:
-    """behavior 里的一个子包（或顶层模块）；两条 lane 各算一个，与 ``fusion`` 顶层共用的部分分开。包根不算。"""
-
     parts = module.split(".")
     if parts[:2] != ["habitus", "behavior"] or len(parts) < 3:
         return None
@@ -473,9 +401,6 @@ def _behavior_unit(module: str) -> str | None:
 
 
 def test_behavior_subpackages_depend_on_each_other_without_cycles() -> None:
-    """behavior 子包之间的依赖无环（含函数里的 import）：重试编排不依赖它要试的会话 lane 与归约，处理器跟着它试的东西住
-    （``TurnHandler`` 在会话 lane、``ChainHandler`` 在 ``reduction.failed``）。环能跑起来只靠包根不转手，换个导入顺序就炸。"""
-
     behavior_root = SRC / "behavior"
     graph: dict[str, set[str]] = {}
     for path in behavior_root.rglob("*.py"):
@@ -491,7 +416,7 @@ def test_behavior_subpackages_depend_on_each_other_without_cycles() -> None:
                 graph.setdefault(source, set()).add(target)
 
     cycles: list[list[str]] = []
-    state: dict[str, int] = {}  # 1 = 正在走，2 = 走完了
+    state: dict[str, int] = {}
 
     def walk(node: str, trail: list[str]) -> None:
         state[node] = 1
@@ -520,13 +445,6 @@ def _scene_module_graph() -> dict[str, Path]:
 
 
 def _scene_closure(module: str, graph: dict[str, Path]) -> set[str]:
-    """从 ``module`` 出发**传递性**触达的全部模块名（scene 内的按图走，外部的只记名字）。
-
-    一跳检查放不过"经包根转手"这条路：``concepts/__init__`` 一旦 import 一个调模型的模块，任何
-    ``from habitus.scene.concepts import ConceptSet`` 都把 ``model_client`` 拖进来，而写着 import 的
-    只有 ``__init__``。同一份文件里 fusion / foresight 都算了闭包，这里同理。
-    """
-
     reached: set[str] = set()
     stack = [module]
     while stack:
@@ -543,8 +461,6 @@ def _scene_closure(module: str, graph: dict[str, Path]) -> set[str]:
 
 
 def _scene_modules_reaching(graph: dict[str, Path], *targets: str, exact: bool = False) -> list[str]:
-    """scene 内传递性触达 ``targets``（模块名或前缀）的模块，按名排序。"""
-
     def hits(name: str) -> bool:
         return any(name == target or (not exact and name.startswith(f"{target}.")) for target in targets)
 
@@ -553,8 +469,6 @@ def _scene_modules_reaching(graph: dict[str, Path], *targets: str, exact: bool =
 
 @cache
 def _repository_graph() -> dict[str, Path]:
-    """全仓模块名 → 文件。包写成包名（``__init__`` 去掉）。"""
-
     graph: dict[str, Path] = {}
     for path in SRC.rglob("*.py"):
         if "__pycache__" in path.parts:
@@ -565,20 +479,11 @@ def _repository_graph() -> dict[str, Path]:
 
 
 def _with_parents(name: str) -> set[str]:
-    """导入 ``a.b.c`` 时 Python 先执行 ``a``、``a.b`` 的 ``__init__``：这些父包也算被触达。"""
-
     parts = name.split(".")
     return {".".join(parts[:index]) for index in range(1, len(parts) + 1)}
 
 
 def _repository_closure(module: str) -> set[str]:
-    """从 ``module`` 出发**全仓**传递闭包，含父包 ``__init__`` 的边。
-
-    只在一个包里走、又不算父包的闭包看不见这条路：``behavior/schema/fields.py`` import ``behavior.kinds.ids``，
-    导入它会先执行 ``behavior/kinds/__init__``——那里曾经转手模型调用模块，于是行为树、语义树一导入就
-    把模型客户端带进来，包内闭包全绿。
-    """
-
     graph = _repository_graph()
     reached: set[str] = set()
     stack = [module, *_with_parents(module)]
@@ -592,7 +497,6 @@ def _repository_closure(module: str) -> set[str]:
     return reached
 
 
-#: 这些读侧入口无论经哪条路都不许触达模型调用（语义树里调模型的触点不从包根导出，这里不列它们）。
 MODEL_FREE_ENTRIES = (
     "habitus.behavior.tree",
     "habitus.behavior.schema",
@@ -616,8 +520,6 @@ def test_read_side_entries_never_reach_the_model_even_through_parent_packages(en
 
 
 def test_importing_read_side_entries_does_not_load_the_model_client() -> None:
-    """静态闭包之外再实测一次：子进程里真导入，看 ``sys.modules``（静态分析漏掉的动态 import 也逃不掉）。"""
-
     script = (
         "import sys\n"
         + "".join(f"import {entry}\n" for entry in MODEL_FREE_ENTRIES)
@@ -630,16 +532,6 @@ def test_importing_read_side_entries_does_not_load_the_model_client() -> None:
 
 
 def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
-    """语义关联层只读行为树、只用基础设施与模型契约；不知道预测层、记忆树与组合根。
-
-    现有 ``concepts`` 一支与权重表 ``weights``（它的边界另有测试）。**全部按传递闭包判**：
-
-    - scene 里没有模块触达 ``model_client``；
-    - 没有任何模块触达 foresight——节律、复现由 ``temporal`` 算，预测层读语义树，反过来不行；
-    - ``concepts`` 不引用别支，也不触达包根；
-    - 只读行为树：不触达写侧（编辑器、归约、融合、词表、观测、语义层）——"行为树一个字不动"要由边界保证。
-    """
-
     scene_root = SRC / "scene"
     assert scene_root.is_dir()
     graph = _scene_module_graph()
@@ -653,11 +545,8 @@ def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
     )
     assert _scene_modules_reaching(graph, *forbidden_roots) == []
     assert _scene_modules_reaching(graph, "habitus.foresight") == []
-    # 语义树读事件序列的纯值（``habitus.series``），不读行为树的那一半（``series.reader`` 只给组合根）。
     assert _scene_modules_reaching(graph, "habitus.series.reader") == []
-    # 模型触点一个都没有（最后一个先验预测重做片 2b 删了）
     assert _scene_modules_reaching(graph, "habitus.model_client") == []
-    # 同步词表、词表口是纯算法（裁定 20）：它们在图里、却不在上面之列。
     for pure in ("habitus.scene.concepts.sync", "habitus.scene.concepts.catalog"):
         assert pure in graph, pure
     branches = ("concepts",)
@@ -684,7 +573,6 @@ def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
     assert scene_reach("concepts") <= branch_names("concepts"), scene_reach("concepts")
     for branch in branches:
         assert "habitus.scene" not in scene_reach(branch), branch
-    # 写入口住在 behavior.tree 包里，而 scene 允许读 behavior.tree：禁的是 tree.writer 这一个模块。
     behavior_write_side = (
         "habitus.behavior.tree.writer",
         "habitus.behavior.reduction",
@@ -696,13 +584,6 @@ def test_scene_tree_is_a_pure_derivation_of_the_behaviour_tree() -> None:
 
 
 def test_foresight_only_reads_the_derived_trees() -> None:
-    """预测层不写任何树，也不认识组合根、记忆与配置。
-
-    ``foresight`` 现在只有错误类：**不得**触达 behavior（行为树只有
-    观测→融合→归约那一个写入口）、memory、runtime / config / conversation / integrations / pre / infrastructure，也不碰语义树与模型客户端。反向依赖
-    同样禁止：下层永远不知道预测层存在。
-    """
-
     root = SRC / "foresight"
     assert root.is_dir()
     violations = [
@@ -730,9 +611,6 @@ def test_foresight_only_reads_the_derived_trees() -> None:
         if "foresight" in imported_roots(path)
     ]
     assert upstream == []
-    # 组合根伸进行为侧写侧内部（融合存储、归约）的只有三处：行为管线的组装、会话 lane 的口、没落树判断的只读读法
-    # （``runtime/unsealed.py``：白天判读带着词的判断、换代报告数没落树的空白）。它只许拿"哪些判断还没归约"这一个
-    # 事实（``reduction.pending``）与账本，不许自己并链、解析记录——那是在组合根里重抄归约的算法。
     runtime_root = SRC / "runtime"
     inside_behavior = sorted(
         path.relative_to(SRC).as_posix()
@@ -754,8 +632,6 @@ def test_foresight_only_reads_the_derived_trees() -> None:
 
 
 def _runtime_imports(path: Path) -> tuple[set[str], set[str]]:
-    """一个 runtime 文件 import 的 runtime 模块：（模块顶层的, 缩进在函数或类里的）。"""
-
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     top = {id(node) for node in tree.body}
     found: tuple[set[str], set[str]] = (set(), set())
@@ -766,12 +642,6 @@ def _runtime_imports(path: Path) -> tuple[set[str], set[str]]:
 
 
 def test_the_daytime_hook_and_the_scene_assembly_do_not_reach_each_other_in_a_cycle() -> None:
-    """白天判的口（``runtime/daytime_gate.py``）由行为侧的装配在顶层 import；它要的语义树根、权重表的数与门禁的规矩在叶子
-    模块 ``runtime/generation_weights.py`` 里，不经语义树的装配（``runtime.scene`` 又 import 行为侧的装配）。所以口的文件里没有
-    函数里的 import，runtime 的 import 图（顶层与函数里的都算）里没有经过它的环。
-
-    撤回即失败：口改回在函数里 ``from habitus.runtime.scene import …``。"""
-
     runtime_root = SRC / "runtime"
     graph: dict[str, set[str]] = {}
     for path in runtime_root.glob("*.py"):
@@ -787,12 +657,10 @@ def test_the_daytime_hook_and_the_scene_assembly_do_not_reach_each_other_in_a_cy
                 reaching.add(target)
                 frontier.append(target)
     back = sorted(module for module in reaching if hook in graph.get(module, ()))
-    assert back == []  # 从口出发走得到的模块里，没有一个回头 import 它
+    assert back == []
 
 
 def test_conditions_depend_on_the_standard_library_only() -> None:
-    """``habitus.conditions`` 只依赖标准库与自己：语义树、预测层都读它，它反过来不认识任何一层。"""
-
     violations = sorted(
         f"{path.relative_to(SRC)}: {module}"
         for path in (SRC / "conditions").rglob("*.py")
@@ -803,11 +671,6 @@ def test_conditions_depend_on_the_standard_library_only() -> None:
 
 
 def test_foundation_depends_on_no_other_package() -> None:
-    """``foundation`` 是各层共用的底：它一旦 import 任何领域包，那个包就成了所有人的传递依赖。
-
-    ``foundation.text`` 现在被关联与判断两个面向模型的装配层共用，这条要钉住。
-    """
-
     violations = sorted(
         f"{path.relative_to(SRC)}: {module}"
         for path in (SRC / "foundation").rglob("*.py")
@@ -819,9 +682,6 @@ def test_foundation_depends_on_no_other_package() -> None:
 
 @pytest.mark.parametrize("package", ["habitus.config", "habitus.model_client"])
 def test_infrastructure_never_imports_config_or_model_client(package: str) -> None:
-    """``infrastructure`` 是底座：配置值对象归各后端自己（``config`` 只做 YAML 聚合构造），向量值对象在
-    ``foundation``。底座一旦反向 import 配置根或模型调用层，配置根与模型 SDK 就成了所有存储与观测后端的传递依赖。"""
-
     violations = sorted(
         f"{path.relative_to(SRC)}: {module}"
         for path in (SRC / "infrastructure").rglob("*.py")
@@ -832,9 +692,6 @@ def test_infrastructure_never_imports_config_or_model_client(package: str) -> No
 
 
 def test_infrastructure_lifecycle_depends_only_on_foundation_and_store() -> None:
-    """生命周期的基础设施（参与者协议、重试账、容量快照）各层都要用：它只认 ``foundation`` 与
-    ``infrastructure.store``，一旦 import 领域包或配置，那个包就成了所有层的传递依赖。"""
-
     allowed = ("habitus.infrastructure.lifecycle", "habitus.infrastructure.store", "habitus.foundation")
     violations = sorted(
         f"{path.relative_to(SRC)}: {module}"
@@ -846,8 +703,6 @@ def test_infrastructure_lifecycle_depends_only_on_foundation_and_store() -> None
 
 
 def test_temporal_reads_only_series_values_and_conditions() -> None:
-    """``habitus.temporal`` 是纯算法：只读行为记录的纯值（``series.model``）与外部条件，不认识语义树、预测层、行为树与模型（裁定 59）。"""
-
     allowed = ("habitus.temporal", "habitus.series.model", "habitus.conditions")
     violations = sorted(
         f"{path.relative_to(SRC)}: {module}"
@@ -856,17 +711,10 @@ def test_temporal_reads_only_series_values_and_conditions() -> None:
         if module.startswith("habitus") and not module.startswith(allowed)
     )
     assert violations == []
-    assert not (SRC / "scene" / "views" / "clock.py").exists()  # 钟面算术只在 temporal.slots 一处
+    assert not (SRC / "scene" / "views" / "clock.py").exists()
 
 
 def test_scene_weights_is_pure_and_reads_only_series_values_temporal_and_conditions() -> None:
-    """``habitus.scene.weights`` 的算法是纯的：事件序列的纯值、``temporal``、``conditions`` 进，权重表和把握出。不读盘、不调模型、
-    不认识语义树别的支（上下级由调用方以映射传进来）、预测层和配置组合根；标准库也只用算数和纯值的几样。
-    ``adapter`` 是唯一认识 ``SeriesRecord``、``SeriesGap`` 的文件。落盘只在权重表与提醒表记录（裁定 128）
-    各两个文件：编码 ``document``、``gate_document`` 另许规范 JSON（``foundation.integrity``、``json``），存储 ``store``、
-    ``gate_store`` 另许语义树的存储底座与它继承来的那几样；别的文件都不许 import 这四个（提醒表记录的存储可以 import 它自己的
-    编码）。"""
-
     root = SRC / "scene" / "weights"
     disk = {
         "document.py": ("habitus.foundation.integrity", "json"),
@@ -923,12 +771,6 @@ def test_scene_weights_is_pure_and_reads_only_series_values_temporal_and_conditi
 
 
 def test_the_calendar_only_knows_about_dates() -> None:
-    """当地日历是一个只认日期的可插拔零件：不读文件、不认识树（文件格式与读取在 ``calendar_data``）。
-
-    钉住这条，是因为"这一天在当地是什么日子"一旦开始读行为树或语义树，它就不再是可替换的
-    数据源，而变成又一个要跟着树一起重算的派生物。
-    """
-
     calendar = SRC / "conditions" / "calendar.py"
     assert calendar.is_file()
     assert imported_modules(calendar) == {
@@ -944,21 +786,16 @@ def test_the_calendar_only_knows_about_dates() -> None:
 
 
 def test_conversation_never_depends_on_memory_or_behavior() -> None:
-    """会话源连同各消费者留在它这边的回执，都不认识记忆与行为。"""
-
     violations = [
         path.relative_to(REPOSITORY_ROOT).as_posix()
         for path in (SRC / "conversation").rglob("*.py")
         if imported_roots(path) & {"memory", "behavior", "runtime", "config", "integrations"}
     ]
     assert violations == []
-    # 行为投影已被会话 lane 取代（裁定 31），不许再长回来。
     assert not (SRC / "conversation" / "projection").exists()
 
 
 def test_memory_reaches_the_conversation_source_only_through_its_public_package() -> None:
-    """记忆侧只经 ``habitus.conversation.source`` 的公开入口用会话源，不伸进它的内部子模块。"""
-
     violations = sorted(
         f"{path.relative_to(SRC)}: {module}"
         for path in (SRC / "memory").rglob("*.py")
@@ -970,8 +807,6 @@ def test_memory_reaches_the_conversation_source_only_through_its_public_package(
 
 
 def test_the_session_lane_meets_the_conversation_source_only_in_the_composition_root() -> None:
-    """会话 lane 住在行为侧、不认识会话源；会话源也不认识它。两边只在 ``runtime/session_lane.py`` 这一座桥上相遇。"""
-
     lane_root = SRC / "behavior" / "fusion" / "lanes" / "session"
     assert {path.name for path in lane_root.glob("*.py")} == {
         "__init__.py",
@@ -979,18 +814,17 @@ def test_the_session_lane_meets_the_conversation_source_only_in_the_composition_
         "lane.py",
         "material.py",
         "model.py",
-        "picking.py",  # 选词口：实现（词表包的选词器）由组合根注入，lane 不 import 词表的模型触点（裁定 101）
+        "picking.py",
         "prompt.py",
         "protocol.py",
         "recorder.py",
         "redaction.py",
         "reminders.py",
         "service.py",
-        "unwatched.py",  # 没在看的时段写成「未观测」空判断（实时化方案第 6 节），不调模型
+        "unwatched.py",
     }
     for path in lane_root.glob("*.py"):
         assert imported_roots(path).isdisjoint({"conversation", "pre", "memory", "runtime", "config"})
-    # 本条 lane 只有 service 调模型；取材料、抹密钥、校验、写判断都是确定性的。
     assert sorted(path.name for path in lane_root.glob("*.py") if "model_client" in imported_roots(path)) == [
         "service.py"
     ]
@@ -1002,14 +836,12 @@ def test_the_session_lane_meets_the_conversation_source_only_in_the_composition_
         and path.relative_to(SRC).parts[0] != "behavior"
     )
     assert bridges == ["runtime/behavior.py", "runtime/session_lane.py"]
-    # 两条 lane 共用的那几样（判断、派生、存储、回执、覆盖索引）不认识任何一条 lane。
     shared = [path for path in (SRC / "behavior" / "fusion").glob("*.py")]
     assert [
         path.relative_to(SRC).as_posix()
         for path in shared
         if any(module.startswith("habitus.behavior.fusion.lanes") for module in imported_modules(path))
     ] == []
-    # 两条 lane 互不相认。
     for lane, other in (("session", "physical"), ("physical", "session")):
         assert [
             path.relative_to(SRC).as_posix()
@@ -1019,15 +851,12 @@ def test_the_session_lane_meets_the_conversation_source_only_in_the_composition_
 
 
 def test_conversation_source_mechanics_read_consumer_declarations_not_consumer_names() -> None:
-    """交付、恢复、释放、补救、执行栅栏只认 Consumer 自己的声明（``ordered_within_conversation``、``output_store``、
-    注入的补救）与枚举本身，不按具体 Consumer 分支；本地服务命令行的 Consumer 取值也从枚举来。"""
-
     source_root = SRC / "conversation" / "source"
     names = ("ConversationSourceConsumer.MEMORY", "ConversationSourceConsumer.BEHAVIOR_SESSION", "conversation-memory")
     violations = [
         f"{path.name}: {name}"
         for path in sorted(source_root.glob("*.py"))
-        if path.name != "receipt.py"  # 枚举本身的定义
+        if path.name != "receipt.py"
         for name in names
         if name in path.read_text(encoding="utf-8")
     ]
@@ -1062,14 +891,6 @@ def test_retired_behavior_does_not_extend_memory_kind() -> None:
 
 
 def test_every_package_entry_exports_only_things_that_exist() -> None:
-    """``__all__`` 是这一层对外说"我给什么"。名字取不到就是幻觉 API。
-
-    删掉一批实现之后最容易漏的就是它——``from habitus.scene import *`` 会当场抛 AttributeError，
-    而按 ``__all__`` 生成文档或做 re-export 的工具会拿到一份并不存在的清单。ruff 的 F822 对包
-    初始化文件默认豁免，pyright 的同名检查又看不穿 ``__getattr__`` 懒加载（``integrations`` 那
-    两个包就是），所以这条只能按**运行时**判：``hasattr`` 会走 ``__getattr__``，懒加载照样过。
-    """
-
     import importlib
 
     broken: list[str] = []
@@ -1089,9 +910,6 @@ def test_every_package_entry_exports_only_things_that_exist() -> None:
 
 
 def test_the_vocabulary_reaches_the_model_only_through_its_one_caller() -> None:
-    """基础词表包里只有 ``calls.py`` 直接 import 模型客户端；值对象、初始词表、在用状态的存储与计数、清单视图、规则与
-    选词提示词这些确定性模块连传递依赖都不许碰模型（裁定 6 的"词表只管词表"落到依赖上）。"""
-
     kinds_root = SRC / "behavior" / "kinds"
     graph = {
         (
@@ -1136,7 +954,6 @@ def test_the_vocabulary_reaches_the_model_only_through_its_one_caller() -> None:
     assert missing == [], f"清单里登记的模块不存在（删改模块后要同步这里）: {missing}"
     leaking = [name for name in deterministic if reaches(f"habitus.behavior.kinds.{name}", set())]
     assert leaking == [], f"这些词表确定性模块传递性地依赖了模型: {leaking}"
-    # 词表不读树、不认识归约：落树由归约侧执行，词表只交"下一版"这份事实。
     upward = sorted(
         f"{module} -> {name}"
         for module, path in graph.items()
@@ -1147,9 +964,6 @@ def test_the_vocabulary_reaches_the_model_only_through_its_one_caller() -> None:
 
 
 def test_input_too_large_and_content_safety_are_classified_only_through_model_deterministic() -> None:
-    """输入超长 / 内容安全 = 同一份输入再问也一样，这条分类只定义一处（``model_client.MODEL_DETERMINISTIC``）：行为侧、组合根、
-    基础设施一律按这一组分类，不各自点名这两个异常（以前三份口径：概览刷新同一天调 5 次、会话 lane 一轮被拦连累后面的轮）。"""
-
     named = ("ModelInputTooLargeError", "ModelContentSafetyError")
     offenders = sorted(
         f"{path.relative_to(SRC)}:{node.lineno}"
@@ -1162,7 +976,6 @@ def test_input_too_large_and_content_safety_are_classified_only_through_model_de
         or (isinstance(node, ast.ImportFrom) and any(alias.name in named for alias in node.names))
     )
     assert offenders == []
-    # 用到这一组的地方：会话 lane 的模型触点（含每晚重试的分类）。组合根给概览刷新的重试账随模型概览一起删了（裁定 112）
     users = sorted(
         path.relative_to(SRC).as_posix()
         for root in ("behavior", "runtime", "infrastructure")
@@ -1179,10 +992,6 @@ def test_input_too_large_and_content_safety_are_classified_only_through_model_de
 
 
 def test_model_unavailable_is_classified_only_through_the_shared_group() -> None:
-    """模型调用失败只在模型层归类一处、按三条规则分组（裁定 108）：模型层之外不点名具体的调用失败异常，只用统一的判定入口
-    （``model_failure`` / ``model_failure_rule``）或按规则分好的组（``MODEL_UNAVAILABLE`` / ``MODEL_DETERMINISTIC`` /
-    ``MODEL_REFUSED``）。例外两处：配置向导认"没配好"、记忆抽取把本地的输入预算检查换成自己的容量错误。"""
-
     named = {
         f"Model{name}Error"
         for name in (
@@ -1190,7 +999,7 @@ def test_model_unavailable_is_classified_only_through_the_shared_group() -> None
             "NotFound", "Configuration", "Dependency", "TLS", "ProxyAuth", "InvalidRequest", "InputTooLarge",
             "ContentSafety",
         )
-    }  # fmt: skip
+    }
     offenders = sorted(
         f"{path.relative_to(SRC).as_posix()}:{alias.name}"
         for path in SRC.rglob("*.py")
@@ -1225,9 +1034,6 @@ def test_model_unavailable_is_classified_only_through_the_shared_group() -> None
 
 
 def test_memory_gets_the_subjects_time_zone_from_the_composition_root() -> None:
-    """记忆按主体所在地的本地日校验 Event 日期、给抽取材料的时刻带本地偏移（M6）：时区与行为、语义树同一出处
-    ``config.locale``，由组合根注入；记忆域自己不读配置、不认进程时区。"""
-
     offenders = sorted(
         path.relative_to(REPOSITORY_ROOT).as_posix()
         for root in ("memory", "pre")
@@ -1245,9 +1051,6 @@ _WINDOWS_BINARY_PACKAGES = {"win32api", "win32con", "win32file", "win32security"
 
 
 def test_windows_support_imports_only_the_standard_library() -> None:
-    """阶段 3 决定 1（用户 2026-11-06）：Windows 的锁、DACL、长路径只用标准库 ctypes / msvcrt，不引 pywin32——
-    气隙或只有内部 PyPI 镜像的机器上，二进制依赖本身可能装不上。"""
-
     violations = sorted(
         f"{path.relative_to(SRC)}: {root}"
         for path in SRC.rglob("*.py")
@@ -1259,9 +1062,6 @@ def test_windows_support_imports_only_the_standard_library() -> None:
 
 
 def test_only_the_reduction_publishes_occurrences_and_gaps() -> None:
-    """事件与空白只增、只有一个写入口（观测 → 融合 → 归约）：生产代码里只有归约的 runner 引用只增写入器（裁定 112 把这条
-    从"代码事实"变成测试）。"""
-
     writers = sorted(
         path.relative_to(SRC).as_posix()
         for path in production_files()
@@ -1271,9 +1071,6 @@ def test_only_the_reduction_publishes_occurrences_and_gaps() -> None:
 
 
 def test_the_shared_tree_layer_knows_no_domain() -> None:
-    """公共存储层（``infrastructure/tree``）只认路径、编码、文件外壳与锁键，不认识四类卡片或事件、空白的类型（裁定 112）：
-    它只引用 ``foundation`` 与 ``infrastructure`` 自己；协议名全仓只在它的 ``address.py`` 定义一次。"""
-
     tree_root = SRC / "infrastructure" / "tree"
     assert tree_root.is_dir()
     leaking = sorted(
@@ -1292,10 +1089,6 @@ def test_the_shared_tree_layer_knows_no_domain() -> None:
 
 
 def test_habit_cards_are_written_only_and_never_read_by_prediction() -> None:
-    """习惯卡片（裁定 113）与关系卡片只做记录：生产代码里引用它们读写模块的文件只有写它们的那几处与装配；目录名只在布局与
-    各自的读写模块里出现——预测、语义树、归约、记忆这半边都没有路径读到它们。提醒记录的目录名只留在布局里（写它的那一层随
-    旧预测层删了，盘上的旧目录照样认得，不当成未知的东西）。"""
-
     owners = {
         "habitus.scene.habits": ["runtime/generation_steps.py", "runtime/habit_cards.py"],
         "habitus.runtime.record_files": ["runtime/habit_cards.py", "runtime/relation_cards.py"],

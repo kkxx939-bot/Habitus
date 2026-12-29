@@ -1,14 +1,4 @@
-"""把上游的一段行为、一段没在看的时间写成判断记录（确定性，不调模型）。
-
-一段行为一条判断，不带任何续接关系；一段没在看的时间一条 behavior 为空的判断，归约把它落成「未观测」的空白。
-落盘序列与"写到一半"的认法与会话 lane 共用（``fusion/writing.py``），之后由同一个归约封口落树。
-
-每个单位留两条凭据观测（开始、结束），判断的开始与最后所见由它们派生；时刻保留上游给的本地偏移，不折到本机时区
-（人在外地时，行为算在它发生地的那一天、那个钟点）。
-
-收过的单位记在一份小账上（``ledger``）：同一段再送一遍认得出来、不重复写；同一个编号换了内容（上游改判）不收。
-写的顺序是 凭据 → 判断 → 回执 → 覆盖记录 → 小账：小账最后落，它在就说明这个单位完整写完了。
-"""
+"""把上游的一段行为、一段没在看的时间写成判断记录（确定性，不调模型）。"""
 
 from __future__ import annotations
 
@@ -84,8 +74,6 @@ class CoveredUnits:
 
 @dataclass(frozen=True)
 class _Unit:
-    """要写的一个单位：一段行为或一段没在看的时间。"""
-
     device: str
     key: str  # 在小账上的编号
     what: str  # 写进凭据的一句说明
@@ -273,8 +261,6 @@ class PhysicalSegmentRecorder:
         return text[: self.config.max_summary_chars]
 
     def _evidence(self, unit: _Unit) -> tuple[BehaviorObservation, BehaviorObservation]:
-        """一个单位的两条凭据：开始、结束。两条都在结束时才可用（上游只送已经结束的）。"""
-
         def mark(occurred_at: datetime, edge: str) -> BehaviorObservation:
             return BehaviorObservation.create(
                 observer_id=physical_observer(unit.device),

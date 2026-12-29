@@ -1,5 +1,3 @@
-"""受控 ReAct、Retrieval Grader 和候选解析的严格契约测试。"""
-
 import pytest
 
 from habitus.memory.editor import (
@@ -239,9 +237,7 @@ def test_workspace_active_prompt_keeps_scope_guards_without_aggressive_m2v3_list
     builder = MemoryExtractionPromptBuilder(MemoryExtractionConfig(), zone=UTC)
     request = builder.candidate_request(segment(), None, active_workspace="/repos/demo")
     system_prompt = request.messages[0].content
-    # 已回退无单变量实证支撑的 M2-V3 积极工程习惯提取列表
     assert "本仓专属的长期工程习惯、构建/测试/CI 命令" not in system_prompt
-    # 完整保留全部已验证有效的 scope 分类、防兄弟仓抢注、防提权与防工具污染守卫
     assert "workspace_context.scope_tag" in system_prompt
     assert "严禁抢注兄弟仓实体" in system_prompt
     assert "严禁把已有 workspace:* 卡片放宽为 global" in system_prompt

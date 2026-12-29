@@ -171,7 +171,7 @@ class MemoryWorker:
                     await self._wait(self.config.poll_interval_seconds)
                     continue
                 except MemoryJobExecutionError as exc:
-                    # 判了失败也不停：FAILED 是终态，后面的任务照常往下做（裁定 111）；自动重试的排回队列等退避
+                    # 判了失败也不停：FAILED 是终态，后面的任务照常往下做；自动重试的排回队列等退避
                     if exc.job is not None and exc.job.status is MemoryJobStatus.FAILED:
                         self._last_error = exc
                         self._observe(

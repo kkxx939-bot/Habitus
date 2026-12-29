@@ -1,5 +1,3 @@
-"""重建后行为树测试共用的规范载荷。"""
-
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
@@ -27,8 +25,6 @@ def local(hour: int, minute: int, second: int = 0) -> datetime:
 
 
 def occurrence_payload(**overrides: Any) -> dict[str, Any]:
-    """一条"洗手"occurrence 的完整规范载荷；按需覆盖单项。"""
-
     payload: dict[str, Any] = {
         "occurred_on": DAY,
         "name": "洗了手",
@@ -67,8 +63,6 @@ def occurrence_payload(**overrides: Any) -> dict[str, Any]:
 
 
 def action_segment_payload(**overrides: Any) -> dict[str, Any]:
-    """无目标动作段：goal 空、basis 空，照常进树。"""
-
     payload = occurrence_payload(
         name="起身走开",
         kind_token=kind_id("起身走开"),

@@ -1,16 +1,4 @@
-"""跨会话同任务线程判同（D2-v2，两段解耦；裁定 132 修订 ④）。
-
-第一段是现行选词（``pick-v4``，提示词不动）；第二段只在三道硬门都过时问一次判同器：
-
-- Gate A（真首轮）：这一轮是会话的第一轮，这场对话里之前没有轮，【最近的记录】里也没有这场对话的；
-- Gate B（工作区）：这一轮有规范工作区（组合根按宿主给的目录归一，泛目录不算）；
-- Gate C（候选线程）：同一本地日、同一工作区、词换算后完全相同、上次做完早于这一轮开口且不超过时间窗、创始轮确实已经
-  记成（在这一轮读到的全部最近记录里）的别的会话的线程。
-
-``shadow`` 只在这一轮记成之后判、只写审计，不改选词结果、不绑定会话；``active`` 在收词之前判，挂上了就答「续话」、指向线程的
-词，不再收词（不碰词表状态）。判同器出任何错都只记审计，第一段的词照用。线程变更按轮暂存，这一轮记成后才生效。
-模型只经 ``KindModelCaller`` 调。
-"""
+"""跨会话同任务线程判同（两段解耦）。"""
 
 from __future__ import annotations
 
@@ -374,8 +362,6 @@ class CrossSessionJudge:
         )  # fmt: skip
 
     async def _judge(self, task: ShadowTask) -> CrossSessionAudit:
-        """被门挡下的直接记审计；否则问一次判同器。出任何错都记 ``error``，不往外抛。"""
-
         audit = CrossSessionAudit(
             self.mode, task.turn_id, task.conversation, task.at, task.workspace, task.word_token,
             task.gate_outcome or "rejected", False, None, None, len(task.candidates), task.same_ws_other_word_count, "",

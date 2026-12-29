@@ -1,5 +1,3 @@
-"""会话中断时的收尾（裁定 107 第 2 条）：没有结果的工具调用补终态结果，没有最终回复的轮补一条说明中断的最终回复。"""
-
 from __future__ import annotations
 
 from datetime import timedelta
@@ -58,8 +56,6 @@ def test_unanswered_calls_get_failed_terminal_results_then_a_closing_reply() -> 
 
 
 def test_after_closing_the_live_is_complete_turns_and_seals_on_the_existing_flush_path() -> None:
-    """收尾之后走现有路径：flush 规划认得出每一轮都闭合了，整段在轮尾结束，调用和结果在同一段里。"""
-
     live = (*closed_turn(start_sequence=0), message(2, ConversationMessageRole.PROMPT, "跑一下"), _call(3, "call-a"))
     closing = interruption_messages(ConversationBatch("c", live), at=AT)
     whole = ConversationBatch("c", (*live, *closing))

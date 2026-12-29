@@ -1,5 +1,3 @@
-"""Archive 退休清单各相位的安全门与放弃分支：原文按段到期各自释放（阶段 3 裁定），退休只确认覆盖范围里一段原文都不剩。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -23,8 +21,6 @@ from tests.unit.workflow.test_lifecycle_manager import commit_job, lifecycle_man
 
 
 def _prepared_retirement(tmp_path: Path, *, committed: bool = False):
-    """两份 Range、一份 Archive 覆盖四份 History，并为 Archive 准备好退休清单。"""
-
     use_store = SQLiteConversationSummaryUseStore(tmp_path / "workflow" / "summary-use.sqlite3")
     manager = lifecycle_manager(tmp_path, compaction_enabled=False, use_store=use_store)
     address = ConversationAddress("conversation-1", date(2026, 7, 1))
@@ -76,8 +72,6 @@ def _prepared_retirement(tmp_path: Path, *, committed: bool = False):
 
 
 def test_claimed_retirement_waits_while_history_in_its_range_is_retained(tmp_path: Path) -> None:
-    """认领后确认覆盖范围里的原文都已释放；记忆任务还没到终态、原文还在时停在 RETIRING（已认领），原文原样保留。"""
-
     manager, use_store, address, archive, _manifest = _prepared_retirement(tmp_path)
     history = manager.journal.list_history(address)
 
@@ -108,8 +102,6 @@ def test_retirement_is_abandoned_when_archive_use_changed_after_prepare(tmp_path
 
 
 def test_retirement_finishes_after_history_expired_then_expired_jobs_are_cleaned(tmp_path: Path) -> None:
-    """任务到终态满 10 天：同一次维护先按段释放原文，再推进退休删掉整条摘要链；任务再过保留期删掉。"""
-
     manager, use_store, address, archive, _manifest = _prepared_retirement(tmp_path, committed=True)
     reference = summary_reference(address, archive)
 
@@ -129,8 +121,6 @@ def test_retirement_finishes_after_history_expired_then_expired_jobs_are_cleaned
 
 
 def test_archive_with_retained_history_is_not_marked_or_claimed(tmp_path: Path) -> None:
-    """覆盖范围里还有没到期的原文：Archive 不进退休候选，免得认领后卡住这个会话的压缩。"""
-
     manager, use_store, address, archive, manifest = _prepared_retirement(tmp_path)
     manager.retirement_store.complete(manifest)
     reference = summary_reference(address, archive)

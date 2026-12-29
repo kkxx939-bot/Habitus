@@ -62,8 +62,6 @@ MAX_MEMORY_NAME_UTF8_BYTES = 200
 
 
 def _semantic_name(value: object, field_name: str, *, max_utf8_bytes: int | None = None) -> str:
-    """校验拼进路径的记忆名字。``max_utf8_bytes`` 只在新写入时给：读回已落盘的旧文件不卡长度。"""
-
     name = require_safe_path_segment(value, field_name)
     if name != name.strip() or any(not character.isprintable() for character in name):
         raise ValueError(f"{field_name} must not contain surrounding whitespace or control characters")

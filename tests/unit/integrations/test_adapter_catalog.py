@@ -1,5 +1,3 @@
-"""外层 Adapter Catalog 的单次注册、Doctor 与 Runtime 组合测试。"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -24,8 +22,6 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
 
 class FutureChat:
-    """外部扩展包提供的假 Chat Provider：只满足工厂的组件校验，不发请求。"""
-
     provider_name = "future"
     model = "future-chat"
     is_remote = True

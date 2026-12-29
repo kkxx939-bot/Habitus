@@ -1,5 +1,3 @@
-"""裁定 108：模型调用失败的一套类别、三条规则、一处归类、一层重试与熔断。"""
-
 from __future__ import annotations
 
 import re
@@ -55,7 +53,6 @@ def test_the_groups_follow_the_rules() -> None:
 @pytest.mark.parametrize(
     ("status", "code", "kind"),
     [
-        # 只看状态码
         (400, None, ModelErrorKind.INVALID_REQUEST),
         (401, None, ModelErrorKind.AUTHENTICATION),
         (402, None, ModelErrorKind.QUOTA),
@@ -73,7 +70,6 @@ def test_the_groups_follow_the_rules() -> None:
         (501, None, ModelErrorKind.UNSUPPORTED),
         (504, None, ModelErrorKind.NETWORK),
         (529, None, ModelErrorKind.SERVICE),
-        # OpenAI 兼容协议 error.code / error.type
         (429, "insufficient_quota", ModelErrorKind.QUOTA),
         (401, "invalid_api_key", ModelErrorKind.AUTHENTICATION),
         (404, "model_not_found", ModelErrorKind.MODEL_NOT_FOUND),
@@ -82,8 +78,7 @@ def test_the_groups_follow_the_rules() -> None:
         (400, "unsupported_parameter", ModelErrorKind.UNSUPPORTED),
         (429, "rate_limit_exceeded", ModelErrorKind.RATE_LIMIT),
         (500, "server_error", ModelErrorKind.SERVICE),
-        (401, "invalid_request_error", ModelErrorKind.AUTHENTICATION),  # 笼统的类型不收，看状态码
-        # Anthropic Messages error.type
+        (401, "invalid_request_error", ModelErrorKind.AUTHENTICATION),
         (400, "invalid_request_error", ModelErrorKind.INVALID_REQUEST),
         (401, "authentication_error", ModelErrorKind.AUTHENTICATION),
         (402, "billing_error", ModelErrorKind.QUOTA),
@@ -94,9 +89,8 @@ def test_the_groups_follow_the_rules() -> None:
         (500, "api_error", ModelErrorKind.SERVICE),
         (504, "timeout_error", ModelErrorKind.NETWORK),
         (529, "overloaded_error", ModelErrorKind.SERVICE),
-        (None, "overloaded_error", ModelErrorKind.SERVICE),  # 流里的错误事件没有状态码
+        (None, "overloaded_error", ModelErrorKind.SERVICE),
         (None, None, ModelErrorKind.UNKNOWN),
-        # 向量、重排走的 OpenAI 兼容服务里常见的代码
         (400, "DataInspectionFailed", ModelErrorKind.CONTENT_SAFETY),
         (400, "Arrearage", ModelErrorKind.QUOTA),
         (429, "Throttling", ModelErrorKind.RATE_LIMIT),
@@ -131,8 +125,6 @@ def test_the_protocol_error_code_is_read_from_the_body(body: bytes, code: str | 
 
 
 def test_the_only_classifier_lives_in_the_model_layer() -> None:
-    """归类只有一处：模型层之外没有按状态码、厂商名或报错文字认错误的分支。"""
-
     pattern = re.compile(r"status_code\s*(==|in)\s*[\[{(]?\s*4\d\d|insufficient_quota|content_filter|rate_limit_error")
     offenders = [
         f"{path.relative_to(SRC)}:{number}"
@@ -154,9 +146,6 @@ def test_model_failure_finds_the_classified_error_through_wrappers() -> None:
         assert isinstance(model_failure(outer), ModelContentSafetyError)
         assert model_failure_rule(outer) is ModelErrorRule.INPUT
     assert model_failure(ValueError("ours")) is None
-
-
-# ── 熔断 ──────────────────────────────────────────────────────────────────────
 
 
 class _Clock:
@@ -209,18 +198,18 @@ def test_one_probe_after_the_wait_and_a_failed_probe_doubles_the_wait_up_to_the_
     breaker, clock = _breaker(threshold=1)
     breaker.record_failure(ModelAuthenticationError("bad key"))
     clock.now = 60
-    assert breaker.before_call() is True  # 放一个试探
+    assert breaker.before_call() is True
     with pytest.raises(ModelCircuitOpenError):
-        breaker.before_call()  # 试探在路上，其余照旧挡住
+        breaker.before_call()
     breaker.record_failure(ModelAuthenticationError("still bad"))
     assert breaker.snapshot().retry_in_seconds == 120
     clock.now = 180
     breaker.before_call()
     breaker.record_failure(ModelAuthenticationError("still bad"))
-    assert breaker.snapshot().retry_in_seconds == 200  # 封顶
+    assert breaker.snapshot().retry_in_seconds == 200
     clock.now = 380
     breaker.before_call()
-    breaker.record_success()  # 人改好了：试探成功就关上，等待回到起点
+    breaker.record_success()
     assert breaker.snapshot().state is BreakerState.CLOSED and breaker.before_call() is False
 
 
@@ -231,9 +220,6 @@ def test_a_probe_without_a_verdict_releases_its_slot() -> None:
     assert breaker.before_call() is True
     breaker.release_probe()
     assert breaker.before_call() is True
-
-
-# ── 客户端：一层重试 + 熔断 ─────────────────────────────────────────────────────
 
 
 def test_chat_client_retries_only_waiting_failures_and_records_one_failure_per_call() -> None:
@@ -248,10 +234,10 @@ def test_an_open_chat_breaker_sends_nothing_until_the_probe_and_resumes_by_itsel
     client = ChatClient(config(retries=2), provider, sleep=lambda _delay: None)
     with pytest.raises(ModelAuthenticationError):
         client.complete("hi")
-    assert len(provider.requests) == 1  # 要人处理：不重试
+    assert len(provider.requests) == 1
     with pytest.raises(ModelCircuitOpenError):
         client.complete("hi")
-    assert len(provider.requests) == 1  # 熔断开着：不发请求
-    client.breaker._monotonic = lambda: 10.0**9  # 到了试探的时候（人已经把密钥改好）
+    assert len(provider.requests) == 1
+    client.breaker._monotonic = lambda: 10.0**9
     assert client.complete("hi") == response()
     assert not client.breaker.is_open()

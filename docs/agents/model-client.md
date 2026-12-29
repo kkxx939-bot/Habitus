@@ -4,18 +4,18 @@
 
 ## 边界
 
-- 模型能力统一由 `habitus/model_client/` 承载，只有对话（chat）一种能力（向量与重排已删，裁定 110）。
-- 不得绑定厂商品牌 SDK，不得保存或发送图片、音频、视频。旧 `LLMClient/`、LiteLLM/OpenAI-compatible 实现及兼容导入必须退出，旧 `infrastructure/model` 路径不得恢复。
+- 模型能力统一由 `habitus/model_client/` 承载，只有对话（chat）一种能力（向量与重排已删）。
+- 不得绑定厂商品牌 SDK，不得保存或发送图片、音频、视频。
 - Chat 保持同构的 `ChatClient -> ChatProvider` 边界；流式请求的重试语义由 Chat 运行层独立处理。
 
 ## 厂商与协议
 
 - 公共 `ProviderConfig` 分离厂商身份 `provider` 与调用协议 `adapter`，保存模型、无凭据地址、凭据引用（`credential_ref`）和运行边界。
 - `ProviderFactory` 只按 `(capability, adapter)` 解析显式注册的 builder：不枚举模型名、不按厂商猜协议、不静默回退。用已有 adapter 的新厂商只能通过配置接入；只有出现全新的请求/响应协议才新增 adapter 代码。
-- `openai_compatible_chat`（Chat Completions）与 `anthropic_messages`（Anthropic Messages，用户 2026-11-04 定）是平级的协议适配器：只负责消息、工具、结构化输出、推理参数、普通响应和 SSE 事件的协议转换以及单次 HTTP 调用；不得内置重试、并发调度或按厂商名称分支。同协议的厂商、网关只换配置。其他协议（如 Responses）等后续逐项实现。
-- 默认配置与 init 向导不预置任何 Chat 厂商（用户 2026-11-06 定），只写占位模板；doctor 与启动前检查遇到占位值直接报错。DeepSeek 只是向导里可选的 Chat Completions 预置，不是默认。
+- `openai_compatible_chat`（Chat Completions）与 `anthropic_messages`（Anthropic Messages）是平级的协议适配器：只负责消息、工具、结构化输出、推理参数、普通响应和 SSE 事件的协议转换以及单次 HTTP 调用；不得内置重试、并发调度或按厂商名称分支。同协议的厂商、网关只换配置。其他协议（如 Responses）等后续逐项实现。
+- 默认配置与 init 向导不预置任何 Chat 厂商，只写占位模板；doctor 与启动前检查遇到占位值直接报错。DeepSeek 只是向导里可选的 Chat Completions 预置，不是默认。
 
-## 失败处理（裁定 108）
+## 失败处理
 
 - 模型调用失败只在 `model_client/failures.py` 一处，按协议错误代码字段、HTTP 状态码与传输异常归入 `model_client/errors.py` 的 13 类；不按厂商、模型名或报错文字判断。
 - 每类按三条规则之一处理："等一等可能好"、"要人处理"、"这一条输入有问题"。

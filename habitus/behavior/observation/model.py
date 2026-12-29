@@ -1,52 +1,4 @@
-"""行为观测：两条 lane 给每个单位写下的凭据；清洗层的唯一数据契约。
-
-观测不是感知结果本身。会话 lane 给每一轮写两条（人开口、助手做完，``fusion/lanes/session``），物理 lane 给上游送来的
-每个单位写两条（开始、结束，``fusion/lanes/physical``）；判断引用它们的身份，归约从它们物化 basis 的时间。
-内容（会话原文、上游的识别结果）不在这里，这里只留引用（``evidence_refs``）。
-
-## 本层做什么、不做什么
-
-清洗层是确定性的、无模型的、可重放的：协议归一、结构与枚举校验、时间归一、内容身份派生、
-交付级幂等和容量边界。它可以拒绝，但不能解释——能因为结构不合法、时间不合法、超出容量或
-重复交付而拒绝一条输入，但不能因为"这条看起来没意义"而丢弃。
-
-这里的幂等只到交付粒度：同一 ``delivery_id`` 重投复用既有记录。两条 lane 的交付身份都只由"哪个单位"定
-（会话的一轮、设备上的一段），同一个单位不管送几次都落在同一个位置上。
-
-## ``participants`` 必须非空：无主体即非行为观测
-
-一条观测必须至少有一个主体。这是结构判断而不是语义判断——行为 Event 的定义是"某个主体
-的一个有意识的目标"，没有主体就无从谈起，因此无主体的输入在定义上不是行为观测。
-
-## 两条不做的事（Habitus 与上游的职责边界）
-
-1. 不记录上游模型版本：Habitus 负责处理记忆与行为，不管理上游版本。
-2. 观测不携带时段：观测只有 ``occurred_at`` 一个时间点，不设 ``ended_at``；一个单位的开始与结束是两条观测。
-
-## ``available_at`` 是本层最重要的字段
-
-``occurred_at`` 是"这件事什么时候发生"，``available_at`` 是"这条语义什么时候第一次可被下游
-使用"。两条 lane 都只在单位结束时才知道它（会话的一轮做完、上游送来一段已经结束的行为），所以两条凭据的
-``available_at`` 都是单位结束的时刻——开始那条的 ``occurred_at`` 早于它。
-
-它是必填字段，缺失即拒绝，绝不用 ``occurred_at`` 顶替：整条预测链的防标签泄漏都建立在它上面（预测侧的
-每个切点都以它为可见性 cutoff——落进行为树后即 occurrence 的 ``onset_available_at`` 与 basis 各步的
-``available_at``）。本层只能保证"字段存在且不早于发生时间"，下游不应假设更强的保证。
-
-## 时间一律以 UTC 表示，本地偏移单独保存
-
-内存与磁盘上的 ``occurred_at`` / ``available_at`` 恒为 UTC，本地偏移由 ``utc_offset_minutes``
-显式承载。两个原因：
-
-1. 比较必须落在绝对时刻上。 CPython 的 aware datetime 在 ``self.tzinfo is other.tzinfo``
-   时按墙钟裸比而不按瞬时比；夏令时回拨当天同一墙钟出现两次（``fold=0/1``），真实相差一小时
-   却被判为相等。任何用 ``ZoneInfo`` 把 epoch 转本地时间的上游桥接层都会自然产出这种值，于是
-   ``available_at`` 早于 ``occurred_at`` 的核心不变量会被静默绕过。全部先归一到 UTC 再比较，
-   这条缝就不存在。
-2. 本地日历日必须可还原。 行为树地址要求 ``occurred_on`` 是行为发生地的本地日历日期，
-   而规范序列化会把 datetime 一律折成 UTC。若不单独保存偏移，东八区凌晨的观测回读后会落到
-   前一天，再也无法还原正确日期。``local_occurred_at`` 提供确定性的还原。
-"""
+"""行为观测：两条 lane 给每个单位写下的凭据；清洗层的唯一数据契约。"""
 
 from __future__ import annotations
 
@@ -89,11 +41,7 @@ def require_sha256(value: object, label: str) -> str:
 
 
 def normalized_identifier(value: object, label: str, *, max_chars: int) -> str:
-    """校验一个参与身份派生的标识符。
-
-    ``observer_id`` 与 ``protocol`` 都直接进入身份公式，因此必须先归一：多一个换行就会变成
-    另一个观测者，重投随即不再幂等。这里的严格程度与其它文本字段保持一致。
-    """
+    """校验一个参与身份派生的标识符。"""
 
     if not isinstance(value, str) or not value or value != value.strip():
         raise BehaviorObservationError(f"{label} must be non-empty normalized text")
@@ -150,11 +98,7 @@ def bounded_text(value: object, label: str, *, max_chars: int) -> str:
 
 
 def text_tuple(value: object, label: str, *, allow_empty: bool = True) -> tuple[str, ...]:
-    """把文本序列归一为元组；容量上限由调用方按 Config 另行检查。
-
-    这里必须落成元组：``frozen`` 只冻结属性绑定，塞进来的 list 事后仍可被修改，那会造出
-    "内容已变而内容身份未变"的对象。
-    """
+    """把文本序列归一为元组；容量上限由调用方按 Config 另行检查。"""
 
     if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
         raise BehaviorObservationError(f"{label} must be an array")
@@ -192,12 +136,7 @@ def require_record(
 
 @dataclass(frozen=True)
 class BehaviorObservation:
-    """一条已经由上游成为语义、且可独立追溯到证据的行为观测。
-
-    ``__post_init__`` 执行与配置无关的全部不变量校验并归一字段类型，因此"摘要自洽"能够
-    推出"内容合法"。只比对摘要是不够的：那样可以绕过 ``create`` 造出非法对象，写进存储后
-    再也读不回来。
-    """
+    """一条已经由上游成为语义、且可独立追溯到证据的行为观测。"""
 
     observation_id: str
     observer_id: str
@@ -271,12 +210,7 @@ class BehaviorObservation:
         config: BehaviorObservationConfig,
         utc_offset_minutes: object | None = None,
     ) -> BehaviorObservation:
-        """校验并归一一条观测；``observation_id`` 始终由内容派生，不接受上游给定。
-
-        ``utc_offset_minutes`` 只在读路径显式给出：落盘时间恒为 UTC，本地偏移无法再从
-        时间戳自身推出，必须由记录里的该字段提供。写路径留空，由 ``occurred_at`` 自带的
-        偏移派生。
-        """
+        """校验并归一一条观测；``observation_id`` 始终由内容派生，不接受上游给定。"""
 
         resolved_observer = normalized_identifier(observer_id, "observer_id", max_chars=config.max_identifier_chars)
         # 枚举与数值必须在算摘要之前归一：``canonical_digest`` 遇到非法枚举或 NaN 会抛出
@@ -413,8 +347,6 @@ def _identity(values: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _identity_digest(values: Mapping[str, Any]) -> str:
-    """values 必须已经由调用方归一；本函数不再兜底非法枚举或非有限数值。"""
-
     return canonical_digest(_identity(values))
 
 

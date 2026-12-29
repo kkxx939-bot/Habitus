@@ -63,11 +63,7 @@ _PATHS = (
 
 
 def redact_sensitive_text(value: str) -> str:
-    """清理凭据与各平台绝对路径后折叠空白。
-
-    凭据在整段文本上识别（可跨行）；路径逐行识别，止于行尾、双引号或"冒号加空白"，
-    所以路径后的报错原因和多行栈的末行异常保留下来。
-    """
+    """清理凭据与各平台绝对路径后折叠空白。"""
 
     text = redact_secrets(value)
     return " ".join(" ".join(_redact_paths(line) for line in text.splitlines()).split())

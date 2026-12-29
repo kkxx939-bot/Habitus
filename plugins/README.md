@@ -10,7 +10,7 @@ Habitus 的命令行：把 Habitus 的记忆与提醒插件装进编程 agent，
 npm install -g habitus
 ```
 
-需要 Node.js ≥ 18（ZCode 要 ≥ 22.5，DeepSeek Harness 的压缩会话日志要 ≥ 22.15）。
+需要 Node.js ≥ 18（ZCode 需 ≥ 22.13 以免实验参数使用 `node:sqlite`，DeepSeek Harness 的压缩会话日志需 ≥ 22.15；覆盖全部宿主建议 22.15+）。
 
 ## 先装 Habitus 服务
 
@@ -24,7 +24,7 @@ habitus-server serve       # 起服务（前台运行），默认 http://127.0.0
 
 `init` 新建配置时检测系统时区，交互时请你确认或改填（检测不到默认 `Asia/Singapore`），地区码从时区推（新加坡 `SG`、中国大陆 `CN`，别的时区请你填）；`--non-interactive` 时输出里有一行说明写了什么。记忆和行为记录的日期都按这个时区算。
 
-`init` 写出的配置只开记忆：插件会召回记忆，但没有提醒（`habitus doctor` 报 warn "reminders are off"）。提醒的通道要在配置里补上 `behavior.primary_subject`、`scene.enabled: true`、`foresight.enabled: true` 并重启服务才开；服务现在还不产生提醒，开了取到的也是空的。见仓库 README 的[打开提醒](https://github.com/kkxx939-bot/Habitus/blob/main/README.zh-CN.md#打开提醒)与 [`habitus/config/example.yaml`](https://github.com/kkxx939-bot/Habitus/blob/main/habitus/config/example.yaml)。
+`init` 写出的配置只开记忆：插件会召回记忆，但没有提醒（`habitus doctor` 报 warn "reminders are off"）。在配置里补上 `behavior.primary_subject`、`scene.enabled: true`、`foresight.enabled: true` 并重启服务即可开启行为记录与预测提醒（默认关闭、实验阶段）。见仓库 README 的[快速开始](https://github.com/kkxx939-bot/Habitus/blob/main/README.zh-CN.md#快速开始)与 [`habitus/config/example.yaml`](https://github.com/kkxx939-bot/Habitus/blob/main/habitus/config/example.yaml)。
 
 ## 装插件
 
@@ -51,7 +51,8 @@ habitus doctor                            # 服务、宿主注册、hook 开关
 
 ```sh
 habitus status                 # 服务健康、版本与特性
-habitus recall <问题>           # 搜记忆
+habitus recall "<问题>"         # 搜记忆
+habitus mcp                    # 启动 stdio MCP 服务（habitus_recall_workspace）
 habitus memory tree            # 记忆树一览；memory ls / memory read <habitus:// 地址>；都接受 --json
 habitus --version              # npm 包版本
 ```
@@ -68,7 +69,7 @@ Apache-2.0。DeepSeek Harness（MIT）的插件只按它公开的 hook 桥与会
 
 ## English
 
-The Habitus command line: installs Habitus's memory and reminder plugins into coding agents, and checks and queries the local Habitus service. Its help and messages are currently in Chinese.
+The Habitus command line: installs Habitus's memory and reminder plugins into coding agents, and checks and queries the local Habitus service. Its help and messages are currently primarily in Chinese (with some English status and diagnostic output).
 
 Full documentation (how it works, supported hosts, command reference, HTTP API) is in the repository README: [English](https://github.com/kkxx939-bot/Habitus/blob/main/README.md) | [中文](https://github.com/kkxx939-bot/Habitus/blob/main/README.zh-CN.md).
 
@@ -76,7 +77,7 @@ Full documentation (how it works, supported hosts, command reference, HTTP API) 
 npm install -g habitus
 ```
 
-Requires Node.js ≥ 18 (ZCode needs ≥ 22.5, DeepSeek Harness's compressed session logs need ≥ 22.15).
+Requires Node.js ≥ 18 (ZCode needs ≥ 22.13 for unflagged `node:sqlite`, DeepSeek Harness's compressed session logs need ≥ 22.15; 22.15+ recommended for all hosts).
 
 ### Install the Habitus service first
 
@@ -90,7 +91,7 @@ habitus-server serve       # starts the service (in the foreground), default htt
 
 When `init` creates a configuration it detects the system time zone and asks you to confirm or change it (falling back to `Asia/Singapore` when nothing is detected); the region code follows from the zone (`SG` for Singapore, `CN` for mainland China, otherwise you are asked). With `--non-interactive`, one output line says what was written. Memory and behavior records are dated in this time zone too.
 
-The configuration written by `init` enables memory only: the plugins recall memories but there are no reminders (`habitus doctor` warns "reminders are off"). The reminder channel opens once `behavior.primary_subject`, `scene.enabled: true` and `foresight.enabled: true` are added to the configuration and the service is restarted; the service does not produce reminders yet, so it stays empty even then; see [Turn on reminders](https://github.com/kkxx939-bot/Habitus/blob/main/README.md#turn-on-reminders) in the repository README and [`habitus/config/example.yaml`](https://github.com/kkxx939-bot/Habitus/blob/main/habitus/config/example.yaml).
+The configuration written by `init` enables memory only: the plugins recall memories but there are no reminders (`habitus doctor` warns "reminders are off"). Add `behavior.primary_subject`, `scene.enabled: true` and `foresight.enabled: true` to the configuration and restart the service to turn on behavior prediction and reminders (off by default, experimental); see [Quick start](https://github.com/kkxx939-bot/Habitus/blob/main/README.md#quick-start) in the repository README and [`habitus/config/example.yaml`](https://github.com/kkxx939-bot/Habitus/blob/main/habitus/config/example.yaml).
 
 ### Install the plugins
 
@@ -110,7 +111,8 @@ Sub-agent sessions and non-interactive sessions (Claude Code `claude -p` / Agent
 
 ```sh
 habitus status                 # service health, version and features
-habitus recall <question>      # search memory
+habitus recall "<question>"    # search memory
+habitus mcp                    # run the stdio MCP server (habitus_recall_workspace)
 habitus memory tree            # overview of the memory tree; memory ls / memory read <habitus:// address>; all accept --json
 habitus --version              # npm package version
 ```

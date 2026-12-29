@@ -1,5 +1,3 @@
-"""Batch 1B M1 检索隔离、L2 二次复验、HotDirect 完备止轮与后置 Fail-Closed 对抗单测。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -216,7 +214,6 @@ def test_hot_direct_single_round_stop_empty_zero_llm_and_older_summary_round2(tm
     tree, refresher, _recall, ws_store, service = _build_stack(
         tmp_path / "case1", client=client_1, summaries=(recent_a, recent_b)
     )
-    # 写入 repo_a 偏好、repo_b 偏好（带双向关系指向 A！验证关系过滤）、tool 卡片、profile 卡片
     uri_a = MemoryURI.from_address(MemoryAddress.preference("a_rule"))
     uri_b = MemoryURI.from_address(MemoryAddress.preference("b_secret"))
     link = MemoryStoredLink(from_uri=uri_a, to_uri=uri_b, link_type="related_to")
@@ -264,22 +261,20 @@ def test_hot_direct_single_round_stop_empty_zero_llm_and_older_summary_round2(tm
             delivery_id=did,
         )
 
-    # 1) HotDirect 首轮直接 judge(..., last=True)，1 次模型调用完成且 0 跨仓/0 tool/0 profile/0 异仓关系泄露！
     policy_a = ScopePolicy(WorkspaceScopeMode.STRICT_WORKSPACE, repo_a, include_profile=False, exclude_tools=True)
     res_a = asyncio.run(service.search("怎么跑测试", scope_policy=policy_a, fail_closed=True))
     assert res_a.outcome == "grounded"
     assert res_a.safe_to_use is True
     assert len(client_1.calls) == 1
     assert client_1.calls[0][0] == "memory_search_judge"
-    assert client_1.calls[0][2] is True  # last=True!
+    assert client_1.calls[0][2] is True
     assert "RUN_UV_PYTEST" in res_a.context
     assert "REPO_A_RECENT_WORK" in res_a.context
     for forbidden in ("REPO_B_CARD_LEAK", "REPO_B_SECRET_SUMMARY", "SHARED_TOOL_SECRET", "USER_PROFILE_SECRET"):
         assert forbidden not in res_a.context
         assert forbidden not in client_1.calls[0][1]
-    assert res_a.memories[0].related == ()  # 指向 repo_b 的 1-hop 关系必须被剔除
+    assert res_a.memories[0].related == ()
 
-    # 2) 全新空仓（0 卡片、0 摘要、无未取来源）：0 次模型调用直接 empty + safe_to_use=True！
     client_empty = _ScriptedClient(answers=[])
     service.steps = type(service.steps)(client_empty, config=service.config)  # type: ignore[arg-type]
     policy_empty = ScopePolicy(
@@ -291,14 +286,12 @@ def test_hot_direct_single_round_stop_empty_zero_llm_and_older_summary_round2(tm
     assert res_empty.context == ""
     assert len(client_empty.calls) == 0
 
-    # 3) global_only 模式：拉 0 摘要
     policy_global = ScopePolicy(WorkspaceScopeMode.GLOBAL_ONLY, None, include_profile=False, exclude_tools=True)
     res_global = asyncio.run(service.search("全局规范", scope_policy=policy_global, fail_closed=True))
     assert res_global.outcome == "empty"
     assert res_global.safe_to_use is True
     assert res_global.summaries == ()
 
-    # 4) 存在 >14 天老摘要时，has_unfetched=True 放行 Round 1 last=False → Round 2 捞出老摘要！
     client_r2 = _ScriptedClient(
         answers=[
             {
@@ -346,8 +339,8 @@ def test_hot_direct_single_round_stop_empty_zero_llm_and_older_summary_round2(tm
     assert res_r2.outcome == "grounded"
     assert res_r2.safe_to_use is True
     assert len(client_r2.calls) == 2
-    assert client_r2.calls[0][2] is False  # Round 1 last=False!
-    assert client_r2.calls[1][2] is True  # Round 2 last=True!
+    assert client_r2.calls[0][2] is False
+    assert client_r2.calls[1][2] is True
     assert "REPO_A_OLDER_THAN_14D" in res_r2.context
 
 
@@ -356,7 +349,6 @@ def test_fail_closed_l2_mismatch_relation_failure_and_pure_accounting_isolation(
     scope_a, scope_b = format_workspace_scope(repo_a), format_workspace_scope(repo_b)
     policy_a = ScopePolicy(WorkspaceScopeMode.STRICT_WORKSPACE, repo_a, include_profile=False, exclude_tools=True)
 
-    # 场景 1：L1 概览篡改（声称归属 repo_a，但盘上 L2 真实 scope 是 repo_b）→ L2 复验拦截、Fail-Closed 交付 degraded + 空上下文且绝不记账！
     client1 = _ScriptedClient(answers=[{"enough": True, "use": ["c1"]}])
     tree1, refresher1, recall1, _ws1, service1 = _build_stack(tmp_path / "tamper", client=client1)
     doc_real_b = codec().build(
@@ -366,7 +358,6 @@ def test_fail_closed_l2_mismatch_relation_failure_and_pure_accounting_isolation(
     )
     tree1.write(doc_real_b)
     refresher1.rebuild()
-    # 篡改 L1 概览第 6 列冒充 repo_a
     raw = tree1.read_layer_bounded(MemoryDirectory(("preferences",)), MemoryLevel.OVERVIEW, max_bytes=64_000)
     tampered = raw.replace(scope_b, scope_a)
     tree1.write_layers(
@@ -383,9 +374,8 @@ def test_fail_closed_l2_mismatch_relation_failure_and_pure_accounting_isolation(
     assert res_tamper.context == ""
     assert res_tamper.memories == ()
     assert any(d.stage is MemorySearchDegradationStage.VERIFICATION for d in res_tamper.degradations)
-    assert recorded_uses == []  # Fail-Closed 必须短路记账！
+    assert recorded_uses == []
 
-    # 场景 2：1-hop 关系展开抛异常 → Fail-Closed 交付 degraded + context="" 且短路记账！
     client2 = _ScriptedClient(answers=[{"enough": True, "use": ["c1"]}])
     tree2, refresher2, recall2, _ws2, service2 = _build_stack(tmp_path / "relfail", client=client2)
     tree2.write(
@@ -408,7 +398,6 @@ def test_fail_closed_l2_mismatch_relation_failure_and_pure_accounting_isolation(
     assert any(d.stage is MemorySearchDegradationStage.RELATIONS for d in res_rel.degradations)
     assert recorded_uses == []
 
-    # 场景 3：读阶段全部成功，仅后置纯记账超时/锁失败 → 不翻转 safe_to_use，仍交付 grounded！
     client3 = _ScriptedClient(answers=[{"enough": True, "use": ["c1"]}])
     tree3, refresher3, recall3, _ws3, service3 = _build_stack(tmp_path / "acctfail", client=client3)
     tree3.write(
@@ -464,7 +453,6 @@ def test_retrieval_r2_post_accounting_substitution_rejected_uris_sqlite_skip_and
             del targets, used_at, lock_wait_seconds
             return self._receipt
 
-    # 1) Codex P0 #3: 冷恢复后置替换成异仓 B 卡片 → 后置 L2 复验直接拦截，deliver degraded + 空上下文！
     c1 = _ScriptedClient(answers=[{"enough": True, "use": ["c1"]}])
     t1, r1, _rc1, _ws1, svc1 = _build_stack(tmp_path / "sub", client=c1)
     t1.write(doc_a)
@@ -477,7 +465,6 @@ def test_retrieval_r2_post_accounting_substitution_rejected_uris_sqlite_skip_and
     assert "B_SUBSTITUTED" not in res_sub.context
     assert any(d.stage is MemorySearchDegradationStage.VERIFICATION for d in res_sub.degradations)
 
-    # 2) Codex P1 #5: 记账期发生版本围栏冲突（rejected_uris）→ fail_closed 必须返回 degraded，绝不假装 empty + safe_to_use=True！
     c2 = _ScriptedClient(answers=[{"enough": True, "use": ["c1"]}])
     t2, r2, _rc2, _ws2, svc2 = _build_stack(tmp_path / "rej", client=c2)
     t2.write(doc_a)
@@ -489,7 +476,6 @@ def test_retrieval_r2_post_accounting_substitution_rejected_uris_sqlite_skip_and
     assert res_rej.safe_to_use is False
     assert res_rej.context == ""
 
-    # 3) 纯 SQLite 记账抖动（skipped_uris，不进 rejected_uris）→ 保留已复验卡片并交付 grounded！
     c3 = _ScriptedClient(answers=[{"enough": True, "use": ["c1"]}])
     t3, r3, _rc3, _ws3, svc3 = _build_stack(tmp_path / "skip", client=c3)
     t3.write(doc_a)
@@ -500,7 +486,6 @@ def test_retrieval_r2_post_accounting_substitution_rejected_uris_sqlite_skip_and
     assert res_skip.safe_to_use is True
     assert "A_SAFE" in res_skip.context
 
-    # 4) snapshot_reader.read_many 抛 OSError → CATALOG 降级 + fail_closed 返回 degraded
     c4 = _ScriptedClient(answers=[{"enough": True, "use": []}])
     t4, r4, _rc4, _ws4, svc4 = _build_stack(tmp_path / "snaperr", client=c4)
     t4.write(doc_a)
@@ -511,16 +496,14 @@ def test_retrieval_r2_post_accounting_substitution_rejected_uris_sqlite_skip_and
     assert res_io.safe_to_use is False
     assert any(d.stage is MemorySearchDegradationStage.CATALOG for d in res_io.degradations)
 
-    # 5) 目录非空但缺失 .overview.md → strict_workspace 触发 VERIFICATION 降级
     c5 = _ScriptedClient(answers=[])
     t5, _r5, _rc5, _ws5, svc5 = _build_stack(tmp_path / "noov", client=c5)
-    t5.write(doc_a)  # 故意不 rebuild()，无 .overview.md
+    t5.write(doc_a)
     res_noov = asyncio.run(svc5.search("查规则", scope_policy=policy_a, fail_closed=True))
     assert res_noov.outcome == "degraded"
     assert res_noov.safe_to_use is False
     assert any(d.stage is MemorySearchDegradationStage.VERIFICATION for d in res_noov.degradations)
 
-    # 6) 模型不可用（触发 model_down）时的 _profile_only 降级必须遵守 include_profile=False，绝不泄露个人档案！
     from habitus.model_client.errors import ModelServiceError
 
     c6 = _ScriptedClient(answers=[], error=ModelServiceError("model down"))
@@ -538,7 +521,6 @@ def test_retrieval_r2_post_accounting_substitution_rejected_uris_sqlite_skip_and
     assert "PRIVATE_PROFILE" not in res_down.context
     assert res_down.memories == ()
 
-    # 7) R5 NEW P1: fail_closed=True 下选空 (use=[]) 且带良性 notes 时必须正常交付 empty + context=""（绝不抛 ValueError！）
     c7 = _ScriptedClient(answers=[{"enough": True, "use": []}])
     t7, r7, _rc7, _ws7, svc7 = _build_stack(tmp_path / "emptynotes", client=c7)
     t7.write(doc_a)
@@ -548,7 +530,6 @@ def test_retrieval_r2_post_accounting_substitution_rejected_uris_sqlite_skip_and
     assert res_empty_notes.safe_to_use is True
     assert res_empty_notes.context == ""
 
-    # 8) R5 NEW P1 + P1-3: 请求 tools-only 或 profile-only 被策略剔空后绝不回退全类（不漏偏好、不兜底 profile！）
     c8 = _ScriptedClient(answers=[{"enough": True, "use": ["c1"]}])
     t8, r8, _rc8, _ws8, svc8 = _build_stack(tmp_path / "kindsexhaust", client=c8)
     t8.write(doc_a)
@@ -566,7 +547,6 @@ def test_retrieval_r2_post_accounting_substitution_rejected_uris_sqlite_skip_and
     assert res_tools.outcome == "empty"
     assert res_tools.memories == ()
     assert "A_SAFE" not in res_tools.context
-    # 模型故障时 tools-only 请求也不得触发 profile_only 兜底！
     policy_a_with_prof = ScopePolicy(WorkspaceScopeMode.STRICT_WORKSPACE, repo_a, include_profile=True, exclude_tools=True)
     svc8.steps = type(svc8.steps)(_ScriptedClient(answers=[], error=ModelServiceError("down")), config=svc8.config)  # type: ignore[arg-type]
     res_tools_down = asyncio.run(
@@ -575,7 +555,6 @@ def test_retrieval_r2_post_accounting_substitution_rejected_uris_sqlite_skip_and
     assert res_tools_down.memories == ()
     assert "PROF_SHOULD_NOT_FALLBACK" not in res_tools_down.context
 
-    # 9) R5 P0-3: 同仓 COLD_2 卡片在 rev=1 被并发替换成 rev=7 → 后置版本围栏拦截，返回 degraded + safe_to_use=False！
     doc_a_rev7 = codec().build(
         MemoryKind.PREFERENCE,
         {**memory_fields(MemoryKind.PREFERENCE), "topic": "ok_a", "content": "CONCURRENT_REV7", "scope": scope_a},
@@ -595,12 +574,6 @@ def test_retrieval_r2_post_accounting_substitution_rejected_uris_sqlite_skip_and
 def test_pre_accounting_neighbor_toctou_hot_direct_truncation_and_context_rev_drift(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """全面回归覆盖三模型复核发现的 P0/P1/P2：
-    1) S3 记账前邻居漂移、记账中主卡盘面漂移（Codex P0-2）、围栏读盘 OSError 不得 fail-open（Codex P0-3）、
-       policy.is_scoped=True & fail_closed=False 主卡跨仓替换丢弃（Carbon P0-1）、以及冷卡同为邻居不自我拒收（Codex P1-2）；
-    2) HotDirect 显式截断判定（含极窄 available<=0 与 room<=0 无标记场景、max_chars=3 前缀切分，以及合法 `...`/省略字面量不误报）；
-    3) _filter_scoped_context 单次快照 O(1) 盘读与无 read 替身的 revision 漂移守卫。
-    """
     from dataclasses import replace
 
     from habitus.memory.conversation.summary_reader import is_summary_truncated, render_summary
@@ -618,7 +591,6 @@ def test_pre_accounting_neighbor_toctou_hot_direct_truncation_and_context_rev_dr
     scope_b = format_workspace_scope(repo_b)
     policy_a = ScopePolicy(WorkspaceScopeMode.STRICT_WORKSPACE, repo_a, include_profile=False)
 
-    # 1a) S3：邻居在关系展开后、记账前发生版本漂移 → 返回 degraded 且主卡 useful_recall_count 保持 0！
     uri_main = MemoryURI.from_address(MemoryAddress.preference("a-main"))
     uri_nb = MemoryURI.from_address(MemoryAddress.preference("a-neighbor"))
     link = MemoryStoredLink(uri_main, uri_nb, MemoryLinkType.RELATED_TO)
@@ -660,7 +632,6 @@ def test_pre_accounting_neighbor_toctou_hot_direct_truncation_and_context_rev_dr
     states = recall.store.read_many((uri_main,))
     assert (states[0].useful_recall_count if states else 0) == 0
 
-    # 1b) Codex P0-2 + Carbon P1-2: 记账写盘瞬间主卡在盘面被编辑器升至 rev=2 → 后置主卡盘面复验必须拦截并返回 degraded！
     c_main_drift = _ScriptedClient(answers=[{"enough": True, "use": ["c1"]}])
     t_md, r_md, rc_md, _ws_md, svc_md = _build_stack(tmp_path / "p02_main_drift", client=c_main_drift)
     t_md.write(doc_main)
@@ -679,7 +650,6 @@ def test_pre_accounting_neighbor_toctou_hot_direct_truncation_and_context_rev_dr
     res_md = asyncio.run(svc_md.search("查主规则", scope_policy=policy_a, fail_closed=True))
     assert res_md.outcome == "degraded" and res_md.safe_to_use is False and res_md.context == ""
 
-    # 1c) Codex P0-3 + Carbon P0-2 + Codex R2 P2-1: 写入完整主卡+邻居避免前置短路，确证第 3 次 read_many(_check_disk_fences) 抛 OSError 绝不 fail-open！
     c_io = _ScriptedClient(answers=[{"enough": True, "use": ["c1"]}])
     t_io, r_io, _rc_io, _ws_io, svc_io = _build_stack(tmp_path / "p03_fence_io", client=c_io)
     t_io.write(doc_main)
@@ -690,7 +660,6 @@ def test_pre_accounting_neighbor_toctou_hot_direct_truncation_and_context_rev_dr
 
     def fail_on_fence_read(uris):
         read_many_calls["n"] += 1
-        # 前 3 次分别对应 read_cards 与记账前主卡/邻居预检，第 4 次即 account_use._check_disk_fences 注入 OSError
         if read_many_calls["n"] >= 4:
             raise OSError("simulated disk error in fence check")
         return orig_read_many(uris)
@@ -700,7 +669,6 @@ def test_pre_accounting_neighbor_toctou_hot_direct_truncation_and_context_rev_dr
     assert read_many_calls["n"] >= 4
     assert res_fence_io.outcome == "degraded" and res_fence_io.safe_to_use is False and res_fence_io.context == ""
 
-    # 1d) Carbon P0-1: policy.is_scoped=True, fail_closed=False 下主卡在记账前被改写为异仓 B → 必须剔除且不涨热度！
     c_nonfc = _ScriptedClient(answers=[{"enough": True, "use": ["c1"]}])
     t_nf, r_nf, rc_nf, _ws_nf, svc_nf = _build_stack(tmp_path / "p01_non_fc", client=c_nonfc)
     t_nf.write(doc_main)
@@ -724,7 +692,6 @@ def test_pre_accounting_neighbor_toctou_hot_direct_truncation_and_context_rev_dr
     states_nf = rc_nf.store.read_many((uri_main,))
     assert (states_nf[0].useful_recall_count if states_nf else 0) == 0
 
-    # 1e) Codex P1-2: 冷卡同时作为直接命中与另一张主卡的一跳邻居，冷恢复 rev=1→2 后必须正常交付 grounded，不得自我拒收！
     from habitus.memory.retrieval.scoping import verify_post_accounting_memories
 
     doc_nb_rev2 = replace(
@@ -758,7 +725,6 @@ def test_pre_accounting_neighbor_toctou_hot_direct_truncation_and_context_rev_dr
     )
     assert self_nb_err is None and len(verified_self_nb) == 2 and len(verified_self_nb[0].related) == 1
 
-    # 2) HotDirect 显式截断识别（含极窄无页脚切片、room<=0、max_chars=3，以及合法 `...`/省略字面量不误报）
     c1 = codec().build(
         MemoryKind.PREFERENCE,
         {**memory_fields(MemoryKind.PREFERENCE), "topic": "t1", "content": "X" * 80, "scope": scope_a},
@@ -769,7 +735,6 @@ def test_pre_accounting_neighbor_toctou_hot_direct_truncation_and_context_rev_dr
         {**memory_fields(MemoryKind.PREFERENCE), "topic": "t2", "content": "Y" * 80, "scope": scope_a},
         metadata=DocumentMetadata(revision=1, created_at=NOW, updated_at=NOW),
     )
-    # 极窄 max_chars=18：_fit_buckets 命中 available<=0 直接切片无页脚标记，但显式状态必须为 True！
     tiny_mat, tiny_trunc = render_judge_materials_with_status(
         cards={"c1": c1, "c2": c2}, records={}, full_records=set(), summaries={}, notes=[], zone=CST, max_chars=18
     )
@@ -801,7 +766,6 @@ def test_pre_accounting_neighbor_toctou_hot_direct_truncation_and_context_rev_dr
     match = ConversationSummaryMatch(summary_reference(addr, long_sum), long_sum, short_rendered)
     assert is_summary_truncated(match, max_chars=120) is True
     assert _summary_incomplete(match, max_chars=120) is True
-    # Codex P2-2: max_chars=3 切成 "ove" 或整段 chronology 被裁掉时即使 max_chars=None 也能识别；完整正文含 `...` 或省略字面量不误报
     tiny_sum_match = ConversationSummaryMatch(summary_reference(addr, long_sum), long_sum, render_summary(long_sum, max_chars=3))
     assert is_summary_truncated(tiny_sum_match, max_chars=None) is True
     dropped_chron_sum = replace(segment_summary(), overview="x" * 30, chronology=("唯一过程记录",), ending_state="待续...")
@@ -818,7 +782,6 @@ def test_pre_accounting_neighbor_toctou_hot_direct_truncation_and_context_rev_dr
     literal_match = ConversationSummaryMatch(summary_reference(addr, literal_dots_sum), literal_dots_sum, full_literal)
     assert is_summary_truncated(literal_match, max_chars=4_000) is False
 
-    # Hydrogen P2-2: 端到端 SearchService HotDirect 极窄预算截断（无页脚标记）必须放开 Round 2 (last=False)
     from habitus.memory.retrieval.model import MemorySearchServiceConfig
 
     c_e2e_trunc = _ScriptedClient(
@@ -834,7 +797,6 @@ def test_pre_accounting_neighbor_toctou_hot_direct_truncation_and_context_rev_dr
     assert res_et.outcome == "grounded"
     assert len(c_e2e_trunc.calls) == 1 and c_e2e_trunc.calls[0][2] is False
 
-    # 3) _filter_scoped_context：真实存储单次快照 O(1) 盘读，无 read 的替身仍检测 revision 漂移
     class _DriftingWorkspaceStore:
         def __init__(self) -> None:
             self._calls = 0

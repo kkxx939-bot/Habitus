@@ -1,5 +1,3 @@
-"""「未观测」的容差是行为组的 ``unwatched_tolerance_seconds``（裁定 121）；预测层里没有这四个键，写了按普通的未知字段拒。"""
-
 from __future__ import annotations
 
 from pathlib import Path

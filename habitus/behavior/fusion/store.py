@@ -1,24 +1,4 @@
-"""行为判断存储：内容身份命名、只创建不覆盖，归约发布后释放。
-
-判断按内容身份命名，所以同一条判断重复落盘天然幂等——不需要撞车比对，因为身份就是内容。
-
-## 生命周期：发布即删
-
-判断是原料不是数据，真正的数据只在行为树上。一条判断被归约链发布成 occurrence/gap、消费账本
-写完之后，代码里再没有任何读者（融合上下文只回看封口窗口内的、归约只读未消费的），于是由归约
-在同一轮里 ``discard``。本存储因此只保有尚未封口的最近一个窗口，全量枚举本来就该是这个规模；
-白天判读还没落树的判断时读这里（已落树的读树），不得假设这里有全天。
-
-## 不能走 canonical_json
-
-``foundation.integrity.canonicalize`` 会把 datetime 折成 UTC，而 ``started_at`` /
-``last_observed_at`` 带的是本地偏移：东八区凌晨 00:30 折成 UTC 就掉到前一天，归约层按"人的
-一天"做的任何聚合都会错。所以这里用固定键序 + 保留偏移的时间文本自行序列化，字节仍然确定
-（``sort_keys`` + 固定分隔符），只是不折 UTC。
-
-``judged_at`` 与 ``evidence_ready_at`` 相反，它们是"我们什么时候知道的"，没有本地日历含义，
-一律归一到 UTC。
-"""
+"""行为判断存储：内容身份命名、只创建不覆盖，归约发布后释放。"""
 
 from __future__ import annotations
 
@@ -90,11 +70,7 @@ class BehaviorJudgementStore:
         self.put_payload(judgement_payload(judgement))
 
     def put_payload(self, payload: Mapping[str, Any]) -> None:
-        """落盘一份已经派生好的判断记录。
-
-        作业在检查点处暂存的就是这个形状，重放时直接从它落盘——不需要（也不能）重新派生，
-        重新派生要再调一次模型。
-        """
+        """落盘一份已经派生好的判断记录。"""
 
         if not isinstance(payload, Mapping) or "judgement_id" not in payload:
             raise BehaviorFusionError("a judgement payload must carry its judgement_id")

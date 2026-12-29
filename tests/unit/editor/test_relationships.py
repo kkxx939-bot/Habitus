@@ -1,6 +1,3 @@
-"""最终身份确定后的关系解析、双向落点和结构迁移测试。"""
-
-
 from habitus.infrastructure.editor.snapshot import SnapshotBatch, VersionedSnapshot
 from habitus.memory.document import MemoryLinkType, MemoryStoredLink
 from habitus.memory.editor import (
@@ -125,8 +122,6 @@ def test_structural_merge_migrates_old_relations_to_surviving_target() -> None:
 
 
 def test_structural_operation_tolerates_an_old_link_without_its_backlink() -> None:
-    """关联规划这条读路径：旧图里只有正向、没有反向的关联不再报错（阶段 3），删节点时照常清掉。"""
-
     source = document(MemoryKind.PREFERENCE)
     target = document(MemoryKind.PROFILE)
     source_uri = MemoryURI.from_address(source.address)

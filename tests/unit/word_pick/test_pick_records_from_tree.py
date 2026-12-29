@@ -1,10 +1,3 @@
-"""会话 lane 选词时的【最近的记录】从 habitus 树上读（没落树的判断 + 树上的事件），原话与"是哪场对话"取自行为这边按天
-过期的小文件（裁定 132）。
-
-经组合根装出的会话 lane 走；模型是确定性替身 ``Router``。特征测试的快照（``snapshots/pick_user_messages.json``）是改动前的
-代码在同一串轮上给模型的选词用户消息与物理一支的选词提示词，改动后要逐字相同。所有对话都是造的。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -41,8 +34,6 @@ def _pick_user_messages(site: Site) -> list[str]:
 
 
 def interleaved(site: Site) -> list[str]:
-    """两场对话穿插、一轮晚到、有答 continue / none / missing 的一串轮，中间不定时归约；返回每一轮选词的用户消息。"""
-
     def turn(conversation: str, day: date, hour: int, minute: int, said: str, pick: object, *, reduce: bool) -> None:
         site.router.picks.append(pick)
         site.consume(site.turn(conversation, at(day, hour, minute), said))
@@ -55,7 +46,7 @@ def interleaved(site: Site) -> list[str]:
     turn("conv-a", D13, 9, 5, "周报里加上进度那一节", Continue(said="帮我写一份本周周报"), reduce=False)
     turn("conv-b", D13, 9, 10, "今天天气怎么样", NONE, reduce=False)
     turn("conv-a", D13, 9, 20, LONG_SAID, Word("s-k0002"), reduce=False)
-    turn("conv-b", D13, 9, 15, "报告里把图表补上", Word("s-k0005"), reduce=True)  # 晚到：处理得晚、开口早
+    turn("conv-b", D13, 9, 15, "报告里把图表补上", Word("s-k0005"), reduce=True)
     turn("conv-c", D13, 9, 30, "写一篇论文的摘要", MISSING, reduce=False)
     turn("conv-a", D13, 9, 40, "再写一份季度总结", Word("s-k0003"), reduce=False)
     turn("conv-b", D13, 9, 45, "报告最后检查一遍", Word("s-k0005"), reduce=True)
@@ -64,8 +55,6 @@ def interleaved(site: Site) -> list[str]:
 
 
 def physical_prompt(site: Site) -> list[str]:
-    """物理一支的选词（组合根装出的那一个选词器）：系统消息与用户消息。"""
-
     site.router.picks.append(Word("p-k0005"))
     asyncio.run(site.physical.picker.pick_record(PHYSICAL_MATERIAL, at=at(D13, 8)))
     (call,) = [call for call in site.router.calls if call.kind == "pick"]
@@ -96,15 +85,9 @@ def mine_and_others(text: str) -> tuple[list[str], list[str]]:
     ]
 
 
-# ── 特征：不重启时和改动前逐字相同 ────────────────────────────────────────────
-
-
 def test_without_a_restart_every_pick_message_is_unchanged(tmp_path: Path) -> None:
     expected = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
     assert snapshot_of(tmp_path) == expected
-
-
-# ── 重启不丢 ─────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize("reduced", [False, True], ids=["not-reduced", "on-the-tree"])
@@ -138,7 +121,7 @@ def test_two_interleaved_conversations_each_see_their_own_records_first(tmp_path
         site.consume(site.turn("conv-a", at(D13, 10), "帮我写一份本周周报"))
         site.consume(site.turn("conv-b", at(D13, 10, 2), "把上个月的报告整理一下"))
         site.close()
-        site = Site(tmp_path)  # 中间重启一次：清单不靠进程里记着的
+        site = Site(tmp_path)
         site.router.picks.extend([Word("s-k0002"), Word("s-k0005")])
         site._sequences.update({"conv-a": 2, "conv-b": 2})
         site.consume(site.turn("conv-a", at(D13, 10, 5), "周报再加一节"))
@@ -156,9 +139,6 @@ def test_two_interleaved_conversations_each_see_their_own_records_first(tmp_path
         ]
     finally:
         site.close()
-
-
-# ── 只选了词、没记成的轮；不成记录的轮 ───────────────────────────────────────
 
 
 def test_a_picked_turn_that_was_not_recorded_is_not_listed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -207,9 +187,6 @@ def test_turns_that_did_not_become_records_are_not_listed(tmp_path: Path) -> Non
         site.close()
 
 
-# ── 过期 ────────────────────────────────────────────────────────────────────
-
-
 def test_small_files_older_than_today_minus_recent_days_are_removed(tmp_path: Path) -> None:
     site = Site(tmp_path)
     try:
@@ -230,12 +207,9 @@ def test_small_files_older_than_today_minus_recent_days_are_removed(tmp_path: Pa
             "2026-12-09.jsonl",
         ]
         mine, _others = mine_and_others(site.router.texts("pick")[-1])
-        assert mine == ["1. 12-08 10:02 他说「第8天的周报」→ 写周报"]  # 只读 8 日、9 日
+        assert mine == ["1. 12-08 10:02 他说「第8天的周报」→ 写周报"]
     finally:
         site.close()
-
-
-# ── 坏的一天 ────────────────────────────────────────────────────────────────
 
 
 def test_an_unreadable_day_on_the_tree_is_skipped_and_named(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -260,9 +234,6 @@ def test_an_unreadable_day_on_the_tree_is_skipped_and_named(tmp_path: Path, capl
         site.close()
 
 
-# ── 物理一支没有小文件 ───────────────────────────────────────────────────────
-
-
 def test_the_physical_branch_writes_no_small_file(tmp_path: Path) -> None:
     site = Site(tmp_path)
     try:
@@ -270,9 +241,6 @@ def test_the_physical_branch_writes_no_small_file(tmp_path: Path) -> None:
         assert not list((tmp_path / "data" / "behavior" / "physical").rglob("*.jsonl"))
     finally:
         site.close()
-
-
-# ── 配置 ────────────────────────────────────────────────────────────────────
 
 
 def test_the_three_settings_have_their_defaults_in_code_and_in_the_example() -> None:
@@ -310,9 +278,6 @@ def test_the_yaml_keys_reach_the_picker(tmp_path: Path) -> None:
         assert '"said": "帮我写一份本周周报，"' in path.read_text(encoding="utf-8")
     finally:
         site.close()
-
-
-# ── 小文件与读口的边角 ───────────────────────────────────────────────────────
 
 
 def _log(tmp_path: Path) -> PickTurnLog:
@@ -354,7 +319,7 @@ def test_a_small_file_day_that_cannot_be_read_still_picks(tmp_path: Path, caplog
         site.consume(site.turn("conv-a", at(D13, 9), "帮我写一份本周周报"))
         directory = tmp_path / "data" / "behavior" / "session" / "pick_turns"
         (directory / "2026-04-12.jsonl").unlink()
-        (directory / "2026-04-12.jsonl").mkdir()  # 那一天的文件读不出（不是"没有"）
+        (directory / "2026-04-12.jsonl").mkdir()
         with caplog.at_level(logging.WARNING):
             outcomes = site.consume(site.turn("conv-a", at(D13, 10), "把这个季度的工作写个总结"))
         assert [outcome.disposition.value for outcome in outcomes] == ["recorded"]
@@ -367,8 +332,6 @@ def test_a_small_file_day_that_cannot_be_read_still_picks(tmp_path: Path, caplog
 
 
 class _VanishingOnce:
-    """第一次读没落树的判断时抛（正赶上归约在删判断），之后照常。"""
-
     def __init__(self, rows: tuple[dict[str, object], ...]) -> None:
         self.rows, self.calls = rows, 0
 
@@ -411,9 +374,6 @@ def test_a_not_yet_reduced_record_shows_the_local_time_when_messages_arrive_in_u
         ]
     finally:
         site.close()
-
-
-# ── codex 复核之后补的 ────────────────────────────────────────────────────────
 
 
 def test_r1_a_late_turn_for_an_expired_day_does_not_bring_its_file_back(tmp_path: Path) -> None:
@@ -502,8 +462,8 @@ def test_r7_an_earlier_record_in_the_repeated_dst_hour_is_listed(tmp_path: Path)
         raw["locale"] = {**(raw.get("locale") or {}), "timezone": "America/New_York"}
 
     zone = ZoneInfo("America/New_York")
-    first = datetime(2026, 11, 1, 1, 55, tzinfo=zone)  # 夏令时 −04:00
-    second = datetime(2026, 11, 1, 1, 5, fold=1, tzinfo=zone)  # 回拨后 −05:00，实际晚 10 分钟
+    first = datetime(2026, 11, 1, 1, 55, tzinfo=zone)
+    second = datetime(2026, 11, 1, 1, 5, fold=1, tzinfo=zone)
     assert first.astimezone(UTC) < second.astimezone(UTC)
     site = Site(tmp_path, edit=new_york)
     try:
@@ -517,9 +477,6 @@ def test_r7_an_earlier_record_in_the_repeated_dst_hour_is_listed(tmp_path: Path)
         site.close()
 
 
-# ── 1b：PickTurnLog/v2、冷水化与同刻双会话消歧 ────────────────────────────────
-
-
 def _earlier_body(user: str) -> str:
     header = "【这场对话里之前的几轮】"
     start = user.index(header)
@@ -528,8 +485,6 @@ def _earlier_body(user: str) -> str:
 
 
 def test_1b_restart_cold_hydrates_word_continue_and_none_turns(tmp_path: Path) -> None:
-    """重启后进程热队列为空，【这场对话里之前的几轮】经 PickTurnLog/v2 冷水化恢复 word / continue / none 三类轮。"""
-
     first = Site(tmp_path)
     try:
         first.router.picks.extend([Word("s-k0002"), Continue(said="第一轮起草周报"), NONE])
@@ -557,8 +512,6 @@ def test_1b_restart_cold_hydrates_word_continue_and_none_turns(tmp_path: Path) -
 
 
 def test_1b_restart_merges_cold_and_hot_with_hot_taking_precedence_and_no_duplicates(tmp_path: Path) -> None:
-    """重启后既有冷读轮又有新热轮：同轮去重且热内存完整材料覆盖冷摘录，旧冷轮保留。"""
-
     first = Site(tmp_path)
     try:
         first.router.picks.extend([Word("s-k0002"), Continue(said="第一轮起草周报")])
@@ -583,8 +536,6 @@ def test_1b_restart_merges_cold_and_hot_with_hot_taking_precedence_and_no_duplic
 
 
 def test_1b_old_retries_after_restart_do_not_mask_newer_cold_turns(tmp_path: Path) -> None:
-    """重启后先重跑 3 条较早的重试轮把热队列填满（len(hot) == limit），新轮仍能从盘上看到更新的 3 轮，不被旧热轮遮蔽。"""
-
     first = Site(tmp_path)
     try:
         first.router.picks.extend([Word("s-k0002")] * 6)
@@ -597,7 +548,6 @@ def test_1b_old_retries_after_restart_do_not_mask_newer_cold_turns(tmp_path: Pat
     try:
         picker = second.session.picker
         second.router.picks.extend([Word("s-k0002")] * 4)
-        # 模拟重启后先补跑 1、2、3 号旧重试，占满热队列（maxlen=3）
         for index in range(1, 4):
             moment = at(D13, 9, index * 5)
             asyncio.run(
@@ -624,8 +574,6 @@ def test_1b_old_retries_after_restart_do_not_mask_newer_cold_turns(tmp_path: Pat
 
 
 def test_1b_v1_to_v2_retry_folds_into_single_entry_without_duplicates(tmp_path: Path) -> None:
-    """升级前写过 v1、重试后写同 ``(conversation, at_utc)`` 的 v2：单天与跨天折叠后只留新 v2 一条。"""
-
     log = _log(tmp_path)
     log.directory.mkdir(parents=True, exist_ok=True)
     v1_line = json.dumps(
@@ -658,11 +606,8 @@ def test_1b_v1_to_v2_retry_folds_into_single_entry_without_duplicates(tmp_path: 
 
 
 def test_1b_completed_at_boundary_excludes_in_flight_and_includes_same_second_completion(tmp_path: Path) -> None:
-    """在途轮（``completed_at > next.at``）被排除，同秒完成轮（``completed_at == next.at``）可见（冷读与热内存同口径）。"""
-
     site = Site(tmp_path)
     try:
-        # 构造一轮：10:00 开口、10:05 完成
         (span_turn,) = site.turns(
             "conv-span",
             [
@@ -674,13 +619,11 @@ def test_1b_completed_at_boundary_excludes_in_flight_and_includes_same_second_co
         assert span_turn.completed_at == at(D13, 10, 5)
         site.router.picks.extend([Word("s-k0005"), Word("s-k0005"), Word("s-k0005")])
         site.consume(span_turn)
-        # 热内存路径：10:03（在途）看不到，10:05（同秒完成）看得到
         site.consume(site.turn("conv-span", at(D13, 10, 3), "中途顺口问一句"))
         assert "长耗时重构任务" not in _earlier_body(_pick_user_messages(site)[-1])
         site.consume(site.turn("conv-span", at(D13, 10, 5), "刚结束立刻追问"))
         assert "长耗时重构任务" in _earlier_body(_pick_user_messages(site)[-1])
 
-        # 冷读路径：直接查 TreeRecentRecords.earlier 同一口径
         records = site.session.picker.records
         assert isinstance(records, TreeRecentRecords)
         assert all(
@@ -696,11 +639,8 @@ def test_1b_completed_at_boundary_excludes_in_flight_and_includes_same_second_co
 def test_1b_unrecorded_turn_stays_out_of_recent_records_but_cold_hydrates_earlier_turns(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """落判断失败的轮（小文件已写、判断未落盘）重启后不进【最近的记录】，但进【这场对话里之前的几轮】。"""
-
     first = Site(tmp_path)
     try:
-
         def boom(*_args: Any, **_kwargs: Any) -> str:
             raise RuntimeError("disk went away")
 
@@ -743,15 +683,15 @@ def test_1b_v2_decoder_rejects_malformed_lines_and_counts_unreadable(tmp_path: P
         "thread_id": None,
     }
     bad_rows = [
-        {**base, "completed_at": "2026-04-13T10:06:00"},  # naive completed_at
-        {**base, "completed_at": at(D13, 10, 4).isoformat()},  # completed_at < at
-        {**base, "turn_id": ""},  # 空 turn_id
-        {**base, "turn_id": 123},  # 非 str turn_id
-        {**base, "workspace": 99},  # 非 str workspace
-        {**base, "thread_id": []},  # 非 str thread_id
-        {**base, "extra": 1},  # 多余字段
-        {k: v for k, v in base.items() if k != "thread_id"},  # 缺失字段
-        {**base, "schema": "habitus.pick_turn/v3"},  # 未知版本
+        {**base, "completed_at": "2026-04-13T10:06:00"},
+        {**base, "completed_at": at(D13, 10, 4).isoformat()},
+        {**base, "turn_id": ""},
+        {**base, "turn_id": 123},
+        {**base, "workspace": 99},
+        {**base, "thread_id": []},
+        {**base, "extra": 1},
+        {k: v for k, v in base.items() if k != "thread_id"},
+        {**base, "schema": "habitus.pick_turn/v3"},
     ]
     with log.path(D13).open("a", encoding="utf-8") as handle:
         for row in bad_rows:
@@ -766,8 +706,6 @@ def test_1b_v2_decoder_rejects_malformed_lines_and_counts_unreadable(tmp_path: P
 def test_1b_recent_disambiguates_same_start_moment_across_conversations_by_completed_at(
     tmp_path: Path, reduced: bool
 ) -> None:
-    """两场对话同秒开口、不同秒结束：``recent()`` 用 ``completed_at == last_observed_at`` 精确消歧，绝不串词串会话。"""
-
     site = Site(tmp_path)
     try:
         (turn_a,) = site.turns(
@@ -800,7 +738,6 @@ def test_1b_recent_disambiguates_same_start_moment_across_conversations_by_compl
             ("conv-b", "B会话写方案", "s-k0004", True),
         }
 
-        # conv-a 下一轮选词时，A 在「这场对话里的」，B 在「别的对话里的」，各对各的词
         site.router.picks.append(Word("s-k0002"))
         site.consume(site.turn("conv-a", at(D13, 10, 10), "继续改周报"))
         mine, others = mine_and_others(_pick_user_messages(site)[-1])
@@ -813,9 +750,6 @@ def test_1b_recent_disambiguates_same_start_moment_across_conversations_by_compl
 def test_1b_recent_skips_ambiguous_same_moment_entries_when_completed_at_collides_or_missing(
     tmp_path: Path,
 ) -> None:
-    """两场对话同秒开口且结束时刻也相同或缺失时，宁可跳过也不把 A 的词错挂到 B 会话下。"""
-
-    # 1. 同开口、同结束（10:00 → 10:01）
     same_end = Site(tmp_path / "same-end")
     try:
         same_end.router.picks.extend([Word("s-k0002"), Word("s-k0004")])
@@ -827,7 +761,6 @@ def test_1b_recent_skips_ambiguous_same_moment_entries_when_completed_at_collide
     finally:
         same_end.close()
 
-    # 2. 同开口、小文件里为缺 completed_at 的旧 v1 行
     missing_end = Site(tmp_path / "missing-end")
     try:
         (turn_a,) = missing_end.turns(
@@ -873,8 +806,6 @@ def test_1b_recent_skips_ambiguous_same_moment_entries_when_completed_at_collide
 
 
 def test_1b_remember_replaces_same_turn_in_hot_deque_without_evicting_older_turns(tmp_path: Path) -> None:
-    """同一轮重试写入热队列时原地替换旧条目，不占两格挤掉更早的轮。"""
-
     site = Site(tmp_path)
     try:
         picker = site.session.picker
@@ -890,7 +821,6 @@ def test_1b_remember_replaces_same_turn_in_hot_deque_without_evicting_older_turn
                     completed_at=moment + timedelta(minutes=1),
                 )
             )
-        # 重试第 2 轮（同 turn_id）：不应挤掉第 1 轮
         moment_2 = at(D13, 9, 10)
         asyncio.run(
             picker.pick_turn(
@@ -901,7 +831,6 @@ def test_1b_remember_replaces_same_turn_in_hot_deque_without_evicting_older_turn
                 completed_at=moment_2 + timedelta(minutes=1),
             )
         )
-        # 热队列仍保留 1、2、3 三轮（且第 2 轮更新为重试后的材料）
         hot_turns = list(picker._by_conversation["conv-hot"])
         assert len(hot_turns) == 3
         assert {item.turn_id for item in hot_turns} == {"conv-hot#1", "conv-hot#2", "conv-hot#3"}
@@ -912,8 +841,6 @@ def test_1b_remember_replaces_same_turn_in_hot_deque_without_evicting_older_turn
 
 
 def _keep_only_lines_of(site_root: Path, conversation: str) -> None:
-    """模拟别的对话那一行没写成：小文件里只留 ``conversation`` 的行。"""
-
     (log_path,) = (site_root / "data" / "behavior" / "session" / "pick_turns").iterdir()
     lines = log_path.read_text(encoding="utf-8").splitlines()
     kept = [line for line in lines if json.loads(line)["conversation"] == conversation]
@@ -925,9 +852,6 @@ def _keep_only_lines_of(site_root: Path, conversation: str) -> None:
 def test_1b_recent_never_pins_a_conversation_whose_line_is_missing_onto_the_other_one(
     tmp_path: Path, reduced: bool
 ) -> None:
-    """A、B 同在 10:00 开口（10:01、10:02 完成），两条判断都落盘、只有 B 的小文件行写成：``recent()`` 只列 B 自己那条，
-    A 的词绝不挂到 B 名下（B 下一轮也续不到 A 的词）。"""
-
     site = Site(tmp_path)
     try:
         (turn_a,) = site.turns(
@@ -971,9 +895,6 @@ def test_1b_recent_never_pins_a_conversation_whose_line_is_missing_onto_the_othe
 def test_1b_recent_never_pins_a_not_event_line_onto_a_same_moment_record_whose_line_is_missing(
     tmp_path: Path, reduced: bool
 ) -> None:
-    """A（10:00–10:01，选了词）判断落盘、小文件行没写成；同刻的 B（10:00–10:02）判为非事件、只写了小文件行：
-    两侧各只一条也要对上完成时刻，``recent()`` 不把 B 的话挂到 A 的词上，B 下一轮也没有可续的记录。"""
-
     site = Site(tmp_path)
     try:
         (turn_a,) = site.turns(
@@ -1011,8 +932,6 @@ def test_1b_recent_never_pins_a_not_event_line_onto_a_same_moment_record_whose_l
 
 
 def test_1b_recent_skips_when_the_only_line_cannot_tell_two_same_moment_records_apart(tmp_path: Path) -> None:
-    """同刻两条记录、小文件只有一行：两条记录结束时刻也相同，或那一行缺 ``completed_at``（旧 ``v1``）时，一条都不列。"""
-
     same_end = Site(tmp_path / "same-end")
     try:
         same_end.router.picks.extend([Word("s-k0002"), Word("s-k0004")])
@@ -1062,8 +981,6 @@ def test_1b_recent_skips_when_the_only_line_cannot_tell_two_same_moment_records_
 
 
 def test_1b_restart_cleans_legacy_v1_cold_turns_but_not_v2_ones(tmp_path: Path) -> None:
-    """重启冷读进【这场对话里之前的几轮】：旧 ``v1`` 行先去噪（图片标记去掉），已去噪的 ``v2`` 行原样截断、不再跑正则。"""
-
     directory = tmp_path / "data" / "behavior" / "session" / "pick_turns"
     directory.mkdir(parents=True)
     rows = [

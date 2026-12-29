@@ -1,4 +1,4 @@
-"""小仓直通（HotDirect）预加载与完备布尔判定（M1）。"""
+"""小仓直通（HotDirect）预加载与完备布尔判定。"""
 
 from __future__ import annotations
 
@@ -106,8 +106,6 @@ async def _preload_workspace_summaries(
     record_summary: Callable[[ConversationSummaryMatch], object],
     degrade: Callable[[MemorySearchDegradationStage, BaseException | str], None],
 ) -> bool:
-    """仅扫描本仓索引命中的会话地址，用活跃摘要集合与已加载集合做精确差集证明完备性（零全库扫描、零时区盲区）。"""
-
     if policy.mode is not WorkspaceScopeMode.STRICT_WORKSPACE:
         return False
     if workspace_store is None:

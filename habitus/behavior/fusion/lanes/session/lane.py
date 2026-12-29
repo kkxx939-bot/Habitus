@@ -1,30 +1,4 @@
-"""会话 lane：一轮一轮地描述、选词并写成判断。
-
-规则（选词见裁定 101）：
-- 一轮出一条记录，不合并；"描述这一轮"之后用同一份材料在初始词表里选一个词（``picker``），结果随判断一起存，归约直接落。
-  模型可以答"接着最近的某一条"（「续话」）：这一轮照常出记录、标「续话」，原来那条不改；
-- 后台通知轮（叫醒通知打头、整轮没有他说的话）不调模型，由代码写一条「非事件」判断，走判断、回执、覆盖记录的现成路径，
-  重放认得出它写过；
-- 助手在这一轮里既没有答复也没有任何调用的（被打断、出错），不出记录；重发同一句话的情况由这一条覆盖；
-- 同一轮重做时不重复写：写完了的跳过；上一次写到一半的（判断落了、回执没落）接着写完，连选词结果一起读回，不重问模型。
-- 选词失败与描述失败是同一条路（模型用不了、内容被拦、输入超长都写成「错误」）：描述成了、选词没成时什么都不落，
-  不留只有描述的半条判断；重试时描述与选词一起重做。
-- 提醒的口（``reminders``；组合根现在不给，是什么都没有的 ``NoReminders``）：给了时每轮把他开口那一刻还开着的提醒带给模型，
-  判出的回应在这一轮记录落定之后写回去。一轮只判一次、重放不重判：已经记录过的轮不再问模型，也就不再写回应；记录落定之后、
-  回应写回之前断了，这一轮的回应就丢了，不为它重问模型。
-- 这一轮记下来了的口（``turn_recorded``，裁定 119）：正常描述、选词、记成的那一轮，在 ``_consume`` 的 try/except 外面调一次，
-  只交普通值（这一轮的 key、会话、选上的词、开口与最后一条消息的时刻、判断编号），等它做完再处理下一轮；由构造器交进来，不给
-  是什么都不做的默认实现。重试成功、接着写完、写完了的、通知轮、放弃、落「错误」、补救都不调；口漏出的异常照常往上走，不会把刚记下的判断改写成
-  「错误」（实现自己接住一切错误）。
-- 写成「错误」的轮（系统出了问题没读成，裁定 94：确定性写不成，含内容安全拦下、输入超长，见 ``service``；
-  模型此刻用不了或没配好（裁定 80：不抛给会话源等它重做，不然那一天照样到点定稿、下游把没看到的读成"没做"）、
-  模型答了但格式不合，或重试账放弃了）只连累它自己，后面的轮照常判；它把这一轮本身放进重试堆（``backlog``，裁定 67），
-  进来的原因（``RetryCause``）定重试试不试：能重试的由重试编排调 ``retry`` 再描述一次，成了就补一条判断（原「错误」不删，
-  读的时候被它作废），没成就保持「错误」。重试编排（``behavior/retry``）对会话轮调的处理器是这里的 ``TurnHandler``：处理器
-  跟着它试的东西走，重试包不反过来依赖 lane。
-
-存储都是同步的文件读写，放到线程里做，不占着事件循环。
-"""
+"""会话 lane：一轮一轮地描述、选词并写成判断。"""
 
 from __future__ import annotations
 
@@ -99,7 +73,7 @@ class TurnDisposition(str, Enum):
     RECORDED = "recorded"  # 这次写了判断
     ALREADY_RECORDED = "already_recorded"  # 之前写过（重做时），包括上一次写到一半、这次接着写完的
     UNANSWERED = "unanswered"  # 助手没答复也没调用，不出记录
-    ERROR = "error"  # 系统出了问题没读成：写成「错误」、放进重试堆，不再每次重做（裁定 94）
+    ERROR = "error"  # 系统出了问题没读成：写成「错误」、放进重试堆，不再每次重做
 
 
 @dataclass(frozen=True)
@@ -150,11 +124,9 @@ class NoTurnRecorded:
 
 
 async def _announce(recorded: TurnRecorded, outcome: TurnOutcome) -> None:
-    """把刚记下的这一轮交给口（只有 ``_describe`` 正常返回的那一轮会到这里，词与判断编号一定都在）。"""
-
     turn = outcome.turn
     assert outcome.kind_token is not None and outcome.judgement_id is not None
-    # 只有「续话」才带 continued_token：普通轮不传这个关键字，没加这个参数的旧实现照常可用
+    # 仅续话轮传入 continued_token，普通轮不带该关键字参数。
     if outcome.continued_token is None:
         await recorded.recorded(
             key=turn.key,
@@ -285,10 +257,7 @@ class SessionLane:
         return outcome
 
     async def retry(self, turn: SessionTurn, *, commit: bool = True) -> TurnOutcome:
-        """重试堆里的一轮（模型队列就近重试，裁定 97）：不看写没写过（它已经落了「错误」，覆盖记录
-        会说"写过了"），再描述、选词一次，补一条判断。上一次重试写到一半就断了的（可读判断落了、还没归约），接着写完、不重问模型。
-        经重试编排调时传 ``commit=False``，只暂存不立刻提交，等归约后 ``retried`` 确认落成再提交（封口撤回零泄漏）。
-        失败就撤回这一次写下的（``withdraw``），错误照样抛给调用方（它按"模型用不了 / 内容不合格 / 确定性失败"计数）。"""
+        """重试堆里的一轮（模型队列就近重试）：不看写没写过（它已经落了「错误」，覆盖记录会说"写过了"），再描述、选词一次，补一条判断。"""
 
         if await asyncio.to_thread(_on_tree, self.tree, self.recorder, turn):
             if commit:
@@ -360,13 +329,7 @@ class SessionLane:
         return TurnOutcome(turn, TurnDisposition.ERROR, failed)
 
     def salvage(self, turns: Sequence[SessionTurn]) -> tuple[TurnOutcome, ...]:
-        """会话源"处理完了没有"的账坏了（信封完好，裁定 67）：逐轮看写没写过，没写过的落「错误」（数据坏了，
-        裁定 94）、进重试堆（材料完好，由模型队列就近再描述一次，裁定 97；那一天已做过重试收尾的，堆按天拒收，
-        裁定 68）。不问模型，全是同步的读写。
-
-        "写过"三处任一认得出就算：覆盖记录、判断存储里凭据相同的判断（写了没归约；回执没落的照常接着写完）、树上
-        （这一支那天有一条从这一轮开口那一刻开始的行为或空白）——覆盖记录可能早在判坏之前就随 Behavior"到终态"
-        删掉了，只看它会把已经落树的轮重读一遍。"""
+        """会话源"处理完了没有"的账坏了（信封完好）：逐轮看写没写过，没写过的落「错误」（数据坏了）、进重试堆（材料完好，由模型队列就近再描述一次，那一天已做过重试收尾的，堆按天拒收）。"""
 
         covered = self.recorder.covered()
         outcomes: list[TurnOutcome] = []
@@ -391,8 +354,6 @@ class SessionLane:
         return tuple(outcomes)
 
     def _landed(self, turn: SessionTurn) -> bool:
-        """这一支的树上，这一轮开口那一天有没有一条从这一刻开始的行为或空白（会话 lane 一轮一条，开口时刻精确到微秒）。"""
-
         if self.tree is None:
             return False
         return any(
@@ -402,20 +363,14 @@ class SessionLane:
         )
 
     def _keep(self, turn: SessionTurn, cause: RetryCause) -> Admission:
-        """这一轮放进重试堆；拒收的（满了、那天已过）它已经落了「错误」，堆自己记数（裁定 68）。"""
-
         return self.backlog.put(_retry_item(turn, cause, self.recorder))
 
 
 def _local_day(turn: SessionTurn, recorder: SessionTurnRecorder) -> date:
-    """这一轮开口那一刻在本地时区的日子。"""
-
     return turn.instructed_at.astimezone(recorder.zone).date()
 
 
 def _spoken_at(turn: SessionTurn) -> datetime | None:
-    """剔掉已按固定选项处理过的作答以后，这一轮里真正的人话最后一次开口的时刻；整轮没有真正人话给 None。"""
-
     prompts = [
         item.occurred_at
         for idx, item in enumerate(turn.messages)
@@ -454,8 +409,6 @@ def _stage_or_clear(
 
 
 def _on_tree(tree: BehaviorTree | None, recorder: SessionTurnRecorder, turn: SessionTurn) -> bool:
-    """这一轮是不是已经归约落成树上的一条可读行为（不含空白与未落树判断）。"""
-
     return tree is not None and any(
         address.started_at == turn.instructed_at
         for address in tree.list_day_addresses(BehaviorKind.OCCURRENCE, _local_day(turn, recorder))
@@ -463,8 +416,6 @@ def _on_tree(tree: BehaviorTree | None, recorder: SessionTurnRecorder, turn: Ses
 
 
 def _readable_recorded(recorder: SessionTurnRecorder, tree: BehaviorTree | None, turn: SessionTurn) -> bool:
-    """这一轮已经落盘的是不是可读判断（拒绝「错误」判断与树上的空白 ``GAP``）。"""
-
     written = recorder._written(turn)
     if written:
         return any(item["behavior"] is not None for item in written)
@@ -527,8 +478,6 @@ def _record_or_discard(
 async def _pick(
     picker: TurnPicker, turn: SessionTurn, shown: SessionTurn, config: SessionLaneConfig, zone: tzinfo
 ) -> tuple[str, str | None]:
-    """选词：同一份材料、脱敏完整原话与轮次元数据；线程变更只暂存，等这一轮记成再提交。"""
-
     picked = await picker.pick_turn(
         conversation=turn.identity, at=turn.instructed_at.astimezone(zone), material=render_turn(shown, config=config),
         instruction=render_instruction(shown), turn_id=turn.key, completed_at=turn.completed_at.astimezone(zone),
@@ -538,8 +487,6 @@ async def _pick(
 
 
 async def _run_shadow(picker: TurnPicker, turn_key: str) -> None:
-    """这一轮判断落盘且通知白天判之后运行影子判同；出任何错只写日志，绝不连累已落盘的判断。"""
-
     if not isinstance(picker, ThreadLifecyclePicker):
         return
     try:
@@ -549,8 +496,6 @@ async def _run_shadow(picker: TurnPicker, turn_key: str) -> None:
 
 
 def _retry_item(turn: SessionTurn, cause: RetryCause, recorder: SessionTurnRecorder) -> RetryItem:
-    """这一轮放进重试堆的那一项（按开口那天进堆，裁定 68）。"""
-
     return RetryItem(
         retry_id(RetryKind.TURN, turn.key), RetryKind.TURN, cause, _local_day(turn, recorder), recorder.clock(),
         encode_turn(turn),
@@ -558,7 +503,7 @@ def _retry_item(turn: SessionTurn, cause: RetryCause, recorder: SessionTurnRecor
 
 
 class TurnHandler:
-    """重试堆里会话轮的处理器（裁定 67、68）：交给会话 lane 再描述一次。"""
+    """重试堆里会话轮的处理器：交给会话 lane 再描述一次。"""
 
     def __init__(self, lane: SessionLane) -> None:
         self.lane = lane

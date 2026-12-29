@@ -1,9 +1,4 @@
-"""词表的值对象：词、一条 lane 的词表（初始词 + 这个用户自己长的、还活着的节点 + "已删"的记号 + 在用状态）。
-
-只做自洽校验（编号与 lane 一致、编号不重复、活着的节点名字不重复、上级活着且层数 = 上级层数 + 1、在用与退出过的词活着、
-已删的记号一路往上能落到活着的节点），不规定现实里的行为该长什么样（裁定 101）。
-层数上限、名字长度是配置（``config.py``），由读状态文件的边界与长节点时查，不在值对象里。
-"""
+"""词表的值对象：词、一条 lane 的词表（初始词 + 这个用户自己长的、还活着的节点 + "已删"的记号 + 在用状态）。"""
 
 from __future__ import annotations
 
@@ -28,8 +23,6 @@ class WordOrigin(str, Enum):
 
 
 def _text(value: object, field_name: str) -> str:
-    """词表条目里的一段文字：非空、首尾无空白、单行可打印。"""
-
     if not isinstance(value, str) or not value.strip() or value != value.strip():
         raise BehaviorKindError(f"{field_name} must be non-empty text without surrounding whitespace")
     if any(not character.isprintable() for character in value):
@@ -44,11 +37,7 @@ def _aware(value: datetime | None, field_name: str) -> None:
 
 @dataclass(frozen=True)
 class Word:
-    """词表里的一个词。``domain`` 只是提示词里分组的标题，不是词；自己长的节点跟它的上级。
-
-    自己长的节点带 ``created_at``（哪一刻写的）与 ``last_picked``（最后一次被直接选中的时刻，没被选中过是 None）；
-    初始词两样都没有。
-    """
+    """词表里的一个词。"""
 
     id: ClassId
     level: int
@@ -107,14 +96,12 @@ class DeletedWord:
 
 
 def reminder_sentence(word: Word) -> str:
-    """给人看的提醒句：词表里没有提醒句字段，代码拿词的名字套句式（裁定 101）。"""
+    """给人看的提醒句：词表里没有提醒句字段，代码拿词的名字套句式。"""
 
     return f"该{word.name}了"
 
 
 def _merge_last_exited(last_exited: Mapping[ClassId, date], exited: Mapping[ClassId, date]) -> dict[ClassId, date]:
-    """合并持久退出水位与当前 ``exited``：取更晚的那一天作为下界，兼容只传 ``exited`` 的旧构造与重入保底。"""
-
     merged = dict(last_exited)
     for word_id, on in exited.items():
         if word_id not in merged or on > merged[word_id]:
@@ -200,8 +187,6 @@ class Vocabulary:
         object.__setattr__(self, "_by_name", MappingProxyType(by_name))
         object.__setattr__(self, "_gone", MappingProxyType(gone))
 
-    # ── 查 ────────────────────────────────────────────────────────────────────
-
     def get(self, word_id: ClassId) -> Word:
         try:
             return self._by_id[word_id]
@@ -263,11 +248,7 @@ class Vocabulary:
         return str(self.resolve(word_id))
 
     def ordered(self) -> Iterator[Word]:
-        """给模型和人看的顺序：初始词按源文件顺序；自己长的节点紧跟在它上级的初始子树后面（按编号，各自的下级紧跟其后）。
-
-        初始词的源文件不一定是深度优先排的（物理那份就不是），所以"上级的初始子树后面"按源文件里那棵子树最后出现的位置算：
-        没有自己长的节点时，顺序就是源文件顺序。
-        """
+        """给模型和人看的顺序：初始词按源文件顺序；自己长的节点紧跟在它上级的初始子树后面（按编号，各自的下级紧跟其后）。"""
 
         initial = [word for word in self.words if not word.grown]
         position = {word.id: index for index, word in enumerate(initial)}
@@ -296,8 +277,6 @@ class Vocabulary:
             # 同一个位置收尾的几棵子树：深的先（那个位置的词自己的子树在它的上级的子树里面）
             for top in sorted(after.get(index, ()), key=lambda item: -item.level):
                 yield from subtree(top.id)
-
-    # ── 改（都返回新的一份）─────────────────────────────────────────────────────
 
     def with_active(
         self,

@@ -1,8 +1,4 @@
-"""最终模型可见 Context 的 L2 使用确认与 COLD_2 同步恢复。
-
-只有真正进入最终 Context 的 L2 才计一次成功使用；已压缩（COLD_2）的节点必须先经耐久 RESTORE operation 恢复
-完整字段，再把恢复后的文档交给调用方。另提供只为 Context 预算临时展开活动基线的只读入口。
-"""
+"""最终模型可见 Context 的 L2 使用确认与 COLD_2 同步恢复。"""
 
 from __future__ import annotations
 

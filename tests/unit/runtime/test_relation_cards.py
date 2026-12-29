@@ -1,6 +1,3 @@
-"""关系卡片经组合根的造法、默认配置（裁定 123）：一样信息出现过 10 段才列上卡片，9 段的不列；卡片里写"只列出现过至少 10 段
-的信息"，末尾展示 v3 正则 L2、衰减 γ 与 6 桶尾生存参数。"""
-
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
@@ -64,9 +61,6 @@ def test_with_the_default_config_a_signal_seen_in_ten_segments_is_listed_and_nin
 
 
 def test_legacy_v2_relation_card_upgrades_cleanly_while_spoiled_card_still_aborts(tmp_path: Path) -> None:
-    """回归 P0/P1-1 与 Carbon #7：盘上未手改的旧版 v2 关系卡片（step/passes）原地平滑升级为 v3 并递增版本；
-    手改/损坏的旧卡片仍拒绝并一张不写；极小负权重 -4e-5 绝不渲染成 '-0'。"""
-
     import json
 
     import pytest
@@ -93,7 +87,6 @@ def test_legacy_v2_relation_card_upgrades_cleanly_while_spoiled_card_still_abort
     cards._legacy_files.write(card_path, legacy_fields, old=None, now=created_at)
     assert "这一代用的步子 α 0.1、遍数 K 1" in card_path.read_text(encoding="utf-8")
 
-    # 极小求解器残差 ±4e-5 舍入为 0 必须被过滤（绝不渲染"权重 0"或"权重 -0"），而有效负权 -0.0001 保留
     pos_tiny = (TODAY_DID, "s-k0002")
     real_neg = (TODAY_DID, "s-k0003")
     entry = WordEntry(
@@ -123,7 +116,6 @@ def test_legacy_v2_relation_card_upgrades_cleanly_while_spoiled_card_still_abort
     assert meta["fields"]["raising"] == []
     assert [item["weight"] for item in meta["fields"]["lowering"]] == [-0.0001]
 
-    # 手改的旧卡片仍必须报 RecordFileError，绝不静默覆盖
     spoiled_path = tmp_path / "spoiled_data"
     spoiled_payload = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
     spoiled_payload["storage"]["root"] = str(spoiled_path)
@@ -137,7 +129,6 @@ def test_legacy_v2_relation_card_upgrades_cleanly_while_spoiled_card_still_abort
     with pytest.raises(RecordFileError, match="rendered from its own fields"):
         spoiled_cards.sync(table, vocabulary, now=datetime(2026, 3, 20, tzinfo=UTC))
 
-    # 手改的 v3 卡片必须保留原 v3 RecordFileError 信息（不被旧版读口的 KeyError 'step' 掩盖）
     card_path.write_text(
         card_path.read_text(encoding="utf-8").replace("自己做过", "做过了"), encoding="utf-8", newline="\n"
     )

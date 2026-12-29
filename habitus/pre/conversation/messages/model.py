@@ -217,9 +217,6 @@ class ConversationMessage:
             raise ConversationMessageSchemaError("prompt and completion cannot carry tool-result fields")
 
     def _validate_tool_call(self, content: Any) -> None:
-        """调用参数默认原样（``content_mode`` 为空）；一组工具交换超过一段的上限时参数被抽成 ``summarized``，
-        这时必须带原参数规范 JSON 的字节数与 sha256。"""
-
         if not isinstance(content, dict | str):
             raise ConversationMessageSchemaError("tool_call content must be an object or exact argument string")
         if isinstance(content, str) and not content:

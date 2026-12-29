@@ -1,10 +1,4 @@
-"""极简门禁（v2）进来、出去的纯值：规矩、每晚一张的表、一段的事实，白天判和晚上算的结果。
-
-- 基准线由目标档位直接校准：``base_threshold = 0.90 - target``（0.15 → 0.75、0.20 → 0.70、0.25 → 0.65），不再使用全局单向棘轮。
-- 每个词独立维护行为软阈值偏移 ``offset ∈ [0, offset_cap]``（生效门槛 ``min(ceiling, line + offset)``）与显式「负」反馈冷却截止日
-  ``muted_until``（自然完成绝不缩短冷却，避免「负」后 2 天反复复燃）。表里没列的词等价于 ``offset=0.0, muted_until=None``。
-- 一段的答案用 ``Answer``，但"做了"不管有没有被提醒（被提醒才做的也是做了），所以由调用方另给。
-"""
+"""极简门禁（v2）进来、出去的纯值：规矩、每晚一张的表、一段的事实，白天判和晚上算的结果。"""
 
 from __future__ import annotations
 
@@ -57,7 +51,7 @@ def resolve_feedback(
     behavior_done: Answer,
     ended_at: datetime | None,
 ) -> SaidFeedback | None:
-    """裁定一条"说了"的有效显式反馈（P7a）：忽略非终结「中」；若行为已做则忽略 ``at >= ended_at`` 的晚到回应；
+    """判定一条"说了"的有效显式反馈：忽略非终结「中」；若行为已做则忽略 ``at >= ended_at`` 的晚到回应；
     固定选项 ``option`` 严格优先于模型判出 ``model``，同档按 UTC 取最早的一条。"""
 
     cutoff = ended_at.astimezone(UTC) if behavior_done is Answer.DONE and ended_at is not None else None
@@ -186,12 +180,7 @@ class DaytimeVerdict:
 
 @dataclass(frozen=True)
 class GateSegment:
-    """晚上算用的一段的事实。
-
-    ``opened_at`` 不早于 ``ended_at`` 的是一开段就结束的段；答案是做了时 ``ended_at`` 是他这一次开始做的那一刻。
-    ``natural_count``：今天以前自然做过几次（被提醒的不数）。``said``：白天这一段有没有一条提醒被取走。
-    ``said_after_start``：说了的时候他已经开始做了（答案是做了、取走的时刻不早于 ``ended_at``；只有晚上用，离线恒为假）。
-    """
+    """晚上算用的一段的事实。"""
 
     word: str
     day: date

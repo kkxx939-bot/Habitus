@@ -1,9 +1,3 @@
-"""归约层测试共用的判断记录与观测构造。
-
-记录形状与 ``behavior.fusion.derivation.judgement_payload`` 的线格式一致（时间：行为时刻带
-本地偏移、成立时刻归 UTC ``Z``）——归约的输入契约本身就是被测对象之一。
-"""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta, timezone

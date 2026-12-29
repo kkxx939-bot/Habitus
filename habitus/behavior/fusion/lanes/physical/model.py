@@ -1,11 +1,4 @@
-"""物理 lane 的输入形状：上游的一份交付——行为段若干、覆盖时段若干。
-
-这是对上游的要求（裁定 40），不合要求的整份拒收，不猜、不修：
-
-- 行为段是事件级的完整一段：已经结束、互不重叠（首尾相接在同一瞬间可以）、按时间排好，落在"在看"的覆盖时段里；
-- 覆盖时段首尾相接、不留洞：这段时间里每一刻要么在看，要么说明为什么没看；
-- 时间一律带偏移；只带结论，不带原始读数（多出来的字段一律拒收）。
-"""
+"""物理 lane 的输入形状：上游的一份交付——行为段若干、覆盖时段若干。"""
 
 from __future__ import annotations
 
@@ -147,8 +140,6 @@ def _span(value: object, index: int) -> CoverageSpan:
 
 
 def _require_tiled(coverage: Sequence[CoverageSpan]) -> None:
-    """覆盖时段首尾相接、不留洞、不重叠。"""
-
     for before, after in zip(coverage, coverage[1:], strict=False):
         if after.started_at != before.ended_at:
             raise PhysicalDeliveryError(
@@ -157,8 +148,6 @@ def _require_tiled(coverage: Sequence[CoverageSpan]) -> None:
 
 
 def _require_ordered(segments: Sequence[PhysicalSegment]) -> None:
-    """行为段按时间排好、互不重叠：同一时刻只有一个行为。编号不重复。"""
-
     for before, after in zip(segments, segments[1:], strict=False):
         # 起止完全相同也算重叠（两段同一刻的零长段）：与跨交付对已收段的判法同一口径
         if after.started_at < before.ended_at or (after.started_at, after.ended_at) == (
@@ -171,12 +160,6 @@ def _require_ordered(segments: Sequence[PhysicalSegment]) -> None:
 
 
 def _require_observed(segments: Sequence[PhysicalSegment], coverage: Sequence[CoverageSpan]) -> None:
-    """每一段都落在"在看"的时段里（相邻的"在看"时段连起来算一段）。
-
-    段的开始时刻必须真的在"在看"里面（不能正好踩在"在看"结束、"没在看"开始的那一瞬）：下游按开始时刻认这条行为
-    在哪个时段，踩在"没在看"的起点上就成了"没在看的时候看见了它"。
-    """
-
     watched: list[tuple[datetime, datetime]] = []
     for span in coverage:
         if not span.observing:
@@ -191,8 +174,6 @@ def _require_observed(segments: Sequence[PhysicalSegment], coverage: Sequence[Co
 
 
 def _require_finished(segments: Sequence[PhysicalSegment], latest: datetime) -> None:
-    """只送已经结束的段：结束时刻不能晚于这份交付送出的时刻（进行中的不进来）。"""
-
     for segment in segments:
         if segment.ended_at > latest:
             raise PhysicalDeliveryError(f"segment {segment.segment_id} had not ended when the delivery was sent")
@@ -224,8 +205,6 @@ def _text(value: object, label: str) -> str:
 
 
 def _identifier(value: object, label: str, limit: int) -> str:
-    """设备名、段编号：要拿去当凭据的来源身份与引用，不许带控制字符，长度有上限。"""
-
     text = _text(value, label)
     if len(text) > limit or any(not character.isprintable() for character in text):
         raise PhysicalDeliveryError(f"{label} must be printable text of at most {limit} characters")

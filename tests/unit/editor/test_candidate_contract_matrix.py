@@ -1,5 +1,3 @@
-"""结构化记忆候选、临时身份、关系与 page_id 的严格契约矩阵。"""
-
 from __future__ import annotations
 
 from itertools import combinations

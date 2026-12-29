@@ -1,9 +1,3 @@
-"""换代的第二轮修复（06-第二轮修复清单 G4、G6）：真实 ``GenerationWorker.look()`` 与 ``_generation_state_checks``。
-
-- G4：上一次做的那一代没写成，之后今天这一代已有完成标记——健康面不再挂着那次没写成，``generation_worker`` 的 ``last_error`` 同理；
-- G6：往西改时区、当地日期回到已换代的日子之前——不换代、不算失败、不退避（关系检验 0 次），健康面报日期回退，日期追上后自己消掉。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -33,15 +27,12 @@ def test_a_failure_is_no_longer_reported_once_todays_generation_has_its_mark(tmp
     failed = asyncio.run(worker.look())
     assert failed is not None and not failed.complete
     assert "generation" in names(worker) and worker.last_error is not None
-    run.marks.write(GenerationMark(day=TODAY, finished_at=NOW))  # 今天这一代已完成（另一个进程写成的）
+    run.marks.write(GenerationMark(day=TODAY, finished_at=NOW))
     assert asyncio.run(worker.look()) is None
     assert "generation" not in names(worker) and worker.last_error is None
 
 
 def test_a_local_date_before_the_latest_generation_waits_without_failing_and_is_reported(tmp_path) -> None:
-    """04-28 这一代（这里是 TODAY）写成后改成 Europe/London，当地回到前一天：不换代、不进退避、关系检验 0 次；健康面报日期
-    回退（带今天与最晚标记的日子）；当地日期追上（TODAY 零点起）不再报。"""
-
     order: list[str] = []
     clock = [NOW]
     run = wired(tmp_path, order, clock=lambda: clock[0])
@@ -49,7 +40,7 @@ def test_a_local_date_before_the_latest_generation_waits_without_failing_and_is_
     worker._clock = lambda: clock[0]  # type: ignore[method-assign]
     assert asyncio.run(worker.look()).complete  # type: ignore[union-attr]
     order.clear()
-    run.zone = LONDON  # 改时区重启：+08 的 03:00 是 London 前一天 20:00
+    run.zone = LONDON
     yesterday = TODAY - timedelta(days=1)
     assert run.today() == yesterday
     for _ in range(3):
@@ -59,5 +50,5 @@ def test_a_local_date_before_the_latest_generation_waits_without_failing_and_is_
     check = {item.name: item for item in _generation_state_checks(worker)}["generation_rewound"]
     assert str(yesterday) in check.detail and str(TODAY) in check.detail and check.critical is False
     clock[0] = datetime.combine(TODAY, datetime.min.time(), tzinfo=LONDON) + timedelta(minutes=5)
-    assert asyncio.run(worker.look()) is None and order == []  # 当地 TODAY：这一代已经做完
+    assert asyncio.run(worker.look()) is None and order == []
     assert "generation_rewound" not in names(worker)

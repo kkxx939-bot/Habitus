@@ -29,12 +29,6 @@ _WIDE_EAST_ASIAN_WIDTHS = frozenset({"W", "F"})
 
 
 def _character_token_cost(character: str) -> float:
-    """单个字符折算的 Token 数，按 Unicode 东亚宽度（UAX #11）分三档。
-
-    宽字符与全角字符（W / F：汉字、假名、韩文音节、全角标点与字母、多数 emoji）记 1.5；其余落在基本多文种平面
-    以外的字符记 2.0；剩下的拉丁字母、数字、半角标点和空白记 0.25。
-    """
-
     if unicodedata.east_asian_width(character) in _WIDE_EAST_ASIAN_WIDTHS:
         return 1.5
     if ord(character) > 0xFFFF:
@@ -299,8 +293,6 @@ class ConversationRetentionPlanner:
         messages: tuple[ConversationMessage, ...],
         pending: tuple[ConversationMessage, ...],
     ) -> tuple[ConversationMessage, ...]:
-        """当最近轮次本身过大时，把其最小安全前缀也纳入待封存范围。"""
-
         if len(pending) == len(messages):
             return pending
         tail_start = len(pending)
@@ -403,8 +395,6 @@ class ConversationRetentionPlanner:
 
     @staticmethod
     def _turns(messages: tuple[ConversationMessage, ...]) -> tuple[ConversationTurn, ...]:
-        """仅当上一组已以完整 completion 闭合时 ``starts_turn`` 才另起新轮，避免打断后双首句卡死 ``afterTurn``。"""
-
         grouped: list[list[ConversationMessage]] = []
         for message in messages:
             if not grouped or (message.starts_turn and _is_complete_completion(grouped[-1][-1])):
@@ -447,8 +437,6 @@ class ConversationRetentionPlanner:
 
     @staticmethod
     def _safe_boundaries(messages: tuple[ConversationMessage, ...]) -> tuple[int, ...]:
-        """返回不会切开 tool_call/tool_result 且保持段首尾 mid_turn 契约一致的消息序号。"""
-
         open_calls: set[str] = set()
         blocked = _blocked_mid_turn_splits(messages)
         boundaries: list[int] = []
@@ -516,9 +504,6 @@ def _is_complete_completion(message: ConversationMessage) -> bool:
 
 
 def _blocked_mid_turn_splits(messages: tuple[ConversationMessage, ...]) -> set[int]:
-    """未闭合轮次若在到达完整 completion 前还会出现 ``starts_turn=True``（如打断后双首句），
-    禁止在该新首句之前切出 ``ends_mid_turn=True`` 的段，免得 ``read_editor_turn`` 在 live 中提前停住。"""
-
     blocked: set[int] = set()
     seen_turn_start = False
     for index in range(len(messages) - 1, -1, -1):

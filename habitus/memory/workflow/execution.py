@@ -108,13 +108,6 @@ class MemoryJobExecutor:
         address: ConversationAddress,
         segment: ConversationSegment,
     ) -> tuple[ConversationSegment | None, MemoryTurnContext | None]:
-        """这一段的 Job 抽取什么：整轮放得下就照旧等到轮尾一次抽整轮（轮中间的段只写摘要）；放不下就每段抽自己，
-        带上这一轮开头的人话与前面各段的段摘要（照 OpenViking ``retention.py`` ``_partial_latest_turn_plan``）。
-
-        判据只看整轮的消息与配置（``MemoryEditor.turn_fits_whole``），同一轮里每一段的 Job 判出来一样：要么只有轮尾那段
-        抽整轮，要么每段各抽各的，不漏不重。
-        """
-
         turn = self.conversations.read_editor_turn(address, segment)
         if self.editor.turn_fits_whole(turn.whole):
             return (None if segment.ends_mid_turn else turn.whole), None

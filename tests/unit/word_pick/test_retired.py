@@ -1,14 +1,3 @@
-"""第二步甲删掉的东西（共享说明第 1 节、3.3；预期表 D3、D7、D8、D9）。
-
-- D3：白天归类、每晚新增、拆改（含分组）这几个模型触点在 ``habitus/`` 里不存在了（多出来的每轮一次选词由
-  ``test_session_pick`` / ``test_physical_pick`` 按调用次数验）。
-- D7：待定池、每晚新增、拆改、分组、锚点、合并、冷却那批 ``kinds_*`` 键写进配置就加载报错；新增的键
-  （在用需要的日子数 2、在用上限 100、选词重问次数 2、最近记录条数 8、同会话条数 3、之前轮数 3、每轮截断 600）
-  在 example.yaml 里都列出来了，并且按示例值能加载。
-- D9：第 1 节列的名字在 ``habitus/`` 里 grep 不到（同名无关的单独限定范围）。
-旧代码上这些都应当失败。
-"""
-
 from __future__ import annotations
 
 import re
@@ -39,18 +28,12 @@ def mentions(pattern: str, sources: list[Path]) -> list[str]:
     return found
 
 
-# ── D3 ──────────────────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     "touch",
     ["behavior_kind_classify", "behavior_kind_nightly", "behavior_kind_revision", "behavior_kind_grouping"],
 )
 def test_d3_the_retired_model_touchpoints_are_gone(touch: str) -> None:
     assert mentions(rf"[\"']{touch}[\"']", python_sources()) == []
-
-
-# ── D7 ──────────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(("key", "value"), sorted(RETIRED_BEHAVIOR_KEYS.items()))
@@ -80,8 +63,6 @@ def test_d7_the_new_keys_load_at_their_example_values(tmp_path: Path) -> None:
 
     config(tmp_path, edit=edit)
 
-
-# ── D9 ──────────────────────────────────────────────────────────────────────
 
 RETIRED_NAMES = (
     "PendingPool",

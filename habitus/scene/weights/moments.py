@@ -1,26 +1,4 @@
-"""一个词的一天切成段和时刻，每个时刻在场哪些信息。换代训练、切某一天、白天读都走这里的 ``cut_word_day``。
-
-- 同一个词相邻两条开始相差不超过窗口就并成一次（``temporal.merge_starts``，一条接一条往下连，跨午夜照并、归到开始那天）；
-  并完的最后所见取几条里最晚的，算不算被提醒看第一条，上级取几条的并集。
-- 给一个词切段时，它自己、它的下级、没选上词的事用并好的一次；别的词按没并的每一条算（日子、算不算下级都跟它所在那一次）。
-- 严格因果切段（``NoLeak_B``，不偷看未来非目标事件的开始时刻）：
-  - 目标词自己或它的下级按开始时刻结束本段，新段开在它的最后所见；若晚于下一条目标/下级的开始，则收口到下一条的开始
-    （0 宽段，守住段起点单调不倒流）。
-  - 非目标事件在真实完成（最后所见）落入本段 ``[段起, 段止)``（最后一段闭区间 ``[段起, 段止]``，``closed=False`` 为
-    ``[段起, +∞)``）时推进时刻，按 ``(最后所见, 开始时刻, 词)`` 升序严格单调处理。只有开始时刻不早于本段起点的非目标有词
-    事件才注入"今天做过"（早于本段起点的跨段陈旧交叠完成事件绝不注入"今天做过"，避免污染跨段权重）。
-- 一天开始那一刻（当天第一件事的开始）开第 1 段，在场的是一天开始就有的那几样（昨天/前2–7天/离上次分档/周几/日型；
-  已移除高维噪声特征"几号"与旧"今天过了"特征）；不是这个词的事做完，"今天做过它"在这一段第一次出现；这个词自然做完，这一段
-  做了；被提醒才做的，开关 ``learn_reminded`` 开着是做了、关着是不知道（段上的事实 ``reminded`` 都为真，裁定 130）；下级
-  做了，这一段不知道；几种都在做完那一刻开下一段，新段只有"自己今天做过"那一样。当天结束是全部的事最后所见里最晚的那一刻，
-  最后一段到这时还没做就是没做（扣掉看不到的时段以后一点在场的时间都不剩是不知道）。
-- 一个词第一次自然发生的那天之前不切段；那一天到第一次自然做完为止的段也不要（被提醒才做的不算；留下的段号、"今天已经
-  做了几次"不重排）。
-- 没选上词的事不切段、不当"今天做过"信息，算进一天开始、当天结束；开启推理拨钟时也参与推进生存桶。
-- 日夜同构生存桶拨钟（``survival_buckets``）：训练端（``advance_progress=False``）绝不补记纯时钟时刻；日间推理与夜间结算
-  （``advance_progress=True``）在重复旧词、没选上词的事或跨段陈旧事件完成并跨入更晚的生存时段桶时，于完成时刻补记一条
-  ``new=()``、``present`` 不变的纯时钟时刻，使全段尾生存曲线在日间与夜间逐刻同构生效。
-"""
+"""一个词的一天切成段和时刻，每个时刻在场哪些信息。"""
 
 from __future__ import annotations
 
@@ -59,11 +37,7 @@ REACHED_USUAL = "已经到了平时"
 
 @dataclass(frozen=True)
 class Occurrence:
-    """并完的一次。``word`` 是 ``None`` 的是没选上词的事，每条自己一次。
-
-    ``members``：并进这一次的每一条，各自的开始、最后所见、被提醒，日子和上级取这一次的（它们自己的 ``members`` 是空的）。
-    没选上词的事不当信息，不带。
-    """
+    """并完的一次。"""
 
     word: str | None
     day: date
@@ -144,7 +118,7 @@ def word_day(word: str, ordered: Sequence[Occurrence]) -> tuple[Occurrence, ...]
 
 
 def finish_moments(ordered: Sequence[Occurrence]) -> tuple[datetime, ...]:
-    """保留兼容的旧辅助函数（生产切段 ``NoLeak_B`` 已改用真实 ``last_seen``，不再回退到 ``started_at``）。"""
+    """保留兼容的旧辅助函数（生产切段已改用真实 ``last_seen``，不再回退到 ``started_at``）。"""
 
     found = []
     for index, item in enumerate(ordered):
@@ -181,8 +155,6 @@ def opening_signals(prior: WordPrior, calendar: DayCalendar, config: WeightsConf
 
 
 class _DayCutter:
-    """一个词一天的段，边看边记。"""
-
     def __init__(self, word: str, day: date, usual: float, survival_buckets: int) -> None:
         self.word, self.day, self.usual, self.survival_buckets = word, day, usual, survival_buckets
         self.done: list[Segment] = []
@@ -251,8 +223,6 @@ def _utc(moment: datetime) -> datetime:
 def _segment_spans(
     targets: Sequence[Occurrence], day_start: datetime, day_end: datetime, *, closed: bool
 ) -> list[_SegmentSpan]:
-    """按目标/下级事件切出单调不倒流的各段起止边界；两目标交叠时下一段收口为 0 宽段。"""
-
     spans: list[_SegmentSpan] = []
     cur_start, cur_source = day_start, day_start
     count = len(targets)
@@ -281,7 +251,7 @@ def _in_segment(finish_utc: datetime, start_utc: datetime, end_utc: datetime | N
 def _segment_events(
     span: _SegmentSpan, non_targets: Sequence[Occurrence], *, advance_clock: bool
 ) -> list[_SegmentEvent]:
-    """收集落入本段的非目标完成事件（``NoLeak_B``：早于本段起点的跨段陈旧事件不注入 ``TODAY_DID``，仅在开启拨钟时推钟）。"""
+    """收集落入本段的非目标完成事件（早于本段起点的跨段陈旧事件不注入 ``TODAY_DID``，仅在开启拨钟时推钟）。"""
 
     start_utc = _utc(span.started_at)
     end_utc = None if span.ended_at is None else _utc(span.ended_at)
@@ -358,12 +328,7 @@ def cut_word_day(
     survival_buckets: int = 0,
     advance_progress: bool = False,
 ) -> tuple[Segment, ...]:
-    """``ordered``：这条 lane 这一天（到此刻为止）并好的事，已按当天的顺序排。``closed`` 为假时最后一段不结束（白天读）。
-    ``survival_buckets``：推理与夜间拨钟所用的生存桶数（``<= 0`` 或 ``advance_progress=False`` 时不补纯时钟刻）。
-    ``advance_progress``：是否允许重复旧词、没选上词的事及跨段陈旧完成事件在跨入新生存桶时补记纯时钟时刻（训练关闭、推理与夜间开启）。
-
-    今天是这个词第一次自然发生的那天（``prior`` 里还没有）时，到第一次自然做完为止的段不要。
-    """
+    """``ordered``：这条 lane 这一天（到此刻为止）并好的事，已按当天的顺序排。"""
 
     if not ordered:
         return ()
@@ -398,8 +363,6 @@ def cut_word_day(
 
 
 def _unfinished_answer(start: datetime, end: datetime, unseen: Sequence[Unseen]) -> Answer:
-    """最后一段到当天结束都没做：段里没有看不到的时段是没做；有，扣完还剩在场的时间是没做，一点不剩是不知道。"""
-
     start_utc, end_utc = _utc(start), _utc(end)
     pieces = sorted(
         (max(start_utc, _utc(span.started_at)), min(end_utc, _utc(span.ended_at)))
@@ -429,11 +392,7 @@ def cut_day(
     *,
     advance_progress: bool = True,
 ) -> Mapping[str, tuple[Segment, ...]]:
-    """某一天完整的事 → 每个词这一天的段（切不了段的词不出现）。历史和生存桶数取自 ``table``（截止日早于这一天）。
-
-    ``events`` 是这条 lane 的事，可以带前后一天的（跨午夜并成一次要用）；只切开始在这一天的那些次。
-    默认开启推理拨钟（``advance_progress=True``），与白天读 ``open_segments`` / ``read_moment`` 严格同构。
-    """
+    """某一天完整的事 → 每个词这一天的段（切不了段的词不出现）。"""
 
     if calendar.day <= table.through:
         raise WeightsError("a table is used only for days after its cutoff")

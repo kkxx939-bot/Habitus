@@ -1,12 +1,4 @@
-"""哪一次算"被提醒才做的"（裁定 130，纯函数）：一条 lane 的事 + 每天每件事"说了"的（到线时刻, 被取走的时刻）→ 标好的事。
-
-一件事 W 某一天：
-1. 这一天 W 的每条"说了"按到线时刻落到 W 这一天的段上，落法和晚上算账同一份（``gate_facts.place_said_indexed``：开段不晚于到线
-   时刻的最后一段；每段只认先落进来的那条；一开段就结束的段不挂）。段和 ``cut_word_day`` 切的同一种：W 自己、它的下级用
-   并好的一次，下级做了也结束 W 的一段；这里没有权重表，不做"第一次自然发生那天"的丢段。
-2. 落进的那一段如果被 W 自己直接的一次（并好的一次）结束，而且被取走的时刻早于这一次开始，这一次就是被提醒才做的。
-3. 标打在并好的那一次的第一条上（并好的一次只看第一条的标记）；别的事一律不标，进来的标记不留。
-"""
+"""哪一次算"被提醒才做的"（纯函数）：一条 lane 的事 + 每天每件事"说了"的（到线时刻, 被取走的时刻）→ 标好的事。"""
 
 from __future__ import annotations
 
@@ -28,7 +20,7 @@ FeedbackByDay = Mapping[date, Mapping[str, Sequence[Sequence[SaidFeedback]]]]
 def word_segments(word: str, ordered: Sequence[Occurrence]) -> list[tuple[datetime, datetime, Occurrence | None]]:
     """``word`` 这一天的段 (开段, 结束, 结束它的那一次)，段号从 1 起按先后；最后一段到当天结束、没有结束它的那一次。
 
-    ``ordered`` 是这一天并好的事、已按当天的顺序排（与 ``cut_word_day`` 的 ``NoLeak_B`` 因果边界严格一致）。"""
+    ``ordered`` 是这一天并好的事、已按当天的顺序排（与 ``cut_word_day`` 的因果边界严格一致）。"""
 
     chain = word_day(word, ordered)
     if not chain:

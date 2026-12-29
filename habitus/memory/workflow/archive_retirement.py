@@ -1,8 +1,4 @@
-"""Archive 退休清单的三相位幂等续跑：认领并确认 History 已释放、删除来源链、完成清单。
-
-每个相位只在本相位的全部落盘动作完成后推进清单；中途失败或安全门未满足时停在当前相位，
-下一次维护从同一相位重新进入。相位顺序、推进时机与报错文字都不得改变。
-"""
+"""Archive 退休清单的三相位幂等续跑：认领并确认 History 已释放、删除来源链、完成清单。"""
 
 from __future__ import annotations
 
@@ -108,8 +104,6 @@ class ConversationArchiveRetirementRunner:
         use_store: ConversationSummaryUseReader,
         now: datetime,
     ) -> bool:
-        """RETIRING：认领使用状态；使用状态已变化则放弃本清单。认领过的（中途被打断）直接继续。"""
-
         states = use_store.read_many((current.archive.reference,))
         use_state = states[0] if states else None
         claimed = (
@@ -134,8 +128,6 @@ class ConversationArchiveRetirementRunner:
         current: ConversationSummaryRetirementManifest,
         now: datetime,
     ) -> ConversationSummaryRetirementManifest | None:
-        """RETIRING（已认领）：原文按段到期各自释放（裁定 111），这里只确认覆盖范围内一段都不剩才推进相位。"""
-
         retained = self.journal.retained_history_ranges(current.address)
         if any(start <= current.end_sequence and current.start_sequence <= end for start, end in retained):
             return None
@@ -151,8 +143,6 @@ class ConversationArchiveRetirementRunner:
         use_store: ConversationSummaryUseReader,
         now: datetime,
     ) -> tuple[ConversationSummaryRetirementManifest, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]]:
-        """HISTORY_RELEASED：依次删除 Segment、Range、Archive Summary 与使用覆盖，再推进相位。"""
-
         deleted_segments = self._delete_segment_summaries(current)
         deleted_ranges = self._delete_range_summaries(current)
         deleted_archives = self._delete_archive_summary(current)

@@ -1,13 +1,4 @@
-"""外部条件在组合根的装配（裁定 59）：两支语义树、换代与白天判用同一个当地日历，按 ``config.locale`` 读放假安排。
-
-放假数据是外接组件、每年人手录一次，所以：组合根只建一份、两层共用（``SharedCalendar``）；每代开头重读一遍目录
-（``refresh``），年中补上明年的文件不用重启；某一年的文件读不了只跳过那一年（那一年日型未知），
-问题挂在 ``problems`` 上给健康面，不拖垮进程。
-
-每一天按他那天人在哪儿打标签（裁定 59）：``region_on`` 给出某一天他在哪个地区，那天的周几、日型按那个地区的日历答；
-没有那个地区放假数据的日子日型答不出（不知道），绝不拿别的地区的放假安排去答——不然改了配置里的地区，过去在新加坡的日子会被按
-美国的假期重新打标签，历史就被改写了。"那一天在哪个地区"从哪来还没定，不给就是一直在配置的地区。
-"""
+"""外部条件在组合根的装配：两支语义树、换代与白天判用同一个当地日历，按 ``config.locale`` 读放假安排。"""
 
 from __future__ import annotations
 
@@ -62,8 +53,6 @@ class SharedCalendar:
         return self._on(day).day_type(day)
 
     def _on(self, day: date) -> LocalCalendar:
-        """那一天他所在地区的日历：在配置的地区就是读到的放假数据，在别处就是没有放假数据的那一份。"""
-
         if self.region_on is None or self.region_on(day) == self.region:
             return self._current
         return self._elsewhere

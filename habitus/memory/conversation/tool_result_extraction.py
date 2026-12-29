@@ -1,9 +1,4 @@
-"""超大工具结果的确定性关键信息抽取（不调用模型）。
-
-按内容分类、不按工具名：``CONTENT_KINDS`` 一张表依次认空、类二进制、JSON、XML、TSV / CSV、YAML、代码、纯文本，
-认成哪一类就按那一类抽取；工具名只写进说明行。全文按位置分窗流式扫描，不把每行物化成对象：内存里只留开头、
-结尾、诊断行（带上下文）与少量计数；单次正则调用只扫一个窗口，在工作线程里跑时不会长时间占住 GIL。
-"""
+"""超大工具结果的确定性关键信息抽取（不调用模型）。"""
 
 from __future__ import annotations
 
@@ -151,8 +146,6 @@ _CLASSIFY_LINES = 60
 
 @dataclass(frozen=True)
 class _Content:
-    """分类用的内容视图：原值、全文、去掉行号前缀后的开头一段与（不超过解析闸时的）全文。"""
-
     value: Any
     text: str
     gutter: bool
@@ -412,8 +405,6 @@ def _escape(value: str) -> str:
 
 
 def _windows(text: str) -> Iterator[tuple[int, int]]:
-    """把全文切成约 ``_WINDOW_CHARS`` 字、止于换行之后的窗口。"""
-
     start = 0
     while start < len(text):
         cut = text.find("\n", start + _WINDOW_CHARS)
@@ -423,8 +414,6 @@ def _windows(text: str) -> Iterator[tuple[int, int]]:
 
 
 def _run_safe_windows(text: str) -> Iterator[tuple[int, int]]:
-    """切成约 ``_WINDOW_CHARS`` 字的窗口，切点落在编码样长串之外的字符之后（长串不会被切断）。"""
-
     start = 0
     while start < len(text):
         cut = _RUN_BREAK.search(text, min(len(text), start + _WINDOW_CHARS))
@@ -435,8 +424,6 @@ def _run_safe_windows(text: str) -> Iterator[tuple[int, int]]:
 
 @dataclass(frozen=True)
 class _Piece:
-    """抽取的最小单位：原文一行里按 200 字网格切出的一段（短行就是整行），只记位置与这一段的文字。"""
-
     start: int
     end: int
     line: int
@@ -455,8 +442,6 @@ class _Piece:
 
 
 class _Document:
-    """编码样长串换成说明后的全文；省略说明的字数按原文实际字数换算。"""
-
     def __init__(self, text: str) -> None:
         parts: list[str] = []
         self.run_starts: list[int] = []
@@ -496,8 +481,6 @@ class _Document:
         return _Piece(start, end, line, line_start, line_end, content_end, self.text[start:end])
 
     def _content_end(self, line_start: int, line_end: int) -> int:
-        """行尾的回车不算进段里（省略说明的字数仍算它）。"""
-
         return line_end - 1 if line_end > line_start and self.text[line_end - 1] == "\r" else line_end
 
     def piece_at(self, line: int, line_start: int, line_end: int, position: int) -> _Piece:
@@ -540,8 +523,6 @@ class _Document:
 
 @dataclass
 class _Diagnostic:
-    """一组去重后的诊断行：首次出现的行与位置、类别，及只差数字的其余行的计数、行号与不同的值。"""
-
     line: int
     line_start: int
     line_end: int
@@ -569,16 +550,12 @@ def _signature(line: str) -> str:
 
 
 def _check_region(candidate: tuple[int, int], line_start: int, line_end: int) -> tuple[int, int]:
-    """候选行上核对规则的范围：普通行是整行；超长行只看候选附近，免得一次正则调用扫完整个超长行。"""
-
     if line_end - line_start <= _LONG_LINE_CHARS:
         return line_start, line_end
     return max(line_start, candidate[0] - _LONG_LINE_MARGIN), min(line_end, candidate[1] + _LONG_LINE_MARGIN)
 
 
 class _CandidateFinder:
-    """按窗口找诊断候选：每次正则调用只扫一个窗口（多看一小段重叠，候选只认起点在窗口内的），超长行也不会一次扫完。"""
-
     def __init__(self, text: str) -> None:
         self.text = text
         self.window_start = 0
@@ -704,8 +681,6 @@ def _repeat_note(group: _Diagnostic) -> str | None:
 
 
 class _Layout:
-    """按优先级往上限里装段；渲染长度增量维护，每次尝试都按真实渲染长度判断。"""
-
     def __init__(self, maximum: int, description: str, document: _Document) -> None:
         self.maximum = maximum
         self.description = description
@@ -859,14 +834,7 @@ class _Layout:
 
 
 class ToolResultExtractor:
-    """把超大工具结果抽成不超过 ``maximum`` 字的确定性摘录。
-
-    先按 ``CONTENT_KINDS`` 认内容类别，说明行写明认成哪一类；再按类别装入：
-    纯文本 → 段标题、诊断行（各带上下文，只差数字的行折叠并列出不同的值）、结尾、开头；
-    代码 → 不扫报错词，留行数、导入、定义的符号，再装开头与结尾；
-    JSON → 形状、关键状态/错误字段与内嵌诊断摘要，再留诊断片段、结尾与开头；XML / 表格 / YAML → 形状、结尾与开头；
-    类二进制与空 → 只有描述。被省略的部分写明行号与原文字数。
-    """
+    """把超大工具结果抽成不超过 ``maximum`` 字的确定性摘录。"""
 
     def __init__(self, maximum: int) -> None:
         if maximum < 1:
@@ -990,8 +958,6 @@ class ToolResultExtractor:
 
 
 def _is_folded(document: _Document, piece: _Piece, folded: frozenset[str]) -> bool:
-    """被折叠进别处说明的诊断行不再当上下文抄一遍。"""
-
     if not folded or piece.line_end - piece.line_start > _LONG_LINE_CHARS:
         return False
     if not any(rule.pattern.search(document.text, piece.line_start, piece.line_end) for rule in DIAGNOSTIC_RULES):
@@ -1063,8 +1029,6 @@ def _code_facts(document: _Document) -> list[str]:
 
 
 def _listed(items: list[str], total: int) -> str:
-    """把一组条目连成一句，超过 ``_FACT_LIST_CHARS`` 字就停在完整的条目上，没列全的写"等"。"""
-
     kept: list[str] = []
     used = 0
     for item in items:

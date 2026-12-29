@@ -1,15 +1,4 @@
-"""跨会话同任务线程的存储（``CrossSessionThreads`` 的实现；裁定 132 修订 ④）。
-
-- 已生效的线程事件：``<behavior_root>/session/d2_threads/<本地日子>.jsonl``（``habitus.d2_thread/v1``；建线程、同会话推进、
-  跨会话挂上），``O_APPEND`` 一次一行；
-- 按轮暂存：``d2_threads/staged/<轮的摘要>.json``，原子写；这一轮记成后提交（追加到那一天的事件、删暂存，重复提交找不到暂存
-  就什么都不做），没记成就删暂存。进程在记成与回执之间断了，续写时照样找得到暂存；
-- 审计：``<behavior_root>/session/d2_shadow/<本地日子>.jsonl``（``habitus.d2_audit/v1``）。
-
-读的时候现回放这一轮开口那一天往前 ``recent_days`` 天的事件，只认开口早于这一轮、做完不晚于这一轮开口的（因果）；同一轮的
-事件只算一次，晚到的旧轮不倒拨\"上次做完\"，创始字段建了就不变。小文件按 ``recent_days`` 随写随删。读不出、写不成只写日志并
-计数；提交写不成照样抛（暂存留着，下一次提交再试）。
-"""
+"""跨会话同任务线程的存储（``CrossSessionThreads`` 的实现）。"""
 
 from __future__ import annotations
 
@@ -51,8 +40,6 @@ _TEXT_FIELDS = ("turn_id", "conversation", "kind", "thread_id", "word_token", "f
 
 @dataclass
 class _Thread:
-    """回放出来的一条线程：创始字段只在建线程时写；推进只动最近推进、上次做完与轮数。"""
-
     thread_id: str
     founding_turn_id: str
     founding_conversation: str
@@ -93,8 +80,6 @@ def _moment(raw: object) -> datetime | None:
 
 
 def _decode_mutation(payload: object) -> ThreadMutation | None:
-    """一条线程事件；形状不对给 None（读者跳过并计数）。"""
-
     if not isinstance(payload, Mapping):
         return None
     if any(not isinstance(payload.get(name), str) for name in _TEXT_FIELDS) or payload.get("kind") not in _KINDS:
@@ -129,8 +114,6 @@ class D2ThreadStore:
         self.unreadable_lines = 0
         self.failed_audits = 0
         self.failed_prunes = 0
-
-    # ── 暂存与提交 ──
 
     def _staged_path(self, turn_id: str) -> Path:
         name = hashlib.sha256(turn_id.encode("utf-8")).hexdigest()[:32]
@@ -200,8 +183,6 @@ class D2ThreadStore:
         except Exception:
             self.failed_prunes += 1
             logger.warning("old cross-session files were not removed (%d so far)", self.failed_prunes, exc_info=True)
-
-    # ── 回放 ──
 
     def _events(self, at: datetime) -> Iterator[ThreadMutation]:
         today = at.astimezone(self.zone).date()
@@ -312,8 +293,6 @@ def _replay(
 
 
 def _apply(built: dict[str, _Thread], event: ThreadMutation) -> None:
-    """回放一条事件：建线程只认第一次；推进与挂上要线程已经可见，同一轮只算一次，\"上次做完\"只往后走。"""
-
     completed = event.completed_at or event.at
     thread = built.get(event.thread_id)
     if event.kind == "create":

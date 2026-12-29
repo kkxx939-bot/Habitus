@@ -1,5 +1,3 @@
-"""用协议级替身验证 OTel 指标、Span 和关闭语义，不连接外部 Collector。"""
-
 from __future__ import annotations
 
 import sys
@@ -208,8 +206,6 @@ def test_shutdown_attempts_both_providers_and_reports_first_failure() -> None:
 
 @pytest.mark.parametrize("protocol", ["http", "grpc"])
 def test_tracing_endpoint_follows_the_model_base_url_rule_for_plain_http(protocol: str) -> None:
-    """导出带凭据头：远端明文 HTTP 被拒（gRPC 同样，https 端点导出器强制 TLS）；回环地址仍可明文，远端 https 可用。"""
-
     with pytest.raises(ValueError, match="remote tracing endpoint must use HTTPS"):
         ObservabilityTracingConfig(
             enabled=True,

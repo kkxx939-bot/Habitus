@@ -23,7 +23,6 @@ async function temporaryRoot(t) {
   return root;
 }
 
-// ZCode v3.15.1 的会话库：message / part 两张表，data 里拆掉了身份字段（saveMessage / savePart）
 async function sessionDatabase(path) {
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(path);
@@ -70,7 +69,6 @@ test("before reading, the ZCode adapter mirrors the session and the turn goes ou
   const config = { enabled: true, stateRoot: join(root, "state"), timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
   let reads = 0;
   const adapter = createZCodeAdapter({ dbPath: db, readSession: (id, path) => { reads += 1; return readZCodeSession(id, path); } });
-  // ZCode 给的 transcript_path 是临时文件：每一步都换成本地镜像；人说话那一步不读库
   const prompt = await adapter.prepareInput({ session_id: "sess_1", transcript_path: "/tmp/zcode-hook-123.jsonl", prompt: "x" }, config, "user-prompt");
   assert.notEqual(prompt.transcript_path, "/tmp/zcode-hook-123.jsonl");
   assert.equal(reads, 0);
@@ -112,8 +110,6 @@ test("ZCode registers through its own marketplace commands and borrows Claude Co
   assert.equal(HARNESS_REGISTRY.resolve("zc").manifestOf, "claude-code");
 });
 
-// ZCode 没有 SessionEnd，镜像是插件自己的文件：会话从 ZCode 的库里没了、outbox 送空、过了宽限期，会话状态与镜像一起退场；
-// 库里还有它、或 outbox 还有没送的，都不退
 test("a ZCode session gone from its database is retired with its mirror, but not while it exists or has unsent batches", { skip: NO_SQLITE }, async (t) => {
   const root = await temporaryRoot(t);
   const db = join(root, "db.sqlite");
@@ -132,17 +128,15 @@ test("a ZCode session gone from its database is retired with its mirror, but not
   const { DatabaseSync } = await import("node:sqlite");
   const forget = () => { const handle = new DatabaseSync(db); handle.exec("delete from message where session_id = 'sess_1'"); handle.close(); };
   const state = join(config.stateRoot, "sessions", "zcode", `${sessionKey("zcode", "sess_1")}.json`);
-  assert.deepEqual(await core.retireIdleSessions(adapter), { retired: [] }); // 还在库里
+  assert.deepEqual(await core.retireIdleSessions(adapter), { retired: [] });
   forget();
-  assert.deepEqual(await core.retireIdleSessions(adapter), { retired: [] }); // outbox 还有一批没送
+  assert.deepEqual(await core.retireIdleSessions(adapter), { retired: [] });
   await core.drain(adapter, input);
   assert.deepEqual(await core.retireIdleSessions(adapter), { retired: ["sess_1"] });
   await assert.rejects(stat(state), /ENOENT/);
   await assert.rejects(stat(input.transcript_path), /ENOENT/);
 });
 
-// BUG-06：ZCode 后台 worker 与非采集 hook（session-start / user-prompt）不读库、不写镜像；
-// 多个独立 TranscriptMirror 实例（模拟多进程并发 Stop）共用跨进程会话锁，绝不写出重复消息或重复 tool_call_id
 test("ZCode skips mirroring in worker and session-start, and concurrent independent mirrors deduplicate under session lock", { skip: NO_SQLITE }, async (t) => {
   const root = await temporaryRoot(t);
   const db = join(root, "db.sqlite");
@@ -159,7 +153,6 @@ test("ZCode skips mirroring in worker and session-start, and concurrent independ
   await adapter.prepareInput({ session_id: "sess_1" }, config, "session-end", { isWorker: true });
   assert.equal(reads, 0);
 
-  // 并发触发多次前台 stop（每次都会新建 TranscriptMirror 实例，模拟跨进程并发）
   const prepared = await Promise.all([
     adapter.prepareInput({ session_id: "sess_1" }, config, "stop"),
     adapter.prepareInput({ session_id: "sess_1" }, config, "stop"),
@@ -168,7 +161,6 @@ test("ZCode skips mirroring in worker and session-start, and concurrent independ
   const lines = (await readFile(prepared[0].transcript_path, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   assert.deepEqual(lines.map((item) => item.info.id), ["msg_1", "msg_2"]);
 
-  // 已有缓存的 TranscriptMirror 实例面对另一实例/进程追加后的文件，在锁内重读水位不重复写
   const longLived = new TranscriptMirror(stateRoot, "zcode");
   const baseMessages = await readZCodeSession("sess_1", db);
   assert.equal((await longLived.mirror("sess_1", baseMessages)).appended, 0);

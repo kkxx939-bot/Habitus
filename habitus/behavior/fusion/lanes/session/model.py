@@ -1,8 +1,4 @@
-"""会话 lane 的输入形状：一条消息、一轮对话。
-
-行为侧不认识会话源（依赖方向：行为不 import conversation / pre），所以这里自带一份只含融合用得到的字段的
-形状；把会话源信封翻成它是组合根的事。
-"""
+"""会话 lane 的输入形状：一条消息、一轮对话。"""
 
 from __future__ import annotations
 
@@ -31,11 +27,7 @@ class SessionMessageRole(str, Enum):
 
 @dataclass(frozen=True)
 class SessionMessage:
-    """会话里的一条消息。``failed`` 只对工具结果有意义。``mid_turn``：人说的话插在宿主的一轮中间（助手还没给出最终答复时他作答、
-    补一句、叫停），属于这一轮、不开新一轮（由协议适配器按宿主自己的轮次标，与记忆主链认的"一轮"是同一个）。
-    ``answers``：这条人说的话是他对异步提问的作答消息（Codex Desktop），每题一组（提问调用的 call_id, 题目, 作答）；认作答
-    形状的是组合根（按会话协议），这边只管把每一题当成一句"（回答助手的提问）…"，并记着它答的是哪次调用（出口按固定选项
-    记过回话的那次不进材料，``material.without_answered``）。"""
+    """会话里的一条消息。"""
 
     sequence: int
     occurred_at: datetime
@@ -65,16 +57,7 @@ class SessionMessage:
 
 @dataclass(frozen=True)
 class SessionTurn:
-    """一轮对话 = 宿主的一轮：他开口的那句话，到助手给出最终答复为止助手做的全部事，以及这中间他又说的话。
-
-    助手还在干活时他说的话——对助手提问的作答（翻成"（回答助手的提问）…"）、补一句、叫停——都在这一轮里，不另开一轮
-    （记忆与行为两边按同一个"一轮"）。``messages`` 里第一条之后的
-    人说的话就是这些中途的话。助手停下之后被后台任务叫醒又做的那一段自己算一轮，打头的是叫醒它的那条通知。
-
-    ``instructed_at`` 是人开口的时刻，``completed_at`` 是这一轮最后一条消息的时刻（助手做完的时刻）。
-    ``woken``：这一轮打头的是叫醒通知（不是他说的话）——结构信息，由拆轮时标上，不靠匹配展示文本。
-    ``workspace``：这一轮开口时所在的规范工作区（组合根按会话与序号回填；没有或认不出是 None）。
-    """
+    """一轮对话 = 宿主的一轮：他开口的那句话，到助手给出最终答复为止助手做的全部事，以及这中间他又说的话。"""
 
     conversation_id: str
     start_sequence: int
@@ -136,7 +119,7 @@ class SessionTurn:
 
 
 def encode_turn(turn: SessionTurn) -> dict[str, Any]:
-    """一轮编成 JSON 对象（重试堆里存它，裁定 67）：与输入同形，重试走同一个描述器。"""
+    """一轮编成 JSON 对象（重试堆里存它）：与输入同形，重试走同一个描述器。"""
 
     return {
         "conversation_id": turn.conversation_id,

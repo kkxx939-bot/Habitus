@@ -1,7 +1,3 @@
-"""换代里的"算权重表""关系卡片"两步：排在语义树之后、习惯卡片之前；尽力而为、不挡后面；序列为空时两步都不跑；语义树没交出
-概念集时权重表降级、卡片跳过；权重表没成卡片跳过、盘上原有的卡片不动；关系卡片目录里有子目录、不认识的文件时这一步
-照常做完、那两样不动。"""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -85,7 +81,6 @@ def test_the_two_steps_run_after_the_scene_and_before_the_habit_cards(tmp_path: 
     publish_step_day(site)
     result = generate(run)
     names = [item.step for item in result.steps]
-    # 两步之间夹着提醒表（裁定 128）
     assert names[names.index(SCENE) + 1 : names.index(SCENE) + 4] == [WEIGHTS, GATE, RELATION_CARDS]
     assert names[-2:] == [HABITS, MARK]
     assert outcomes(result)[WEIGHTS] == DONE and outcomes(result)[RELATION_CARDS] == DONE
@@ -119,7 +114,7 @@ def test_without_a_concept_set_from_the_scene_the_table_degrades_and_the_cards_a
     assert weights is not None and weights.outcome == DEGRADED and weights.reason == NO_MATERIALS
     assert cards is not None and cards.outcome == SKIPPED
     assert result.complete
-    assert HABITS in outcomes(result) and outcomes(result)[MARK] == DONE  # 后面的步照常进行
+    assert HABITS in outcomes(result) and outcomes(result)[MARK] == DONE
 
 
 def test_a_failing_table_skips_the_cards_and_leaves_the_old_ones_alone(tmp_path: Path) -> None:
@@ -158,15 +153,13 @@ def test_a_card_subdirectory_and_a_stranger_file_are_left_alone(tmp_path: Path) 
     assert cards is not None and cards.outcome == DONE
     assert outcomes(result)[WEIGHTS] == DONE and run.weights.store.days() == (YESTERDAY,)  # type: ignore[union-attr]
     assert result.complete and outcomes(result)[MARK] == DONE
-    assert (leftover / "s-k0046--早上.md").read_text(encoding="utf-8") == "一个子目录"  # 不读、不删、不报
+    assert (leftover / "s-k0046--早上.md").read_text(encoding="utf-8") == "一个子目录"
     assert stranger.read_text(encoding="utf-8") == "不认识的文件"
     assert note.read_text(encoding="utf-8") == "不是词的编号的 Markdown"
     assert other_lane.read_text(encoding="utf-8") == "另一支的编号"
 
 
 def test_a_spoiled_card_stops_the_card_step_before_any_card_is_rewritten(tmp_path: Path) -> None:
-    """一张要改写的旧卡片坏了：这一步降级，别的卡片一张都不动（不留下一半新一半旧）。"""
-
     site, run = wired(tmp_path)
     publish_step_day(site)
     generate(run)
@@ -175,7 +168,6 @@ def test_a_spoiled_card_stops_the_card_step_before_any_card_is_rewritten(tmp_pat
     before = {path.name: path.read_text(encoding="utf-8") for path in cards}
     spoiled = cards[-1]
     spoiled.write_text(before[spoiled.name].replace("自己做过", "做过了"), encoding="utf-8", newline="\n")
-    # 第二天再做一代：这一代的数和上一代不同，卡片本该都改写
     publish_step_day(site, STEP_DAY + timedelta(days=1))
     later = NOW + timedelta(days=1)
     run.clock = lambda: later
@@ -187,16 +179,11 @@ def test_a_spoiled_card_stops_the_card_step_before_any_card_is_rewritten(tmp_pat
     }
 
 
-# ── 接了"说了"的流水（裁定 130）：按序列里有记录的日子逐天读，标出被提醒才做的 ─────────────────────
-
-
 def _day(number: int) -> date:
     return DAY1 + timedelta(days=number - 1)
 
 
 def _history(last: int) -> EventSeries:
-    """第 1 天到第 ``last`` 天，每天 8:00 看邮件、10:00 写周报（各 10 分钟）。"""
-
     records = []
     for number in range(1, last + 1):
         records += [record(at(_day(number), 8), "mail"), record(at(_day(number), 10), "weekly")]
@@ -222,16 +209,13 @@ def _said_log(tmp_path: Path) -> SaidLog:
 
 
 def test_a_said_line_taken_before_he_starts_takes_one_off_the_natural_count(tmp_path: Path) -> None:
-    """第 3 天写周报 9:00 到线、9:30 被取走、10:00 他去写：这一次被提醒才做，"自然做过几次"从 3 变 2；第 2 天那条 10:00 才
-    被取走（他已经开口去做了）不标。报告多两个数：标了几次、读不出的行数。"""
-
     log = _said_log(tmp_path)
     _said(log, 3, (9, 0), (9, 30))
     _said(log, 2, (9, 0), (10, 0))
     run = _refresh(_lane_weights(tmp_path, log))
     assert run.table.words["weekly"].natural_count == 2 and run.table.words["mail"].natural_count == 3
     assert run.report() == {"reminded": 1, "said": {"unreadable": 0, "failed_days": 0}}
-    assert _lane_weights(tmp_path, log).store.read(_day(3)) == run.table  # 写盘的就是这一张
+    assert _lane_weights(tmp_path, log).store.read(_day(3)) == run.table
     plain = _refresh(_lane_weights(tmp_path / "plain", None))
     assert plain.table.words["weekly"].natural_count == 3
     assert {
@@ -240,25 +224,22 @@ def test_a_said_line_taken_before_he_starts_takes_one_off_the_natural_count(tmp_
     } == {
         word: replace(entry, natural_count=0, survival=(), survival_repeat=())
         for word, entry in run.table.words.items()
-    }  # 开关开着：CCD 权重与在场计数一致，仅自然次数与自然生存曲线剔除被提醒项
+    }
 
 
 def test_without_a_said_log_or_without_files_it_is_as_if_nothing_was_said(tmp_path: Path) -> None:
     unwired = _refresh(_lane_weights(tmp_path / "a", None))
     no_files = _refresh(_lane_weights(tmp_path / "b", _said_log(tmp_path / "b")))
     assert unwired.table == no_files.table and unwired.table.words["weekly"].natural_count == 3
-    assert unwired.report() == {}  # 没接流水：报告不多键
+    assert unwired.report() == {}
     assert no_files.report() == {"reminded": 0, "said": {"unreadable": 0, "failed_days": 0}}
-    assert not (tmp_path / "b" / "foresight").exists()  # 读没有的文件不建目录
+    assert not (tmp_path / "b" / "foresight").exists()
 
 
 @pytest.mark.parametrize("spoil", ["no permission", "directory", "dangling link"])
 def test_an_unreadable_day_file_counts_as_nothing_said_and_the_table_is_still_written(
     tmp_path: Path, spoil: str
 ) -> None:
-    """第 3 天的流水读不了（没有读权限 / 目录 / 悬空链接，不是"没有"）：那一天按没有算（没有读权限那份里记着第 3 天
-    9:30 取走，那次不标），报告计 1 天，表照训照写；第 2 天读得出的照读、9:30 取走、10:00 去写的那次照标（裁定 130）。"""
-
     log = _said_log(tmp_path)
     _said(log, 2, (9, 0), (9, 30))
     locked: Path | None = None
@@ -273,7 +254,7 @@ def test_an_unreadable_day_file_counts_as_nothing_said_and_the_table_is_still_wr
     try:
         lane = _lane_weights(tmp_path, log)
         run = _refresh(lane)
-        assert run.table.words["weekly"].natural_count == 2  # 只有第 2 天那次被标
+        assert run.table.words["weekly"].natural_count == 2
         assert run.report() == {"reminded": 1, "said": {"unreadable": 0, "failed_days": 1}}
         assert lane.store.read(_day(3)) == run.table
     finally:
@@ -294,16 +275,11 @@ def test_unreadable_lines_are_counted_and_the_rest_still_marks(tmp_path: Path) -
 
 
 def test_only_the_days_the_series_has_are_read(tmp_path: Path) -> None:
-    """序列里只有第 1–3 天：第 5 天的流水不读（它是个目录也不出错、它的坏行不计数）。"""
-
     log = _said_log(tmp_path)
     _said(log, 3, (9, 0), (9, 30))
     log.path(_day(5)).mkdir()
     run = _refresh(_lane_weights(tmp_path, log))
     assert run.report() == {"reminded": 1, "said": {"unreadable": 0, "failed_days": 0}}
-
-
-# ── BUG-17 ①：parents_of 覆盖未在用/候选下级 ──────────────────────────
 
 
 def _concept(name: str, classes: tuple[str, ...], title: str, *, retired: bool = False) -> ConceptDefinition:
@@ -321,9 +297,6 @@ def _concept(name: str, classes: tuple[str, ...], title: str, *, retired: bool =
 
 
 def test_parents_of_includes_inactive_and_candidate_children_without_own_concepts() -> None:
-    """BUG-17 ①：``parents_of`` 遍历每个概念的全部 ``classes``，含还没有自己概念的未在用/候选下级，
-    且过滤停用上级、结果去重且顺序确定（与裁定 105 及 ``daytime_gate._governed_parents`` 同口径）。"""
-
     concepts = ConceptSet(
         (
             _concept("s-k0001", ("s-k0001", "s-k0002", "s-k0003", "s-k0099", "s-k0100"), "写作"),
@@ -335,13 +308,10 @@ def test_parents_of_includes_inactive_and_candidate_children_without_own_concept
     found = parents_of(concepts)
     assert found["s-k0002"] == ("s-k0001",)
     assert found["s-k0003"] == ("s-k0001",)
-    assert found["s-k0099"] == ("s-k0001", "s-k0002")  # 无自身概念的候选下级，归入两层在用上级
-    assert found["s-k0100"] == ("s-k0001",)  # 停用上级 s-k0003 不计入，在用祖父 s-k0001 保留
-    assert "s-k0101" not in found  # 仅挂在停用概念下：无在用上级
+    assert found["s-k0099"] == ("s-k0001", "s-k0002")
+    assert found["s-k0100"] == ("s-k0001",)
+    assert "s-k0101" not in found
     assert "s-k0001" not in found and "s-k0004" not in found
-
-
-# ── P7a：FeedbackLog 只读关联与 LaneWeights 自然率保护 ────────────────
 
 
 def _feedback_row(
@@ -377,9 +347,6 @@ def _feedback_row(
 
 
 def test_lane_weights_returns_rejected_or_already_done_occurrence_to_natural_count(tmp_path: Path) -> None:
-    """P7a 经 ``FeedbackLog``：第 3 天「负」、第 2 天「已做」均不标 ``reminded``（保留 natural_count=3）；
-    第 1 天「正」照旧标 ``reminded=True``。"""
-
     said = _said_log(tmp_path)
     fb = FeedbackLog(said.root, lane="session")
     for num in (1, 2, 3):
@@ -399,13 +366,11 @@ def test_lane_weights_returns_rejected_or_already_done_occurrence_to_natural_cou
     )
     store = WeightStore(tmp_path / "scene" / "session", lane="session", fallback_generations=2)
     run = _refresh(LaneWeights(store, CONFIG, said=said, feedback=fb))
-    assert run.table.words["weekly"].natural_count == 2  # 仅第 1 天算被提醒，第 2/3 天还给自然率
+    assert run.table.words["weekly"].natural_count == 2
     assert run.report() == {"reminded": 1, "said": {"unreadable": 0, "failed_days": 0}}
 
 
 def test_read_feedback_safely_degrades_on_corrupt_lines_and_io_errors(tmp_path: Path) -> None:
-    """坏行、非 ``responded`` 事件、无时区时间戳、重复 ``event_id`` 与目录/读盘错误均安全降级。"""
-
     said = _said_log(tmp_path)
     fb = FeedbackLog(said.root, lane="session")
     _said(said, 2, (9, 0), (9, 10))
@@ -419,7 +384,6 @@ def test_read_feedback_safely_degrades_on_corrupt_lines_and_io_errors(tmp_path: 
             ),
         ]
     )
-    # 注入坏 JSON、重复 event_id、无时区 occurred_at、非法 polarity
     with fb.path(_day(2)).open("a", encoding="utf-8") as handle:
         handle.write("{坏行\n")
         handle.write(
@@ -436,7 +400,7 @@ def test_read_feedback_safely_degrades_on_corrupt_lines_and_io_errors(tmp_path: 
             + _day(2).isoformat()
             + '","occurred_at":"2026-03-03T09:15:00","polarity":"正","source":"option"}\n'
         )
-    fb.path(_day(3)).mkdir(parents=True, exist_ok=True)  # 第 3 天目录代替文件：读盘失败安全降级
+    fb.path(_day(3)).mkdir(parents=True, exist_ok=True)
 
     loaded = read_feedback(fb, [_day(2), _day(3)])
     assert list(loaded) == [_day(2)]
@@ -448,12 +412,8 @@ def test_read_feedback_safely_degrades_on_corrupt_lines_and_io_errors(tmp_path: 
 
 
 def test_lane_weights_masks_already_done_segment_weight_answer_to_unknown(tmp_path: Path) -> None:
-    """P7a 训练侧闭环：第 2 天用户点「已做」且全天未线上做 ``weekly``，该段 ``weight_answer`` 屏蔽为 ``UNKNOWN``
-    （不作为假负例拉低权重、不计入 ``presence``），且不影响第 1 天自然发生的计数。"""
-
     said = _said_log(tmp_path)
     fb = FeedbackLog(said.root, lane="session")
-    # 构造两天序列：第 1 天 09:00 做 weekly（建立第一次自然发生），第 2 天只做 other（weekly 第 1 段未发生）
     event_series = series(
         [
             record(at(_day(1), 9, 0), "weekly"),
@@ -481,10 +441,8 @@ def test_lane_weights_masks_already_done_segment_weight_answer_to_unknown(tmp_pa
         event_series, ConceptSet(()), LocalCalendar(), through=_day(2)
     )
 
-    # 无反馈时：第 2 天段 1 以 NOT_DONE 参与训练，bias 更低且 presence 含 ("今天做过", "other")
     assert run_no_fb.table.words["weekly"].bias < run_day1.table.words["weekly"].bias
     assert ("今天做过", "other") in run_no_fb.table.words["weekly"].presence
-    # 有「已做」反馈时：第 2 天段 1 屏蔽为 UNKNOWN，权重与 presence 均与仅训第 1 天完全一致
     assert run_with_fb.table.words["weekly"].natural_count == 1
     assert run_with_fb.table.words["weekly"].bias == run_day1.table.words["weekly"].bias
     assert dict(run_with_fb.table.words["weekly"].presence) == dict(run_day1.table.words["weekly"].presence)
@@ -492,10 +450,6 @@ def test_lane_weights_masks_already_done_segment_weight_answer_to_unknown(tmp_pa
 
 
 def test_lane_weights_bounds_series_and_said_to_through_and_hardens_feedback_reader(tmp_path: Path) -> None:
-    """回归 Carbon Bug 3 + Helium Bugs 7/10：
-    1. ``refresh(..., through=d1)`` 收到延伸至 ``d2`` 的长序列时，截断至 ``<= d1``，绝不跨午夜泄漏 ``d2`` 记录或流水计数；
-    2. 反馈悬空符号链接报 ``feedback_failed``（而非当成空文件），缺失 ``event_id`` 的重复行自动去重。"""
-
     d1, d2 = _day(1), _day(2)
     r_d1 = [record(at(d1, 23, 30), "s-k0002", minutes=5), record(at(d1, 23, 50), "s-k0001", minutes=5)]
     r_d2 = [record(at(d2, 0, 5), "s-k0002", minutes=35), record(at(d2, 10, 0), "s-k0001", minutes=5)]
@@ -512,7 +466,6 @@ def test_lane_weights_bounds_series_and_said_to_through_and_hardens_feedback_rea
     assert early.reminded == full.reminded == 1
     assert early.table.words["s-k0001"].natural_count == full.table.words["s-k0001"].natural_count == 0
 
-    # 反馈悬空链接 + 缺 event_id 去重
     fb = FeedbackLog(said.root, lane="session")
     fb.directory.mkdir(parents=True, exist_ok=True)
     fb.path(d1).symlink_to(tmp_path / "missing_feedback.jsonl")

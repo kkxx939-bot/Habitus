@@ -125,7 +125,6 @@ test("harnesses lists the registered hosts", async (t) => {
   assert.equal(await main(["harnesses", "--json"], { stdout: out, stderr: sink(), env: isolated.env }), 0);
   const ids = JSON.parse(out.text()).harnesses.map((item) => item.id);
   assert.deepEqual(ids, HARNESS_REGISTRY.list().map((item) => item.id));
-  // 每个宿主的 --version 都落到假宿主上（经 env 的 PATH），HOME 也是临时的那个
   const calls = await isolated.calls();
   assert.deepEqual(calls.map((call) => call.command).sort(), HARNESS_REGISTRY.list().map((item) => item.command).sort());
   assert.ok(calls.every((call) => call.home === isolated.env.HOME), JSON.stringify(calls));
@@ -154,7 +153,6 @@ test("the doctor fails a harness whose hook feature is off and skips hosts witho
   });
 });
 
-// B10：Codex CLI 的默认模式没有提问工具时，提醒在那里问不出去——Codex 已注册才报，只报 warn，不让体检失败
 test("the doctor warns, without failing, when a registered Codex has no request_user_input in its default mode", async () => {
   const listing = (value) => [
     "default_mode_request_user_input      under development  " + value,
@@ -167,17 +165,13 @@ test("the doctor warns, without failing, when a registered Codex has no request_
     assert.deepEqual([check.name, check.status], ["features_codex", "warn"]);
     assert.match(check.detail, /Codex CLI 的默认模式没有 request_user_input，提醒在那里问不出去；Codex Desktop 不受影响/);
   }
-  // 开着、或 Codex 没注册：不提
   assert.equal((await harnessFeatureChecks(HARNESS_REGISTRY, registered, run(listing("true"))))[0].status, "pass");
   assert.equal((await harnessFeatureChecks(HARNESS_REGISTRY, [], run(listing("false"))))[0].status, "pass");
-  // 查过、但没注册上（warn / fail）的 Codex 也不提
   for (const status of ["warn", "fail"]) {
     assert.equal((await harnessFeatureChecks(HARNESS_REGISTRY, [{ name: "harness_codex", status }], run(listing("false"))))[0].status, "pass");
   }
-  // hook 特性本身没开仍是 fail
   const hooksOff = listing("false").replace("stable             true", "stable             false");
   assert.equal((await harnessFeatureChecks(HARNESS_REGISTRY, registered, run(hooksOff)))[0].status, "fail");
-  // habitus plugin status 那一行带同一句
   const lifecycle = async (options) => ({ action: options.action, root: "/tmp/m", harnesses: [{ harness: "codex", installed: true, enabled: true }] });
   const featureGaps = (definition) => harnessFeatureGaps(definition, run(listing("false")));
   const out = sink();
@@ -188,8 +182,6 @@ test("the doctor warns, without failing, when a registered Codex has no request_
 });
 
 test("the repository root carries the same marketplace manifests the installer stages", async () => {
-  // 用户可以不经 npm、直接用宿主原生命令装：`codex plugin marketplace add <仓库>` / `claude plugin marketplace add <仓库>`。
-  // 根目录那两份必须与安装器暂存的一模一样（相对路径 ./plugins/<目录> 两处都成立）
   const { readFile } = await import("node:fs/promises");
   const repository = join(fileURLToPath(new URL(".", import.meta.url)), "..", "..", "..");
   for (const definition of HARNESS_REGISTRY.list().filter((item) => item.marketplaceManifest)) {
@@ -198,9 +190,6 @@ test("the repository root carries the same marketplace manifests the installer s
   }
 });
 
-// ── review 确认的缺陷（2026-10-21）────────────────────────────────────────────────────────────────
-
-// 只有 codex 有 CLI 的假宿主；OpenCode 走文件注册，不需要 CLI
 class OnlyCodexRunner {
   constructor() { this.marketplaceSource = null; this.installed = false; }
   available(command) { return command === "codex"; }
@@ -348,18 +337,15 @@ test("argument edges: plugin --help, --root without a value, and server commands
   const out = sink(); const err = sink();
   assert.equal(await main(["plugin", "--help"], { stdout: out, stderr: err }), 0);
   assert.match(out.text(), /habitus plugin install/);
-  // 裁定 75 第 5 条：--root 不是用户选项，帮助里不出现（只留给测试）
   assert.doesNotMatch(out.text(), /--root/);
   assert.throws(() => parseArgs(["install", "--root"]), /--root requires a directory/);
   assert.throws(() => parseArgs(["install", "--root", "--json"]), /--root requires a directory/);
   const server = sink();
   assert.equal(await main(["init"], { stdout: out, stderr: server }), 2);
   assert.match(server.text(), /habitus-server init/);
-  // 期望值用 join 拼：Windows 上是 \tmp\someone\.habitus\plugin-marketplace，POSIX 上与原来逐字相同
   assert.equal(parseArgs(["status"], { HOME: "/tmp/someone" }).root, join("/tmp/someone", ".habitus", "plugin-marketplace"));
 });
 
-// 裁定 72 的"本地服务"口径：命令行说给人看的话里不再有"服务端"：habitus init / serve 的提示，以及 bin/ 下所有不是注释的行
 test("the command line calls the Habitus service the local service, never 服务端", async () => {
   for (const command of ["init", "serve"]) {
     const err = sink();
@@ -374,8 +360,6 @@ test("the command line calls the Habitus service the local service, never 服务
     assert.deepEqual(spoken, [], name);
   }
 });
-
-// ── habitus memory ──────────────────────────────────────────────────────────────
 
 function tree(uri) { return `/api/v1/memory/tree${uri ? `?uri=${encodeURIComponent(uri)}` : ""}`; }
 function documentAt(uri) { return `/api/v1/memory/document?uri=${encodeURIComponent(uri)}`; }
@@ -465,8 +449,6 @@ test("the registry refuses two harnesses that would write the same manifest and 
   assert.throws(() => HARNESS_REGISTRY.resolve("zed"), /unknown Agent Harness: zed \(supported: codex, claude-code, zcode, opencode, pi, dsh\)/);
 });
 
-
-// 假的 `codex app-server`：按行收 JSON-RPC，initialize 之后答 hooks/list
 function fakeAppServer(hooks) {
   return () => {
     const child = new EventEmitter();
@@ -508,15 +490,12 @@ test("Codex hooks the user has not approved are reported with how to approve the
 
   const approved = await harnessHookReviewChecks(HARNESS_REGISTRY, registered, async () => ({ available: true, hooks: [{}], pending: [] }));
   assert.equal(approved[0].status, "pass");
-  // 没注册的宿主不问
   assert.deepEqual(await harnessHookReviewChecks(HARNESS_REGISTRY, [{ name: "harness_codex", status: "warn" }], async () => review), []);
-  // 宿主没装或不答：说查不到，不算批没批
   const missing = await inspectHookReview({ ...codex, command: "habitus-no-such-harness" }, { timeoutMs: 2000, env: (await isolatedEnv(t)).env });
   assert.equal(missing.available, false);
   const [unknown] = await harnessHookReviewChecks(HARNESS_REGISTRY, registered, async () => missing);
   assert.equal(unknown.status, "warn");
 });
-
 
 test("the doctor runs the hook approval check and reports a service error in words", async () => {
   const root = await mkdtemp(join(tmpdir(), "habitus-cli-test-"));
@@ -527,7 +506,7 @@ test("the doctor runs the hook approval check and reports a service error in wor
       inspectFeatures: async () => [],
       inspectMarketplace: async () => ({ name: "marketplace", status: "pass", detail: "" }),
       inspectHookReviews: async (_registry, registrations) => {
-        assert.deepEqual(registrations.map((check) => check.name), ["harness_codex"]);  // 拿到的是注册检查的结果
+        assert.deepEqual(registrations.map((check) => check.name), ["harness_codex"]);
         return [{ name: "hooks_review_codex", status: "fail", detail: "1 hook(s) not approved" }];
       },
     });
@@ -547,7 +526,6 @@ test("install and status say whether Codex will run the hooks, and never call an
   assert.match(hookReviewState(item({ available: true, hooks: [{}], pending: ["stop"] })), /1 个 hook 还没批准，不会运行：打开 Codex 输入 \/hooks/);
   assert.match(hookReviewState(item({ available: true, hooks: [], pending: [] })), /没列出 Habitus 的 hook，不会运行/);
   assert.match(hookReviewState(item({ available: false, error: "x" })), /查不到/);
-  // Codex 一条都没列：doctor 判失败，并先指向特性开关
   const codex = HARNESS_REGISTRY.resolve("codex");
   assert.equal(codex.hookReview.kind, "codex-app-server");
   return harnessHookReviewChecks(HARNESS_REGISTRY, [{ name: "harness_codex", status: "pass" }], async () => ({ available: true, hooks: [], pending: [] }))
@@ -560,7 +538,6 @@ test("install and status say whether Codex will run the hooks, and never call an
 test("a harness whose hook approval protocol is unknown is a definition error", () => {
   assert.throws(() => inspectHookReview({ id: "x", hookReview: { kind: "nope" } }), /unknown hookReview kind/);
 });
-
 
 test("plugin install / status ask the harness whether its hooks are approved and say how to approve", async () => {
   const lifecycle = async (options) => ({
@@ -576,8 +553,7 @@ test("plugin install / status ask the harness whether its hooks are approved and
     }), 0);
     assert.match(out.text(), /codex +已注册；1 个 hook 还没批准，不会运行：打开 Codex 输入 \/hooks/);
   }
-  assert.deepEqual(asked, ["codex", "codex"]);  // 只问要求逐条批准的宿主（OpenCode 不问）
-  // 只准备、不注册时不问
+  assert.deepEqual(asked, ["codex", "codex"]);
   assert.equal(await main(["plugin", "install", "--prepare-only"], { stdout: sink(), stderr: sink(), lifecycle, reviewHooks }), 0);
   assert.deepEqual(asked, ["codex", "codex"]);
 });
@@ -600,8 +576,6 @@ test("the doctor reports a not-ready service in words", async () => {
     await rm(root, { recursive: true, force: true });
   }
 });
-
-// ── /ready 的 503 带着各项检查（B9）────────────────────────────────────────────────────────────────
 
 const NOT_READY = {
   status: "unhealthy", ready: false, recall_ready: false, checked_at: "2026-10-23T00:00:00Z",
@@ -638,11 +612,8 @@ test("a not-ready service answers /ready with 503 and its checks; status and the
   const ready = doctor.checks.find((check) => check.name === "ready");
   assert.equal(ready.status, "fail");
   assert.equal(ready.detail, "unhealthy; memory_worker: unhealthy worker stopped: VectorStoreError");
-  // 别的接口回 503 仍是失败，不按成功读
   assert.equal((await client.request("/ready")).ok, false);
 });
-
-// ── 子命令的 --help（B19）──────────────────────────────────────────────────────────────────────────
 
 test("every subcommand's --help prints its usage and sends nothing", async (t) => {
   const service = await serve(t, {});
@@ -666,7 +637,6 @@ test("every subcommand's --help prints its usage and sends nothing", async (t) =
   assert.deepEqual(service.calls, []);
 });
 
-// 多出来的参数报出来，不当成没看见、也不去问服务
 test("memory ls with two addresses names the extra argument and sends nothing", async (t) => {
   const service = await memoryService(t);
   if (!service) return;
@@ -676,7 +646,6 @@ test("memory ls with two addresses names the extra argument and sends nothing", 
   assert.deepEqual(service.calls, []);
 });
 
-// 只问已注册、已启用的宿主；没装上的问了也是白问（还要起宿主进程）
 test("plugin status asks about hook approval only for harnesses that are registered", async () => {
   const lifecycle = async (options) => ({
     action: options.action, root: "/tmp/m",
@@ -690,7 +659,6 @@ test("plugin status asks about hook approval only for harnesses that are registe
   assert.match(out.text(), /codex +未注册\n/);
 });
 
-// Codex 判成 managed（受管理员策略管）的 hook 与 trusted 一样算批了
 test("Codex hooks that are managed count as approved", async () => {
   const codex = HARNESS_REGISTRY.resolve("codex");
   const hooks = [
@@ -702,7 +670,6 @@ test("Codex hooks that are managed count as approved", async () => {
   assert.equal(review.hooks.length, 2);
 });
 
-// `codex app-server` 起来了却一直不答，到点给"没答"并把它杀掉，doctor / plugin status 不挂住
 test("a Codex app-server that never answers times out and is killed", { timeout: 3000 }, async () => {
   let killed = false;
   const silent = () => {
@@ -719,7 +686,6 @@ test("a Codex app-server that never answers times out and is killed", { timeout:
 
 const HABITUS = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "bin", "habitus.mjs");
 
-// 真进程跑 habitus 命令：limitMs 到了还没退就 SIGKILL 并记下（挂住的那种，测试里不能无限等）
 function runHabitus(args, env, limitMs) {
   return new Promise((resolve, reject) => {
     const started = Date.now();
@@ -740,14 +706,10 @@ function alive(pid) {
   catch (error) { return error?.code !== "ESRCH"; }
 }
 
-// app-server 是真 OS 进程、忽略 SIGTERM（或退了但孙进程占着 stdout）时，
-// habitus doctor / plugin status 照样在"hook review 超时 + 固定宽限"内退出，退出时 app-server 已不在。超时取 HABITUS_PLUGIN_TIMEOUT_MS
 for (const mode of ["silent-ignore-term", "answer-ignore-term", "grandchild"]) {
   for (const args of [["doctor", "--json"], ["plugin", "status", "--json"]]) {
     test(`habitus ${args.filter((arg) => arg !== "--json").join(" ")} exits and leaves no app-server behind (app-server: ${mode})`, { timeout: 20_000 }, async (t) => {
       const isolated = await isolatedEnv(t, { fakeCodex: true });
-      // 留够起 app-server 的时间：Windows 上是 cmd.exe 再起 node，忙的 runner 上 500 ms 内 node 还没记下自己的 pid 就被整树杀掉
-      // （windows-latest 3.13 实测 "the fake app-server was never started"）
       const timeoutMs = 2000;
       const env = {
         ...isolated.env,
@@ -757,7 +719,6 @@ for (const mode of ["silent-ignore-term", "answer-ignore-term", "grandchild"]) {
       };
       const result = await runHabitus(args, env, 15_000);
       assert.equal(result.hung, false, `habitus ${args.join(" ")} hung: ${result.stderr}`);
-      // 超时 + 两段宽限，外加起进程、别的检查的余量（仍远小于默认的 15 s）
       assert.ok(result.elapsed < timeoutMs + 2 * HOOK_REVIEW_KILL_GRACE_MS + 5000, `took ${result.elapsed} ms`);
       const report = JSON.parse(result.stdout);
       const review = args[0] === "doctor"
@@ -771,7 +732,6 @@ for (const mode of ["silent-ignore-term", "answer-ignore-term", "grandchild"]) {
   }
 }
 
-// `codex features list` 忽略 SIGTERM、一直不答，doctor 照样在它的 5 s 超时 + 余量内返回，记 warn
 test("habitus doctor returns when the harness feature list ignores SIGTERM and never answers", { timeout: 30_000 }, async (t) => {
   const isolated = await isolatedEnv(t, { fakeCodex: true });
   const env = { ...isolated.env, FAKE_CODEX_FEATURES: "hang", HABITUS_URL: "http://127.0.0.1:1", HABITUS_PLUGIN_TIMEOUT_MS: "500" };
@@ -784,7 +744,6 @@ test("habitus doctor returns when the harness feature list ignores SIGTERM and n
   assert.equal(alive(listing.pid), false);
 });
 
-// doctor 与 plugin status 把 HABITUS_PLUGIN_TIMEOUT_MS 交给 hook review
 test("the hook review uses HABITUS_PLUGIN_TIMEOUT_MS in doctor and plugin status", async (t) => {
   const isolated = await isolatedEnv(t);
   const env = { ...isolated.env, HABITUS_PLUGIN_TIMEOUT_MS: "250" };

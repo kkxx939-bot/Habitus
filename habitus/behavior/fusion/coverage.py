@@ -1,36 +1,4 @@
-"""融合覆盖索引：哪些观测已经被判过——按日分目录，每条记录按自己的释放条件删。
-
-## 为什么不用回执目录
-
-"这段观测处理过没有"若靠全量枚举回执目录回答，归约封口每轮都要读一遍；回执只增不减，
-越过 ``max_receipt_files`` 即枚举永久失效。而这个问题需要的信息只有观测 id 与"何时判的"，
-且只在同一个单位可能再送来的时间跨度内有意义。
-
-所以覆盖信息单独成索引：``fusion/coverage/YYYY-MM-DD/<receipt_id>.json``，一份回执一个小文件，
-按 ``judged_at`` 的 UTC 日期分目录。读取看全部记录（见 ``covered_observation_ids``：读侧开窗会和删除侧的窗口
-形成死锁）；删除由 ``expire`` 按每条记录的释放条件做，删空的日目录一起删。窗口进 Config（默认 7 天）。
-
-## 会话 lane 的记录跟着会话源走
-
-会话 lane 的记录带着这一轮所属的会话源（``source_refs``）：那份源的 Behavior 到终态之前不删——做到一半的源隔 10 天才恢复，
-前几轮照样认得出写过，不会重新描述一遍。到终态之后才删，排在会话源释放写水位（``conversation.source``）之后；"到终态"
-由组合根注入（``settled``，behavior 不 import conversation）。没带源的（物理 lane、旧记录）按窗口过期。
-
-## 也记交付的位置
-
-每条记录还记着这份回执引用的交付（``envelope_ids``，即凭据信封的身份）。物理 lane 的信封身份只由"哪台设备的哪个单位"定，
-凭据释放之后，靠它仍认得出"这个位置上的单位写完过"——上游改判再送时内容变了、凭据身份跟着变，按观测认不出来。
-
-## 读的缓存
-
-记录只创建、不改写：按文件路径缓存解码好的内容，删的时候一起淘汰。
-
-## 与释放的顺序
-
-观测在链发布到树之后释放（``behavior/reduction``）。封口视界靠"未被覆盖的最早观测"定，所以
-必须先有覆盖记录、再删观测，否则旧观测被误判为没判过、视界永远拖在过去。本索引在两条 lane
-落盘回执的同一步写入（各自的 ``recorder``），早于任何释放。
-"""
+"""融合覆盖索引：哪些观测已经被判过——按日分目录，每条记录按自己的释放条件删。"""
 
 from __future__ import annotations
 
@@ -86,8 +54,6 @@ class BehaviorCoverageIndex:
         self.settled = settled
         self._cache: dict[Path, _Record] = {}
 
-    # ── 写 ──────────────────────────────────────────────────────────────────────────
-
     def record(self, receipt: BehaviorFusionReceipt, *, sources: tuple[str, ...] = ()) -> None:
         """记下这份回执覆盖的全部观测（会话 lane 连同这一轮所属的会话源）；同身份同内容重复写入幂等。"""
 
@@ -111,16 +77,8 @@ class BehaviorCoverageIndex:
                     f"coverage record for receipt {receipt.receipt_id} conflicts with an existing record"
                 ) from exc
 
-    # ── 读 ──────────────────────────────────────────────────────────────────────────
-
     def covered_observation_ids(self) -> frozenset[str]:
-        """盘上全部覆盖记录所覆盖的观测身份。
-
-        读取侧不设窗口：删除权完全归 ``expire(retain=…)``（它只删"观测已释放"的记录）。两侧都设
-        窗口会形成死锁：记录留得下却读不回，于是交付永远不满足释放条件、覆盖永远读不到，封口前沿
-        钉死、已判过的交付被当成没判过重做。``expire`` 之后盘上剩下的窗口外记录数 =
-        仍在存储里的交付数，量很小，全量读的代价可以忽略。
-        """
+        """盘上全部覆盖记录所覆盖的观测身份。"""
 
         covered: set[str] = set()
         for record in self._records():
@@ -143,16 +101,8 @@ class BehaviorCoverageIndex:
             if entry.is_file() and _RECORD_FILE.fullmatch(entry.name) is not None
         ]
 
-    # ── 过期 ─────────────────────────────────────────────────────────────────────────
-
     def expire(self, now: datetime, *, retain: frozenset[str] | set[str] = frozenset()) -> int:
-        """删掉再也用不上的覆盖记录；返回删掉的记录数。
-
-        - 带会话源的：那几份源的 Behavior 都到终态了才删（不看窗口）；
-        - 不带的（物理 lane、旧记录）：窗口之前的才删。
-        ``retain`` 是仍在观测存储里的观测身份：引用到它们的记录一律不删：交付还在，它的"已融合"就还得答得出来，
-        否则会被当成没判过重做、产出第二套判断，并把封口视界钉在过去。
-        """
+        """删掉再也用不上的覆盖记录；返回删掉的记录数。"""
 
         start = self._window_start(now)
         removed = 0
@@ -181,18 +131,12 @@ class BehaviorCoverageIndex:
                     pass
         return removed
 
-    # ── 内部 ─────────────────────────────────────────────────────────────────────────
-
     def _released(self, record: _Record | None, *, old: bool) -> bool:
-        """解不开的记录当作"什么都没覆盖"、按窗口照常删（覆盖索引是可重建的派生物，损坏应当自愈）。"""
-
         if record is None or not record.source_refs:
             return old
         return self.settled is not None and all(self.settled(source) for source in record.source_refs)
 
     def _strict(self, path: Path) -> _Record:
-        """读侧：读不出来就硬拒——那里读错会把已融合误判成未融合。"""
-
         cached = self._cache.get(path)
         if cached is not None:
             return cached
@@ -232,8 +176,6 @@ class BehaviorCoverageIndex:
         return self.coverage_root / day / f"{receipt_id}.json"
 
     def _day_directories(self, start: date | None) -> list[Path]:
-        """日目录；``start`` 为 None 时不设下界（读取侧全量）。"""
-
         if not self.coverage_root.is_dir():
             return []
         days: list[Path] = []

@@ -1,5 +1,3 @@
-"""Codex Desktop 异步作答消息的解析只有一份（``pre/conversation/questions.py``）：会话 lane 与提醒出口按同一个认法。"""
-
 from __future__ import annotations
 
 import json
@@ -34,10 +32,10 @@ def test_a_desktop_reply_names_the_call_the_question_and_the_answer() -> None:
 @pytest.mark.parametrize(
     "content",
     [
-        reply_message("call_1"),  # questionItemId 不是 JSON 数组：认不出是哪次提问
-        reply_message('["","call_1",0]'),  # 空工具名不认
-        reply_message('["request_user_input_async","call_1",-1]'),  # 负题号不认
-        reply_message('["request_user_input_async","call_1",true]'),  # 布尔题号不认
+        reply_message("call_1"),
+        reply_message('["","call_1",0]'),
+        reply_message('["request_user_input_async","call_1",-1]'),
+        reply_message('["request_user_input_async","call_1",true]'),
         f"{QUESTION_REPLY_TAG}\nnot json\n</send_user_message_question_reply>",
         f"{QUESTION_REPLY_TAG}\n{{\"answer\": \"a\"}}\n</send_user_message_question_reply>",
         "随便一句话",
@@ -93,9 +91,6 @@ def _envelope(text: str) -> ConversationSourceEnvelope:
 
 
 def test_the_session_lane_reads_a_reply_the_same_way_the_reminder_outlet_does() -> None:
-    """认得出的作答在会话 lane 里是一句"（回答助手的提问）…"；``questionItemId="call_1"`` 这种认不出的，提醒出口不记回话，
-    会话 lane 也不当作答，照旧当一句人说的话（原先 lane 当作答、出口给空：一条记录两种解释）。"""
-
     (answered,) = session_turns(_envelope(reply_message('["request_user_input_async","call_1",0]')))
     assert answered.instruction == "（回答助手的提问）走哪条路？ → 云助手"
 

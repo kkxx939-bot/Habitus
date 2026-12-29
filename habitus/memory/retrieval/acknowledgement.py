@@ -1,8 +1,4 @@
-"""最终交出的卡片记一次"被用到"，整个记账限在留出的时间里。
-
-拿不到锁或到点了就跳过这一次记账并写观测，卡片照常交出：插件到点就断，拿到空的比少记一次热度更糟。
-失去版本围栏的卡片（记账时发现内容已经变了）不交出。
-"""
+"""最终交出的卡片记一次"被用到"，整个记账限在留出的时间里。"""
 
 from __future__ import annotations
 
@@ -207,8 +203,6 @@ def _reconcile_related(
     rejected: set[MemoryURI],
     confirmed: dict[MemoryURI, MemoryDocument],
 ) -> tuple[MemoryRelatedMemory, ...]:
-    """剔除指向已拒收卡片的关联项，并将已同步恢复的关联邻居更新为最新文档。"""
-
     if not memory.related:
         return ()
     cleaned = []

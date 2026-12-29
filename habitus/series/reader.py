@@ -1,25 +1,4 @@
-"""把行为树读成截止到某一天的事件序列。行为树的读法只写在这里，语义树、``temporal`` 与权重表都不自己读、自己判。
-
-只有组合根调用本模块（架构测试钉死）：它 import 行为树与词表的编号规则，读者只 import 纯值的 ``series.model``。
-
-读法：
-
-- 只读不写；只读截止日之前的日子（截止日 N 读 N 之前，已封口）；
-- ``original_name`` 非空的 occurrence 是撞车消歧的已知重复，机械跳过——标记在写入时由归约层打好，这里只认标记、
-  不做判重（判重只在融合层解决）；
-- ``kind_token`` 先过组合根注入的换算口（``KindResolution``：删掉的节点换成最近的活着的上级，裁定 101），再在这里分流（裁定 18、19）：类编号进序列（``classified``）；「表外」「待定」进序列但不是类（只占先后顺序）；
-  「非事件」不进序列，连顺序里也当它不存在；既不是编号也不是占位标记的硬拒；lane 取编号前缀；
-- 观测空白三种都进（``GapKind``），按本地日切开、只留截止日之前那几天的段；空白的类型在这里翻译一次，上游改名时以未知取值硬失败；
-- ``reminded`` 原样带着：被提醒过的发生要不要算进自然率，是消费方的事（``temporal`` 算它做了、但不是自然发生，见 ``temporal.episodes``）。
-
-白天读（裁定 119）：``SeriesReader.read_days`` 按天直接读几天的事件（不走按天缓存、不碰脏日日志和读者水位、不读空白——今天的
-树一直在变，缓存只靠脏日日志失效），另交回这几天全部事件文档的 ``chain_digest``；``unsealed_records`` 把还没落树的判断（桥交的
-普通值）转成序列记录。三条路的跳过、换算、认词是同一份代码（``_counted``）。
-
-两条 lane 各是一整套（裁定 35）：行为树、语义树各有会话、物理两支，各读各的，这里读到的一棵行为树里只有一条
-lane 的记录与空白。序列上的 ``lane`` 字段（取自编号前缀）与下游按 lane 分组的逻辑因此总是只有一组——留着不影响结果，
-要删是动行为树与语义树的事。
-"""
+"""把行为树读成截止到某一天的事件序列。"""
 
 # TODO(BHV-SESSION-LANE-001): 会话 lane 一轮一条后同类相邻记录常只隔几分钟；切分归词表与融合，读法不在这里改。
 
@@ -51,13 +30,7 @@ from habitus.series.model import (
 
 
 class SeriesReader:
-    """按天缓存行为树文档，每代在内存里重新拼整份序列。
-
-    序列不能按天拆开增量算：空白按截止时刻截断、证伪看全部记录的起点、并行关系跨天——所以缓存的是解码好的文档，拼装
-    每次全量重做。哪些天要重读看归约记下的脏日日志（``behavior.tree.dirty_days``）：读到第几号按读者名（``name``）落在日志
-    旁边，日志只截到全部读者里最小的水位（一个读者截掉了别的读者还没读的日子，那个读者就漏读那一天）；
-    第一次读（缓存是空的）先记下日志读到哪、再读全部日子，期间新记的日子下一次照常重读。新出现的日子（树上有、缓存里没有）
-    当场读。"""
+    """按天缓存行为树文档，每代在内存里重新拼整份序列。"""
 
     def __init__(
         self,
@@ -143,8 +116,6 @@ def _assemble(
     resolve: Callable[[str], str] | None,
     uri_of: Callable[[BehaviorAddress], BehaviorURI],
 ) -> EventSeries:
-    """``uri_of`` 是这一支的视图给的地址（地址带支，裁定 112）。"""
-
     records: list[SeriesRecord] = []
     skipped: list[SkippedRecord] = []
     recovered: dict[date, set[tuple[datetime, datetime]]] = {}
@@ -224,8 +195,6 @@ def unsealed_records(
 def _counted(
     fields: Mapping[str, Any], day: date, uri: str, resolve: Callable[[str], str] | None
 ) -> SeriesRecord | SkipReason:
-    """一条 occurrence 的字段：不算数的原因，或者换算、认词以后的序列记录（换代、白天读树、白天读还没落树的判断都走这里）。"""
-
     reason = _skip(fields)
     if reason is not None:
         return reason
@@ -263,7 +232,7 @@ def _record(
         last_observed_at=_local(fields.get("last_observed_at"), "last_observed_at").astimezone(started_at.tzinfo),
         kind_token=token,
         lane=lane.value,
-        # 是一个词的编号才算归了类；「表外」「待定」是一件没有归类的事（裁定 101）
+        # 是一个词的编号才算归了类；「表外」「待定」是一件没有归类的事
         classified=is_word(token),
         reminded=_flag(fields.get("reminded")),
         summary=_text(fields.get("summary"), "summary"),
@@ -314,8 +283,6 @@ def _flag(raw: object) -> bool:
 
 
 def _local(raw: object, field: str) -> datetime:
-    """行为树上的时间是本地时刻加显式偏移，原样保留。"""
-
     if isinstance(raw, datetime):
         parsed = raw
     else:

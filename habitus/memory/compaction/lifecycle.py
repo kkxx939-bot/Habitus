@@ -1,8 +1,4 @@
-"""协调 COLD_2 压缩、最终上下文恢复和终态退休。
-
-退休与压缩互不依赖：COLD_2 且最近一次活动超过该类退休期即标候选，宽限期满删除，不要求先压缩过；
-压缩尽力而为，模型答 KEEP 只在扫描账里记"这一版内容判过"，同一版内容不再送模型。
-"""
+"""协调 COLD_2 压缩、最终上下文恢复和终态退休。"""
 
 from __future__ import annotations
 
@@ -149,10 +145,7 @@ class MemoryLifecycleManager:
         self.scan_store.initialize()
 
     async def maintain(self) -> MemoryLifecycleMaintenanceResult:
-        """先续跑耐久操作，再有界轮转并隔离每个 L2 节点的失败。
-
-        每轮压缩名额按送模型的次数算：压成、KEEP、报错都占一个。
-        """
+        """先续跑耐久操作，再有界轮转并隔离每个 L2 节点的失败。"""
 
         now = self._timestamp()
         self.initialize()
@@ -374,8 +367,6 @@ class MemoryLifecycleManager:
 
 @dataclass
 class _MaintenanceTally:
-    """一轮维护的累计：结果列表与已用压缩名额（退休名额按 ``retired`` 条数算）。"""
-
     compacted: list[MemoryURI] = field(default_factory=list)
     retired: list[MemoryURI] = field(default_factory=list)
     failures: list[MemoryLifecycleMaintenanceFailure] = field(default_factory=list)
@@ -387,8 +378,6 @@ def _compaction_keep(
     ranking: MemoryRecallRanking,
     now: datetime,
 ) -> MemoryCompactionKeep:
-    """把送去压缩的这一版内容写成 KEEP 记录的键；判过之后内容或被用到的时刻变了才会再送。"""
-
     if snapshot.revision is None or snapshot.source_digest is None:
         raise ValueError("memory compaction source snapshot must carry a revision and digest")
     return MemoryCompactionKeep(

@@ -1,5 +1,4 @@
-"""权重表这一块自己的配置：Batch Pure-L2 CCD 优化器、活跃日指数衰减、并成一次的窗口、离上次隔多久的分档、6 桶经验贝叶斯
-尾生存曲线与被提醒段开关。数值由组合根从配置里抄进来，这里只查取值。"""
+"""权重表这一块自己的配置：Batch Pure-L2 CCD 优化器、活跃日指数衰减、并成一次的窗口、离上次隔多久的分档、6 桶经验贝叶斯尾生存曲线与被提醒段开关。"""
 
 from __future__ import annotations
 
@@ -16,16 +15,7 @@ NEVER = "从没做过"
 
 @dataclass(frozen=True)
 class WeightsConfig:
-    """``l2`` / ``bias_l2``：权重与常数项的 L2 正则系数；``decay_gamma``：按词活跃日指数衰减系数；``ccd_sweeps``：CCD 最大扫数。
-
-    ``gap_bands`` 是每一档的天数上界（含），从 1 起严格递增；例如 (1, 8, 17, 33) 是 昨天 / 2–8 天 / 9–17 天 / 18–33 天 / 更久。
-
-    ``survival_buckets`` / ``survival_beta`` / ``survival_prior_strength`` / ``survival_dirichlet_eps``：
-    全段（第 1 段与第 2+ 段独立估计）经验贝叶斯尾生存曲线的桶数、对数尾生存系数 β、向用户先验收缩强度 α 与用户先验平滑 ε。
-
-    ``learn_reminded``：被提醒才做的那一段答案给"做了"、照常学；假时给"不知道"、不学。段的边界、段号、段上的事实
-    ``Segment.reminded`` 不随它变（裁定 130）。自然生存曲线始终只统计未被提醒的自然发生，避免提醒反馈环污染时间分布。
-    """
+    """``l2`` / ``bias_l2``：权重与常数项的 L2 正则系数；``decay_gamma``：按词活跃日指数衰减系数；``ccd_sweeps``：CCD 最大扫数。"""
 
     l2: float = 4.0
     bias_l2: float = 0.25

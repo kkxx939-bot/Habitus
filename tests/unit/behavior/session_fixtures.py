@@ -1,5 +1,3 @@
-"""会话 lane 测试共用的夹具：造消息与轮、真实的行为侧存储、照脚本回答的模型。"""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
@@ -25,7 +23,7 @@ from tests.lock_store import ProcessLocalLockStore
 from tests.unit.behavior.scripted_provider import ScriptedProvider
 
 ZONE = ZoneInfo("Asia/Shanghai")
-START = datetime(2026, 7, 26, 9, 58, tzinfo=UTC)  # 本地 17:58
+START = datetime(2026, 7, 26, 9, 58, tzinfo=UTC)
 SUBJECT = "家庭成员A"
 
 
@@ -80,8 +78,6 @@ def description(name: str = "统计本地项目代码行数", **overrides: Any) 
 
 
 class Stores:
-    """一套真实的行为侧存储（观测、判断、回执、覆盖索引），落在临时目录里。"""
-
     def __init__(self, root: Path) -> None:
         self.observations = BehaviorObservationStore(root)
         self.judgements = BehaviorJudgementStore(root)
@@ -122,8 +118,6 @@ def client(
 
 
 class FixedPicker:
-    """会话 lane 的选词口替身：每轮都选同一个词，记下调了几次（这些测试管的是"描述这一轮"，选词另有测试）。"""
-
     def __init__(self, token: str = "s-k0001", *, continued_token: str | None = None) -> None:
         self.token = token
         self.continued_token = continued_token

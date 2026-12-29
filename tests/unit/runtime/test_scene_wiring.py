@@ -1,9 +1,3 @@
-"""语义关联层的组合根接线。
-
-旧语义树（规律级树、关联刷新器）随 2026-09-26 的重构整块删掉，新树按功能分支重建、逐支接回组合根。
-这一刀留下的只有跨域配置校验：语义层从行为树派生，行为侧没开就没有输入。
-"""
-
 from __future__ import annotations
 
 import pytest
@@ -23,9 +17,6 @@ def test_scene_cannot_be_enabled_without_the_behaviour_side(tmp_path) -> None:
 
 
 def test_the_generation_runner_only_paces_the_generation_and_takes_no_stage_hooks() -> None:
-    """换代是线性的：串法自己排先后（重试收尾 → 结算 → 语义树 → 机会表 → 日子预期，``runtime.generation``），
-    看那一眼的只管什么时候做，不另开前置 / 后置钩子（原来预测树重建 worker 上的 ``after_rebuild`` 随它删了，裁定 59）。"""
-
     import inspect
 
     from habitus.runtime.generation_runner import GenerationRunner
@@ -35,8 +26,6 @@ def test_the_generation_runner_only_paces_the_generation_and_takes_no_stage_hook
 
 
 def test_lane_weights_and_lane_gate_wire_feedback_log_iff_foresight_wired(tmp_path) -> None:
-    """仅当 ``foresight.enabled`` 且为 ``session`` 支时，向 ``LaneWeights`` 与 ``LaneGate`` 注入 ``FeedbackLog``。"""
-
     from habitus.runtime.foresight_feedback import FeedbackLog
     from habitus.runtime.scene import lane_gate, lane_weights
 

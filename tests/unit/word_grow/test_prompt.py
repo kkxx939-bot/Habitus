@@ -1,12 +1,3 @@
-"""第二步乙：会话选词的提示词（预期表 D1、C17；共享说明 3.1）。旧代码上应当失败。
-
-- D1：和实验 ``s2-v1`` 的提示词（``session_system_s2v1.txt``：实验 ``prompt.py`` 的 ``head``，词表是初始会话词表）比，只差
-  定义写法那一句（"写成'选中的词那件事 + 一个限定'" → "只写一句，只说这一种是什么"）；另有选词提示词 v3（2026-11-16，"单独问
-  一个问题不算一件事"）的两处：``"none"`` 下面加的一行、"学知识""查资料"两个词收窄的定义；以及 v4（2026-11-19，裁定 106）
-  "continue" 那一项换成的四行（``site.with_pick_v4``，夹具保持实验原文）。
-- C17：上一轮长出来的节点下一轮就在词表里：缩进一级（第 3 层两级），紧跟在它上级的初始下级后面，同一上级下按编号排。
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -77,9 +68,9 @@ def test_c17_a_node_grown_last_turn_is_in_the_vocabulary_next_turn_after_its_par
     assert (first.parent_id, first.parent_name) == (_number(WRITE_DOC), "写文档")
     assert first.definition == "写产品需求文档"
     weekly = line_of(block, NAMES[WEEKLY])
-    assert first.indent == weekly.indent  # 缩进一级：和初始的第 2 层一样
+    assert first.indent == weekly.indent
     last_child = lines.index(NAMES[LAST_DOC_CHILD])
-    assert lines[last_child + 1 : last_child + 3] == ["写需求稿", "写设计稿"]  # 初始下级后面，按编号
+    assert lines[last_child + 1 : last_child + 3] == ["写需求稿", "写设计稿"]
     assert block.levels()[first.id] == 2
 
 

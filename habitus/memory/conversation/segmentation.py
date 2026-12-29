@@ -99,12 +99,6 @@ class ConversationMessageChunker:
         return self._hard_split(source, text)
 
     def _greedy_blocks(self, source: ConversationMessage, units: list[str]) -> list[str]:
-        """从左往右把相邻单元贪心并成块：每块从一个单元起（单个放不下的交给下一级再拆），并到再多一个就放不下为止。
-
-        放不放得下随追加文本单调，所以每块的终点按倍增再二分去找，每块只估算 O(log 单元数) 次、每次估的文本不超过
-        块长的两倍；不逐个单元重估整块（那样一块之内是平方的，几十 KB 没有换行的单行要跑上百秒）。
-        """
-
         offsets = [0]
         for unit in units:
             offsets.append(offsets[-1] + len(unit))

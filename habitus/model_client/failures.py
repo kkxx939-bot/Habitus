@@ -1,9 +1,4 @@
-"""模型调用失败的唯一归类处（裁定 108），以及有界重试的计时。
-
-先看协议的错误代码字段（OpenAI 兼容协议的 ``error.code`` / ``error.type``、Anthropic Messages 的 ``error.type``，
-适配器从响应体或流里的错误事件取出来放在 ``provider_code`` 上），再看 HTTP 状态码，再看传输层异常；都对不上是"认不出"。
-不按厂商、模型名或报错文字判断。
-"""
+"""模型调用失败的唯一归类处，以及有界重试的计时。"""
 
 from __future__ import annotations
 
@@ -175,14 +170,10 @@ def retry_delay(
 
 
 def _is_proxy_auth_rejection(error: BaseException) -> bool:
-    """httpx 在代理对 CONNECT 回非 2xx 时抛 ``ProxyError("<状态码> <原因>")``，拿不到响应头，只能从状态码前缀认 407。"""
-
     return isinstance(error, httpx.ProxyError) and str(error).startswith("407")
 
 
 def _exception_chain(error: Exception) -> tuple[BaseException, ...]:
-    """沿显式原因或异常上下文展开有限异常链，识别传输库包装的底层错误。"""
-
     chain: list[BaseException] = []
     seen: set[int] = set()
     candidate: BaseException | None = error

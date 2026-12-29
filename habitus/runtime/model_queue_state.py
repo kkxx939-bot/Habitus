@@ -1,5 +1,4 @@
-"""模型队列的口径与值对象（``runtime.model_queue``）：各类活与先后、一项的结局、运维数、一趟的结果、给换代与健康面看的状态、
-一轮里各类之间共用的那一份。"""
+"""模型队列的口径与值对象（``runtime.model_queue``）：各类活与先后、一项的结局、运维数、一趟的结果、给换代与健康面看的状态、一轮里各类之间共用的那一份。"""
 
 from __future__ import annotations
 
@@ -74,7 +73,7 @@ class DrainReport:
 
 class ModelQueueState:
     """模型队列给别人看的那一面（换代与健康面读；只在进程里，重起后从盘上重新认）。"模型是不是整个用不了"不在这里记：读对话
-    这一种能力的熔断（``breaker``，裁定 108）。"""
+    这一种能力的熔断（``breaker``）。"""
 
     def __init__(self, breaker: CircuitBreaker | None = None) -> None:
         #: 对话熔断（模型客户端的那一个，会话、选词、判官、记忆共用）；没接就当模型一直可用。
@@ -97,7 +96,7 @@ class ModelQueueState:
         self.generating = generating
 
     def down(self) -> bool:
-        """对话熔断开着（模型此刻用不了，还没有试探成功；裁定 108）。"""
+        """对话熔断开着（模型此刻用不了，还没有试探成功）。"""
 
         return self.breaker is not None and self.breaker.is_open()
 

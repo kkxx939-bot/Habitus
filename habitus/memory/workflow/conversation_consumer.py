@@ -114,12 +114,6 @@ class MemoryConversationConsumer:
 
 
 def _named_conflict(envelope: ConversationSourceEnvelope, error: ConversationWriteConflictError) -> Exception:
-    """把"哪个会话号、为什么"写进拒收的报错：宿主拿到的 409 正文就是这一句。
-
-    会话身份按 NFC + casefold 归一，只差大小写或 Unicode 规范化形式的会话号是同一个会话；另一个会话恰好撞上这样的
-    会话号、又从头送序号时，就会在这里被已存的消息拦下。
-    """
-
     return ConversationWriteConflictError(
         f"conversation_id {envelope.conversation_id!r} (started_on {envelope.started_on.isoformat()}) "
         f"was rejected: {error} (conversation ids that differ only in letter case or Unicode normalization "

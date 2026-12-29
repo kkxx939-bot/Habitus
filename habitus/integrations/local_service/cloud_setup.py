@@ -176,8 +176,6 @@ def _normalized_route_document(
     document: Mapping[str, object],
     route: object,
 ) -> dict[str, object]:
-    """用严格配置的规范身份覆盖原始 YAML，同时保留所有高级字段。"""
-
     result = deepcopy(dict(document))
     route_value = result.get("route")
     if not isinstance(route_value, Mapping):

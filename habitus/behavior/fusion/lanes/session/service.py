@@ -1,8 +1,4 @@
-"""会话 lane 的模型触点：把一轮的材料交给模型，拿回这一轮的描述。
-
-本条 lane 只有这里调模型；取材料、校验、写判断都是确定性的。重试一轮时失败怎么归类（``RETRY_*``）也定在这里——
-它们大多是模型的异常，lane 的重试处理器只按这三组分，不直接认识模型客户端。
-"""
+"""会话 lane 的模型触点：把一轮的材料交给模型，拿回这一轮的描述。"""
 
 from __future__ import annotations
 
@@ -32,24 +28,24 @@ from habitus.model_client import (
     StructuredChatClient,
 )
 
-# 重试一轮（模型队列就近重试，裁定 97）与第一次描述一轮的失败归哪一类：模型调用失败只按模型层统一的三条规则分组
-# （``model_client.MODEL_UNAVAILABLE`` / ``MODEL_DETERMINISTIC`` / ``MODEL_REFUSED``，裁定 108），这里不另认异常类型；
+# 重试一轮（模型队列就近重试）与第一次描述一轮的失败归哪一类：模型调用失败只按模型层统一的三条规则分组
+# （``model_client.MODEL_UNAVAILABLE`` / ``MODEL_DETERMINISTIC`` / ``MODEL_REFUSED``），这里不另认异常类型；
 # 答得不合格（结构化输出校验用尽 ``ModelStructuredOutputError``）不是调用失败，单列为格式不合。
 #: 同一份输入再问也一样：这一版处理下必然写不成，或模型对这份输入必然拒绝。
 RETRY_DETERMINISTIC: tuple[type[BaseException], ...] = (DeterministicFailure, *MODEL_DETERMINISTIC)
 #: 第一次描述一轮时模型此刻用不了（"等一等可能好"用尽、"要人处理"、熔断开着）：不抛给会话源等它重做，先落「错误」进重试堆，
-#: 那天照常按时定稿、下游读到"看不到"而不是"没做"（裁定 80、94）。
+#: 那天照常按时定稿、下游读到"看不到"而不是"没做"。
 DESCRIBE_UNAVAILABLE: tuple[type[BaseException], ...] = MODEL_UNAVAILABLE
-#: 描述一轮时模型答了但格式不合（结构化校验用尽）：放一边、模型队列就近再试一次（裁定 94、97）。
+#: 描述一轮时模型答了但格式不合（结构化校验用尽）：放一边、模型队列就近再试一次。
 DESCRIBE_INVALID: tuple[type[BaseException], ...] = (ModelStructuredOutputError,)
-#: 这一条触发了内容安全：只这一条记「错误」，不重试（裁定 94）。确定性失败（``BehaviorFusionRefusedError``）的起因。
+#: 这一条触发了内容安全：只这一条记「错误」，不重试。确定性失败（``BehaviorFusionRefusedError``）的起因。
 CONTENT_REFUSED: tuple[type[BaseException], ...] = MODEL_REFUSED
-#: 重试时模型此刻用不了：不算试过、这一项留在堆里；就近重试碰到它就不再试别的项，留到模型队列下一轮（裁定 97、108）。
+#: 重试时模型此刻用不了：不算试过、这一项留在堆里；就近重试碰到它就不再试别的项，留到模型队列下一轮。
 RETRY_UNAVAILABLE: tuple[type[BaseException], ...] = MODEL_UNAVAILABLE
-#: 锁被另一进程拿着（文件锁、sqlite 锁库等不到）：不是错误、更不是模型调不通，还没准备好（裁定 94）。
+#: 锁被另一进程拿着（文件锁、sqlite 锁库等不到）：不是错误、更不是模型调不通，还没准备好。
 RETRY_BUSY: tuple[type[BaseException], ...] = (TimeoutError,)
-#: 格式不合：模型答了、结构化校验用尽仍不合格（裁定 94）。我们自己写入出的错（``ValueError``、``BehaviorFusionError``
-#: 这类校验不过）不在这里：那是 bug，由重试编排按"我们自己处理不了"拦住这一项、报出（裁定 94）。
+#: 格式不合：模型答了、结构化校验用尽仍不合格。我们自己写入出的错（``ValueError``、``BehaviorFusionError``
+#: 这类校验不过）不在这里：那是 bug，由重试编排按"我们自己处理不了"拦住这一项、报出。
 RETRY_INVALID: tuple[type[BaseException], ...] = (ModelStructuredOutputError,)
 
 
@@ -62,7 +58,7 @@ class DescribedTurn:
 
 
 class SessionTurnDescriber:
-    """每轮一次模型调用：材料进，描述出。材料只在这一次调用里用，不落盘（裁定 33）。"""
+    """每轮一次模型调用：材料进，描述出。材料只在这一次调用里用，不落盘。"""
 
     def __init__(self, client: StructuredChatClient, *, zone: tzinfo, config: SessionLaneConfig | None = None) -> None:
         self.client = client

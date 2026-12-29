@@ -1,19 +1,3 @@
-"""第二步乙（会话 lane 选词时可以顺手长一个更细的节点；节点的生命周期）测试共用的现场。
-
-沿用第二步甲的现场（``tests.unit.word_pick.site``：组合根 ``build_runtime`` 装出行为侧两支 + 语义树与换代、模型替身
-``Router``），在它上面加：
-
-- 选词答复按共享说明 3.1 的会话输出形状 ``{"pick", "continues", "new"}``：这一次请求的输出形状里有 ``new`` 才带
-  ``"new": null``（替身照请求的形状答，所以第二步甲的代码上也答得通）；脚本给了 ``new`` 的一律原样带上。物理 lane
-  答 ``{"pick", "new"}``（丙二起物理 lane 也写新节点）。
-- 词按名字在这一次提示词的词表里找行首编号（初始词与长出来的节点同一种写法）。
-- ``Hook``：答之前先在同一线程里跑一段（例如在另一个线程里整代换代），模拟"作答期间换代"。
-- ``Barrier``：两次选词互相等一下再答（有界），模拟"两轮同时写"。
-
-断言只落在公开入口与盘上：行为树记录的 ``kind_token``、换代那份常驻序列读者读出来的序列、下一次选词提示词里的词表、
-词表状态文件 ``kinds.state.json``（按值宽口径找条目，不认字段名）、语义树概念存储。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -47,37 +31,27 @@ from tests.unit.word_pick.site import (
 HERE = Path(__file__).resolve().parent
 STATE_FILENAME = "kinds.state.json"
 
-#: 初始会话词表 279 个词（``s-k0001``…``s-k0279``）；这条 lane 第 n 个长出来的节点编号 = 用过的最大号 + n。
 INITIAL_SESSION_WORDS = 279
 
-WRITE_DOC = "s-k0001"  # 写文档（第 1 层）
-WEEKLY = "s-k0002"  # 写周报（第 2 层，写文档的下级）
-SUMMARY = "s-k0003"  # 写总结（第 2 层）
-LAST_DOC_CHILD = "s-k0012"  # 写合同：写文档的最后一个初始下级
-QUERY = "s-k0098"  # 查数据（第 1 层，另一个领域）
+WRITE_DOC = "s-k0001"
+WEEKLY = "s-k0002"
+SUMMARY = "s-k0003"
+LAST_DOC_CHILD = "s-k0012"
+QUERY = "s-k0098"
 NAMES = {WRITE_DOC: "写文档", WEEKLY: "写周报", SUMMARY: "写总结", LAST_DOC_CHILD: "写合同", QUERY: "查数据"}
 
 
 def grown(n: int) -> str:
-    """这条 lane 第 ``n`` 个长出来的节点的编号（从 1 数；删掉的也占号，编号不重用）。"""
-
     return f"s-k{INITIAL_SESSION_WORDS + n:04d}"
-
-
-# ── 选词答复 ──────────────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
 class Named:
-    """按名字答一个词或节点：在这一次的词表里找到名字是 ``name`` 的那一行，答行首编号。"""
-
     name: str
 
 
 @dataclass(frozen=True)
 class Grow:
-    """选 ``name``，并在它下面写新节点：``first`` /``second`` 是（名字, 定义）。"""
-
     name: str
     first: tuple[str, str] | None
     second: tuple[str, str] | None = None
@@ -85,8 +59,6 @@ class Grow:
 
 @dataclass(frozen=True)
 class Literal:
-    """``pick`` 与 ``new`` 原样答（不合格的组合：只填 second、none 带 new）。``pick`` 是 ``Named`` 时按名字找编号。"""
-
     pick: object
     new: object
     continues: object = None
@@ -94,8 +66,6 @@ class Literal:
 
 @dataclass(frozen=True)
 class Hook:
-    """答之前先跑 ``before()``，再按 ``then`` 答。"""
-
     before: Callable[[], None]
     then: object
 
@@ -114,8 +84,6 @@ def _new(first: tuple[str, str] | None, second: tuple[str, str] | None) -> objec
 
 
 class Barrier:
-    """两次选词互相等一下：先到的最多等 ``timeout`` 秒，等不到也照答（选词可能被串行处理）。"""
-
     def __init__(self, parties: int = 2, timeout: float = 1.0) -> None:
         self.parties, self.timeout = parties, timeout
         self.arrived = 0
@@ -133,8 +101,6 @@ class Barrier:
 
 
 class GrowRouter(Router):
-    """第二步甲的替身，会话选词按请求的输出形状带上 ``new``。"""
-
     def __init__(self) -> None:
         super().__init__()
         self.barrier: Barrier | None = None
@@ -181,7 +147,6 @@ class GrowRouter(Router):
         else:
             raise AssertionError(f"unknown scripted pick {scripted!r}")
         if RECORDS_HEADER not in text:
-            # 物理 lane：没有 continues；丙二起也带 new
             return json.dumps({"pick": body["pick"], "new": new}, ensure_ascii=False)
         if explicit or self._asks_new():
             body["new"] = new
@@ -189,8 +154,6 @@ class GrowRouter(Router):
 
 
 class GrowSite(Site):
-    """装好的 Runtime（行为侧 + 语义树），模型替身是 ``GrowRouter``。"""
-
     def __init__(self, tmp_path: Path, **options: Any) -> None:
         self.runtime, self.router = runtime_of(config(tmp_path, **options), GrowRouter())
         branches = self.runtime.components.behavior
@@ -201,14 +164,11 @@ class GrowSite(Site):
         self._sequences: dict[str, int] = {}
         self._probes = 0
 
-    # ── 读 ──
     @property
     def state_path(self) -> Path:
         return Path(self.session.kind_store.root) / STATE_FILENAME
 
     def state(self) -> Any:
-        """词表状态文件的内容（没有这个文件是 None）。"""
-
         path = self.state_path
         return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
@@ -221,8 +181,6 @@ class GrowSite(Site):
         return [dict(tree.read(address).fields) for address in tree.list_addresses(BehaviorKind.OCCURRENCE)]
 
     def token_at(self, moment: datetime) -> str:
-        """开始时刻是 ``moment`` 的那条记录的 ``kind_token``。"""
-
         found = [
             str(fields["kind_token"])
             for fields in self.occurrences()
@@ -240,8 +198,6 @@ class GrowSite(Site):
         raise AssertionError(f"no occurrence at {moment}")
 
     def series_tokens(self, cutoff: date) -> dict[datetime, str]:
-        """换代那份常驻序列读者（组合根装的）读出来的：开始时刻 → ``kind_token``。"""
-
         generation = self.runtime.components.pipelines[0].generation
         assert generation is not None
         series = generation.generation.series.read(cutoff=cutoff)
@@ -251,8 +207,6 @@ class GrowSite(Site):
         return ConceptStore(self.runtime.config.scene_root / "session").read_all()
 
     def in_use(self) -> set[str]:
-        """语义树里没停用的行为概念（= 在用的节点编号）。"""
-
         concepts = self.concepts()
         return {identity for identity in concepts.behaviors() if not concepts[identity].retired}
 
@@ -262,8 +216,6 @@ class GrowSite(Site):
         return bool(concepts[identity].retired)
 
     def probe(self, day: date, hour: int = 22) -> Any:
-        """跑一轮答 ``none`` 的会话轮（不进序列），返回这一次选词提示词里解析出的词表。"""
-
         self._probes += 1
         self.router.picks.append(NONE)
         before = len(self.router.texts("pick"))
@@ -277,15 +229,13 @@ class GrowSite(Site):
         return self.router.texts("pick")[-1]
 
     def generate_in_thread(self, day: date) -> Callable[[], None]:
-        """给 ``Hook`` 用：在另一个线程里整代换代、等它做完（有界）。"""
-
         def run() -> None:
             failure: list[BaseException] = []
 
             def target() -> None:
                 try:
                     self.generate(day)
-                except BaseException as exc:  # pragma: no cover - 失败时在主线程报出来
+                except BaseException as exc:
                     failure.append(exc)
 
             worker = threading.Thread(target=target)
@@ -299,20 +249,16 @@ class GrowSite(Site):
 
 
 def system_prompt(text_or_call: Any) -> str:
-    """一次选词调用里带【词表】的那条系统消息。"""
-
     messages = text_or_call.messages
     (found,) = [content for role, content in messages if role == "system" and "【词表】" in content]
     return str(found)
 
 
-#: 选词提示词 v3（2026-11-16，"单独问一个问题不算一件事"）在 ``"none"`` 那一项下面加的一行，逐字。
 STANDALONE_QUESTION_RULE = (
     "  只是问一个问题、要一个解释或答案，听完就完了、没有让助手替他办什么事：先看词表里有没有一个词说的正是问这一种东西"
     '（提醒他"该<那个词>了"，他这一轮问的就算做到了），有就选那个词；问的是【最近的记录】里某一条那件事的进展、结果或要求，'
     '是接着那一条，选 "continue"；两样都不是，就是没有要办的事，选 "none"。'
 )
-#: 同一次改动收窄的两个初始词的定义：旧行 → 新行（词表里的写法，编号、名字不变）。
 V3_DEFINITIONS = (
     ("82 查资料：就一个具体问题找答案", "82 查资料：为手上的一件事找材料、数据或出处"),
     ("222 学知识：弄懂一个要学的知识点", "222 学知识：系统地学一门课或一个专题"),
@@ -320,9 +266,6 @@ V3_DEFINITIONS = (
 
 
 def with_pick_v3(text: str) -> str:
-    """把钉住的旧提示词（实验原文或第二步甲的提示词）换成 v3 应有的样子：只在 ``"none"`` 那一行下面插 ``STANDALONE_QUESTION_RULE``、
-    换掉 ``V3_DEFINITIONS`` 两行；别处一字不动。夹具文件保持实验原文，差别写在这里。"""
-
     lines = text.split("\n")
     (none_at,) = [index for index, line in enumerate(lines) if line.startswith('- "none"：')]
     lines.insert(none_at + 1, STANDALONE_QUESTION_RULE)
@@ -332,7 +275,6 @@ def with_pick_v3(text: str) -> str:
     return "\n".join(lines)
 
 
-#: 选词提示词 v4（2026-11-19，裁定 106，续话改口径）："continue" 那一项原来的三行（逐字）→ 现在的四行（逐字）。
 CONTINUE_RULE_V3 = (
     '- "continue"：接着【最近的记录】里的某一条，同时在 continues 填那条记录的编号。追问那件事办得怎么样、叫停或暂缓它、改口、补一句要求、'
     "让还没办完的那件接着办，都是接着那一条，不是新的一件事。",
@@ -353,8 +295,6 @@ CONTINUE_RULE_V4 = (
 
 
 def with_pick_v4(text: str) -> str:
-    """``with_pick_v3`` 之后再把 "continue" 那一项的三行换成 v4 的四行（``CONTINUE_RULE_V3`` → ``CONTINUE_RULE_V4``）；别处一字不动。"""
-
     lines = with_pick_v3(text).split("\n")
     (start,) = [index for index, line in enumerate(lines) if line == CONTINUE_RULE_V3[0]]
     assert tuple(lines[start : start + 3]) == CONTINUE_RULE_V3
@@ -364,9 +304,6 @@ def with_pick_v4(text: str) -> str:
 
 def pick_calls(site: GrowSite) -> list[Any]:
     return [call for call in site.router.calls if call.kind == "pick"]
-
-
-# ── 状态文件：按值宽口径找条目 ────────────────────────────────────────────────
 
 
 def _dicts(value: Any) -> Iterator[dict[str, Any]]:
@@ -380,8 +317,6 @@ def _dicts(value: Any) -> Iterator[dict[str, Any]]:
 
 
 def flat(value: Any) -> list[Any]:
-    """一个条目里的全部标量（含嵌套）。"""
-
     if isinstance(value, dict):
         return [scalar for item in value.values() for scalar in flat(item)]
     if isinstance(value, list):
@@ -390,8 +325,6 @@ def flat(value: Any) -> list[Any]:
 
 
 def entries(state: Any, value: object) -> list[dict[str, Any]]:
-    """状态文件里直接带着 ``value`` 这个值（字段值或标量列表里的一项）的条目。"""
-
     found: list[dict[str, Any]] = []
     for item in _dicts(state):
         direct = [
@@ -406,8 +339,6 @@ def entries(state: Any, value: object) -> list[dict[str, Any]]:
 
 
 def mentions_day(entry: dict[str, Any], day: date) -> bool:
-    """条目里有没有一个以 ``day`` 的 ISO 写法开头的时刻 / 日子。"""
-
     return any(isinstance(scalar, str) and scalar.startswith(day.isoformat()) for scalar in flat(entry))
 
 

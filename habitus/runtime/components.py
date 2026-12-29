@@ -245,9 +245,9 @@ class RuntimeComponents:
     workflow: RuntimeWorkflow
     # 行为管线的两支（会话、物理各一整套：融合→归约→行为树）；primary_subject 未配置时为 None（行为侧未启用）。
     behavior: BehaviorBranches | None = None
-    # 两支各一条下游管线（裁定 42、102）：这一支的语义树、换代的那一眼、模型队列；按做的先后（会话在前）。语义树没启用时为空。
+    # 两支各一条下游管线：这一支的语义树、换代的那一眼、模型队列；按做的先后（会话在前）。语义树没启用时为空。
     pipelines: tuple[ScenePipeline, ...] = ()
-    # 各支的归约循环（裁定 121，会话在前）：① 量空当（只有会话一支）→ ② 归约 → ③ 看一眼这一支的换代（有管线的那一支）。
+    # 各支的归约循环（会话在前）：① 量空当（只有会话一支）→ ② 归约 → ③ 看一眼这一支的换代（有管线的那一支）。
     # 随行为侧一起有、一起没有。
     behavior_loops: tuple[BehaviorLoop, ...] = ()
     # 模型队列（出错重试、记同步到的版本）的常驻 worker（两支共用一个，每一轮按支依次做）。
@@ -284,9 +284,6 @@ class RuntimeComponents:
         return next((item for item in self.pipelines if item.lane == lane), None)
 
     def _check_pipelines(self) -> None:
-        """各支的管线读这个 Runtime 的那一支（实例同一性，``ScenePipeline`` 自己再核内部接线）；模型队列 worker 驱动的正是这
-        几条管线的队列；提醒出口随管线一起有。"""
-
         if not self.pipelines:
             if self.model_queue is not None or self.outlet is not None:
                 raise ValueError("the model queue and the outlet come with the pipelines")
@@ -306,9 +303,6 @@ class RuntimeComponents:
             raise ValueError("the model queue worker must drive the pipelines' own queues")
 
     def _check_loops(self) -> None:
-        """各支的归约循环（实例同一性）：每支一个、会话在前；循环归约的就是这一支的 runner；会话一支带量空当、物理一支不带；
-        带的换代那一眼就是这一支管线的那一个，没有管线的支不带——换代没有自己的循环，漏接的话进程照常、健康全绿，一代都不会做。"""
-
         if self.behavior is None:
             if self.behavior_loops:
                 raise ValueError("behavior loops come with the behaviour side")

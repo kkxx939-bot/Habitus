@@ -1,14 +1,4 @@
-"""概念定义：语义树的词汇层，一个概念一份。只有行为概念一种：
-
-- 词表里一个在用的节点原样对应的概念（裁定 20），身份 = 节点编号（``s-k0004``），显示名是节点名，判据是节点判据；同步词表时
-  自动生成，不调模型。它管的编号（``classes``）是自己加词表里它全部活着的下级（第一个是自己）。
-  一条记录只算给它自己的概念（``base_for``）；对它的每一个在用上级，这条记录是"不知道"（``above``）：不算做了，也不算没做
-  （裁定 105）。
-- 显示名不许重：给人看的是名字不是编号（裁定 21），同一条 lane 的在用概念名字不许重。
-- 没有版本。
-- 停用：概念停用时 ``retired`` 置真（不再命中）。来源是词表：词 20 天没被选中退出在用、或自己长的节点被删（裁定 101），
-  下一次同步词表停用它；又在用了改回来。
-"""
+"""概念定义：语义树的词汇层，一个概念一份。"""
 
 from __future__ import annotations
 
@@ -157,12 +147,6 @@ class ConceptSet(Mapping[str, ConceptDefinition]):
             self._require_unique_labels(lane)
 
     def _require_unique_labels(self, lane: str) -> None:
-        """给模型看的是名字不是编号（裁定 21）：同一条 lane 的概念名字不许重。
-
-        停用了的不算（与词表同一口径：词表只要求在用的类不重名）：它们不再给模型看，并掉的「吃饭」之后又长出一个
-        「吃饭」，两个概念各自留着、只有在用的那个会被问到。
-        """
-
         seen: dict[str, str] = {}
         for item in self._items.values():
             if item.lane != lane or item.retired:
@@ -211,22 +195,18 @@ class ConceptSet(Mapping[str, ConceptDefinition]):
         return self._base.get(class_id)
 
     def above(self, class_id: str) -> tuple[str, ...]:
-        """一条挂在这个类上的记录对哪些行为概念是"不知道"：每一个管着它的在用上级（按身份排；裁定 105）。它自己的概念不在里面。"""
+        """一条挂在这个类上的记录对哪些行为概念是"不知道"：每一个管着它的在用上级（按身份排）。它自己的概念不在里面。"""
 
         return self._above.get(class_id, ())
 
 
 def _nested(first: ConceptDefinition, second: ConceptDefinition) -> bool:
-    """两个不同的行为概念一个管着另一个（它自己的编号在另一个管的编号里）。"""
-
     if not first.classes or not second.classes or first.identity == second.identity:
         return False
     return first.classes[0] in second.classes or second.classes[0] in first.classes
 
 
 def _lane_prefix(class_id: str) -> str:
-    """编号里 lane 那一段（``s-k0004`` 的 ``s``）：一个概念管的编号必须同一段。编号怎么写归词表包，这里只认第一个 ``-`` 之前。"""
-
     return class_id.partition("-")[0]
 
 
@@ -243,8 +223,6 @@ def _single_line(value: object, label: str, limit: int) -> str:
 
 
 def _identity_token(value: object, label: str, limit: int | None) -> str:
-    """会被拼进路径身份的名字：单行、路径安全。"""
-
     text = _single_line(value, label, limit if limit is not None else MAX_DEFINITION_CHARS)
     try:
         require_safe_path_segment(text, label)

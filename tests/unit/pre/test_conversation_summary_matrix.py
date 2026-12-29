@@ -1,5 +1,3 @@
-"""Conversation 摘要内容、来源绑定、连续范围和两级压缩矩阵。"""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -451,7 +449,6 @@ def test_range_summary_rejects_reordered_sources(indices: tuple[int, ...]) -> No
 
 @pytest.mark.parametrize("indices", [(0, 2), (0, 1, 3)])
 def test_range_summary_accepts_ordered_sources_across_a_gap(indices: tuple[int, ...]) -> None:
-    # 来源之间可以隔着永久没有摘要、原文已释放的段（阶段 3 裁定），父摘要照实记下自己的来源
     summary, _ = _range_summary(indices)
     assert len(summary.source_refs) == len(indices)
 
@@ -564,8 +561,6 @@ def test_summary_source_ref_factory_rejects_unsupported_source_type(source: obje
 def test_summary_content_model_validate_rejects_wrong_types_from_model_output(
     field: str, bad: object, message: str
 ) -> None:
-    """摘要模型答复里类型错的字段在 ``model_validate`` 就被拒（W16：类型检查在边界）。"""
-
     with pytest.raises(ConversationSummarySchemaError, match=message):
         ConversationSummaryContent.model_validate(_content_values(**{field: bad}))
 
@@ -586,8 +581,6 @@ def test_summary_content_model_validate_rejects_wrong_types_from_model_output(
     ],
 )
 def test_segment_summary_from_dict_rejects_wrong_types_read_back(field: str, bad: object, message: str) -> None:
-    """磁盘读回的 Segment Summary 类型错的字段在 ``from_dict`` 就被拒。"""
-
     payload = {**_segment_summary().to_dict(), field: bad}
     with pytest.raises(ConversationSummarySchemaError, match=message):
         ConversationSegmentSummary.from_dict(payload)
@@ -605,8 +598,6 @@ def test_segment_summary_from_dict_rejects_wrong_types_read_back(field: str, bad
 def test_summary_source_reference_from_dict_rejects_wrong_types_read_back(
     field: str, bad: object, message: str
 ) -> None:
-    """磁盘读回的来源绑定类型错的字段在 ``from_dict`` 就被拒。"""
-
     value = ConversationSummarySourceRef(
         ConversationSummarySourceKind.SEGMENT, "000000000000-000000000001", "a" * 64, 0, 1
     )
@@ -630,8 +621,6 @@ def test_summary_source_reference_from_dict_rejects_wrong_types_read_back(
     ],
 )
 def test_range_summary_from_dict_rejects_wrong_types_read_back(field: str, bad: object, message: str) -> None:
-    """磁盘读回的 Range Summary 类型错的字段在 ``from_dict`` 就被拒。"""
-
     payload = {**_range_summary()[0].to_dict(), field: bad}
     with pytest.raises(ConversationSummarySchemaError, match=message):
         ConversationRangeSummary.from_dict(payload)

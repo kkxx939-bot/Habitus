@@ -1,4 +1,3 @@
-// outbox 送出（drain）对服务回话的核对、认领与租约、flush 的前置条件、召回前看 ready。
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,7 +15,6 @@ function cursorAt(byteOffset) {
   return { schemaVersion: 2, generation: 0, fileIdentity: "test:0", byteOffset, lineCount: byteOffset, prefixDigest: "0".repeat(64) };
 }
 
-// 每次读转写给出下一轮（偏移 +1）
 function adapter() {
   return {
     host: HOST,
@@ -33,7 +31,6 @@ function adapter() {
   };
 }
 
-// 服务的游标从 0 起，收下一批就往前推一格
 function service(overrides = {}) {
   const calls = { cursor: 0, remember: [], flush: 0, recall: 0 };
   const remote = {
@@ -67,7 +64,6 @@ function gate() {
   return { opened, open };
 }
 
-// 等被测代码去开的门时，同时盯着那次调用本身：它没开门就先返回了（比如服务被判不兼容、根本没送），立刻失败，不在门前一直挂着
 function openedBefore(door, operation, what) {
   return Promise.race([
     door.opened,
@@ -75,7 +71,6 @@ function openedBefore(door, operation, what) {
   ]);
 }
 
-// Stop 的 worker 与 SessionStart 的 worker 会同时送同一个会话；一条正在送的，另一路只能等，不能再送一遍
 test("two concurrent drains of one session deliver each batch exactly once", { timeout: 20_000 }, async (t) => {
   const stateRoot = await temporaryRoot(t);
   const input = { session_id: "concurrent" };
@@ -101,7 +96,6 @@ test("two concurrent drains of one session deliver each batch exactly once", { t
     const inflight = (await listOutbox(stateRoot, HOST, input.session_id))[0];
     assert.equal(inflight.status, "inflight");
     assert.ok(Date.parse(inflight.claimExpiresAt) - Date.now() >= 25_000, `lease ends at ${inflight.claimExpiresAt}`);
-    // 第二路在第一路送的时候进来：应当看到它在送、马上回"待会儿再来"，而不是再送一遍（那样会卡在同一个 remember 上）
     const second = await Promise.race([
       startWorker.recoverPending(adapter(), input),
       new Promise((resolve) => setTimeout(() => resolve("second drain is sending too"), 2_000)),
@@ -119,14 +113,12 @@ test("two concurrent drains of one session deliver each batch exactly once", { t
   assert.equal((await readState(stateRoot, HOST, input.session_id)).nextSequence, 2);
 });
 
-// 送到一半租约过期、被另一路重新认领的条目，原先那一路的回话不能拿去 ack
 test("a remember answer for a claim that was taken over in the meantime is not acknowledged", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const input = { session_id: "superseded" };
   const core = new PluginCore({ stateRoot, timeoutMs: 1000 }, {
     service: service({
       remember: async (item) => {
-        // 另一路在这期间重新认领了它（换了 claimToken）
         await claimOutboxItem(stateRoot, (await listOutbox(stateRoot, HOST, input.session_id))[0], "other-worker", 60_000);
         return { ok: true, result: { next_sequence: item.startSequence + 1 } };
       },
@@ -141,7 +133,6 @@ test("a remember answer for a claim that was taken over in the meantime is not a
   assert.equal((await readState(stateRoot, HOST, input.session_id)).nextSequence, 0);
 });
 
-// 服务说的游标比插件已确认的还小（服务端数据被回滚、换了库），不能拿它去编号重送
 test("a service cursor behind the acknowledged plugin state blocks the batch instead of renumbering it", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const input = { session_id: "cursor-behind" };
@@ -157,7 +148,6 @@ test("a service cursor behind the acknowledged plugin state blocks the batch ins
   assert.equal(remote.calls.remember.length, 0);
 });
 
-// 绑定那一刻插件就认下服务的游标，送失败了下一次也从这里比
 test("binding a batch records the service cursor in the session state", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const input = { session_id: "bind-cursor" };
@@ -175,7 +165,6 @@ test("binding a batch records the service cursor in the session state", async (t
   assert.equal((await readState(stateRoot, HOST, input.session_id)).nextSequence, 7);
 });
 
-// 服务回的 next_sequence 不大于这一批的起点，说明它没收下，封住这一批、不前移游标
 test("an acknowledgement that does not move the sequence forward blocks the batch", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const input = { session_id: "flat-ack" };
@@ -192,7 +181,6 @@ test("an acknowledgement that does not move the sequence forward blocks the batc
   assert.equal(state.acknowledgedTranscriptCursor, null);
 });
 
-// 还有没送出去的批次时不能让服务封段，否则这些轮次落在段外
 test("flush does not ask the service to seal the segment while batches are still queued", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const input = { session_id: "flush-pending" };
@@ -205,7 +193,6 @@ test("flush does not ask the service to seal the segment while batches are still
   assert.equal(remote.calls.flush, 0);
 });
 
-// 服务没就绪（比如向量库没起来）时不召回，这一轮不注入
 test("recall stays silent while the service reports it is not ready", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const remote = service({ ready: async () => ({ ok: true, result: { ready: false, recall_ready: false, status: "unhealthy" } }) });

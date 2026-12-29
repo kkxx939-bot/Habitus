@@ -43,11 +43,7 @@ class StorageConfig:
 
 
 def _platform_root(resolved: Path) -> Path:
-    """Windows 上把存储根换成 ``\\\\?\\`` 扩展长度形式；POSIX 原样返回。
-
-    Windows 默认没开长路径支持且常改不了注册表，存储根下的路径加上长会话 ID 很容易超过 260 字符；列目录、实例锁、SQLite
-    等直接用路径的地方不经耐久写入层加前缀，所以在根上换一次，其下拼出来的路径都越过 MAX_PATH。
-    """
+    r"""Windows 上把存储根换成 ``\\?\`` 扩展长度形式；POSIX 原样返回。"""
 
     if sys.platform != "win32":
         return resolved

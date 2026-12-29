@@ -1,5 +1,3 @@
-"""重建后的行为树：add-only 发布、前向链接约束与树的枚举。"""
-
 from __future__ import annotations
 
 from datetime import UTC, timedelta
@@ -36,30 +34,22 @@ def test_publish_occurrence_and_read_back(tmp_path) -> None:
 
 
 def test_replay_semantics_three_ways(tmp_path) -> None:
-    """死规则⑤的落盘侧契约：同字节幂等、异内容冲突、异时钟即异字节也冲突。"""
-
     writer, tree = build_writer(tmp_path)
     first = writer.publish(BehaviorKind.OCCURRENCE, occurrence_payload())
 
-    # 维度一：同 payload + 同 clock → 逐字节相同 → 幂等成功（崩溃重试不许卡死队列）
     replayed = writer.publish(BehaviorKind.OCCURRENCE, occurrence_payload())
     assert replayed == first
     assert len(tree.list_addresses(BehaviorKind.OCCURRENCE)) == 1
 
-    # 维度二：同地址 + 不同内容 → 冲突
     with pytest.raises(BehaviorPublishConflictError, match="different content"):
         writer.publish(BehaviorKind.OCCURRENCE, occurrence_payload(summary="换了一句话"))
 
-    # 维度三：同 payload + 不同 clock → metadata 字节不同 → 冲突。
-    # 这钉死了归约层的义务：重试必须复用 stage 时定格的时间戳，不能现取时钟。
     other_clock = BehaviorDocumentWriter(tree, ProcessLocalLockStore(), clock=lambda: local(23, 30))
     with pytest.raises(BehaviorPublishConflictError, match="different content"):
         other_clock.publish(BehaviorKind.OCCURRENCE, occurrence_payload())
 
 
 def test_published_documents_carry_no_links_and_the_old_envelope_is_refused(tmp_path) -> None:
-    """判断之间不再互相指向，文档信封里没有 ``links`` 键；带 ``links`` 的旧文档按严格读取拒绝。"""
-
     writer, tree = build_writer(tmp_path)
     occurrence = writer.publish(BehaviorKind.OCCURRENCE, occurrence_payload())
     gap = writer.publish(BehaviorKind.GAP, gap_payload())
@@ -75,8 +65,6 @@ def test_published_documents_carry_no_links_and_the_old_envelope_is_refused(tmp_
 
 
 def test_timeline_enumeration_interleaves_kinds_by_day(tmp_path) -> None:
-    """一天的完整图景 = occurrences + gaps 两次范围读，同一套日期目录。"""
-
     writer, tree = build_writer(tmp_path)
     writer.publish(BehaviorKind.OCCURRENCE, occurrence_payload())
     writer.publish(
@@ -102,8 +90,6 @@ def test_timeline_enumeration_interleaves_kinds_by_day(tmp_path) -> None:
 
 
 def test_cross_midnight_occurrence_lands_on_its_local_day(tmp_path) -> None:
-    """判别性输入：东八区 00:30 的 UTC 日期是前一天——折 UTC 的旧坑一复活此测试即红。"""
-
     writer, tree = build_writer(tmp_path)
     small_hours = occurrence_payload(
         occurred_on=local(0, 30).date(),
@@ -118,15 +104,13 @@ def test_cross_midnight_occurrence_lands_on_its_local_day(tmp_path) -> None:
     )
     document = writer.publish(BehaviorKind.OCCURRENCE, small_hours)
     uri = BehaviorURI.from_address(document.address, "session")
-    assert uri.segments[2:5] == ("2026", "08", "16")  # 本地日（前两段是类与支）
+    assert uri.segments[2:5] == ("2026", "08", "16")
     utc_day = document.address.started_at.astimezone(UTC).date()
-    assert utc_day.isoformat() == "2026-08-15"  # UTC 日确实不同 → 输入有判别力
+    assert utc_day.isoformat() == "2026-08-15"
     assert document.address.started_at.utcoffset() == timedelta(hours=8)
 
 
 def test_directory_capacity_holds_under_concurrent_publishes(tmp_path) -> None:
-    """容量不变量跨文档，目录锁键让并发发布串行——不许合谋越界后把整目录变成不可读。"""
-
     import threading
     import time
 
@@ -146,7 +130,6 @@ def test_directory_capacity_holds_under_concurrent_publishes(tmp_path) -> None:
     def publish(name: str) -> None:
         barrier.wait()
         payload = occurrence_payload(name=name, kind_token=kind_id(name), goal=None, basis=(), summary=name)
-        # ProcessLocalLockStore 争用即拒（TimeoutError），不排队——按仓库惯例有界重试。
         for _attempt in range(50):
             try:
                 writer.publish(BehaviorKind.OCCURRENCE, payload)
@@ -166,13 +149,10 @@ def test_directory_capacity_holds_under_concurrent_publishes(tmp_path) -> None:
         thread.join()
 
     assert sorted(outcomes) == ["capacity", "ok", "ok"]
-    # 关键断言：目录没有被合谋越界，读侧枚举完整可用
     assert len(tree.list_addresses(BehaviorKind.OCCURRENCE)) == 2
 
 
 def test_document_lock_rows_are_dropped_after_publishing_and_a_new_holder_still_excludes_others(tmp_path) -> None:
-    """26 号清单 7.1：文档只写一次，锁放了之后那几行再也用不上，空闲的删掉；删了之后再加锁照样互斥（不会误放行）。"""
-
     from habitus.behavior.tree.writer import BehaviorDocumentLockKeyspace
     from habitus.behavior.uri import BehaviorURI
 

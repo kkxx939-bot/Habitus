@@ -1,9 +1,3 @@
-"""选词给模型看的【最近的记录】里"这场对话里的"一段：这场对话最近 ``recent_same_conversation`` 条成了记录的轮（默认 10），
-不是"最近几轮里成了记录的"。
-
-经组合根装出的会话 lane 走，断言落在选词那次请求的提示词与行为树上。所有对话都是造的。
-"""
-
 from __future__ import annotations
 
 import re
@@ -26,8 +20,6 @@ FIRST_SAID = "帮我把这周的周报起个头"
 
 
 def mine_lines(text: str) -> list[str]:
-    """【最近的记录】里"这场对话里的"那一段的各行（"（还没有）"原样给出）。"""
-
     block = section(text, RECORDS)
     assert block[0] == "这场对话里的："
     return block[1 : block.index("别的对话里的：")]
@@ -52,8 +44,6 @@ def site(tmp_path: Path) -> Iterator[Site]:
 
 
 def _opening_then_others_then_three_continues(site: Site) -> None:
-    """会话 A 09:00 一条记录 → 别的 8 场对话各一条记录 → A 三轮 continue（都接 09:00 那条）。"""
-
     site.record("conv-a", at(DAY, 9), FIRST_SAID, Word("s-k0002"))
     for index in range(1, 9):
         site.record(f"conv-other-{index}", at(DAY, 9, index), f"别的对话第{index}件事整理材料", Word("s-k0005"))
@@ -109,8 +99,6 @@ def test_3_twelve_records_then_the_thirteenth_turn_lists_the_last_ten_in_time_or
 
 
 def test_3b_configured_to_two_the_thirteenth_turn_lists_the_eleventh_and_twelfth(tmp_path: Path) -> None:
-    """``recent_records`` 配成 0，排除"这一支最近 8 条"把更早的同会话记录带进来的干扰。"""
-
     site = Site(tmp_path, behavior={"kinds_recent_same_conversation": 2, "kinds_recent_records": 0})
     try:
         said = _twelve_records_then_a_thirteenth(site)
@@ -135,7 +123,6 @@ def test_4_earlier_turns_still_show_only_the_last_three_turns(site: Site) -> Non
 def test_5_records_stay_after_the_conversation_is_dropped_from_memory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 裁定 132 及 2026-12-23 修订：【最近的记录】从树上读，【之前的几轮】在热队列淘汰后经 PickTurnLog 冷水化补回
     monkeypatch.setattr("habitus.behavior.kinds.pick.picker._MAX_CONVERSATIONS", 2)
     site = Site(tmp_path, behavior={"kinds_recent_records": 0})
     try:
@@ -153,8 +140,6 @@ def test_5_records_stay_after_the_conversation_is_dropped_from_memory(
 def test_5b_without_earlier_turns_port_a_dropped_conversation_still_shows_no_earlier_turns(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """读口未实现 ``EarlierTurns`` 时，热内存淘汰后仍回退为「之前没有别的轮」。"""
-
     monkeypatch.setattr("habitus.behavior.kinds.pick.picker._MAX_CONVERSATIONS", 2)
     site = Site(tmp_path, behavior={"kinds_recent_records": 0})
     try:
@@ -184,12 +169,7 @@ def test_6_the_default_is_ten_in_code_and_in_the_example_config() -> None:
     assert re.search(r"kinds_recent_same_conversation:\s*10\b", line)
 
 
-# ── codex 复核之后补的 ────────────────────────────────────────────────────────
-
-
 def test_7_a_late_record_does_not_push_out_a_newer_one(tmp_path: Path) -> None:
-    """时刻早、处理得晚的一条记录：这场对话按时刻最近 10 条照旧是 09:01–09:10，09:00 那条不挤掉 09:01。"""
-
     site = Site(tmp_path, behavior={"kinds_recent_records": 0})
     try:
         for minute in range(1, 11):
@@ -209,8 +189,6 @@ def test_7_a_late_record_does_not_push_out_a_newer_one(tmp_path: Path) -> None:
 
 
 def test_8_earlier_turns_show_the_last_turns_whatever_they_became_and_others_stay_listed(site: Site) -> None:
-    """之前的几轮不管选成了什么（词、续话、非事件）都给；「别的对话里的」是这一支最近 8 条里别的对话的那些。"""
-
     for index in range(1, 9):
         site.record(f"conv-other-{index}", at(DAY, 8, index), f"别的对话第{index}件事整理材料", Word("s-k0005"))
     site.record("conv-a", at(DAY, 9), "第一轮写周报", Word("s-k0002"))
@@ -224,5 +202,5 @@ def test_8_earlier_turns_show_the_last_turns_whatever_they_became_and_others_sta
     block = section(last_pick(site), RECORDS)
     others = block[block.index("别的对话里的：") + 1 :]
     assert [line for line in others if "别的对话" in line] == others
-    assert len(others) == 7  # 最近 8 条记录里有 1 条是 conv-a 自己的（09:00），别的对话的是 conv-other-2…8
+    assert len(others) == 7
     assert "别的对话第1件事" not in "\n".join(others)

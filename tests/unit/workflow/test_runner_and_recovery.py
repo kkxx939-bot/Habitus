@@ -1,5 +1,3 @@
-"""MemoryJob 产品并行构建、STAGED 恢复、Runner 正常 / 只补后续步骤 / 失败分支测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -234,8 +232,6 @@ def test_runner_failure_records_a_retryable_job(tmp_path: Path) -> None:
 def test_runner_reclaiming_an_expired_lease_with_exhausted_attempts_fails_unless_cards_are_written(
     tmp_path: Path,
 ) -> None:
-    """租约过期接管时尝试次数已经用完：卡片没写完就判失败，不再重做。"""
-
     store, lease = claimed_job(tmp_path)
     runner, events = runner_with_fakes(store)
 
@@ -254,9 +250,6 @@ def test_runner_propagates_lease_loss_without_marking_current_job_failed(tmp_pat
         asyncio.run(runner.run_claimed(MemoryJobClaim(lease)))
 
     assert store.oldest_unfinished().status is MemoryJobStatus.RUNNING
-
-
-# ── 前台补完 STAGED Job 的两处段身份核对（M9 的防线，U22） ──────────────────────────────────────────────
 
 
 def _foreground(tmp_path: Path):  # type: ignore[no-untyped-def]
@@ -280,8 +273,6 @@ def _foreground(tmp_path: Path):  # type: ignore[no-untyped-def]
 
 
 def test_the_foreground_does_not_publish_history_for_a_staged_job_that_does_not_match_its_boundary(tmp_path: Path) -> None:
-    """STAGED Job 记的段与 live 在它边界上的那一段对不上：发布 history 之前就停，不发布、不激活。"""
-
     from habitus.memory.workflow import MemoryJobError
 
     journal, jobs, enqueuer, address, staged = _foreground(tmp_path)
@@ -295,8 +286,6 @@ def test_the_foreground_does_not_publish_history_for_a_staged_job_that_does_not_
 
 
 def test_the_foreground_does_not_activate_a_staged_job_whose_published_segment_differs(tmp_path: Path) -> None:
-    """边界上已经有一份发布过的 history（封存返回原样、不走发布前那一处核对），但不是 Job 记的那一段：不激活。"""
-
     from habitus.memory.workflow import MemoryJobError
 
     journal, jobs, enqueuer, address, _staged = _foreground(tmp_path)

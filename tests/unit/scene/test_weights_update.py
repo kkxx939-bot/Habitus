@@ -1,9 +1,3 @@
-"""Batch Pure-L2 CCD 逻辑回归单元测试：
-- KKT 一阶最优性条件（梯度范数 < 1e-4）在多特征、活跃日指数衰减、不同时刻长度上精确满足；
-- 特征与段出现顺序无关（规范字典序扫描保证逐位确定性）；
-- 未知段不参与拟合，非法超参报错，``几号`` / ``今天过了`` 防御性过滤，``-0.0`` 归零清洗。
-"""
-
 from __future__ import annotations
 
 import math
@@ -74,7 +68,6 @@ def test_ccd_reaches_strict_kkt_optimum_with_active_day_decay() -> None:
     ]
     state = train_word(segments, l2=4.0, bias_l2=0.25, decay_gamma=0.93, ccd_sweeps=30)
     assert _kkt_residual(state, segments, l2=4.0, bias_l2=0.25, decay_gamma=0.93) < 1e-4
-    # C 全是 DONE、D 全是 NOT_DONE：方向严格正确
     assert state.weights[C] > 0.0 and state.weights[D] < 0.0
     assert state.confidence([B, C]) > state.confidence([D])
 
@@ -93,7 +86,6 @@ def test_ccd_is_invariant_to_segment_order_and_defensively_dedups_and_filters_dr
 
 
 def test_decay_weights_recent_days_more_strongly_than_old_days() -> None:
-    # 早期 5 天全是 DONE，最近 5 天全是 NOT_DONE：衰减下权重偏负，不衰减下对称接近 0
     old_done = [segment(Answer.DONE, [[A]], day=DAY0 + timedelta(days=k)) for k in range(5)]
     new_miss = [segment(Answer.NOT_DONE, [[A]], day=DAY0 + timedelta(days=5 + k)) for k in range(5)]
     decayed = train_word(old_done + new_miss, decay_gamma=0.80)
@@ -120,8 +112,6 @@ def _independent_newton_solve(
     bias_l2: float,
     decay_gamma: float,
 ) -> tuple[float, dict[Signal, float]]:
-    """独立全海森阻尼牛顿求解器（纯标准库高斯消元，与 CCD 零共享代码），求解同一严格凸目标的唯一全局最优解。"""
-
     used = [s for s in segments if s.answer in (Answer.DONE, Answer.NOT_DONE) and s.moments]
     days = sorted({s.day for s in used})
     mx = len(days) - 1
@@ -151,7 +141,6 @@ def _independent_newton_solve(
                     hess[a][b] += curv
         if max(abs(v) for v in grad) < 1e-11:
             break
-        # 高斯主元消元解 hess * step = -grad
         aug = [hess[i] + [-grad[i]] for i in range(dim)]
         for col in range(dim):
             piv = max(range(col, dim), key=lambda r: abs(aug[r][col]))
@@ -169,7 +158,6 @@ def _independent_newton_solve(
 
 
 def test_ccd_matches_independent_newton_global_optimum_even_with_collinear_features() -> None:
-    # A 与 B 完全共线、不同时刻长度、不均匀活跃日间隔
     segments = [
         segment(Answer.DONE, [[A, B], [C]], day=DAY0),
         segment(Answer.NOT_DONE, [[A, B], [D]], day=DAY0 + timedelta(days=1)),
@@ -183,7 +171,6 @@ def test_ccd_matches_independent_newton_global_optimum_even_with_collinear_featu
     assert abs(state.bias - ref_b) < 1e-4
     for sig, val in ref_w.items():
         assert abs(state.weights.get(sig, 0.0) - val) < 1e-4
-    # 共线特征 A 与 B 在纯 L2 下平分权重
     assert math.isclose(state.weights[A], state.weights[B], abs_tol=1e-5)
 
 

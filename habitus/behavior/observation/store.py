@@ -24,17 +24,13 @@ _SOURCE_FILE = re.compile(r"^(?P<source_id>[0-9a-f]{64})\.json$")
 
 # 生命周期：观测在所属判断发布到行为树、且被回执覆盖之后由归约释放（``discard``），不按保留期堆积；
 # ``list()`` 每次都列目录、按身份缓存解码好的信封（文件只创建、不改写），释放时一起淘汰。``max_files`` 是保护闸。
-# 本存储自己的一份读不出来（坏了、不是规范编码、文件名对不上）：数据坏了（裁定 94）：把坏的那一份挪进
+# 本存储自己的一份读不出来（坏了、不是规范编码、文件名对不上）：数据坏了：把坏的那一份挪进
 # ``observations/isolated/``、记下身份（``take_isolated``，归约留信号报出），枚举照常往下走：它钉不住封口视界、挡不住定稿。
 # 读不出它的时间，所以树上落不成「错误」空白；这一点只能报出、等人看。
 
 
 class BehaviorObservationStore:
-    """在 behavior-root 下按 ``source_id`` 保存不可变观测交付。
-
-    同一观测者用同一 ``delivery_id`` 重投会得到同一 ``source_id``：撞车时比对内容摘要，
-    一致就复用既有文件，因此重复交付天然幂等，不同内容复用同一交付身份则明确失败。
-    """
+    """在 behavior-root 下按 ``source_id`` 保存不可变观测交付。"""
 
     def __init__(self, behavior_root: str | Path, *, config: BehaviorObservationConfig | None = None) -> None:
         self.root = Path(behavior_root).expanduser().resolve(strict=False)
@@ -118,7 +114,7 @@ class BehaviorObservationStore:
                 envelopes.append(self._required_read(source_id))
             except (BehaviorObservationError, DurablePathIntegrityError):
                 if self._path(source_id).is_file():
-                    self._isolate(source_id)  # 坏了：放一边，不挡后面（裁定 94）
+                    self._isolate(source_id)  # 坏了：放一边，不挡后面
                     continue
                 raise
         return tuple(sorted(envelopes, key=lambda item: (item.batch.started_at, item.recorded_at, item.source_id)))
@@ -130,8 +126,6 @@ class BehaviorObservationStore:
         return found
 
     def _isolate(self, source_id: str) -> None:
-        """原字节复制进隔离区再删掉原件；读不出原字节（超限、不是普通文件）就留在原处，只是每次都跳过、都报。"""
-
         self._isolated.append(source_id)
         self._decoded.pop(source_id, None)
         try:
@@ -162,8 +156,6 @@ class BehaviorObservationStore:
         return self.envelope_root / f"{source_id}.json"
 
     def _require_decodable(self, encoded: bytes) -> None:
-        """确认这份字节能被读路径原样接受；不能就在落盘前失败。"""
-
         try:
             restored = BehaviorObservationEnvelope.from_dict(json.loads(encoded), config=self.config)
         except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, BehaviorObservationError) as exc:

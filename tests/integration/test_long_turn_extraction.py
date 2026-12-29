@@ -1,9 +1,3 @@
-"""一轮很长时按段抽取：每次模型请求都在预算内，整轮放得下时照旧整轮抽取（裁定 80 问题 1）。
-
-chat 走默认路由的真实 ``OpenAICompatibleChatProvider.prepare``（token 预算与生产同一估法），只把网络发送换成按请求名字
-回的脚本答复；不调真实模型。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -35,8 +29,6 @@ OPENING = "把仓库里每个模块的源码都读一遍，然后告诉我哪里
 
 
 class ScriptedChat(OpenAICompatibleChatProvider):
-    """``prepare`` 是仓库原样（继承）；只把网络发送换成脚本答复，并记下每次真正发出的请求估出的 token。"""
-
     def __init__(self, config) -> None:
         super().__init__(config, api_key="test-no-network")
         self.estimates: list[tuple[str, int]] = []
@@ -85,9 +77,7 @@ def runtime_and_chat(tmp_path: Path, *, max_segment_tokens: int | None = None):
 
     payload = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     payload["storage"]["root"] = str(tmp_path / "data")
-    # 单测不往 127.0.0.1:4318 真导出：没关掉的 Runtime 会留下每 10 秒导出一次的线程，串进后面设了代理环境变量的测试
     payload["observability"]["tracing"]["enabled"] = False
-    # chat 保持默认路由（deepseek / openai_compatible_chat / 64000 / json_object），只去掉凭据引用（不发网络）
     payload["models"]["chat"]["route"]["credential_ref"] = ""
     if max_segment_tokens is not None:
         payload["conversation"]["segmentation"].update(
@@ -110,8 +100,6 @@ def runtime_and_chat(tmp_path: Path, *, max_segment_tokens: int | None = None):
 
 
 def reading_turn(pairs: int, *, lines: int = 330, start: int = 0):
-    """一句话之后连读 ``pairs`` 个文件（默认每个约 20 KB 文字），最后一条答复收尾。"""
-
     messages = [message(start, ConversationMessageRole.PROMPT, OPENING)]
     sequence = start + 1
     for index in range(pairs):
@@ -158,7 +146,6 @@ def test_an_oversized_turn_is_extracted_segment_by_segment_within_the_request_bu
     address = ConversationAddress(CONVERSATION, date(2026, 7, 1))
     turn = reading_turn(14)
     enqueuer = runtime.components.workflow.enqueuer
-    # afterTurn 只封住过大轮次的前缀，轮尾留在 live：先跑这些轮中间段的 Job，它们要从 live 读到整轮再判
     appended = enqueuer.append_and_maybe_enqueue(address, ConversationBatch(CONVERSATION, turn), after_turn=True)
     assert appended.jobs and runtime.components.conversation.journal.read_live(address) is not None
     drain(runtime)
@@ -173,7 +160,6 @@ def test_an_oversized_turn_is_extracted_segment_by_segment_within_the_request_bu
 
     limit = runtime.config.memory.extraction.max_input_tokens
     assert chat.estimates and max(tokens for _name, tokens in chat.estimates) <= limit
-    # 每段各抽各的：候选请求一段一次，各自只带本段原文；第一段从开轮处起，后面各段带上开头那句话与前面各段的摘要
     assert len(chat.candidate_payloads) == len(history)
     for index, (payload, segment) in enumerate(zip(chat.candidate_payloads, history, strict=True)):
         assert payload["conversation_segment"]["segment_id"] == segment.segment_id
@@ -187,7 +173,6 @@ def test_an_oversized_turn_is_extracted_segment_by_segment_within_the_request_bu
 
 
 def test_a_turn_that_fits_is_still_extracted_once_as_a_whole_without_turn_context(tmp_path: Path) -> None:
-    # 段上限调小，让一轮放得下整轮抽取、又跨了几段
     runtime, chat = runtime_and_chat(tmp_path, max_segment_tokens=2_000)
     address = ConversationAddress(CONVERSATION, date(2026, 7, 1))
     turn = reading_turn(4, lines=60)

@@ -1,11 +1,4 @@
-"""模型队列在健康面上要人看的（``runtime.health`` 读；都是 non-critical，清完、恢复后各项自己消掉）：
-
-- ``model_queue_backlog``：欠账到了阈值（项数，或最老一项等了多久；``scene.model_queue_backlog_warning_*``），带各类条数；
-- ``model_queue_crossed``：有活欠着跨过了换代（哪几类、跨了几代）——那几代是按"不知道"算出来的，队列补上之后下一代用上；
-- ``model_queue_scan``：有的类认欠账时读盘出错（哪几类、原因码）——那一类的活这一趟没看成，后面的类照做。
-
-模型此刻用不了不在这里报：看 ``model_chat``（对话熔断，``runtime.model_health``，裁定 108）。
-"""
+"""模型队列在健康面上要人看的（``runtime.health`` 读；都是 non-critical，清完、恢复后各项自己消掉）。"""
 
 from __future__ import annotations
 

@@ -12,7 +12,7 @@ from typing import Any
 
 
 class CanonicalSerializationError(ValueError):
-    """值无法用 MemoryOS 规范 JSON 表示。"""
+    """值无法用 Habitus 规范 JSON 表示。"""
 
 
 def canonicalize(value: Any) -> Any:

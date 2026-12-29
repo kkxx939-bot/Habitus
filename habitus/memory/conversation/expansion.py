@@ -48,10 +48,7 @@ class ConversationSummaryExpander:
         max_reads: int,
         allowed_source: Callable[[ConversationAddress, int, int], bool] | None = None,
     ) -> tuple[int, int]:
-        """在 ``max_reads`` 读盘预算内沿来源链下钻匹配子摘要关键词，返回 ``(最高命中词数, 已读数)``。
-
-        存储损坏（缺件、摘要篡改、环）按原样抛出 ``ConversationSummaryExpansionError``，不静默掩盖。
-        """
+        """在 ``max_reads`` 读盘预算内沿来源链下钻匹配子摘要关键词，返回 ``(最高命中词数, 已读数)``。"""
 
         folded = tuple(kw.casefold() for kw in keywords if kw)
         if not folded or max_reads <= 0 or isinstance(match.summary, ConversationSegmentSummary):

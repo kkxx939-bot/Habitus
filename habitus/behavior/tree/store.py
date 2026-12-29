@@ -1,8 +1,4 @@
-"""habitus 树里一支的事件与空白：``occurrences/<支>/…``、``gaps/<支>/…``（文件操作见 ``infrastructure/tree``）。
-
-每一支一个视图，只看得到自己那一支：序列、按天读树、覆盖率、"那天有没有来过东西"都默认"一棵树里只有这一支"，
-空白的字段里又没有支，所以支只能由视图给（裁定 112）。同一支全程用同一个视图实例。
-"""
+"""habitus 树里一支的事件与空白：``occurrences/<支>/…``、``gaps/<支>/…``（文件操作见 ``infrastructure/tree``）。"""
 
 from __future__ import annotations
 
@@ -117,11 +113,7 @@ class BehaviorTree:
         return self._decode(self._existing_document_path(address), address)
 
     def list_day_addresses(self, kind: BehaviorKind, occurred_on: date) -> tuple[BehaviorAddress, ...]:
-        """某天某类的全部地址；目录只枚举一次、不读文档。
-
-        逐个 ``exists``/``read`` 都会重新枚举整个日目录，成本随篇数平方增长，所以"这一天有哪些地址
-        已被占用"必须整天问一次。归约的撞车消歧与落盘干跑走这里。
-        """
+        """某天某类的全部地址；目录只枚举一次、不读文档。"""
 
         resolved_kind = BehaviorKind(kind)
         physical = self._day_directory(resolved_kind, occurred_on)
@@ -132,11 +124,7 @@ class BehaviorTree:
         )
 
     def read_day(self, kind: BehaviorKind, occurred_on: date) -> tuple[BehaviorDocument, ...]:
-        """一次性读出某天某类的全部文档；目录只解析、只枚举一次。
-
-        逐篇 ``read`` 每次都沿路径逐级做身份校验，其中日目录那一级会重新枚举整个目录，读一天的
-        成本随篇数平方增长。事件序列与语义关联都是按天整块读，走这里。
-        """
+        """一次性读出某天某类的全部文档；目录只解析、只枚举一次。"""
 
         resolved_kind = BehaviorKind(kind)
         physical = self._day_directory(resolved_kind, occurred_on)
@@ -192,8 +180,6 @@ class BehaviorTree:
 
         return tuple(day for day, _path in self._day_paths(BehaviorKind(kind)))
 
-    # ── 内部 ────────────────────────────────────────────────────────────────
-
     def _relative_path(self, address: BehaviorAddress) -> Path:
         return Path(*self.uri_for(address).segments)
 
@@ -227,8 +213,6 @@ class BehaviorTree:
             raise BehaviorTreeIntegrityError("behavior leaf contains an invalid timestamp identity") from exc
 
     def _day_paths(self, kind: BehaviorKind, *, since: date | None = None) -> Iterator[tuple[date, Path]]:
-        """日目录，按日期升序；``since`` 跳过它之前的年、月、日（按目录名，不进去列）。"""
-
         for year_path in self._files.directories(self._kind_root(kind)):
             if len(year_path.name) != 4 or not is_ascii_digits(year_path.name):
                 raise BehaviorTreeIntegrityError("behavior year directory must use YYYY")

@@ -1,18 +1,4 @@
-"""一次融合的耐久回执：只记处置，不复制正文。
-
-判断本身在 ``store.py`` 里有自己的耐久记录，所以回执只是一份处置清单：
-这批观测被融合成了哪几条判断、用的哪个版本、什么时候。正文一律不复制。
-
-它回答三个问题：
-
-    这段观测处理过没有        排队扫描据此跳过，不必扫判断存储
-    产出的判断在哪            按 judgement_id 指过去
-    读不懂的比例是多少        上游语义退化最早的信号
-
-``receipt_id`` 由片段集合与版本共同派生：同一批观测在同一版本下只有一份回执，混版产物因此可
-分治。但融合不是纯函数（模型输出会变），所以重放撞车时复用既有回执，而不是像观测交付那样
-要求内容逐字节相同——那里的内容是输入的纯函数，这里不是。
-"""
+"""一次融合的耐久回执：只记处置，不复制正文。"""
 
 from __future__ import annotations
 
@@ -80,8 +66,6 @@ def _texts(value: object, label: str) -> tuple[str, ...]:
 
 
 class _ReceiptValues(TypedDict):
-    """回执除 ``record_digest`` 之外的字段，键与类型同 ``BehaviorFusionReceipt``；构造与记录摘要共用这一份。"""
-
     receipt_id: str
     segment_digest: str
     observation_ids: tuple[str, ...]
@@ -180,11 +164,7 @@ class BehaviorFusionReceipt:
 
 
 def segment_identity(fragments: Sequence[BehaviorObservation]) -> str:
-    """一批片段的稳定身份：按观测内容身份排序后取摘要，与呈现顺序无关。
-
-    与顺序无关是必需的：交付重叠会让同一批观测以不同顺序进入切段，若身份随顺序变化，同一段观测
-    就会被融合两次并留下两份互不相认的回执。
-    """
+    """一批片段的稳定身份：按观测内容身份排序后取摘要，与呈现顺序无关。"""
 
     if not fragments:
         raise BehaviorFusionError("segment identity requires a non-empty fragment sequence")
@@ -219,12 +199,7 @@ def build_fusion_receipt(
     primary_subject: str,
     judged_at: datetime | None = None,
 ) -> BehaviorFusionReceipt:
-    """从一次融合的产物合成回执。
-
-    ``judgements`` 传全部判断：主体的行为与没读懂的观测段进 ``judgement_ids``（与落盘同一
-    口径，见 ``persistable_judgements``）。两条 lane 的判断都只写主体、且认领本段全部观测，所以
-    回执不记"旁人""无归属"——那两份清单结构上恒空。
-    """
+    """从一次融合的产物合成回执。"""
 
     segment_digest = segment_identity(fragments)
     covered = {item.observation_id for item in fragments}

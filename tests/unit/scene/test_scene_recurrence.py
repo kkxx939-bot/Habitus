@@ -1,5 +1,3 @@
-"""语义树上的复现规律：每个类按天的发生与相邻间隔，由 temporal 算（裁定 59）。"""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -11,7 +9,7 @@ from tests.unit.scene.concept_fixtures import every_kind
 from tests.unit.temporal.fixtures import at, record, series, with_sessions
 
 RULERS = Rulers(15, 2700, 3, 5.0, 5.0, 35)
-START = date(2026, 3, 4)  # 周三
+START = date(2026, 3, 4)
 
 
 def test_each_classified_kind_gets_its_days_and_intervals() -> None:

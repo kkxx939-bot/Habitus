@@ -1,10 +1,4 @@
-"""提醒表记录的落盘形状（v2）：一条 lane 一天一份规范 JSON（``foundation.integrity.canonical_json``：键排序、紧凑、不转义中文）。
-
-时刻写成带时差的 ISO 字符串，日子写成 ISO 字符串，答案、归类、结果写成它们的中文原样；每件事的门禁状态写成
-``{"muted_until": null | "YYYY-MM-DD", "offset": float}``。只认当前这一版（``GATE_SCHEMA = "habitus.scene.gate/v2"``），
-旧版（含 v1）直接拒（存储 ``latest()`` 自动跳过旧版、从极简门禁起步表重新开始）。读的时候按"版本 → 字段 → lane 和日子与
-文件名一致 → 重新编码和原文逐字节相同"查。
-"""
+"""提醒表记录的落盘形状（v2）：一条 lane 一天一份规范 JSON（``foundation.integrity.canonical_json``：键排序、紧凑、不转义中文）。"""
 
 from __future__ import annotations
 

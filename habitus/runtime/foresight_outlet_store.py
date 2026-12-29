@@ -1,14 +1,4 @@
-"""提醒出口的传输状态落盘：此刻可取的请求清单与取走记录。
-
-住在组合根、只管目录与字节：形状与规则在 ``runtime/foresight_outlet.py``。
-
-    <foresight 根>/outlet/open.json           此刻可取的请求（每次整份重写）
-    <foresight 根>/outlet/claims/<请求>.json   一条请求的状态文件（裁定 133），过了最晚时限再留一天补证后删
-    <foresight 根>/outlet/sequences.json       每一天每件事已经分到第几号请求（只增，身份不复用）
-
-小文件、整份替换；一个坏文件不许让整层停（``runtime.foresight_files``）：读不出来的当没有、计入观测（``take_unreadable``）；
-坏的取走记录文件名照样列出来（``broken_claims``），出口清扫时删掉。
-"""
+"""提醒出口的传输状态落盘：此刻可取的请求清单与取走记录。"""
 
 from __future__ import annotations
 
@@ -39,8 +29,6 @@ class OutletStore:
         self._claims = self.root / "claims"
         self._sequences = self.root / "sequences.json"
 
-    # ── 可取的清单 ──────────────────────────────────────────────────────────
-
     def read_open(self) -> tuple[dict[str, Any], ...]:
         raw = self._load(self._open)
         rows = raw.get("rows") if raw is not None else None
@@ -51,8 +39,6 @@ class OutletStore:
     def write_open(self, rows: Sequence[Mapping[str, Any]]) -> None:
         self._write(self._open, {"record": "open", "rows": [dict(row) for row in rows]})
 
-    # ── 请求身份的序号 ──────────────────────────────────────────────────────
-
     def read_sequences(self) -> dict[str, int]:
         raw = self._load(self._sequences)
         counters = raw.get("counters") if raw is not None else None
@@ -62,8 +48,6 @@ class OutletStore:
 
     def write_sequences(self, counters: Mapping[str, int]) -> None:
         self._write(self._sequences, {"record": "sequences", "counters": dict(sorted(counters.items()))})
-
-    # ── 取走记录（按请求） ─────────────────────────────────────────────────
 
     def write_claim(self, request_id: str, payload: Mapping[str, Any]) -> None:
         self._write(self._claims / f"{_safe(request_id, 'request_id')}.json", dict(payload))
@@ -83,8 +67,6 @@ class OutletStore:
         """上次 ``take`` 以来跳过的坏文件（路径），取走即清。"""
 
         return self._files.take_unreadable()
-
-    # ── 目录与字节 ──────────────────────────────────────────────────────────
 
     def _all(self, directory: Path) -> dict[str, dict[str, Any]]:
         return dict(self._files.decoded(directory, _as_is))
@@ -107,8 +89,6 @@ class OutletStore:
 
 
 def _as_is(raw: dict[str, Any]) -> dict[str, Any]:
-    """传输状态的形状由出口自己读（``runtime/foresight_outlet.py``）：这里只认"是一个 JSON 对象"。"""
-
     return raw
 
 

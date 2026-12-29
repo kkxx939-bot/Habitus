@@ -1,5 +1,3 @@
-"""按名次遗忘：名次稳定、分量只看名次差。"""
-
 import pytest
 
 from habitus.foundation.lifecycle import Ranked, decay, rank_by

@@ -225,8 +225,6 @@ class MemoryCandidateViolation:
 
 
 def _violation_key(item: object) -> object:
-    """同一批里认出同一条：记忆候选按批内唯一的 page_id，关系与身份提议按自身的值。"""
-
     if isinstance(item, MemoryCandidate):
         return ("candidate", item.page_id)
     return item
@@ -329,10 +327,7 @@ class MemoryCandidateBatch:
         *,
         cold_expander: Callable[[MemoryDocument], MemoryDocument] | None = None,
     ) -> tuple[MemoryCandidateViolation, ...]:
-        """逐条列出通不过来源校验的候选、关系与身份提议。
-
-        page_id 表与本批完整旧快照不一致是系统自身的错，不落到哪一条上，直接明确失败。
-        """
+        """逐条列出通不过来源校验的候选、关系与身份提议。"""
 
         # 编解码与来源校验模块要用本模块的值对象，放到调用时导入以免循环导入。
         from habitus.memory.editor.candidate_context_validator import MemoryCandidateContextValidator
@@ -416,8 +411,6 @@ def _expand_snapshot_batch(
     old_memories: MemorySnapshotBatch,
     cold_expander: Callable[[MemoryDocument], MemoryDocument] | None,
 ) -> MemorySnapshotBatch:
-    """只为来源校验临时展开 COLD_2 完整基线字段，保留当前盘上快照的元数据与双向关联。"""
-
     if cold_expander is None:
         return old_memories
     snapshots: list[VersionedSnapshot[MemoryDocument]] = []

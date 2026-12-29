@@ -1,17 +1,4 @@
-"""从宿主转写里取每一句人话当时所在的工作目录（原样，不归一；归一与落盘在组合根）。
-
-只读适配器已经收下的同一份载荷，按适配器同一口径认出\"收成人话的那几条记录\"，按先后配到批里各条人话的规范序号上；
-数不对时不硬配，只在整批目录一致时照配，否则整批记\"明确切到了一个认不出的目录\"（宁漏勿误）。
-
-- ``codex_rollout``：``session_meta`` / ``turn_context`` 的 ``payload.cwd``，一句人话之前出现过才算这一句明确给了；
-- ``claude_code``：每条记录自带的 ``cwd``（这条没有就用同批别的记录的）；
-- ``opencode`` / ``zcode``：消息 ``info.path.root``（优先）、``info.path.cwd``、``info.cwd``，人的消息没有就取紧挨着的助手消息的；
-- ``pi``：会话头 ``type == "session"`` 的 ``cwd``，只有首批带，挂在本批第一句人话上；
-- ``dsh``：载荷或记录带会话头 ``cwd`` 才有，现有插件不带；
-- 其余协议没有。
-
-取不出任何东西时给空的 ``BatchWorkspaces``（由组合根按会话往前继承）。这里不抛：载荷已经由适配器校验过。
-"""
+"""从宿主转写里取每一句人话当时所在的工作目录（原样，不归一；归一与落盘在组合根）。"""
 
 from __future__ import annotations
 
@@ -106,8 +93,6 @@ def _align(
     *,
     batch_cwds: set[str | None] | None = None,
 ) -> BatchWorkspaces:
-    """把收成人话的记录按先后配到批里各句人话上；数对不上时整批目录一致才照配，否则整批明确记成认不出的目录。"""
-
     sequences = _prompts(batch)
     if len(spoken) == len(sequences):
         pairs = tuple((seq, cwd, given) for seq, (cwd, given) in zip(sequences, spoken, strict=True))
@@ -323,8 +308,6 @@ def _zcode(records: tuple[Mapping[str, object], ...], payload: object, batch: Co
 
 
 def _nearby_assistant_path(rows: Sequence[tuple[str, str | None, bool, bool]], index: int) -> tuple[str | None, bool]:
-    """人的消息没带目录时，只取同一轮后面紧随的助手消息目录（含明确给出的空/非法目录），绝不跨轮倒借上一轮助手旧目录。"""
-
     for role, path, given, _spoken in rows[index + 1 :]:
         if role == "user":
             break

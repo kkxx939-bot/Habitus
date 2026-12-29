@@ -1,7 +1,3 @@
-"""闲置封存（裁定 107）：够不到 token 门槛的会话闲置够了被封存成普通 history 段并建记忆任务；没闲置够、没内容的不动；
-没完成的地方由系统收尾后全部封存；迟到的结果丢弃并计数；封存后能接着聊；一个会话失败不挡别的；和正在跑的 Memory 交付
-不并发；封完当场试放会话源。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -77,7 +73,6 @@ class _Chain:
         self.path_lock = PathLock(self.lock_store, **({} if observer is None else {"observer": observer}))
         self.journal = ConversationMessageJournal(tmp_path / "conversation", self.path_lock)
         self.jobs = MemoryJobStore(tmp_path / "workflow", self.path_lock, memory_root=tmp_path / "memory")
-        # 默认切段配置：token 门槛 12,000，几句话的短对话靠 afterTurn 永远封不了
         self.enqueuer = ConversationMemoryEnqueuer(self.journal, self.jobs)
         self.releaser = _Releaser()
         self.woken = 0
@@ -97,7 +92,7 @@ class _Chain:
         result = self.enqueuer.append_and_maybe_enqueue(
             address, ConversationBatch(address.conversation_id, messages), after_turn=True
         )
-        assert result.jobs == ()  # afterTurn 够不到门槛
+        assert result.jobs == ()
 
     def tick(self, now: datetime):  # type: ignore[no-untyped-def]
         return asyncio.run(self.participant.maintain(_Context(self.lock_store, now)))
@@ -158,9 +153,6 @@ def test_a_fully_sealed_conversation_produces_no_new_segment_or_job(tmp_path: Pa
 def test_an_unfinished_last_turn_is_closed_by_the_system_and_everything_is_sealed(
     tmp_path: Path, open_tail: str
 ) -> None:
-    """裁定 107 第 2 条：闲置到点就当对话到此为止——没有结果的调用补一条失败的终态结果、没有最终回复的轮补一条说明
-    中断的最终回复，然后 live 全部封存；段在轮尾结束，记忆任务按完整的一轮抽取。"""
-
     chain = _Chain(tmp_path)
     address = ConversationAddress("open-1", DAY)
     call = message(
@@ -211,7 +203,7 @@ def test_a_late_result_after_the_seal_is_dropped_counted_and_the_rest_renumbered
         address, ConversationBatch("late-1", (message(0, ConversationMessageRole.PROMPT, "查一下"), call))
     )
     chain.tick(_after(2))
-    sealed_next = chain.journal.read_state(address).next_sequence  # 0、1 加系统补的两条
+    sealed_next = chain.journal.read_state(address).next_sequence
     assert sealed_next == 4
 
     late = replace(
@@ -245,15 +237,12 @@ def test_a_late_result_after_the_seal_is_dropped_counted_and_the_rest_renumbered
 
 
 def test_a_batch_numbered_before_the_seal_is_shifted_past_the_closing_messages(tmp_path: Path) -> None:
-    """插件编好序号、还没送出，会话就闲置封存了：这一批开头落在系统收尾消息上，服务端整批顺延到它们后面，不拒收；
-    同一份投递重放时判出同一批，认出是重放。"""
-
     chain = _Chain(tmp_path)
     address = ConversationAddress("shift-1", DAY)
     chain.enqueuer.append(
         address, ConversationBatch("shift-1", (message(0, ConversationMessageRole.PROMPT, "还在吗"),))
     )
-    chain.tick(_after(2))  # 系统补了一条最终回复，占了序号 1
+    chain.tick(_after(2))
     assert chain.journal.read_state(address).next_sequence == 2
     bound = tuple(replace(item, occurred_at=_after(3)) for item in closed_turn(start_sequence=1, prompt="接着说"))
     ingress = ConversationIngressRequest("e" * 64, "f" * 64)
@@ -318,8 +307,6 @@ def test_a_result_for_a_call_that_never_existed_is_still_refused(tmp_path: Path)
 
 
 def test_a_replayed_delivery_is_not_rejudged_after_its_call_was_sealed(tmp_path: Path) -> None:
-    """同一份投递重放时有入口回执：不再丢结果，原样认出是重放，不会因为调用已封存而判出另一批。"""
-
     chain = _Chain(tmp_path)
     address = ConversationAddress("replay-1", DAY)
     call = message(1, ConversationMessageRole.TOOL_CALL, {"q": 1}, tool_call_id="call-1", tool_name="shell.run")
@@ -357,7 +344,7 @@ def test_the_conversation_continues_after_an_idle_seal_with_contiguous_sequences
         for item in closed_turn(start_sequence=2, prompt="明天提醒我交周报")
     )
     chain.talk(address, *later)
-    assert chain.tick(_after(5.5)).released == 0  # 刚说完，还没闲置够
+    assert chain.tick(_after(5.5)).released == 0
     assert chain.tick(_after(7)).released == 1
 
     assert tuple(item.segment_id for item in chain.journal.list_history(address)) == (

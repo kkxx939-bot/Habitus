@@ -1,5 +1,3 @@
-"""Batch 1C HTTP workspace_scope_v1 契约与后端 Pi 双层剥离对抗单测。"""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -27,14 +25,12 @@ def test_http_schemas_and_recall_scope_distinguish_missing_empty_invalid_and_git
     plain = (tmp_path / "home" / "plain").resolve()
     plain.mkdir(parents=True)
 
-    # 1) 缺省 cwd -> unscoped（保持历史调用方兼容）
     req_default = RecallRequest(query="hello")
     assert req_default.cwd is None
     assert req_default.fail_closed is False
     assert req_default.include_profile is True
     assert resolve_recall_scope(req_default.cwd).mode is WorkspaceScopeMode.UNSCOPED
 
-    # 2) 空字符串或含控制字符的 cwd 在 Schema 边界直接拒收（HTTP 400）
     for bad in ("", "   ", "/tmp/a\nb", "/tmp/a\x00b"):
         with pytest.raises(ValidationError):
             RecallRequest(query="hello", cwd=bad)
@@ -49,7 +45,6 @@ def test_http_schemas_and_recall_scope_distinguish_missing_empty_invalid_and_git
                 cwd=bad,
             )
 
-    # 3) 非 Git 目录或系统临时目录 -> GLOBAL_ONLY + exclude_tools=True
     policy_plain = resolve_recall_scope(plain.as_posix(), include_profile=False)
     assert policy_plain.mode is WorkspaceScopeMode.GLOBAL_ONLY
     assert policy_plain.exclude_tools is True
@@ -58,9 +53,6 @@ def test_http_schemas_and_recall_scope_distinguish_missing_empty_invalid_and_git
     policy_tmp = resolve_recall_scope("/private/tmp/scratch", include_profile=False)
     assert policy_tmp.mode is WorkspaceScopeMode.GLOBAL_ONLY
 
-    # 4) 有效 Git 仓目录（自定义 home=tmp_path/home 由 canonicalize_strict_workspace 在非 temp 下工作，或直接验路径）
-    # 注意 tmp_path 本身在 macOS /var/folders 下，resolve_recall_scope 默认 home 为真 HOME，会拒 /var/folders；
-    # 使用真实仓库根目录本身验证 STRICT_WORKSPACE：
     habitus_repo = Path(__file__).resolve().parents[3]
     policy_git = resolve_recall_scope(habitus_repo.as_posix(), include_profile=False)
     assert policy_git.mode is WorkspaceScopeMode.STRICT_WORKSPACE
@@ -73,7 +65,6 @@ def test_pi_backend_strips_recall_tool_pairs_and_resets_in_turn_on_emptied_termi
     adapter = PiConversationAdapter()
     ctx = ConversationAdapterContext("pi-strip-test", 0, NOW)
 
-    # 1) 成对剥离 habitus_recall_workspace + 孤立 toolResult 不扰乱 in_turn + 剥空 stop 终态助手消息必须复位 in_turn=False
     payload = {
         "records": [
             {
@@ -123,7 +114,6 @@ def test_pi_backend_strips_recall_tool_pairs_and_resets_in_turn_on_emptied_termi
                     "content": [{"type": "text", "text": "ok"}],
                 },
             },
-            # 仅含 habitus_recall_workspace 的终态 stop 记录（模拟前端留下的骨架或直接送来的原记录）：被剥空后仍必须收轮！
             {
                 "type": "message",
                 "id": "a2",
@@ -135,7 +125,6 @@ def test_pi_backend_strips_recall_tool_pairs_and_resets_in_turn_on_emptied_termi
                     ],
                 },
             },
-            # 第二轮用户消息：因为 a2 正确复位了 in_turn=False，这条 PROMPT 的 mid_turn 必须为 False！
             {
                 "type": "message",
                 "id": "u2",
@@ -153,13 +142,11 @@ def test_pi_backend_strips_recall_tool_pairs_and_resets_in_turn_on_emptied_termi
                     ],
                 },
             },
-            # 第三轮用户消息：a3 剥空后仍补了 [host error] 并收轮，u3 的 mid_turn 也必须为 False！
             {
                 "type": "message",
                 "id": "u3",
                 "message": {"role": "user", "content": [{"type": "text", "text": "第三轮"}]},
             },
-            # 模拟前端 host-adapter.mjs 已剥空并保留的终态 stop 骨架（content: []）
             {"type": "message", "id": "a4", "message": {"role": "assistant", "stopReason": "stop", "content": []}},
             {
                 "type": "message",
@@ -189,7 +176,6 @@ def test_http_scope_mode_validation_and_pi_all_stripped_zero_advance(tmp_path: P
 
     habitus_repo = Path(__file__).resolve().parents[3].resolve()
 
-    # 1) 显式 scope_mode 校验矩阵
     with pytest.raises(ValueError, match="unscoped"):
         resolve_recall_scope(habitus_repo.as_posix(), scope_mode="unscoped")
     with pytest.raises(ValueError, match="requires a valid cwd"):
@@ -201,7 +187,6 @@ def test_http_scope_mode_validation_and_pi_all_stripped_zero_advance(tmp_path: P
     p_strict = resolve_recall_scope(habitus_repo.as_posix(), scope_mode="strict_workspace", include_profile=False)
     assert p_strict.mode is WorkspaceScopeMode.STRICT_WORKSPACE and p_strict.workspace == habitus_repo.as_posix()
 
-    # 2) Pi 整批仅含 habitus_recall_workspace + 终态空骨架 -> 抛 PiAllStrippedBatchError -> zero_advance_remember 零推进回执
     adapter = PiConversationAdapter()
     ctx = ConversationAdapterContext("pi-all-stripped", 5, NOW)
     only_recall = {
@@ -250,7 +235,6 @@ def test_http_scope_mode_validation_and_pi_all_stripped_zero_advance(tmp_path: P
     assert res.jobs == []
     assert res.ignored_items == exc_info.value.ignored_items
 
-    # 3) Claude Code 批次：前导工具结果在首条带 prompt cwd 的消息之前，non-header session_cwd 绝不污染前导续接！
     from habitus.foundation.workspace import WorkspaceEntryState
     from habitus.pre.conversation import (
         ConversationBatch,
@@ -299,11 +283,9 @@ def test_http_scope_mode_validation_and_pi_all_stripped_zero_advance(tmp_path: P
     }
     rec = build_batch_workspace_record("claude_code", cc_payload, batch, explicit_cwd=None)
     assert rec is not None
-    # batch_state 保持 INHERIT，避免非头部的 session_cwd 覆盖 m0 的续接态！
     assert rec.batch_state is WorkspaceEntryState.INHERIT
     assert any(m.logical_message_id == "m1" and m.workspace == repo_a for m in rec.messages)
 
-    # 4) R5 NEW P0: Pi session 头为 repo_a 但 HTTP explicit_cwd 为另一目录（矛盾）→ 整批必须为 EXPLICIT_UNSCOPED 且清除 prompt 覆写！
     other_git = (tmp_path / "other_git").resolve()
     (other_git / ".git").mkdir(parents=True)
     pi_batch = ConversationBatch(
@@ -332,7 +314,6 @@ def test_http_scope_mode_validation_and_pi_all_stripped_zero_advance(tmp_path: P
     assert rec_contra.batch_workspace is None
     assert rec_contra.messages == ()
 
-    # 5) R5 P1-10: 无任何 habitus_recall_workspace 调用的纯空 stop 骨架绝不冒充 PiAllStrippedBatchError！
     from habitus.pre.conversation.adapters import ConversationProtocolError
 
     bare_empty = {
@@ -342,7 +323,6 @@ def test_http_scope_mode_validation_and_pi_all_stripped_zero_advance(tmp_path: P
         adapter.adapt(bare_empty, ctx)
     assert not isinstance(bare_exc.value, PiAllStrippedBatchError)
 
-    # 6) R5 NEW P1: unscoped 模式显式 include_profile=False 必须保留
     p_unscoped = resolve_recall_scope(None, include_profile=False)
     assert p_unscoped.mode is WorkspaceScopeMode.UNSCOPED
     assert p_unscoped.include_profile is False

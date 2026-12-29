@@ -1,36 +1,4 @@
-"""重试堆的两段编排（裁定 67、68、94、97）。怎么试由每种项的处理器管
-（``RetryHandler``：住在它试的东西那边，会话轮的在会话 lane、链的在归约）。
-
-就近试（``run_once``，模型队列调）：试属于还没封口的日子（晚于"重试到哪一天"、不晚于 ``through``）的可重试项，不等到
-那天封口。
-
-- 每项试完立刻删：成了、败了都删；中途被杀，试过的不会被第二次试到。写回了判断、放回了链的那几项例外：等这一支的归约
-  落了树、问过成没成才删（归约没跑成时它们还在；进程重启后再试一次，会话 lane 接着上一次写到一半的写完、不重问模型）。
-- 能重试的才试（``RetryCause.retried``）：内容安全拦下的、我们自己处理不了的不白试，留在堆里，封口时按类计数进健康面
-  （树上照旧是「错误」）。
-- 一项抛了是 bug，只拦这一项：记成我们自己处理不了的（树上照旧是「错误」、计数报出），后面的项照试、这一支照常归约。
-- 模型此刻用不了的那一次不算试过：会话轮排在前面，试到"模型用不了"就不再试别的（不逐条等超时），这一项留着；这一支
-  已写回的照常归约后收工；这一支的归约里碰到模型整个用不了（``Reduction.UNREACHABLE``）也一样，没补回的项留着。报告的
-  ``unreachable`` 为真，模型队列据它把这一项留到下一轮（熔断开着时等试探，裁定 108）。
-- 锁被另一进程拿着不是错误、更不是模型调不通，是还没准备好（裁定 94）：一项的锁被占（``Attempt.BUSY``）不删、
-  这一支归约的锁被占（``Reduction.BUSY``）写回的那几项也不删，报告记下这一支在等（``waiting``）；下一次等归约的那几项不再试、
-  直接归约。
-- 同一项不重复试：试之前先在堆上占这一项（``RetryBacklogStore.claim``），写回了在等归约的一直占着。
-- 试的时候那一天封口了：这一次写下的撤回（裁定 68：写回的判断不落进已经做过重试收尾的那一天）。
-- 归约抛了是 bug：原样抛给调用方；写回的那几项留着，下一次先归约它们。
-- 试出的结果（补回 / 内容不合格 / 确定性失败）按支、按项所属的那一天攒着并原子落盘到该支堆目录的 ``_tried.json``
-  （纯内存堆替身则优雅降级仅存进程内），进程重启后自动读回水化，那一天封口时并进重试收尾的报告并清掉已封口日期。
-
-重试收尾（``close``，换代的重试收尾一步调）：不试，只做推日子、丢弃、撤回。先把"重试到哪一天"推到 ``through``（之后属于
-这些天的项不再收），堆里属于这些天的项全部丢掉——能重试而到封口还没补回的记一项 ``unavailable``（原来就是格式不合的记
-``invalid``），写到一半的撤回；内容安全拦下的、我们自己处理不了的按类计数；比上一次推到的那天还早的才是 ``leftover``。
-就近试的时候中途被杀剩下的项不记 ``leftover``：就近试不先推日子，重起后它们与没试过的项在盘上没有区别、照常再试（会话 lane
-接着写到一半的写完），不是"那一天已经跑过、直接丢"；到封口仍没补回才丢，与别的没补回的同一个名目。``leftover`` 只剩
-重试收尾自己推了日子之后、丢到一半被杀的那几项。不调模型、不跑归约；这些天有写回的
-判断还在等归约时（归约正做到一半、或它的锁被占）什么都不动、报告记下在等的支（``waiting``），留到下一次收尾再收。
-
-计数：补回 / 模型用不了 / 内容不合格 / 确定性失败 / 内容安全（裁定 67），外加上一次剩下、直接丢的。
-"""
+"""重试堆的两段编排。"""
 
 from __future__ import annotations
 
@@ -112,7 +80,7 @@ class RetryReport:
     invalid: int = 0
     deterministic: int = 0
     leftover: int = 0
-    #: 内容安全拦下的（不重试，裁定 94）。
+    #: 内容安全拦下的（不重试）。
     refused: int = 0
     #: 锁被另一进程拿着、还没准备好的支（一项的锁或这一支归约的锁）：下一次再来。
     waiting: tuple[str, ...] = field(default_factory=tuple)
@@ -212,7 +180,7 @@ class RetryStage:
         ]
         if reducing:
             # 这几天有写回的判断还在等归约（归约正做到一半、或它的锁被占）：现在丢弃，那条判断可能落进已经收尾的
-            # 日子（裁定 68）。什么都不动，报告记下在等的支
+            # 日子。什么都不动，报告记下在等的支
             return _Tally().report(reducing)
         tally = _Tally()
         for branch in self.branches:
@@ -262,8 +230,6 @@ class RetryStage:
         return cleaned
 
     def _forget_waiting(self, branch: str, through: date) -> None:
-        """这一支等归约的那几项里，属于已经封口的日子的不再等（已丢弃、撤回）。"""
-
         kept = tuple(item for item in self._waiting.pop(branch, ()) if item.day > through)
         if kept:
             self._waiting[branch] = kept
@@ -278,8 +244,6 @@ class RetryStage:
         invalid: int = 0,
         deterministic: int = 0,
     ) -> None:
-        """把一项或一批定论记到这一支那一天的就近试计数并落盘。"""
-
         with self._tried_lock:
             entries = self._tried.setdefault(branch.name, {})
             tried = entries.setdefault(day, _Tally())
@@ -290,8 +254,6 @@ class RetryStage:
             _save_tried(branch.backlog, entries, branch.name)
 
     def _consume_tried(self, branch: RetryBranch, through: date, tally: _Tally) -> None:
-        """封口时取走这一支不晚于 ``through`` 的就近试计数，并把剩余日期写回盘上。"""
-
         with self._tried_lock:
             entries = self._tried.setdefault(branch.name, {})
             closed_days = sorted(day for day in entries if day <= through)
@@ -305,8 +267,6 @@ class RetryStage:
                 _save_tried(branch.backlog, entries, branch.name)
 
     def _settled(self, branch: RetryBranch, item: RetryItem, outcome: str, tally: _Tally) -> None:
-        """一项有了定论（补回 / 内容不合格 / 确定性失败）：这一趟与它所属的那一天各记一次。"""
-
         setattr(tally, outcome, getattr(tally, outcome) + 1)
         self._record_tried(
             branch,
@@ -354,7 +314,7 @@ class RetryStage:
                 backlog.release(item.item_id)  # 被杀 / 取消：不占着，下一次再试
                 raise
             if _closed(backlog, item):
-                # 试的时候那一天封口了：这一次写下的撤回，不落进已经做过重试收尾的那一天（裁定 68）
+                # 试的时候那一天封口了：这一次写下的撤回，不落进已经做过重试收尾的那一天
                 handler.abandon(item)
                 backlog.release(item.item_id)
                 continue
@@ -405,8 +365,6 @@ class RetryStage:
 
 
 def _tried_location(backlog: object) -> tuple[Path, Path] | None:
-    """这一支重试堆带落盘路径时返回 ``(artifact_root, _tried.json)``，纯内存替身返回 ``None``。"""
-
     root, directory = getattr(backlog, "root", None), getattr(backlog, "directory", None)
     if isinstance(root, (str, Path)) and isinstance(directory, (str, Path)):
         return Path(root), Path(directory) / _TRIED_FILENAME
@@ -426,8 +384,6 @@ def _decode_tried_entry(raw: object) -> _Tally | None:
 
 
 def _load_tried(backlog: object) -> dict[date, _Tally]:
-    """从这一支堆目录读回未封口日期的就近试计数；无盘路径或文件不存在为空，文件损坏安全降级并写 warning。"""
-
     location = _tried_location(backlog)
     if location is None:
         return {}
@@ -486,7 +442,7 @@ def _closed(backlog: RetryBacklogStore, item: RetryItem) -> bool:
 
 
 async def attempt(handler: RetryHandler, item: RetryItem) -> Attempt:
-    """试一项；处理器抛了是 bug：只拦这一项，记成我们自己处理不了的（裁定 94）。"""
+    """试一项；处理器抛了是 bug：只拦这一项，记成我们自己处理不了的。"""
 
     try:
         return await handler.attempt(item)

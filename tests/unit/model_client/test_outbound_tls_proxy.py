@@ -1,11 +1,3 @@
-"""W18 端到端：真实 TLS 握手与真实 CONNECT 代理，全部在本机，不打外网。
-
-模型服务用测试 CA 签发的证书（``tests/fixtures/tls``）。证书不被信任时必须一次就失败、归成 ``ModelTLSError``
-（数服务端收到的连接）；配上测试 CA 就成功。代理测试的模型地址写成假主机名 ``model.habitus.test``：客户端不自己
-解析，而是把 ``CONNECT model.habitus.test:443`` 交给测试代理，由它接到本机服务，这样既证明请求经过了代理，
-也证明 TLS 在隧道里照样按 CA 校验。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -40,8 +32,6 @@ FAKE_BASE_URL = f"https://{FAKE_MODEL_HOST}/v1"
 
 @pytest.fixture(autouse=True)
 def isolated_proxy_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """清掉进程里的代理环境变量；留一个无害的 NO_PROXY，让 urllib 不去读 macOS / Windows 的系统代理设置。"""
-
     for name in _PROXY_VARIABLES:
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.lower(), raising=False)
@@ -65,7 +55,6 @@ def _route(adapter: str, base_url: str, *, credential_ref: str = "") -> Provider
         base_url=base_url,
         credential_ref=credential_ref,
         timeout_seconds=10.0,
-        # 允许重试 2 次：证书 / 代理认证错误若被当成可重试，服务端会看到 3 条连接
         max_retries=2,
         retry_base_delay_seconds=0.01,
         retry_max_delay_seconds=0.02,
@@ -79,9 +68,6 @@ def _chat(base_url: str, outbound: OutboundSettings):
 
 def _close(component: object) -> None:
     asyncio.run(component.aclose())  # type: ignore[attr-defined]
-
-
-# ---- 真实 TLS：不配 CA 一次就失败，配上就通 -------------------------------------------------------------
 
 
 def test_untrusted_certificate_fails_once_as_model_tls_error() -> None:
@@ -135,7 +121,6 @@ def test_async_chat_and_health_probe_use_the_same_trust_settings() -> None:
 
 
 def test_hostname_mismatch_is_a_tls_error_too() -> None:
-    # 证书的 SAN 只有 model.habitus.test 与 127.0.0.1，没有 localhost
     with HTTPSModelServer() as server:
         chat = _chat(f"https://localhost:{server.port}/v1", TRUSTED)
         try:
@@ -147,8 +132,6 @@ def test_hostname_mismatch_is_a_tls_error_too() -> None:
 
 
 def test_factory_default_outbound_is_the_system_trust_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 记下适配器实际拿去建 httpx 客户端的 verify。不按报错文字判：Linux 上 truststore 走 OpenSSL，
-    # 报错与 certifi 一样是 "unable to get local issuer certificate"
     import truststore
 
     used: list[ssl.SSLContext] = []
@@ -173,7 +156,6 @@ def test_factory_default_outbound_is_the_system_trust_store(monkeypatch: pytest.
 
 @pytest.mark.parametrize("trust_store", ["system", "bundled"])
 def test_ssl_cert_file_environment_variable_still_adds_trust(monkeypatch: pytest.MonkeyPatch, trust_store: str) -> None:
-    # W18 之前 httpx 默认 verify=True 会读 SSL_CERT_FILE；靠它让公司根证书生效的做法升级后不能失效
     monkeypatch.setenv("SSL_CERT_FILE", str(TEST_CA))
     with HTTPSModelServer() as server:
         config = ChatModelConfig(_route("openai_compatible_chat", server.base_url))
@@ -182,9 +164,6 @@ def test_ssl_cert_file_environment_variable_still_adds_trust(monkeypatch: pytest
             assert chat.complete("ping").content == "pong"
         finally:
             _close(chat)
-
-
-# ---- 代理：经过代理、TLS 在隧道里照样校验；配置覆盖环境变量；回环直连 --------------------------------
 
 
 def _tunnel(server: HTTPSModelServer) -> ConnectProxy:
@@ -246,8 +225,6 @@ def test_loopback_model_address_never_goes_through_an_environment_proxy(
     monkeypatch: pytest.MonkeyPatch,
     variable: str,
 ) -> None:
-    """公司电脑统一设了代理环境变量、没设 NO_PROXY，本机跑的模型服务照样直连（用户 2026-11-06 定）。"""
-
     with HTTPSModelServer() as server, ConnectProxy() as proxy:
         monkeypatch.setenv(variable, proxy.url)
         chat = _chat(server.base_url, TRUSTED)
@@ -257,9 +234,6 @@ def test_loopback_model_address_never_goes_through_an_environment_proxy(
             _close(chat)
         assert proxy.connects == []
         assert len(server.requests) == 1
-
-
-# ---- 代理要求认证（407）：一次就失败，提示 cntlm / px ---------------------------------------------------
 
 
 def test_proxy_authentication_required_fails_once_with_the_forwarding_proxy_hint() -> None:
@@ -293,9 +267,6 @@ def test_proxy_authentication_required_from_the_environment_proxy_is_classified_
         assert len(proxy.connects) == 1
 
 
-# ---- 错误分类 -----------------------------------------------------------------------------------------
-
-
 def _wrapped(outer: Exception, inner: BaseException) -> Exception:
     try:
         raise outer from inner
@@ -314,7 +285,6 @@ def test_certificate_verification_errors_are_tls_errors_even_when_wrapped() -> N
 
 
 def test_certificate_errors_win_over_message_keywords() -> None:
-    # 证书报错里可能带主机名；主机名碰上内容安全 / 限流这类关键词时仍是证书问题
     error = httpx.ConnectError("certificate is not valid for 'moderation-gw.corp.example'")
     error.__cause__ = ssl.SSLCertVerificationError("certificate is not valid for 'moderation-gw.corp.example'")
     assert isinstance(classify_failure(error), ModelTLSError)
@@ -346,6 +316,5 @@ def test_tls_and_proxy_auth_failures_wait_for_the_model_instead_of_failing_the_m
 ) -> None:
     assert error_type in MODEL_UNAVAILABLE
     assert memory_job_failure_kind(error_type("boom")) is MemoryJobFailureKind.WAITS_FOR_MODEL
-    # 抽取把模型失败包进自己的异常时，按里面的根因照样等模型恢复
     wrapped = _wrapped(RuntimeError("extraction failed"), error_type("boom"))
     assert memory_job_failure_kind(wrapped) is MemoryJobFailureKind.WAITS_FOR_MODEL

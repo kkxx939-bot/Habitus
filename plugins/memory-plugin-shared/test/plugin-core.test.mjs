@@ -212,7 +212,6 @@ test("non-retryable service rejection blocks but never drops the outbox item", a
   const pending = await listOutbox(stateRoot, host.host, input.session_id);
   assert.equal(pending.length, 1);
   assert.equal(pending[0].status, "blocked");
-  // 拒收原因要读得懂（以前记成 "[object Object]"）
   assert.equal(pending[0].blockedReason, "INVALID_ARGUMENT: afterTurn requires every turn to end with a final completion");
 });
 
@@ -262,8 +261,6 @@ test("configuration reads the service URL projected beside a selected Habitus YA
   assert.equal(config.stateRoot, stateRoot);
 });
 
-// Windows 不判这一条：那里文件没有 POSIX 权限位，chmod 0o666 只是清掉只读属性；connection.json 的私有性由 habitus-server
-// 写成仅本人 DACL 保证，Node 这边不重判（config.mjs）
 test("configuration rejects a group or world writable service connection file", { skip: WINDOWS && "Windows 文件没有 POSIX 权限位" }, async (t) => {
   const root = await temporaryRoot(t);
   const connection = join(root, "connection.json");
@@ -288,13 +285,11 @@ test("marketplace preparation is isolated and produces private manifests", async
   const claude = JSON.parse(await readFile(join(root, ".claude-plugin", "marketplace.json"), "utf8"));
   assert.equal(codex.plugins[0].source.path, "./plugins/habitus-memory");
   assert.equal(claude.plugins[0].source, "./plugins/habitus-memory-claude-code");
-  // 权限位只在 POSIX 上有意义：Windows 的 stat 不带 POSIX 权限位（可写文件恒为 0o666），Node 写的文件继承所在目录的 DACL
   if (!WINDOWS) {
     const manifestMode = (await stat(join(root, ".agents", "plugins", "marketplace.json"))).mode & 0o777;
     assert.equal(manifestMode, 0o600);
   }
   const hooks = JSON.parse(await readFile(join(root, "plugins", "habitus-memory-claude-code", "hooks", "hooks.json"), "utf8"));
-  // 子代理的会话不进记忆：Claude Code 的插件不挂 SubagentStart / SubagentStop
   assert.equal(hooks.hooks.SubagentStart, undefined);
   assert.equal(hooks.hooks.SubagentStop, undefined);
 });
@@ -375,8 +370,6 @@ test("Harness registry drives a future adapter through lifecycle orchestration",
   assert.equal(result.harnesses[0].available, true);
 });
 
-// 隔离的 HOME / PATH 下跑（PATH 上的 codex 是假的、报告插件已注册），两次子进程都带超时、到点 SIGKILL：
-// doctor 一路问到 hook 批没批（hooks_review_codex），所有宿主调用都落在临时目录里
 test("the habitus command runs through a filesystem symlink (npm global bin)", async (t) => {
   const directory = await temporaryRoot(t);
   const isolated = await isolatedEnv(t, { fakeCodex: true });
@@ -495,7 +488,6 @@ test("recall performs capability negotiation before readiness and never calls re
   assert.equal(recallCalls, 0);
 });
 
-// 裁定 80 问题 2：记忆写入侧停住（Job 失败待处置、在等模型恢复，/ready 503）不让召回停下；召回本身没就绪才跳过
 test("recall goes on while only the memory write side is not ready and stops when recall itself is not", async (t) => {
   const stateRoot = await temporaryRoot(t);
   let recalls = 0;
@@ -625,7 +617,6 @@ test("remember network I/O does not hold the session lock", { timeout: 20_000 },
   const core = new PluginCore({ stateRoot, timeoutMs: 1000 }, { service });
   await core.enqueueCapture(host, input);
   const draining = core.drain(host, input);
-  // drain 没走到 remember 就返回了（比如服务被判不兼容）时立刻失败，不在 rememberStarted 前一直挂着
   await Promise.race([
     rememberStarted,
     draining.then((result) => { throw new Error(`drain finished before remember: ${JSON.stringify(result)}`); }),
@@ -747,12 +738,9 @@ test("hook boundary fails open and records a private structured failure", async 
   assert.equal(event.hook, "stop");
   assert.equal(event.stage, "hook");
   assert.equal(event.retryable, true);
-  // 权限位只在 POSIX 上有意义（同上）
   if (!WINDOWS) assert.equal((await stat(logPath)).mode & 0o777, 0o600);
 });
 
-// 媒体载荷在入队前换成占位，适配器给的记录哪怕没剥过（不经 readJsonlDelta 的适配器），
-// outbox 里与送出去的都不带 base64
 test("media payloads are replaced before a capture is queued, whichever adapter read the records", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const image = `data:image/png;base64,${"A".repeat(4096)}`;
@@ -801,7 +789,6 @@ test("recall condenses oversized prompts with head+tail preservation so >5000 ch
   assert.ok(sentQuery.length <= 5_000);
   assert.match(sentQuery, /结尾真正问题：按我平时的习惯帮我定位 6380 端口超时/);
 
-  // MF-1：UTF-16 代理对（emoji）正好跨半切边界、极小 maxChars 与纯空白提问不得产生孤立代理对或非空违约
   assert.equal(condenseRecallQuery("   ", 5_000), "");
   assert.equal(condenseRecallQuery("abc", 0), "");
   assert.equal(condenseRecallQuery("abc", -5), "");

@@ -1,5 +1,3 @@
-"""没有向量与重排：不配向量也能起来、健康面没有向量项；摘要模型看当地时间。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -35,8 +33,6 @@ def test_a_config_without_any_vector_or_rerank_model_starts_and_reports_healthy(
 
 
 def test_the_summary_model_sees_the_local_time_of_a_morning_conversation() -> None:
-    """当地 03-24 早上 07:31 的对话：给摘要模型的时刻是 07:31+08:00，不是 UTC 的前一天 23:31。"""
-
     morning = datetime(2026, 3, 23, 23, 31, tzinfo=UTC)
     source = segment(
         messages=(

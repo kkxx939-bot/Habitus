@@ -1,13 +1,4 @@
-"""判断存储记录的归约侧只读视图。
-
-存储的线格式是字典（见 ``behavior.fusion.derivation.judgement_payload``）；归约把它解析成带
-真正时间对象的不可变值，之后的全部机械规则只面对这个视图。解析即校验：字段缺失或时间格式不对
-说明有人绕过融合层写了存储，立即失败优于带病归约。
-
-时间的两种约定在这里显式分开（与融合层同一纪律）："何时成立/何时可知"是 UTC 时刻
-（``evidence_ready_at``），"行为何时发生"是带本地偏移的时刻（``started_at`` /
-``last_observed_at``）——后者解析后原样保留偏移，归约在物化 payload 时才做唯一一次换算。
-"""
+"""判断存储记录的归约侧只读视图。"""
 
 from __future__ import annotations
 
@@ -58,11 +49,7 @@ def _instant(record: Mapping[str, Any], key: str) -> datetime:
 
 
 def _local(record: Mapping[str, Any], key: str) -> datetime:
-    """行为时刻；存储保留本地偏移，这里原样还原、不折 UTC。
-
-    零偏移与树的裁定同口径在门口现形（+00:00 = 上游折 UTC 的事故信号）——放行的话会在
-    stage/publish 最深处才被树硬拒，把点故障放大成整轮失败。
-    """
+    """行为时刻；存储保留本地偏移，这里原样还原、不折 UTC。"""
 
     raw = _text(record, key)
     try:
@@ -77,10 +64,7 @@ def _local(record: Mapping[str, Any], key: str) -> datetime:
 
 @dataclass(frozen=True)
 class ReducibleJudgement:
-    """一条待归约的判断；字段语义与耐久记录一致，只是类型换成了可计算的值。
-
-    一条可读判断归约成一条 occurrence，一条空判断归约成一段空白——判断之间不互相指向，没有并链。
-    """
+    """一条待归约的判断；字段语义与耐久记录一致，只是类型换成了可计算的值。"""
 
     judgement_id: str
     evidence_ready_at: datetime
@@ -96,7 +80,7 @@ class ReducibleJudgement:
     status: str | None
     status_basis: str | None
     fusion_version: str
-    #: 判断上带着的选词结果（会话 lane 带、物理 lane 不带）：带着的归约直接落，没带的在归约里选（裁定 101）。
+    #: 判断上带着的选词结果（会话 lane 带、物理 lane 不带）：带着的归约直接落，没带的在归约里选。
     kind_token: str | None = None
 
     @property

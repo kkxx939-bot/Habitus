@@ -1,9 +1,4 @@
-"""把 habitus 树里两支的每一轮记录交给记忆检索：记忆检索只认纯值接口，读行为树的实现放在 runtime 这座桥里。
-
-只读 ``occurrence``（他做的事）；「未观测」「没读懂」是 ``gap``，不算记录。「续话」「非事件」「表外」也是
-occurrence，照样读出。读盘在调用方的线程里做；某一天读失败就记下这一天、跳过，不让整次查询失败。
-记录的地址就是树上的 ``habitus://occurrences/<支>/…``（支在地址里，裁定 112）。
-"""
+"""把 habitus 树里两支的每一轮记录交给记忆检索：记忆检索只认纯值接口，读行为树的实现放在 runtime 这座桥里。"""
 
 from __future__ import annotations
 
@@ -43,8 +38,6 @@ class BehaviorTreeRecords:
 
 
 def _record(tree: BehaviorTree, document: BehaviorDocument) -> BehaviorRecord:
-    """文档字段是落盘的 JSON 快照：日期与时刻是 ISO 文字。"""
-
     fields = document.fields
     return BehaviorRecord(
         address=tree.uri_for(document.address).uri,

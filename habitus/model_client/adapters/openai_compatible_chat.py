@@ -323,8 +323,6 @@ class OpenAICompatibleChatProvider:
 
 
 class _SSEDecoder:
-    """增量解析 data-only SSE，并确保只产生一个终止事件。"""
-
     def __init__(self) -> None:
         self._buffer = bytearray()
         self._data_lines: list[str] = []
@@ -747,8 +745,6 @@ async def _read_limited_async(chunks: AsyncIterator[bytes], maximum: int) -> byt
 
 
 def _stream_error(source: Mapping[str, object]) -> HTTPStatusError:
-    """流里的错误载荷：带上协议的错误代码，由 ``failures.classify_failure`` 归类。"""
-
     message = error_message(canonical_json(source).encode("utf-8"), 0, label="model")
     return HTTPStatusError(
         f"model stream returned an error payload: {message}",

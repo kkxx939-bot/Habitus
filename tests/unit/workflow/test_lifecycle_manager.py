@@ -1,5 +1,3 @@
-"""Conversation、Summary、Job 联合生命周期的安全门槛测试。"""
-
 import asyncio
 from datetime import date, timedelta
 from pathlib import Path
@@ -44,8 +42,6 @@ def lifecycle_manager(
     use_store: SQLiteConversationSummaryUseStore | None = None,
     workflow_config: MemoryWorkflowLifecycleConfig | None = None,
 ):
-    """任务存储的时钟固定在 ``BASE_TIME``：任务到终态的时刻就是 ``BASE_TIME``，原文保留期从这里起算。"""
-
     path_lock = PathLock(ProcessLocalLockStore())
     journal = ConversationMessageJournal(tmp_path / "conversation", path_lock)
     segment_store = ConversationSummaryStore(journal.layout)
@@ -83,8 +79,6 @@ def lifecycle_manager(
 
 
 def commit_job(manager, queued) -> None:
-    """把一个 QUEUED Job 推到 COMMITTED（终态时刻是 ``BASE_TIME``）。"""
-
     manager.jobs.complete(manager.jobs.claim(queued, "worker"))
 
 
@@ -177,7 +171,6 @@ def test_archive_retirement_waits_for_actual_use_window_and_grace_then_deletes_c
     manager.range_store.create(address, archive, (first_range, second_range))
     archive_reference = summary_reference(address, archive)
     use_store.record_use((archive_reference,), used_at=BASE_TIME + timedelta(days=10))
-    # 第 10.5 天：四段的任务到终态已满 10 天，原文先按段释放；Archive 刚被用过，仍受保护
     protected = asyncio.run(manager.maintain_once(address, now=BASE_TIME + timedelta(days=10, hours=12)))
     assert len(protected.released_history_segment_ids) == 4
     assert protected.deleted_archive_summary_ids == ()

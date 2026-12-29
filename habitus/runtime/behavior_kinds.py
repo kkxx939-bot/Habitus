@@ -1,10 +1,4 @@
-"""一支行为的词表部件：词表状态与选词器，分两步造（组合根在行为侧之前先造两支的词表状态，提醒出口要它们取类名；选词器在
-``runtime.behavior`` 装配那一支时造）。
-
-词表的门槛从唯一的 Config 边界进来；模型只经 ``KindModelCaller`` 一个触点。词表状态的写入整段持行为根锁库上的租约，时长与行为树
-写锁同一个配置（``behavior.write_lock_ttl_seconds``）。会话一支跨会话判同（裁定 132 修订 ④）另起一个对话客户端：同一个
-供应商，但熔断、并发槽各自独立，不重试、不重问，判同出错不连累选词与别的模型调用。
-"""
+"""一支行为的词表部件：词表状态与选词器，分两步造（组合根在行为侧之前先造两支的词表状态，提醒出口要它们取类名；选词器在``runtime.behavior`` 装配那一支时造）。"""
 
 from __future__ import annotations
 
@@ -45,7 +39,7 @@ def vocabulary_picker(
 ) -> WordPicker:
     """这一支的选词器：答复结构不合格时带着错误重问 ``pick_retries`` 次（另起一个结构化客户端，只换重问次数）；两支的选词器
     都拿这一支的词表状态（每一条现读、写新节点）；【最近的记录】的读口、写口与跨会话线程的存储只有会话一支给
-    （``runtime.pick_records``，裁定 132）。"""
+    （``runtime.pick_records``）。"""
 
     kinds = domain.kinds
     picking = StructuredChatClient(
@@ -65,8 +59,6 @@ def vocabulary_picker(
 
 
 def _verifier_client(chat: StructuredChatClient) -> StructuredChatClient:
-    """判同用的结构化客户端：复用同一个供应商，自己的熔断与并发槽，不重试、不重问。"""
-
     client = chat.client
     config = replace(client.config, route=replace(client.config.route, max_retries=0))
     isolated = ChatClient(config, client.provider, failures=client.failures)

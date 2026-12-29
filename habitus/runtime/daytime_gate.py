@@ -1,4 +1,4 @@
-"""白天判（裁定 119、128、129、131）：会话一支每记下一轮，当场看一遍表里每个词还开着的那一段此刻在不在线上；在线上、他又没在
+"""白天判：会话一支每记下一轮，当场看一遍表里每个词还开着的那一段此刻在不在线上；在线上、他又没在
 做这件事，就用门禁判（``judge_open_segment``），这一段今天还没记过就落一行（``runtime.daytime_log``，带判定）；判成"说"的
 整份写进提醒出口。
 
@@ -84,7 +84,7 @@ def today_events(
     parents: Mapping[str, Collection[str]],
     days: Collection[date],
 ) -> tuple[Event, ...]:
-    """树上读出的记录加还没落树的判断（``chain_digest`` 在树上已经有的先丢掉），只留 ``days`` 这几天的，转成片 1 的事。"""
+    """树上读出的记录加还没落树的判断（``chain_digest`` 在树上已经有的先丢掉），只留 ``days`` 这几天的，转成事件记录。"""
     fresh = [row for row in rows if row.get("chain_digest") not in chains]
     records = [item for item in (*tree.records, *unsealed_records(fresh, resolve=resolve)) if item.day in days]
     return events_of(records, parents=parents)
@@ -92,8 +92,6 @@ def today_events(
 
 @dataclass(frozen=True)
 class _Say:
-    """这一轮判成"说"、要挂进出口的一条机会：词、到线的那一刻、这一段开段的时刻、此刻把握。"""
-
     word: str
     reached_at: datetime
     segment_started_at: datetime
@@ -102,8 +100,6 @@ class _Say:
 
 @dataclass(frozen=True)
 class _Seen:
-    """这一轮的身份、那一天和读完表以后的此刻：判他正在做、写白天那一行、发清单都用这一刻。"""
-
     key: str
     judgement_id: str
     day: date
@@ -112,8 +108,6 @@ class _Seen:
 
 @dataclass(frozen=True)
 class _ActiveRecord:
-    """一段「续话」活跃区间（原始词编号与起止时刻，持久化到 ``_active_spans.json`` 供重启后 ``doing_now`` 复用）。"""
-
     word: str
     started_at: datetime
     last_seen: datetime
@@ -121,8 +115,6 @@ class _ActiveRecord:
 
 @dataclass(frozen=True)
 class _Material:
-    """缓存的权重表、上下级（``parents``，事件与续话活跃区间共用）与提醒表及文件指纹记号。"""
-
     marker: _MaterialMarker
     table: WeightTable | None
     parents: Mapping[str, Collection[str]]
@@ -240,7 +232,6 @@ class DaytimeGate:
         active: Sequence[ActiveSpan],
         done: set[tuple[str, int]],
     ) -> list[_Say]:
-        """逐个词看还开着的那一段：此刻在线上、他又没在做的用门禁判，这一段今天没记过就记一行；判成"说"、这一段还没说过的交回。"""
         says: list[_Say] = []
         local_seen = seen.at.astimezone(self.zone)
         local_seen_utc = local_seen.astimezone(UTC)
@@ -361,8 +352,6 @@ class DaytimeGate:
 def _continued_record(
     key: str, word: str, instructed_at: datetime, completed_at: datetime, seen_at: datetime, *, lane: str, window: int
 ) -> _ActiveRecord | None:
-    """「续话」所续的是本支的词、起止时刻带时区且不超前 ``seen_at`` 超过容差（轻微前倾 ``<= 60s`` 安全夹回 ``seen_utc``）、
-    结束还在窗口内时给出要登记的活跃区间；不是本支的词、已过窗口给 ``None``，时刻不对另写一条 warning。"""
     if not is_word(word) or lane_of_token(word).value != lane:
         return None
     if instructed_at.utcoffset() is None or completed_at.utcoffset() is None:
@@ -448,7 +437,6 @@ def _save_active(log: object, active: Sequence[_ActiveRecord]) -> None:
 
 
 def _remembered(active: Sequence[_ActiveRecord], record: _ActiveRecord) -> list[_ActiveRecord]:
-    """登记一段续话活跃区间：同一个原始词只留一条（最后所见更晚的；一样晚留开始更早的），最多留 ``_MAX_ACTIVE_SPANS`` 个词。"""
     kept: dict[str, _ActiveRecord] = {}
     for item in (*active, record):
         held = kept.get(item.word)
@@ -463,7 +451,6 @@ def _fresher(item: _ActiveRecord, held: _ActiveRecord) -> bool:
 
 
 def _skewed_active_spans(events: Sequence[Event], seen_utc: datetime, slack_utc: datetime) -> tuple[ActiveSpan, ...]:
-    """把起点落在 ``(seen_utc, seen_utc + 60s]`` 轻微正向时钟抖动内的有词事件夹回 ``seen_utc``，供 ``doing_now`` 拦截。"""
     return tuple(
         ActiveSpan(ev.word, seen_utc, seen_utc, ev.parents)
         for ev in events
@@ -478,7 +465,6 @@ def _active_spans(
     resolve: Callable[[str], str] | None,
     lane: str,
 ) -> tuple[ActiveSpan, ...]:
-    """把有效续话活跃区间按这一轮的词表换算成活着的上级词，构造成只供 ``doing_now`` 使用的 ``ActiveSpan``。"""
     spans: list[ActiveSpan] = []
     for item in active:
         word = item.word if resolve is None else resolve(item.word)
@@ -492,8 +478,8 @@ def _active_spans(
 def _opportunities(
     kinds: BehaviorKindStore, lane: str, zone: tzinfo, day: date, says: Sequence[_Say], daily_limit: int | None
 ) -> list[OpenOpportunity]:
-    """这一轮该挂着的全部机会：每一条的话是这一支词表里这个活着的词的提醒句（裁定 101），取不到（词删了）的不挂；
-    请求身份交给出口在锁内按段锚定并分配（裁定 133）。"""
+    """这一轮该挂着的全部机会：每一条的话是这一支词表里这个活着的词的提醒句，取不到（词删了）的不挂；
+    请求身份交给出口在锁内按段锚定并分配。"""
     if not says:
         return []
     vocabulary = kinds.read()
@@ -530,7 +516,6 @@ def _file_fingerprint(path: Path) -> _FileFingerprint:
 
 
 def _concepts_fingerprint(directory: Path) -> tuple[_FileFingerprint, ...] | None:
-    """概念目录下全部概念文件与 ``.vocabulary-version`` 的轻量指纹；目录不存在返回空元组，读异常返回 ``None`` 触发重读。"""
     try:
         with os.scandir(_os_target(directory)) as it:
             entries = list(it)
@@ -561,10 +546,7 @@ def build_daytime_gate(
     outlet: ReminderOutlet | None,
     clock: Callable[[], datetime],
 ) -> DaytimeGate | None:
-    """会话一支的口（行为侧装这一支时造）：有提醒出口（预测层开着才有，开预测层必须开语义树）、有当地日历才有，否则是 None
-    （lane 用什么都不做的默认实现）。这一支的树、词表状态（换算口、提醒句）、权重表、概念集与提醒表记录（语义树根下，只读）、
-    预测根下的记录文件与"说了"的流水（只读）；出口是组合根造的那一个；门禁的规矩从 ``scene.gate`` 抄，日历是组合根两支共用的
-    那一份，时钟是这一支记判断用的那一个。"""
+    """会话一支的口（行为侧装这一支时造）：有提醒出口（预测层开着才有，开预测层必须开语义树）、有当地日历才有，否则是 None（lane 用什么都不做的默认实现）。"""
     if calendar is None or outlet is None:
         return None
     lane = kinds.lane.value

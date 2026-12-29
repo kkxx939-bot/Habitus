@@ -1,5 +1,3 @@
-"""耐久 Job、lease、"卡片已写完"阶段与 Memory Consumer 输出的契约矩阵。"""
-
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
@@ -231,8 +229,6 @@ TOOL_URI = "habitus://tools/read_file.md"
 
 @pytest.mark.parametrize("status", [MemoryJobStatus.QUEUED, MemoryJobStatus.RUNNING, MemoryJobStatus.FAILED, MemoryJobStatus.COMMITTED])
 def test_written_cards_stage_is_kept_through_retry_and_completion_states(status: MemoryJobStatus) -> None:
-    """"卡片已写完"可以跟着任务排回队列、再执行、判失败或完成；地址清单原样保留。"""
-
     job = _job(status, cards_written=True, changed_uris=(PREFERENCE_URI,), deleted_uris=(TOOL_URI,))
     assert job.cards_written
     assert job.changed_uris == (PREFERENCE_URI,)
@@ -253,10 +249,10 @@ def test_written_uris_require_the_written_stage() -> None:
 @pytest.mark.parametrize(
     "uris",
     [
-        (TOOL_URI, PREFERENCE_URI),  # 没排序
-        (PREFERENCE_URI, PREFERENCE_URI),  # 重复
-        ("habitus://preferences",),  # 目录不是卡片
-        ("viking://preferences/回答风格.md",),  # 不是 habitus:// 协议
+        (TOOL_URI, PREFERENCE_URI),
+        (PREFERENCE_URI, PREFERENCE_URI),
+        ("habitus://preferences",),
+        ("other://preferences/回答风格.md",),
     ],
 )
 def test_written_uris_must_be_sorted_unique_canonical_card_uris(uris: tuple[str, ...]) -> None:
@@ -324,8 +320,6 @@ def _bad_output_record(path: tuple[str | int, ...], bad: object) -> dict[str, An
 def test_memory_output_parser_rejects_wrong_types_from_disk(
     path: tuple[str | int, ...], bad: object, error: type[Exception], message: str
 ) -> None:
-    """磁盘读回的 Memory Consumer 输出字段类型错，在解码器构造值对象前就被拒（W16）。"""
-
     with pytest.raises(error, match=message):
         MemoryConversationOutput.from_dict(_bad_output_record(path, bad))
 
@@ -334,8 +328,6 @@ def test_memory_output_parser_rejects_wrong_types_from_disk(
 def test_memory_output_store_rejects_wrong_types_read_back_from_disk(
     tmp_path: Path, path: tuple[str | int, ...], bad: object, error: type[Exception], message: str
 ) -> None:
-    """类型错的输出文件经真实 ``MemoryConversationOutputStore.read`` 读回时被拒。"""
-
     store = MemoryConversationOutputStore(tmp_path, max_files_per_source=8, max_file_bytes=1 << 20)
     envelope, output = _memory_output()
     target = long_path(store._path(envelope.source_id, output.output_id))

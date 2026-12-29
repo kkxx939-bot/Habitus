@@ -1,16 +1,3 @@
-"""第二步甲"应当不变"的几条（预期表第 1 节 S1–S5）：改动前后都必须通过。
-
-- S1：会话 lane "描述这一轮"的提示词、输出形状、对提醒的回应逐字不变——按组合根装出的会话 lane 真跑一轮，钉住发给模型的
-  系统提示词、这一轮的材料与要求的输出形状（快照取自基线 ``9f23a13`` 加第一步未提交改动的工作区）。
-- S2：「非事件」的记录落树、下游（序列）不算。旧代码里「非事件」来自归约里的白天归类，新代码里来自选词答 ``none``——
-  替身两种都答，所以这一条两边都能走通。
-- S3：助手没答复也没调用的轮不出记录、不调模型。
-- S4：描述失败的轮写成「错误」、进重试堆。
-- S5（日历情境、封口、关系引擎的统计不变）随这几样删了（预测重做片 2b）。
-- S6（记忆主链）不另写测试：``tests/unit/memory``、``tests/unit/conversation``、``tests/unit/editor``、
-  ``tests/unit/retrieval``、``tests/integration`` 里的现有测试不动就过。
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -36,9 +23,6 @@ def canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
 
 
-# ── S1：描述这一轮逐字不变 ─────────────────────────────────────────────────────
-
-#: 基线上量出来的（改动后必须逐项相同）。封口那一组去掉日完成章摘要后在 4b3ab8d 上重量过一遍，与合并后的代码相同。
 DESCRIBE_SYSTEM_PROMPT_SHA = "eeabe7b2cdb43526039e0faba1939a97372eb38691de2784875e0244dc7e5c16"
 DESCRIBE_TURN_MATERIAL_SHA = "02e0d583ce4347d4ab8b141d9b3a140cfdbef4ab07be35f6eeb053672fc39bfd"
 DESCRIBE_SCHEMA_SHA = "56b151a5f58629c68b6fc106aa438c0cf286c929024d95084a41169b77e55deb"
@@ -73,9 +57,6 @@ def test_s1_the_prompt_version_and_the_reminder_answer_shape_are_unchanged() -> 
     assert sha(canonical(with_reminders)) == DESCRIBE_SCHEMA_WITH_REMINDERS_SHA
 
 
-# ── S2：「非事件」落树、下游不算 ────────────────────────────────────────────────
-
-
 def test_s2_a_not_event_record_lands_on_the_tree_and_the_series_skips_it(tmp_path: Path) -> None:
     site = Site(tmp_path)
     try:
@@ -88,9 +69,6 @@ def test_s2_a_not_event_record_lands_on_the_tree_and_the_series_skips_it(tmp_pat
         assert [item.reason for item in series.skipped] == [SkipReason.NOT_EVENT]
     finally:
         site.close()
-
-
-# ── S3：没答复的轮不出记录 ──────────────────────────────────────────────────────
 
 
 def test_s3_a_turn_without_reply_or_call_is_not_recorded_and_asks_no_model(tmp_path: Path) -> None:
@@ -107,9 +85,6 @@ def test_s3_a_turn_without_reply_or_call_is_not_recorded_and_asks_no_model(tmp_p
         assert site.session.tree.list_addresses(BehaviorKind.OCCURRENCE) == ()
     finally:
         site.close()
-
-
-# ── S4：描述失败写成「错误」进重试堆 ───────────────────────────────────────────
 
 
 def _failed_describe(tmp_path: Path, failure: object, cause: RetryCause) -> None:

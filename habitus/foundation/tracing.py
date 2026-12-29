@@ -1,9 +1,4 @@
-"""不绑定 OpenTelemetry SDK 的进程内 span：按调用链（``ContextVar``）挂父子，交给绑定的 ``TraceSink`` 落地。
-
-只在有人绑定了 sink（``open_trace``）的调用链里记；没绑定时 ``span`` 是空操作，照样给出一个可写的属性字典，调用方不用分支。
-span 的属性可以很细（每一步的输入、输出条数与关键读数）：它们只进 trace，不进指标标签。``asyncio.to_thread`` 会复制上下文，
-线程里开的 span 照样挂在发起它的 span 下面。
-"""
+"""不绑定 OpenTelemetry SDK 的进程内 span：按调用链（``ContextVar``）挂父子，交给绑定的 ``TraceSink`` 落地。"""
 
 from __future__ import annotations
 

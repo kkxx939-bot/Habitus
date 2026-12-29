@@ -1,9 +1,3 @@
-"""量空当与换代改由归约循环带动（裁定 121）：真实组合根 ``build_runtime``、能拨且每读一次往前走 1 微秒的钟，只调各支归约循环
-公开的 ``run_once``、公开入口与读盘。
-
-"不看换代"的场景都摆成"这一轮要是看了就一定会换"：昨天已定稿、今天没有完成标记、没有没归约的空判断。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -38,8 +32,6 @@ def world_of(tmp_path: Path, start: datetime, edit: Callable[[dict[str, Any]], N
 
 
 def evening(world: World, day: date = D, *, last: tuple[int, int] = (22, 0)) -> None:
-    """``day`` 晚上：21:00 第一次起来（写下记号）、21:05 说一轮，每 20 分钟一轮，最后一轮在 ``last``。"""
-
     world.round(at(day, 21))
     world.set_clock(at(day, 21, 7))
     world.turn("conv", at(day, 21, 5), "帮我写本周周报")
@@ -83,13 +75,8 @@ def failing_once(error: BaseException, real: Callable[..., Any], times: int = 1)
 
 
 def assert_would_generate(world: World, day: date) -> None:
-    """这一轮要是看了换代就一定会换：昨天已定稿、今天没有完成标记、没有开头早于今天的未归约空判断。"""
-
     assert day - timedelta(days=1) in closed(world)
     assert day.isoformat() not in world.marks("session")
-
-
-# ── 合盖过半夜 ──
 
 
 def test_closing_the_lid_over_midnight_lands_the_gap_seals_and_generates_in_one_round(tmp_path: Path) -> None:
@@ -115,7 +102,7 @@ def test_the_queue_sealing_first_does_not_stop_the_gap_landing_in_the_same_round
     try:
         evening(world)
         world.set_clock(at(D1, 7, 59))
-        asyncio.run(world.session.reduction_runner.run_once())  # 模型队列那条路的归约：D 先定稿
+        asyncio.run(world.session.reduction_runner.run_once())
         assert D in closed(world) and D1.isoformat() not in world.marks("session")
         world.round(at(D1, 8))
         (gap,) = unwatched(world)
@@ -128,8 +115,6 @@ def test_the_queue_sealing_first_does_not_stop_the_gap_landing_in_the_same_round
 
 
 def _blocker(world: World, available: datetime) -> BehaviorObservationEnvelope:
-    """一份只落了凭据的会话交付（不是「未观测」那一种）：没有回执，把封口视界钉在 ``available``。"""
-
     observer = session_observer("conv-blocker")
     store = world.session.observations
 
@@ -191,11 +176,10 @@ def test_a_gap_held_back_by_a_pinned_horizon_stops_the_generation_until_it_lands
         assert D in closed(world)
         envelope = _blocker(world, at(D1, 7, 59))
         world.round(at(D1, 8))
-        assert unwatched(world) == []  # 视界钉在 07:59，空白落不了树
-        assert D1.isoformat() not in world.marks("session")  # 第四条挡住：有开头早于今天的未归约空判断
+        assert unwatched(world) == []
+        assert D1.isoformat() not in world.marks("session")
         _finish_blocker(world, envelope, at(D1, 8, 1))
         world.round(at(D1, 8, 5))
-        # 挡住视界的那一份补完以后自己也是一段（07:59 那一刻的）空白；要看的是合盖那一段
         (gap,) = [span for span in unwatched(world) if near(span[0], at(D, 22))]
         assert near(gap[1], at(D1, 8))
         assert D1.isoformat() in world.marks("session")
@@ -203,9 +187,6 @@ def test_a_gap_held_back_by_a_pinned_horizon_stops_the_generation_until_it_lands
         assert any(near(start, at(D, 22)) for start in starts)
     finally:
         world.close()
-
-
-# ── 跨零点开着、几天没开机、进程重启 ──
 
 
 def test_staying_on_across_midnight_writes_no_gap_and_generates_at_the_first_round_from_one(tmp_path: Path) -> None:
@@ -231,12 +212,11 @@ def test_several_days_off_lands_one_gap_seals_every_day_and_generates_only_today
     world = world_of(tmp_path, at(before - timedelta(days=1), 21))
     try:
         world.use("session", WEEKLY, since=before - timedelta(days=30))
-        # D−1 那一代写下截止 D−2 的表；D 那一代写下截止 D−1 的表、算出 D−1 的提醒表：之后从 D 起接着补算
         evening(world, before - timedelta(days=1), last=(23, 40))
         world.rounds(at(before, 0), at(before, 1, 20), every=timedelta(minutes=20))
         evening(world, before, last=(23, 40))
         world.rounds(at(D, 0), at(D, 20), every=timedelta(minutes=20))
-        assert world.marks("session")[-1] == D.isoformat()  # 最后一代在 D：权重表截止 D−1
+        assert world.marks("session")[-1] == D.isoformat()
         back = D + timedelta(days=4)
         world.round(at(back, 9))
         gaps = unwatched(world)
@@ -247,7 +227,7 @@ def test_several_days_off_lands_one_gap_seals_every_day_and_generates_only_today
         for n in range(4):
             body = json.loads((gate / f"{(D + timedelta(days=n)).isoformat()}.json").read_text(encoding="utf-8"))
             assert body["table_through"] == before.isoformat()
-            assert body["previous"] == (D + timedelta(days=n - 1)).isoformat()  # 一份接一份
+            assert body["previous"] == (D + timedelta(days=n - 1)).isoformat()
     finally:
         world.close()
 
@@ -276,12 +256,9 @@ def test_a_restart_writes_the_time_it_was_down_and_does_not_generate_again(tmp_p
         report_before = report(world, D1)
         world.round(at(D1, 10, 5))
         assert calls == [1]
-        assert report(world, D1) == report_before  # 同一天只换一次：报告没被重写
+        assert report(world, D1) == report_before
     finally:
         world.close()
-
-
-# ── 第一次启动、短于容差、正好等于容差 ──
 
 
 def _write_mark(world: World, moment: datetime) -> None:
@@ -303,7 +280,7 @@ def test_the_first_start_writes_no_gap_and_leaves_a_mark(tmp_path: Path) -> None
     ("now", "written"),
     [
         (at(D, 10, 20), False),
-        (at(D, 10, 30), False),  # 正好等于容差：不写
+        (at(D, 10, 30), False),
         (at(D, 10, 30) + timedelta(microseconds=1), True),
     ],
 )
@@ -331,8 +308,6 @@ def test_a_clock_moved_back_a_little_writes_nothing_and_keeps_the_mark(tmp_path:
         world.close()
 
 
-# ── 空白写到一半出错 ──
-
 SEAMS = ("observations.put", "judgements.put_payload", "receipts.put", "coverage.record")
 
 
@@ -354,11 +329,10 @@ def test_a_gap_broken_half_way_is_completed_next_round_as_the_same_span(
         error = _break(world, monkeypatch, seam)
         world.round(at(D1, 8))
         loop = world.loop("session")
-        assert loop.last_error is error  # 这一轮结束以后还在
+        assert loop.last_error is error
         assert D1.isoformat() not in world.marks("session")
-        assert near(world.watched_until(), at(D, 22))  # 记号没动
+        assert near(world.watched_until(), at(D, 22))
         if seam in ("observations.put", "judgements.put_payload"):
-            # 这两个缝里没有半截的空判断挡着：看了就会换，没换是因为第 ① 步抛了错
             assert D in closed(world)
         world.round(at(D1, 8, 5))
         assert loop.last_error is None
@@ -370,7 +344,7 @@ def test_a_gap_broken_half_way_is_completed_next_round_as_the_same_span(
         assert any(near(start, at(D, 22)) for start in starts)
         world.rounds(at(D1, 21), at(D1, 21, 20), every=timedelta(minutes=20))
         world.rounds(at(D2, 1, 5), at(D2, 1, 5))
-        assert D1 in closed(world) and D2.isoformat() in world.marks("session")  # 视界没被钉住
+        assert D1 in closed(world) and D2.isoformat() in world.marks("session")
     finally:
         world.close()
 
@@ -438,9 +412,6 @@ def test_a_process_killed_half_way_and_restarted_in_another_zone_completes_the_s
         world.close()
 
 
-# ── 记号写不进去 ──
-
-
 def test_a_gap_written_but_the_mark_not_pushed_is_not_written_twice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     world = world_of(tmp_path, at(D, 21))
     try:
@@ -498,8 +469,6 @@ def test_a_round_that_takes_long_is_not_counted_as_unwatched(tmp_path: Path) -> 
     finally:
         world.close()
 
-
-# ── 记号文件坏了 ──
 
 GOOD = at(D, 22).isoformat()
 BAD_MARKS = {
@@ -572,12 +541,7 @@ def test_a_broken_mark_does_not_stop_completing_a_stored_half_gap(
         world.close()
 
 
-# ── 归约没成不挡换代；两支互不连累 ──
-
-
 def _midnight_without_generation(world: World) -> None:
-    """D 晚上一直开着到 D+1 01:00；01:00 先走一次模型队列那条路的归约把 D 定稿：这之后看一眼就会换。"""
-
     evening(world, last=(23, 40))
     world.rounds(at(D, 23, 50), at(D1, 0, 50), every=timedelta(minutes=10))
     world.set_clock(at(D1, 1))
@@ -613,9 +577,6 @@ def test_one_branch_failing_does_not_stop_the_other(tmp_path: Path, monkeypatch:
         assert D1.isoformat() in world.marks("session")
     finally:
         world.close()
-
-
-# ── 三种开法 ──
 
 
 def _behavior_only(raw: dict[str, Any]) -> None:

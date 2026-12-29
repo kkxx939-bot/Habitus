@@ -1,8 +1,4 @@
-"""提醒出口的单事实源与审计流水（裁定 133；全部方法在出口锁内调用）。
-
-- ``OpenOpportunity``：白天判交给出口的待锚定机会；``FeedbackLog``：``<foresight_root>/<lane>/feedback/<day>.jsonl``。
-- ``ClaimBook``：``claims/<request_id>.json`` 读写与两步提交（先写状态，再幂等补审计流水与"说了"流水），以及会话 lane 反馈口。
-"""
+"""提醒出口的单事实源与审计流水（全部方法在出口锁内调用）。"""
 
 from __future__ import annotations
 
@@ -325,8 +321,6 @@ class ClaimBook:
             except _IO_ERRORS as exc:
                 self.observe(ObservationStatus.FAILURE, "published", {"error": type(exc).__name__})
 
-    # ── 会话 lane 的反馈口 ────────────────────────────────────────────────
-
     def open_for(self, at: datetime, conversation: str) -> list[ClaimRecord]:
         """``at`` 那一刻这场会话里已经问出口、没过最晚时限、还没被关掉的提醒，按时限由近到远。"""
 
@@ -352,7 +346,7 @@ class ClaimBook:
     def accepted_in(
         self, calls: frozenset[str], at: datetime, conversation: str
     ) -> set[tuple[str, int, str, str | None, datetime | None]]:
-        """``calls`` 里已按固定选项答「正」（现在就做）的那几题（含真实提问时刻 ``asked_at``，裁定 69 修订）。"""
+        """``calls`` 里已按固定选项答「正」（现在就做）的那几题（含真实提问时刻 ``asked_at``）。"""
 
         return {
             (c, i, t, qid, asked)

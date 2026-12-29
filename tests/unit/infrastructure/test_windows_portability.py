@@ -1,9 +1,3 @@
-"""耐久写入层与"仅本人"权限工具的跨平台用例（阶段 3 Windows 原生）。
-
-两边都跑的用例守"普通路径没被弄坏"和极限路径（长路径、中文与空格用户名）；只在 Windows 上跑的用例守
-目录联接、``\\\\?\\`` 换算和 DACL；纯函数（SDDL 判定、别名判定）在每个平台都跑。
-"""
-
 from __future__ import annotations
 
 import os
@@ -61,8 +55,6 @@ windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows 专�
     ],
 )
 def test_windows_dacl_judgement_reads_the_real_acl(tmp_path: Path, dacl: str, private: bool) -> None:
-    """Windows：按二进制 ACE 与 SID 判定，空指针 DACL、条件 ACE、别的主体放权都判"放给了别人"，且从不抛错。"""
-
     assert sys.platform == "win32"
     from habitus.infrastructure.store.filesystem import windows_api
 
@@ -76,10 +68,10 @@ def test_windows_dacl_judgement_reads_the_real_acl(tmp_path: Path, dacl: str, pr
     ("mode", "attributes", "tag", "expected"),
     [
         (stat.S_IFLNK | 0o777, 0, 0, True),
-        (stat.S_IFDIR | 0o755, stat.FILE_ATTRIBUTE_REPARSE_POINT, 0xA0000003, True),  # 目录联接
-        (stat.S_IFDIR | 0o755, stat.FILE_ATTRIBUTE_REPARSE_POINT, 0xA000000C, True),  # 目录符号链接
-        (stat.S_IFREG | 0o644, stat.FILE_ATTRIBUTE_REPARSE_POINT, 0x9000001A, False),  # OneDrive 占位
-        (stat.S_IFREG | 0o644, stat.FILE_ATTRIBUTE_REPARSE_POINT, 0x80000013, False),  # 去重
+        (stat.S_IFDIR | 0o755, stat.FILE_ATTRIBUTE_REPARSE_POINT, 0xA0000003, True),
+        (stat.S_IFDIR | 0o755, stat.FILE_ATTRIBUTE_REPARSE_POINT, 0xA000000C, True),
+        (stat.S_IFREG | 0o644, stat.FILE_ATTRIBUTE_REPARSE_POINT, 0x9000001A, False),
+        (stat.S_IFREG | 0o644, stat.FILE_ATTRIBUTE_REPARSE_POINT, 0x80000013, False),
         (stat.S_IFDIR | 0o755, 0, 0, False),
     ],
 )
@@ -255,8 +247,6 @@ def test_replace_waits_out_a_briefly_open_reader_without_share_delete(tmp_path: 
 
 @windows_only
 def test_durable_reader_does_not_block_unlink(tmp_path: Path) -> None:
-    """耐久层自己的读句柄带 FILE_SHARE_DELETE：开着时写者照样能删。（覆盖式改名仍会被开着的句柄挡住，靠有界重试。）"""
-
     assert sys.platform == "win32"
     import os
 
@@ -287,8 +277,6 @@ def test_explicitly_restricted_files_and_directories_are_protected_from_inherita
 def test_a_volume_mount_ancestor_is_allowed_but_a_plain_junction_is_not(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """卷挂载到文件夹（企业 VDI）与目录联接同一标签：可信根的上级若是卷根就放行，普通联接照旧拒绝。"""
-
     import os
 
     real = tmp_path / "real"
@@ -327,21 +315,15 @@ def _metadata_is_unreadable(path: Path) -> bool:
 
 @pytest.mark.skipif(sys.platform != "win32" and os.geteuid() == 0, reason="POSIX 上 root 不受权限位限制")
 def test_alias_check_fails_closed_when_the_parent_cannot_be_read(tmp_path: Path) -> None:
-    """与 3.12/3.13 的 ``Path.is_symlink()`` 一样：路径不存在才算"不是别名"，看不了（权限不足）要上抛，不能当成放行
-    （3.14 起 pathlib 吞掉全部 OSError，这里有意不跟）。"""
-
     locked = tmp_path / "locked"
     locked.mkdir()
     child = locked / "child"
     child.mkdir()
     if sys.platform == "win32":
-        # Windows 人人有"跳过遍历检查"特权，只锁父目录时子项仍可直接查属性；子项自己也锁上才是"看不了"。
         deny_all_access(child)
     deny_all_access(locked)
     try:
         if not _metadata_is_unreadable(child):
-            # 前提造不出来：这台机器上当前账号对拒绝 ACE 视而不见（管理员带备份特权、或系统按名查元数据不走这条检查），
-            # 元数据照样读得到，is_path_alias 拿到的就是真实结果，没有"看不了还放行"可防
             pytest.skip("当前账号仍读得到被拒目录的元数据，造不出'看不了'的前提")
         with pytest.raises(PermissionError):
             is_path_alias(child)
@@ -354,11 +336,6 @@ def test_alias_check_fails_closed_when_the_parent_cannot_be_read(tmp_path: Path)
 def test_open_regular_file_for_read_never_uses_backup_semantics_and_classifies_winerror5(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """跨平台核验 windows_api._open_read_handle / open_regular_file_for_read 契约：
-    1. 首次打开与非代理重解析点重开均绝不传 FILE_FLAG_BACKUP_SEMANTICS（0x02000000），杜绝 SeBackupPrivilege 绕过空 DACL；
-    2. 仅首次打开报 WinError 5 时按 lstat 分类（别名优先于目录，lstat 失败/普通文件/云占位一律保留原 PermissionError 对象）；
-    3. WinError 32/33、_attribute_tag 及过滤器重开的 PermissionError 均不触发二次 lstat。"""
-
     import ctypes
     import errno
     import importlib.util
@@ -403,7 +380,6 @@ def test_open_regular_file_for_read_never_uses_backup_semantics_and_classifies_w
 
         assert not hasattr(api_mod, "_FILE_FLAG_BACKUP_SEMANTICS")
 
-        # 1. 首次打开与非名字代理云占位二次重开：记录 CreateFileW flags，绝不携带 0x02000000
         seen_flags: list[int] = []
         closed: list[int] = []
         next_handle = [100]
@@ -433,7 +409,6 @@ def test_open_regular_file_for_read_never_uses_backup_semantics_and_classifies_w
         ]
         assert all((f & 0x02000000) == 0 for f in seen_flags)
 
-        # 2. 首次打开 WinError 5 的 os.lstat 分类矩阵
         def _win_perm(winerror: int) -> PermissionError:
             err = PermissionError(errno.EACCES, f"winerror {winerror}", "\\\\?\\C:\\target")
             err.winerror = winerror  # type: ignore[attr-defined]
@@ -457,7 +432,6 @@ def test_open_regular_file_for_read_never_uses_backup_semantics_and_classifies_w
             st_reparse_tag=0xA000000C,
         )
 
-        # 2a. 普通文件、云占位、或 lstat 自身抛错：一律原样保留原 PermissionError 对象
         for lstat_behavior in (
             lambda _p: reg_meta,
             lambda _p: cloud_meta,
@@ -472,7 +446,6 @@ def test_open_regular_file_for_read_never_uses_backup_semantics_and_classifies_w
                 api_mod.open_regular_file_for_read("\\\\?\\C:\\target")
             assert caught.value is original
 
-        # 2b. 目录 -> IsADirectoryError(EISDIR)；联接/目录软链 -> OSError(ELOOP)（别名优先于目录）
         orig_dir = _win_perm(5)
         mp.setattr(api_mod, "_open_read_handle", lambda _p, *, follow: (_ for _ in ()).throw(orig_dir))
         mp.setattr(api_mod.os, "lstat", lambda _p: dir_meta)
@@ -488,7 +461,6 @@ def test_open_regular_file_for_read_never_uses_backup_semantics_and_classifies_w
                 api_mod.open_regular_file_for_read("\\\\?\\C:\\alias")
             assert alias_err.value.errno == errno.ELOOP and alias_err.value.__cause__ is orig_alias
 
-        # 3. WinError 32/33、_attribute_tag 或过滤器二次重开的 PermissionError 均绝不调用 lstat
         lstat_calls: list[str] = []
         mp.setattr(api_mod.os, "lstat", lambda p: (lstat_calls.append(str(p)), dir_meta)[1])
         for share_err_code in (32, 33):
@@ -522,11 +494,6 @@ def test_open_regular_file_for_read_never_uses_backup_semantics_and_classifies_w
 
 @windows_only
 def test_windows_open_regular_file_for_read_enforces_empty_dacl_and_rejects_dir_or_aliases(tmp_path: Path) -> None:
-    """真 Windows 回归：移除 FILE_FLAG_BACKUP_SEMANTICS 后，即便在管理员（SeBackupPrivilege）下：
-    1. 空 DACL（D:P）普通文件必须抛 PermissionError(winerror=5)，不再被备份特权绕过；
-    2. 普通目录抛 IsADirectoryError(EISDIR)，目录联接与存活/悬空文件软链抛 OSError(ELOOP)；
-    3. 只读属性普通文件仍可正常读取。"""
-
     assert sys.platform == "win32"
     import errno
 
@@ -549,7 +516,6 @@ def test_windows_open_regular_file_for_read_enforces_empty_dacl_and_rejects_dir_
     finally:
         restrict_file_to_owner(locked)
 
-    # 目录 -> IsADirectoryError(EISDIR) & read_regular_bytes 报 not a regular file
     leaf_dir = root / "as_dir"
     leaf_dir.mkdir()
     with pytest.raises(IsADirectoryError) as dir_err:
@@ -558,7 +524,6 @@ def test_windows_open_regular_file_for_read_enforces_empty_dacl_and_rejects_dir_
     with pytest.raises(DurablePathIntegrityError, match="not a regular file"):
         read_regular_bytes(leaf_dir, artifact_root=root, max_bytes=64)
 
-    # 目录联接 -> OSError(ELOOP)
     ext_dir = tmp_path / "ext_target"
     ext_dir.mkdir()
     junc = root / "as_junction"
@@ -567,7 +532,6 @@ def test_windows_open_regular_file_for_read_enforces_empty_dacl_and_rejects_dir_
         windows_api.open_regular_file_for_read(windows_api.extended_path(junc))
     assert junc_err.value.errno == errno.ELOOP
 
-    # 存活与悬空文件符号链接 -> OSError(ELOOP)
     ext_file = tmp_path / "ext.txt"
     ext_file.write_bytes(b"outside")
     alive_link = root / "alive_link.txt"
@@ -579,7 +543,6 @@ def test_windows_open_regular_file_for_read_enforces_empty_dacl_and_rejects_dir_
             windows_api.open_regular_file_for_read(windows_api.extended_path(link))
         assert link_err.value.errno == errno.ELOOP
 
-    # 只读属性文件仍可正常读取
     readonly = root / "readonly.txt"
     readonly.write_bytes(b"readonly-ok")
     os.chmod(readonly, stat.S_IREAD)

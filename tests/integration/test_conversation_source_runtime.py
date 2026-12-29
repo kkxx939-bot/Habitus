@@ -1,5 +1,3 @@
-"""Runtime 对 Conversation Source 恢复与双 Consumer 装配的集成验证。"""
-
 import asyncio
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -25,8 +23,6 @@ from tests.lock_store import ProcessLocalLockStore
 
 
 def only_envelope(runtime):
-    """这些用例只写过一份源：经生命周期账的标记找到它（信封存储不再提供全量列举）。"""
-
     conversation = runtime.components.conversation
     (directory,) = conversation.source_ledger.index.address_directories()
     (marker,) = conversation.source_ledger.index.markers_in(directory)
@@ -92,7 +88,6 @@ def test_runtime_start_recovers_durable_source_with_only_missing_outcomes(tmp_pa
             ConversationSourceConsumer.BEHAVIOR_SESSION,
         )
         assert memory_outcome is not None
-        # 这份配置没有启用行为侧：会话 lane 的消费者照样注册，把这份源落成"跳过"，不留回执。
         assert behavior_outcome is not None
         assert behavior_outcome.state is ConversationConsumerOutcomeState.SKIPPED
         assert behavior_outcome.skip_reason == "BEHAVIOR_DISABLED"
@@ -127,8 +122,6 @@ def _durable_source(conversation_id: str) -> ConversationSourceEnvelope:
 
 
 def test_a_broken_memory_source_degrades_only_its_address_at_startup(tmp_path: Path) -> None:
-    """裁定 60 第 6 条：一份 Memory 源恢复不成不再整体阻断启动；别的地址照常恢复，出事的那一份留给周期恢复按退避再试。"""
-
     async def scenario() -> None:
         providers = runtime_dependencies()
         runtime = build_runtime(
@@ -151,7 +144,6 @@ def test_a_broken_memory_source_degrades_only_its_address_at_startup(tmp_path: P
         conversation.sources.put(broken)
         conversation.sources.put(healthy)
 
-        # 释放与恢复认同一份"已补救"标记（L10.2：组合根原先没接，坏掉的 Behavior 永远挡住地址；裁定 67 第 5 条）
         assert conversation.source_releaser.salvage is conversation.source_recovery.salvage
 
         await runtime.start()
@@ -244,7 +236,6 @@ def test_runtime_memory_wait_can_remain_blocked_while_behavior_finishes(tmp_path
                 envelope,
                 ConversationSourceConsumer.BEHAVIOR_SESSION,
             ).state
-            # 这份配置没有启用行为侧，会话 lane 的终态是"跳过"；要验的是它不必等记忆那边。
             if state is ConversationConsumerDeliveryState.SKIPPED:
                 break
             await asyncio.sleep(0.01)
@@ -306,8 +297,6 @@ def test_runtime_close_timeout_is_explicit_and_does_not_cancel_behavior_consumer
 
 
 def test_a_corrupt_envelope_does_not_stop_the_runtime_from_starting(tmp_path: Path) -> None:
-    """一份信封读不出来：启动照常，别的地址照常恢复（L10.9；原先 ``Runtime.start`` 整体失败）。"""
-
     async def scenario() -> None:
         providers = runtime_dependencies()
         runtime = build_runtime(
@@ -334,8 +323,6 @@ def test_a_corrupt_envelope_does_not_stop_the_runtime_from_starting(tmp_path: Pa
 
 
 def test_an_envelope_over_the_read_bound_does_not_stop_the_runtime_from_starting(tmp_path: Path) -> None:
-    """读上限调低后有一份信封比它大：启动照常，别的地址照常恢复（裁定 60 第 6 条）。"""
-
     async def scenario() -> None:
         providers = runtime_dependencies()
         runtime = build_runtime(
@@ -364,8 +351,6 @@ def test_an_envelope_over_the_read_bound_does_not_stop_the_runtime_from_starting
 
 
 def test_a_failing_recovery_round_does_not_stop_the_runtime_from_starting(tmp_path: Path) -> None:
-    """整轮恢复本身出错（例如账读不了）也不挡启动：记一条失败事件，交给周期恢复再来（裁定 60 第 6 条）。"""
-
     async def scenario() -> None:
         providers = runtime_dependencies()
         runtime = build_runtime(

@@ -41,13 +41,7 @@ def _strip_win_ext(text: str) -> str:
 
 
 def is_windows_volume_mount(path: str | os.PathLike[str]) -> bool:
-    """判断 Windows 路径是否为卷挂载点（统一支持短路径、超长路径及 ``\\\\?\\`` 扩展路径）。
-
-    先对未带 ``\\\\?\\`` 的短路径尝试 ``os.path.ismount``（兼容已有调用与测试替身），再以带尾反斜杠的
-    扩展路径直调 ``ntpath._getvolumepathname``（绕开 CPython 3.12–3.14 ``ntpath.ismount`` 对 ``\\\\?\\``
-    提前返回 False、超长 ``ENAMETOOLONG`` 以及 ``Py_MAX(len(path), MAX_PATH)`` 缓冲区少 2 字节失败的缺陷）；
-    UNC 路径（含正斜杠形态）一律返回 ``False``。
-    """
+    r"""判断 Windows 路径是否为卷挂载点（统一支持短路径、超长路径及 ``\\?\`` 扩展路径）。"""
 
     if sys.platform != "win32":
         return False
@@ -135,13 +129,7 @@ def require_safe_artifact_path(
 
 
 def validate_authoritative_tree(root: str | Path, *, label: str) -> int:
-    """拒绝权威目录树中任何位置的目录别名。
-
-    被隔离的载荷属于事实记录，可能是未跟随目标而直接移动的符号链接。
-    隔离目录本身仍是权威目录，因此必须是真实目录。叶子产物仍由各自的
-    类型校验器负责；类型校验器可以区分权威证明和可丢弃的投影状态，
-    并修复后者。
-    """
+    """拒绝权威目录树中任何位置的目录别名。"""
 
     boundary = Path(root).expanduser().absolute()
     if not boundary.exists():

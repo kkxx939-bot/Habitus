@@ -1,5 +1,3 @@
-"""HTTP 错误码、状态映射、异常分类与重试建议契约。"""
-
 from types import SimpleNamespace
 from typing import cast
 
@@ -125,9 +123,6 @@ def test_lock_loss_and_runtime_unavailability_have_distinct_retry_semantics() ->
 
 
 def test_waiting_for_an_earlier_source_is_retryable_but_a_broken_one_is_not() -> None:
-    """「等前序」是有序 Consumer 的正常排队（裁定 60 第 6 条）：可重试、带 Retry-After，不再落进 ValueError 的 400；
-    前序已坏的照旧不可重试。"""
-
     pending = map_exception(
         ConversationOrderedPredecessorPendingError("earlier memory Source s-1 has no terminal Outcome")
     )

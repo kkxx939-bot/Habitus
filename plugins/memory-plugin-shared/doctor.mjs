@@ -87,12 +87,12 @@ async function serviceChecks(service, requiredProtocols) {
     ? `service ${capabilities.result?.service_version}`
     : `api=${capabilities.result?.api_version || "unavailable"}; missing_protocols=${gaps.missingProtocols.join(",")}; missing_features=${gaps.missingFeatures.join(",")} (service is too old; upgrade habitus-server)`;
   checks.push({ name: "capabilities", status: compatible ? "pass" : "fail", detail: compatibilityDetail });
-  // 提醒出口（裁定 64）不是必需特性：没有就只做 memory，这里报 warn 让人知道提醒接不接得上
+  // 提醒出口不是必需特性：没有就只做 memory，这里报 warn 让人知道提醒接不接得上
   const reminders = hasFeature(capabilities.result, REMINDERS_FEATURE);
   checks.push({
     name: "reminders",
     status: reminders ? "pass" : "warn",
-    // 服务只在预测层开着时公布 reminders_v1（裁定 80 第 1 条）：没有就是提醒没开，说清怎么开
+    // 服务只在预测层开着时公布 reminders_v1：没有就是提醒没开，说清怎么开
     detail: reminders
       ? `service claims reminders (${REMINDERS_FEATURE})`
       : `reminders are off: the service's prediction layer is not enabled (no ${REMINDERS_FEATURE}); memory only. `

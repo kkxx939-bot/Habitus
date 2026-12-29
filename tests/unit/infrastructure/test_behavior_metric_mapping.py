@@ -1,5 +1,3 @@
-"""行为管线的指标映射不许挂在已不存在的操作名上（词表重写时 ``kind_resolve`` 被删，指标静默归零过一次）。"""
-
 from __future__ import annotations
 
 from pathlib import Path

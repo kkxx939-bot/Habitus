@@ -1,9 +1,4 @@
-"""只有媒体、没有文字的工具结果：认形状、给描述与原载荷的大小和摘要值（不调用模型）。
-
-形状与插件出站剥媒体（``plugins/memory-plugin-shared/lib/media.mjs``）认的一致，两侧由共享 fixture
-``media-placeholder.json`` 守：适配器用它给消息算身份（经不经插件同一个 ``message_id``），保留策略用它把结果存成
-OMITTED（经不经插件同样的描述、大小与摘要值）。
-"""
+"""只有媒体、没有文字的工具结果：认形状、给描述与原载荷的大小和摘要值（不调用模型）。"""
 
 from __future__ import annotations
 
@@ -19,12 +14,7 @@ MEDIA_TYPES = frozenset({"image", "input_image", "image_url", "document", "file"
 
 @dataclass(frozen=True)
 class MediaOnlyDescription:
-    """只有媒体、没有文字的工具结果：描述文字与原载荷的字节数、sha256。
-
-    原载荷指转写里那段载荷文本本身（base64 文本或整条 ``data:`` URL）的 UTF-8 字节，与插件占位的
-    ``omitted_bytes`` / ``omitted_sha256`` 同一口径；多段时字节数相加，sha256 是各段 sha256（十六进制）按顺序
-    以换行连接后再取的 sha256。
-    """
+    """只有媒体、没有文字的工具结果：描述文字与原载荷的字节数、sha256。"""
 
     text: str
     original_size_bytes: int
@@ -32,10 +22,7 @@ class MediaOnlyDescription:
 
 
 def describe_media_only(content: object) -> MediaOnlyDescription | None:
-    """内容是只有媒体、没有文字的段列表时给出描述与原载荷大小、摘要，否则 None。
-
-    插件已把载荷换成占位（带 ``omitted_bytes`` 与 ``omitted_sha256``）时按占位记，与不经插件逐值相同。
-    """
+    """内容是只有媒体、没有文字的段列表时给出描述与原载荷大小、摘要，否则 None。"""
 
     if isinstance(content, str | bytes) or not isinstance(content, Sequence) or not content:
         return None

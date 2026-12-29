@@ -1,8 +1,4 @@
-"""chat 能力的向导 Profile：两种协议各一个不绑厂商的模板，外加一个 DeepSeek 预置。
-
-默认（``cloud_setup.default_cloud_selection``）用 OpenAI 兼容模板；模板里的 ``example.`` 模型名与地址是占位值，
-由 doctor 与启动前检查（``setup_placeholders``）报"还是占位值"，交互式向导逼用户填真实值。
-"""
+"""chat 能力的向导 Profile：两种协议各一个不绑厂商的模板，外加一个 DeepSeek 预置。"""
 
 from __future__ import annotations
 
@@ -32,9 +28,6 @@ def chat_adapter_registrations() -> tuple[AdapterProductRegistration, ...]:
 
 
 def _validate_anthropic_messages(config: HabitusConfig) -> None:
-    """doctor 的 adapter_configuration 与启动前检查走这里：协议做不到的设置（json_object、缺 max_output_tokens、
-    采样字段等）在组装运行时之前就报原因，规则与 Provider 构造时同一份。"""
-
     try:
         validate_messages_route(config.models.chat)
     except ModelConfigurationError as exc:
@@ -48,8 +41,6 @@ def chat_profiles() -> tuple[SetupProfile, ...]:
 
 
 def _deepseek_profile() -> SetupProfile:
-    """DeepSeek 预置：真实地址与模型名，只在交互式向导里可选，不是默认。"""
-
     return SetupProfile(
         "chat.deepseek",
         "chat",
@@ -78,8 +69,6 @@ def _deepseek_profile() -> SetupProfile:
 
 
 def _openai_compatible_profile() -> SetupProfile:
-    """OpenAI Chat Completions 协议的不绑厂商模板（发行默认）。"""
-
     return SetupProfile(
         "chat.openai_compatible.custom",
         "chat",
@@ -130,8 +119,6 @@ def _openai_compatible_profile() -> SetupProfile:
 
 
 def _anthropic_messages_profile() -> SetupProfile:
-    """Anthropic Messages 协议的不绑厂商模板；协议要求 max_tokens，所以 max_output_tokens 必填。"""
-
     return SetupProfile(
         "chat.anthropic_messages.custom",
         "chat",

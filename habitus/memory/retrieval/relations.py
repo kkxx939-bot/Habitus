@@ -71,8 +71,6 @@ class RelationExpander:
         scope_policy: ScopePolicy | None,
         on_recall_error: Callable[[BaseException], None] | None,
     ) -> dict[MemoryURI, list[MemoryStoredLink]]:
-        """按稳定关系身份顺序为每条直接命中挑选一跳关系，读到的邻居文档写入 ``neighbor_documents``。"""
-
         policy = scope_policy or ScopePolicy.unscoped()
         selected_relations: dict[MemoryURI, list[MemoryStoredLink]] = {memory.uri: [] for memory in memories}
         assigned_relations: set[tuple[str, str, str]] = set()
@@ -171,8 +169,6 @@ class RelationExpander:
         neighbor: MemoryDocument,
         relation: MemoryStoredLink,
     ) -> bool:
-        """另一边也记着这条关联；两边分开写、可能不一致（裁定 111），不一致的跳过。"""
-
         try:
             return is_reciprocal_relation(seed, neighbor, relation)
         except ValueError as exc:

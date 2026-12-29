@@ -1,5 +1,3 @@
-"""JSON Schema 核心校验器的关键字、类型和错误边界矩阵。"""
-
 from __future__ import annotations
 
 import math
@@ -14,8 +12,6 @@ from habitus.model_client.schema_validation import JSONSchemaValidationError, va
 
 @pytest.fixture
 def fallback_validator(monkeypatch: pytest.MonkeyPatch) -> None:
-    """强制执行无第三方依赖时必须保持一致的严格核心实现。"""
-
     original = schema_validation.importlib.import_module
 
     def missing_jsonschema(name: str):
@@ -475,7 +471,5 @@ def test_fallback_names_the_malformed_schema_keyword(
     value: object,
     message: str,
 ) -> None:
-    """Schema 里 bool 冒充数、浮点冒充长度、非字符串类型名都按原文字拒绝（W16：判定收进公共函数后行为不变）。"""
-
     with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         validate_json_schema(value, schema)

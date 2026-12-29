@@ -48,7 +48,7 @@ class WorkspaceEntryState(str, Enum):
 def canonicalize_workspace(
     raw_cwd: str | None, *, home: Path | None = None, resolve_git_root: bool = True
 ) -> str | None:
-    """规范工作区键（兼容行为层 D2-v2 既有口径）；不算工作区的给 None。"""
+    """规范工作区键（兼容行为层跨会话口径）；不算工作区的给 None。"""
 
     resolved, home_dir = _resolve_candidate(raw_cwd, home=home)
     if resolved is None or home_dir is None or _is_generic(resolved, home_dir):

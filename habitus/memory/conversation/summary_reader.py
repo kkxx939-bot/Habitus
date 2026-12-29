@@ -1,7 +1,4 @@
-"""读取各 Conversation 当前有效的 Summary 前沿，供检索按日期或关键词查找。
-
-Summary 文件是唯一真相源；这里只读，不建索引、不改生命周期。没有索引，一次查找要读全部当前有效的摘要。
-"""
+"""读取各 Conversation 当前有效的 Summary 前沿，供检索按日期或关键词查找。"""
 
 from __future__ import annotations
 

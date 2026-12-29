@@ -1,12 +1,4 @@
-"""换代的完成标记：``<scene_root>/generation/<日子>.json``，一天一份，原子写入。
-
-标记存在、读得出来就是"这一天的换代做完了"：同一代不再做（中途被杀的那一代没有标记，下一眼从头做）。标记坏了明确报错，
-不当"做过"（换代把它当没做、重做时整份重写；健康面报出）。内容只放健康面要看的东西：日子、完成时刻、各步的结局与原因、
-要人看的问题（这一代读到的输入是哪一代在每代报告里）。
-
-"这天处理了没有"（``finished``，三值）：有标记 True；晚于留存里第一个标记、没有标记 False；更早
-（或一个标记都没有）None——认不出，调用方各按各的保守口径。问到的那一天的标记要读出、校验，坏了抛错。
-"""
+"""换代的完成标记：``<scene_root>/generation/<日子>.json``，一天一份，原子写入。"""
 
 from __future__ import annotations
 
@@ -191,8 +183,6 @@ def decode_mark(raw: bytes, *, day: date) -> GenerationMark:
 
 
 def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    """JSON 对象里同一个键写了两次：不收（不让后一个悄悄盖掉前一个）。"""
-
     found: dict[str, object] = {}
     for key, value in pairs:
         if key in found:

@@ -91,12 +91,6 @@ class RuntimeHealthService:
         return RuntimeHealthReport(status, ready, datetime.now(UTC), tuple(checks), recall_ready)
 
     def _behavior_checks(self, runtime_state: str) -> list[RuntimeHealthCheck]:
-        """行为管线的健康面；non-critical：行为失败不阻断记忆主链。
-
-        未启用时如实报 disabled（healthy）；启用后暴露两支归约循环（量空当、归约、带动换代）的存活与最近错误——否则
-        "启动失败不阻断"+"循环异常只进 last_error"的组合等于死活无人知。
-        """
-
         behavior = self.components.behavior
         if behavior is None:
             return [RuntimeHealthCheck("behavior", RuntimeHealthStatus.HEALTHY, "disabled", critical=False)]
@@ -107,7 +101,7 @@ class RuntimeHealthService:
         for branch in behavior:
             pinned = branch.reduction_runner.pinned
             if pinned:
-                # 封口视界被哪几份观测钉住：比它晚的观测已被回执覆盖、它没有（裁定 94）——那天及以后定不了稿；逐份列出
+                # 封口视界被哪几份观测钉住：比它晚的观测已被回执覆盖、它没有——那天及以后定不了稿；逐份列出
                 checks.append(
                     RuntimeHealthCheck(
                         f"behavior_seal_horizon_{branch.lane.value}",
@@ -122,11 +116,6 @@ class RuntimeHealthService:
         return checks
 
     def _generation_checks(self, runtime_state: str) -> list[RuntimeHealthCheck]:
-        """换代的健康面；同样 non-critical。换代不做不会让任何请求出错——它只是让语义树停在昨天，而这恰恰是最难自己发现的故障。
-        两支各一条管线（裁定 42）：下面每一项按支各报一份、名字带支（``generation_physical``……）。
-        换代没有自己的循环（这一支的归约循环每一轮看一眼，循环存活在 ``behavior_reduction_worker_<支>``）；
-        这里报：那一眼出了错、今天没有这一代、走了退路的步、卡住的那一天、日期回退、完成标记读不了、这一支模型队列要人看的。"""
-
         pipelines = self.components.pipelines
         if not pipelines:
             return [RuntimeHealthCheck("generation", RuntimeHealthStatus.HEALTHY, "disabled", critical=False)]
@@ -140,8 +129,6 @@ class RuntimeHealthService:
 
     @staticmethod
     def _worker_checks(runtime_state: str, workers: tuple[tuple[str, ResidentWorker], ...]) -> list[RuntimeHealthCheck]:
-        """一组常驻循环的存活面：出过错报 degraded，该转不转报 unhealthy。"""
-
         checks: list[RuntimeHealthCheck] = []
         for name, worker in workers:
             if worker.last_error is not None:
@@ -202,8 +189,6 @@ class RuntimeHealthService:
         return RuntimeHealthCheck("lifecycle_worker", RuntimeHealthStatus.HEALTHY, worker.state.value, critical=False)
 
     def _lifecycle_capacity_check(self) -> RuntimeHealthCheck:
-        """只读各参与者上一轮落盘的容量快照，不自己扫存储；到告警线报 degraded（不影响就绪）。"""
-
         store = self.components.workflow.lifecycle_worker.capacity
         if store is None:
             return RuntimeHealthCheck(
@@ -281,7 +266,7 @@ class RuntimeHealthService:
             self.components.infrastructure.observability.set_gauge("memory_queue_waiting_for_model", 0)
             return RuntimeHealthCheck("memory_queue", RuntimeHealthStatus.HEALTHY, "empty")
         if job.waiting_for_model:
-            assert job.next_attempt_at is not None  # 模型此刻用不了：等它恢复，原因看 model_* 那几项（裁定 108）
+            assert job.next_attempt_at is not None  # 模型此刻用不了：等它恢复，原因看 model_* 那几项
             self.components.infrastructure.observability.set_gauge("memory_queue_waiting_for_model", 1)
             return RuntimeHealthCheck(
                 "memory_queue",
@@ -375,8 +360,6 @@ def timezone_checks(zone: ZoneInfo, system: datetime) -> list[RuntimeHealthCheck
 
 
 def _system_zone_name(moment: datetime) -> str:
-    """系统时区的名字：能拿到 IANA 名（tzlocal）就用它，拿不到用系统给的缩写。"""
-
     try:
         from tzlocal import get_localzone_name
 
@@ -387,13 +370,6 @@ def _system_zone_name(moment: datetime) -> str:
 
 
 def _generation_state_checks(worker: GenerationRunner) -> list[RuntimeHealthCheck]:
-    """换代要人看的（都是 non-critical）：
-
-    - ``generation``：最近一次做的那一代没写成（必须成的那一步没成），今天没有这一代，带下一次重试的时刻；
-    - ``generation_fallbacks``：最近一次写成的那一代走了退路（完成标记里结局是 ``degraded`` 的步），逐步列出；
-    - ``generation_errors``：重试收尾之后仍保持「错误·看不到」的（我们自己处理不了的、内容安全拦下的、格式不合再试仍不合的）；
-    - ``generation_stuck``：最近一眼看到定稿日不连续（有判断封不了口），报卡住的那一天，下一眼连续了就消；最新的完成标记读不了也报（那一眼抛了见 ``_look_checks``，日期回退见 ``_rewound_checks``）。"""
-
     checks: list[RuntimeHealthCheck] = []
     result = worker.last_result
     if result is not None and not result.complete and result.held is None:
@@ -449,16 +425,11 @@ def _generation_state_checks(worker: GenerationRunner) -> list[RuntimeHealthChec
 
 
 def _queue_loop(components: RuntimeComponents) -> tuple[tuple[str, ResidentWorker], ...]:
-    """随换代一起有的模型队列循环（两支共用）。它停住不会让任何请求出错——只是出错重试、记同步到的版本一直欠着。所以循环存活
-    要上健康面。"""
-
     queues = components.model_queue
     return (("model_queue_worker", queues),) if queues is not None else ()
 
 
 def _model_queue_checks(queue: ModelQueue) -> list[RuntimeHealthCheck]:
-    """一支的模型队列要人看的（``runtime.model_queue_health``；都是 non-critical，清完、恢复后各项自己消掉）。"""
-
     return [
         RuntimeHealthCheck(name, RuntimeHealthStatus.DEGRADED, detail[:500], critical=False)
         for name, detail in queue_problems(queue.state, queue.settings, datetime.now(UTC))
@@ -466,15 +437,11 @@ def _model_queue_checks(queue: ModelQueue) -> list[RuntimeHealthCheck]:
 
 
 def _branch_named(checks: list[RuntimeHealthCheck], lane: str) -> list[RuntimeHealthCheck]:
-    """一支的检查项名字带上支（``generation_stuck`` → ``generation_stuck_physical``）；已经带着的不再加。"""
-
     suffix = f"_{lane}"
     return [check if check.name.endswith(suffix) else replace(check, name=check.name + suffix) for check in checks]
 
 
 def _look_checks(worker: GenerationRunner) -> list[RuntimeHealthCheck]:
-    """``generation_look``：看要不要换代的那一眼抛了；下一轮那一眼顺利，这一项自己消掉。"""
-
     if worker.look_error is None:
         return []
     detail = f"last_error:{type(worker.look_error).__name__}"
@@ -482,8 +449,6 @@ def _look_checks(worker: GenerationRunner) -> list[RuntimeHealthCheck]:
 
 
 def _rewound_checks(worker: GenerationRunner) -> list[RuntimeHealthCheck]:
-    """``generation_rewound``：当地日期回到了已换代的日子之前（往西改了时区），日期追上之前不换代；追上后这一项自己消掉。"""
-
     if worker.rewound is None:
         return []
     today, latest = worker.rewound

@@ -1,5 +1,3 @@
-"""Chat 运行层、重试和真实协议 Adapter 测试。"""
-
 import json
 from dataclasses import dataclass
 
@@ -151,9 +149,7 @@ class StatusError(RuntimeError):
         (StatusError(429, "too many", 2.0), ModelRateLimitError),
         (StatusError(503, "offline"), ModelServiceError),
         (TimeoutError("timeout"), ModelTransportError),
-        # DeepSeek 余额不足：402 + "Insufficient Balance"，是额度问题、不是答坏了（裁定 80 问题 2）
         (StatusError(402, "Insufficient Balance"), ModelQuotaError),
-        # 报错文字不参与归类（裁定 108）：认不出的就是认不出
         (RuntimeError("Insufficient Balance"), ModelUnknownError),
     ],
 )
@@ -165,7 +161,7 @@ def test_retry_delay_honors_bounded_retry_after_and_deterministic_jitter() -> No
     routed = route("openai_compatible_chat", retry_base_delay_seconds=1, retry_max_delay_seconds=10)
     failures = CallFailureConfig(rate_limit_retry_base_delay_seconds=5, rate_limit_retry_max_delay_seconds=50)
     limited = ModelRateLimitError("limited", retry_after_seconds=100)
-    assert retry_delay(0, route=routed, failures=failures, error=limited) == 50  # 限流按限流的封顶
+    assert retry_delay(0, route=routed, failures=failures, error=limited) == 50
     one = lambda low, high: 1.0  # noqa: E731
     assert retry_delay(1, route=routed, failures=failures, error=ModelRateLimitError("x"), uniform=one) == 10
     assert retry_delay(2, route=routed, failures=failures, error=ModelTransportError("temporary"), uniform=one) == 4

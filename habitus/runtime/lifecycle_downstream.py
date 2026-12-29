@@ -17,7 +17,7 @@ def downstream_participants(
     *,
     source_retries: RetryLedger,
 ) -> tuple[LifecycleParticipant, ...]:
-    """行为侧一个；最后是重试账与重试的堆的统一回收（裁定 67）。"""
+    """行为侧一个；最后是重试账与重试的堆的统一回收。"""
 
     participants: list[LifecycleParticipant] = []
     if behavior is not None:

@@ -171,13 +171,6 @@ class MemoryExtractionLoop:
         response: StructuredResponse[MemoryCandidateBatch],
         notes: tuple[str, ...],
     ) -> MemoryCandidateBatch:
-        """把要改的条目与原因发回模型改一次（照 OpenViking ``extract_loop.py`` 的修补轮）：来源校验不过的，和写到
-        已有旧卡片却没读过的地址的（那张旧卡片已补进请求）。
-
-        修补轮走同一个结构化客户端与同一份输入预算；请求放不下、或答复用完结构纠错仍不合格时，退回第一次的
-        答复，由调用方只剔除不合格的条目。
-        """
-
         listing = "\n".join(f"- {note}" for note in notes)
         repair = replace(
             request,
@@ -216,13 +209,6 @@ class MemoryExtractionLoop:
         turn_context: MemoryTurnContext | None,
         active_workspace: str | None = None,
     ) -> bool:
-        """轮次用完后只问一次结束决策，返回检索是否在轮次上限处结束。
-
-        这一轮不执行任何工具，候选生成只用已读到的旧记忆：判定不足、或答复用完结构纠错
-        仍不合格，都不让 Job 失败，只记为在上限处结束。搜索与读取本身的失败发生在前面的
-        动作轮，照常明确失败。
-        """
-
         try:
             response = await self._complete_model(
                 self._retrieval_request(
@@ -266,8 +252,6 @@ class MemoryExtractionLoop:
         )
 
     def _material_fits(self, segment: ConversationSegment, turn_context: MemoryTurnContext | None) -> bool:
-        """不带旧记忆与名字清单的两种请求是否都放得进留给对话与提示词的那部分预算。"""
-
         budget = self.config.max_input_tokens - self.config.max_old_memory_tokens - self.config.max_listing_tokens
         try:
             retrieval = self.prompt_builder.retrieval_request(
@@ -349,8 +333,6 @@ def _fit_initial_context(
     segment: ConversationSegment,
     initial: MemoryRelatedContext,
 ) -> MemoryRelatedContext:
-    """完整保留档案与本段工具卡片；放不下明确失败。"""
-
     by_identity = {snapshot.identity: snapshot for snapshot in initial.snapshots.snapshots}
     essential = {str(MemoryURI.from_address(MemoryAddress.profile()))}
     for message in segment.messages:
@@ -410,8 +392,6 @@ async def _candidate_batch(
     *,
     active_workspace: str | None = None,
 ) -> tuple[MemoryCandidateBatch, tuple[MemoryCandidateViolation, ...]]:
-    """生成候选；来源校验不过的、工作区越界的、写到已有旧卡片却没读过的地址的，一起交回修补轮改一次，仍不合格的只剔掉那几条。"""
-
     request = loop.prompt_builder.candidate_request(
         segment, context, turn_context=turn_context, active_workspace=active_workspace
     )

@@ -1,5 +1,3 @@
-"""锁行的退出：只在空闲时删；删后重新加锁拿到新 token，旧 token 不会被误认。"""
-
 from __future__ import annotations
 
 import time

@@ -1,5 +1,3 @@
-"""Conversation 原文进入不可变 History 并生成全局有序 Job 的主链测试。"""
-
 from datetime import date
 from pathlib import Path
 
@@ -288,7 +286,6 @@ def test_after_turn_activates_staged_job_whose_history_was_published_before_its_
 
 
 def _exhaust_a_staged_job(journal: ConversationMessageJournal, jobs: MemoryJobStore, enqueuer, address) -> None:  # type: ignore[no-untyped-def]
-    """封存 0–1 时 history 发布报磁盘满：Job 1 停在 STAGED；之后每次补完都失败，重试用尽成 FAILED（从没被认领过）。"""
 
     publish = journal._publish_seal
 
@@ -309,9 +306,6 @@ def _exhaust_a_staged_job(journal: ConversationMessageJournal, jobs: MemoryJobSt
 
 
 def test_a_staged_job_that_exhausted_its_retries_is_not_bypassed_by_a_new_boundary(tmp_path: Path) -> None:
-    """重试用尽的 STAGED Job 等人工处置时，他又说了一轮：前台先按它原来的边界发布 history（Job 照旧 FAILED、不激活），
-    新边界接在后面；人工 ``retry_failed`` 之后补完读回那份 history、对上了就激活（U15）。"""
-
     from habitus.memory.workflow.recovery import MemoryStagedJobRecovery
 
     journal, jobs, enqueuer = build_chain(tmp_path)
@@ -331,7 +325,6 @@ def test_a_staged_job_that_exhausted_its_retries_is_not_bypassed_by_a_new_bounda
     assert tuple((job.memory_sequence, job.segment_id, job.status) for job in result.jobs) == (
         (2, "000000000002-000000000003", MemoryJobStatus.QUEUED),
     )
-    # FAILED 是终态、不挡后面（阶段 3）：它不再是"最早未完成"，从失败清单里取
     (failed,) = jobs.failed()
     assert (failed.memory_sequence, failed.status) == (1, MemoryJobStatus.FAILED)
 
@@ -347,8 +340,6 @@ def test_a_staged_job_that_exhausted_its_retries_is_not_bypassed_by_a_new_bounda
 def test_a_retried_staged_job_whose_history_is_behind_newer_segments_is_activated_by_the_foreground(
     tmp_path: Path,
 ) -> None:
-    """人工重试之后、Worker 补完之前前台又要封存：那份 STAGED Job 的 history 早已发布、后面还有新段，前台读回核对后激活。"""
-
     journal, jobs, enqueuer = build_chain(tmp_path)
     address = ConversationAddress("conversation-1", date(2026, 7, 1))
     journal.append(

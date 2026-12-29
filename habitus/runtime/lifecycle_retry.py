@@ -1,7 +1,4 @@
-"""组合根里建重试账的一处：退避与次数上限只从 ``config.lifecycle.retry`` 来，各层不各自拼。
-
-``deterministic`` 是这本账在 ``DeterministicFailure`` 之外还要当"第一次就放弃"的异常（例如调模型的那几本账给
-``model_client.MODEL_DETERMINISTIC``）。"""
+"""组合根里建重试账的一处：退避与次数上限只从 ``config.lifecycle.retry`` 来，各层不各自拼。"""
 
 from __future__ import annotations
 

@@ -44,11 +44,7 @@ from habitus.runtime.workflow_assembly import build_lifecycle, build_memory_work
 
 
 def validate_domain_configs(config: HabitusConfig) -> None:
-    """覆盖项的值域只由领域配置校验（配置层只查类型、不 import 领域）：把写了的覆盖项构造成领域配置走一遍。
-
-    不论那一侧开没开都构造：写错的值以带配置键的 ``ConfigError`` 拒，不被静默收下、也不拖到运行中才炸。
-    ``build_runtime`` 开头、本地服务的 doctor 与 init 读完配置都调它。
-    """
+    """覆盖项的值域只由领域配置校验（配置层只查类型、不 import 领域）：把写了的覆盖项构造成领域配置走一遍。"""
 
     behavior_domain_configs(config.behavior)
 
@@ -104,12 +100,6 @@ def build_runtime(
 def _behavior_and_outlet(
     config: HabitusConfig, shared: AssemblyShared, stores: SourceStores
 ) -> tuple[DayTypeCalendar | None, ReminderOutlet | None, BehaviorBranches | None]:
-    """当地日历、两支的词表状态、提醒出口、行为侧两支，按这个先后造（行为侧关着时都没有）。
-
-    当地日历只建一份：会话一支"这一轮记下来了"的口、两支的语义树与换代读同一个对象，换代开头重读放假数据时一起换。提醒出口
-    全进程只造一个（预测层开着才造），要两支的词表状态取类名，所以词表状态和出口都在行为侧之前造、经构造器交下去；行为侧要先于
-    会话源的交付组装：会话 lane 是会话源的一个消费者，写的是行为侧的判断存储。"""
-
     calendar = local_calendar(config) if config.behavior.enabled else None
     kind_stores = vocabulary_stores(config, shared.path_lock.lock_store)
     outlet = (
@@ -196,8 +186,6 @@ def _foundation(
 
 
 def _builtin_provider_factory() -> ProviderFactory:
-    """延迟导入可选 HTTP 依赖，并只注册当前内置协议适配器。"""
-
     from habitus.model_client.adapters import register_builtin_adapters
 
     providers = ProviderFactory()
@@ -206,8 +194,6 @@ def _builtin_provider_factory() -> ProviderFactory:
 
 
 def _chat_client(providers: ProviderFactory, config: HabitusConfig, observer: Observer) -> ChatClient:
-    """对话能力的客户端，带自己的熔断，用 ``models.call_failures`` 这组数（裁定 108）。"""
-
     models = config.models
     return providers.create_chat_client(
         models.chat,

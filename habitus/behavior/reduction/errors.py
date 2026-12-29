@@ -8,11 +8,7 @@ class BehaviorReductionError(RuntimeError):
 
 
 class BehaviorReductionBusyError(TimeoutError):
-    """sweep 锁被另一持有者占用；这是多实例场景的正常让路，不是故障。
-
-    单独成类是为了让调用方（Worker 节拍）把"锁忙跳拍"与真正的 TimeoutError
-    （租约续期失败、文档锁竞争等）区分开——后者必须记录，前者只是让路。
-    """
+    """sweep 锁被另一持有者占用；这是多实例场景的正常让路，不是故障。"""
 
 
 __all__ = ["BehaviorReductionBusyError", "BehaviorReductionError"]

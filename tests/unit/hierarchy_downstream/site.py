@@ -1,11 +1,3 @@
-"""第二步丙一（下游认上下级、停用后不说；上下级分工按裁定 105）测试共用的现场。
-
-一份真实的盘：真实行为树（记录直接发布进去，``kind_token`` 用会话初始词表的编号）、真实词表状态（``BehaviorKindStore``，在用与
-自己长的节点直接写进状态）、组合根装的语义树（``runtime.scene.build_scene_step``）。时钟由现场拨。
-
-断言只落在这些口子与盘上：换代的语义树一步写下的概念集与交出的复现。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -27,15 +19,15 @@ from tests.series_helpers import read_series
 from tests.unit.runtime.concept_layer_site import SUBJECT, example_mapping
 from tests.unit.scene.fixtures import CST, Site, publish
 
-WRITE_DOC = "s-k0001"  # 写文档（第 1 层）
-WEEKLY = "s-k0002"  # 写周报（第 2 层，写文档的下级）
-SUMMARY = "s-k0003"  # 写总结（第 2 层，写文档的下级）
-PLAN = "s-k0004"  # 写方案（第 2 层，写周报的兄弟）
-ABSTRACT = "s-k0019"  # 写摘要（第 1 层，没有下级）
-MAIL = "s-k0043"  # 看邮件（第 1 层，没有下级）
-REPLY = "s-k0046"  # 回邮件（第 1 层，没有下级）
-QUERY = "s-k0098"  # 查数据（第 1 层，另一个领域）
-ACCOUNT = "s-k0192"  # 记账（第 1 层，没有下级）
+WRITE_DOC = "s-k0001"
+WEEKLY = "s-k0002"
+SUMMARY = "s-k0003"
+PLAN = "s-k0004"
+ABSTRACT = "s-k0019"
+MAIL = "s-k0043"
+REPLY = "s-k0046"
+QUERY = "s-k0098"
+ACCOUNT = "s-k0192"
 NAMES = {
     WRITE_DOC: "写文档",
     WEEKLY: "写周报",
@@ -64,8 +56,6 @@ def workdays(start: date, count: int) -> list[date]:
 
 
 class World:
-    """一份盘：行为树、词表状态、语义树（组合根装）、预测层（组合根装，用到才建）、可拨的时钟与定稿日。"""
-
     def __init__(self, root: Path, *, edit: Callable[[dict[str, Any]], None] | None = None) -> None:
         self.root = root
         self.clock_at = at(date(2026, 4, 1), 1)
@@ -96,20 +86,16 @@ class World:
         self.scene: SceneStep = run
         self.closed: list[date] = []
 
-    # ── 时钟 ──
     def clock(self) -> datetime:
         return self.clock_at
 
     def set_clock(self, moment: datetime) -> None:
         self.clock_at = moment
 
-    # ── 词表 ──
     def vocabulary(self) -> Vocabulary:
         return self.store.read()
 
     def use(self, *tokens: str, since: date = date(2026, 3, 1)) -> None:
-        """这几个编号在用（其余在用的照旧）。"""
-
         def change(current: Vocabulary) -> Vocabulary:
             active = dict(current.active)
             active.update({ClassId.parse(token): since for token in tokens})
@@ -118,8 +104,6 @@ class World:
         self.store.update(change)
 
     def stop_using(self, *tokens: str) -> None:
-        """这几个编号退出在用（记退出那天）。"""
-
         drop = {ClassId.parse(token) for token in tokens}
 
         def change(current: Vocabulary) -> Vocabulary:
@@ -130,8 +114,6 @@ class World:
         self.store.update(change)
 
     def grow(self, parent: str, name: str, *, written: datetime | None = None) -> str:
-        """在 ``parent`` 下面写一个自己长的节点（候选，不在用），返回它的编号。"""
-
         made: list[str] = []
 
         def change(current: Vocabulary) -> Vocabulary:
@@ -153,8 +135,6 @@ class World:
         return made[-1]
 
     def descendants(self, token: str) -> set[str]:
-        """词表里挂在 ``token`` 下面、活着的全部节点（下级的下级也算）。"""
-
         vocabulary = self.vocabulary()
         found: set[str] = set()
         pending = [ClassId.parse(token)]
@@ -164,10 +144,7 @@ class World:
                 pending.append(child.id)
         return found
 
-    # ── 记录 ──
     def record(self, token: str, moment: datetime, *, lasts: int = 10, **fields: Any) -> str:
-        """发布一条挂在 ``token`` 上的记录，返回它的 URI。"""
-
         return publish(
             self.tree,
             moment.date(),
@@ -179,10 +156,7 @@ class World:
             **fields,
         )
 
-    # ── 换代的语义树一步 ──
     def generate(self, through: date) -> SceneStepReport:
-        """换代的语义树一步，序列截止到 ``through``（``through`` 之前的日子已封口），此刻是 ``through`` 的 01:00。"""
-
         self.set_clock(at(through, 1))
         return asyncio.run(
             self.scene.generate(

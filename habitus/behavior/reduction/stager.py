@@ -1,8 +1,4 @@
-"""stage：本轮全部文档在此物化定格——命名与撞车消歧、空白段合并、干跑校验、检查点字节上界缩批。
-
-全部易漂移输入（归类结果、是否被提醒过、时间戳）都在这里定成最终 payload；之后 runner 只做确定性落盘。
-归类本身（写入层唯一的 LLM 触点）由 runner 先算好交进来。
-"""
+"""stage：本轮全部文档在此物化定格——命名与撞车消歧、空白段合并、干跑校验、检查点字节上界缩批。"""
 
 from __future__ import annotations
 
@@ -36,7 +32,7 @@ from habitus.foundation.integrity import canonical_digest
 from habitus.infrastructure.store.contracts.path_lock import LeaseGuard
 from habitus.infrastructure.tree.metadata import DocumentMetadata
 
-#: stage 里出了错误的一条：判断、原因、进重试堆的原因（定重试试不试，裁定 94）。
+#: stage 里出了错误的一条：判断、原因、进重试堆的原因（定重试试不试）。
 Failed = tuple[ReducibleJudgement, str, RetryCause]
 _TRUNCATED_HEAD = 20
 _TRUNCATED_TAIL = 5
@@ -58,8 +54,6 @@ class StagedBatch:
 
 @dataclass
 class _Naming:
-    """命名阶段的产物：地址、payload、跳过的链、出了错误的判断。"""
-
     uris: dict[int, str]
     payloads: dict[int, dict[str, Any]]
     skipped: set[int]
@@ -177,8 +171,6 @@ class ReductionStager:
         return documents, tuple(dropped), tuple(failed)
 
     def _addresses_on_tree(self, days: set[date]) -> set[str]:
-        """本批涉及的那些天，树上已有的全部 occurrence 与 gap 地址（每天每类只枚举一次目录）。"""
-
         found: set[str] = set()
         for day in sorted(days):
             for kind in (BehaviorKind.OCCURRENCE, BehaviorKind.GAP):
@@ -212,12 +204,6 @@ def _name_occurrences(
     dropped: list[str],
     guard: LeaseGuard | None,
 ) -> _Naming:
-    """撞车消歧：按 (evidence_ready_at, 身份) 定序，后序加确定性序号后缀，原始名照存语义面。
-
-    先物化再占位：payload 物化失败（坏名字、basis 引用已丢观测）的只跳过、不占地址，否则它占了基名，幸存者却带着
-    -2/original_name 落盘，被序列当"已知重复"整条跳过。占用集合 = 账本地址 ∪ 树上已存在的地址（账本按窗口过期，树不会）∪ 本批。
-    """
-
     naming = _Naming({}, {}, set(), [])
     for position, (index, record) in enumerate(
         sorted(ready, key=lambda pair: (pair[1].evidence_ready_at, pair[1].judgement_id))
@@ -247,14 +233,12 @@ def _name_occurrences(
 
 
 def _set_aside(record: ReducibleJudgement, stamps: KindStamps, failed: list[Failed], dropped: list[str]) -> None:
-    """选词没给出 token 的链：换成「错误」、进重试堆。"""
-
     if record.kind_token is None and record_material(record, max_steps=0) is None:
-        # 没有可给归类看的内容：我们自己处理不了，换成「错误」、进重试堆但不白试（裁定 67、94）
+        # 没有可给归类看的内容：我们自己处理不了，换成「错误」、进重试堆但不白试
         failed.append((record, "behavior name is not addressable", RetryCause.DETERMINISTIC))
         dropped.append(f"chain {record.chain_digest} isolated: behavior name is not addressable")
     else:
-        # 有内容、选词这一轮没给出结论：不拖住那天，换成「错误」、放一边（裁定 94）。
+        # 有内容、选词这一轮没给出结论：不拖住那天，换成「错误」、放一边。
         # 进堆的原因按错误分类定（``kinds_step.SET_ASIDE``）：模型整个用不了的重试时放回去再归一次，内容安全与
         # 输入超长不重试，bug 当场报
         failure = stamps.set_aside.get(record.chain_digest, CallFailure.BUG)
@@ -271,8 +255,6 @@ def _materialize(
     lane: str,
     reminded: bool,
 ) -> tuple[str, dict[str, Any]]:
-    """先以基名物化一次（坏名字、死引用在这里抛），再挑第一个没被占的后缀地址物化最终 payload。"""
-
     base = str(record.behavior)
     # TODO(BHV-PROMPTED-BY-001): 融合还不认"宿主助手先通知了他"，这里只传系统提醒（reminded → system）。
     occurrence_payload(
@@ -302,10 +284,6 @@ def _materialize(
 def _gap_documents(
     ready_gaps: tuple[ReducibleJudgement, ...], occupied: set[str], staged_at: str, dropped: list[str], *, lane: str
 ) -> list[dict[str, Any]]:
-    """gap 先落。gap 地址的叶名是枚举类型、无法加后缀：批内同一微秒同偏移起点的空白机械合并成
-    一个节点（溯源并集、终点取最大）；撞上账本里既有空白时，本段记账指向既有节点：
-    空白事实已在树上有代表，不重复、不丢账、不卡队列。"""
-
     documents: list[dict[str, Any]] = []
     merged_gaps: dict[str, list[ReducibleJudgement]] = {}
     for record in ready_gaps:
@@ -337,8 +315,6 @@ def _occurrence_documents(
     staged_at: str,
     guard: LeaseGuard | None,
 ) -> list[dict[str, Any]]:
-    """occurrence 按 order_key 升序落盘。"""
-
     documents: list[dict[str, Any]] = []
     for position, (index, record) in enumerate(sorted(ready, key=lambda pair: pair[1].order_key)):
         if guard is not None and position % 50 == 0:
@@ -364,8 +340,6 @@ def _occurrence_documents(
 
 
 def _merged_gap_payload(group: list[ReducibleJudgement], *, chain_digest: str) -> dict[str, Any]:
-    """同地址空白段的机械合并：起点同刻（合并前提）、终点取最大；溯源只留账本条目身份。"""
-
     first = min(group, key=lambda item: item.judgement_id)
     payload = gap_payload(first, chain_digest=chain_digest)
     if len(group) > 1:
@@ -381,12 +355,6 @@ def _publishable(
     dropped: list[str],
     guard: LeaseGuard | None = None,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
-    """stage 末端的干跑校验：落盘期只允许已验证会成功的确定性动作。
-
-    任何会在 publish 期抛错的文档（schema 校验），若放进检查点就会变成"检查点已写、重放永败"的
-    永久卡死；在这里按文档剔除并留信号，其余照常落。返回（留下的文档，剔掉的行为文档消费的判断与原因）。
-    """
-
     metadata = DocumentMetadata.initial(now)
 
     def dry_run(kind: str, payload: Mapping[str, Any]) -> None:
@@ -439,8 +407,6 @@ def _as_instant(value: datetime) -> datetime:
 
 
 def _truncate_basis(payload: Mapping[str, Any]) -> dict[str, Any] | None:
-    """保留 basis 首尾各若干步；已经不可再截时返回 None。"""
-
     basis = list(payload.get("basis", ()))
     if len(basis) <= _TRUNCATED_HEAD + _TRUNCATED_TAIL:
         return None

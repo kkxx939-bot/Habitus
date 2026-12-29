@@ -129,7 +129,7 @@ def test_execution_fence_heartbeats_all_held_memory_leases(tmp_path) -> None:
         running = asyncio.create_task(service.ensure_outcome(source_value, ConversationSourceConsumer.MEMORY))
         await entered.wait()
         await asyncio.sleep(0.16)
-        assert lock_store.renewals >= 4  # Memory 顺序锁和 Consumer 锁均持续续租。
+        assert lock_store.renewals >= 4
         release.set()
         await running
 
@@ -240,9 +240,6 @@ def test_newer_memory_source_fails_fast_when_predecessor_is_pending_or_broken(tm
 
 @pytest.mark.parametrize("ordered", [False, True])
 def test_cancelling_a_wait_for_the_execution_lock_does_not_leak_the_lock(ordered: bool) -> None:
-    """A 持锁时 B 在等同一把锁，B 被取消；A 放锁后 B 那个停不下来的等锁线程会拿到锁——它要被当场放回去，C 随后能取到，
-    锁存储里不留残余（U18；生产用 SQLite 锁，漏了要等 TTL、跨重启也在）。"""
-
     async def scenario() -> None:
         store = ProcessLocalLockStore()
         lock = PathLock(store)
@@ -274,7 +271,7 @@ def test_cancelling_a_wait_for_the_execution_lock_does_not_leak_the_lock(ordered
         await a
         with pytest.raises(asyncio.CancelledError):
             await b
-        await asyncio.sleep(0.5)  # 等锁线程的重试间隔远小于这个：漏的话此时锁已被它拿走
+        await asyncio.sleep(0.5)
 
         assert store.locks == {}
         async with fence(0.2).acquire(envelope, consumer, conversation_ordered=ordered):

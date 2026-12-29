@@ -1,5 +1,3 @@
-"""核心标识和规范摘要的不变量测试。"""
-
 from datetime import UTC, date, datetime
 from enum import Enum
 

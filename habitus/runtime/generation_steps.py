@@ -36,8 +36,6 @@ from habitus.series import EventSeries, GapKind
 if TYPE_CHECKING:
     from habitus.runtime.generation import Generation
 
-# ── 1–2：重读放假数据、重试收尾 ─────────────────────────────────────
-
 
 async def calendar_step(gen: Generation, report: dict[str, object]) -> None:
     """重读放假数据。读不了的年份日历自己跳过；再有别的失败照用上一次读到的日历。"""
@@ -49,7 +47,7 @@ async def calendar_step(gen: Generation, report: dict[str, object]) -> None:
 
 
 async def retry_step(gen: Generation, report: dict[str, object], day: date) -> None:
-    """重试收尾（through = 昨天，裁定 96 第 4 条、97 第 5 条）：不试——能重试的由模型队列就近试过了；这里只把"重试到哪一天"推到昨天，那一天
+    """重试收尾（through = 昨天）：不试——能重试的由模型队列就近试过了；这里只把"重试到哪一天"推到昨天，那一天
     及以前还在堆里的丢弃、写到一半的撤回、按类计数（``RetryStage.close``，不调模型、不跑归约）。"""
 
     if gen.retry is None:
@@ -59,9 +57,6 @@ async def retry_step(gen: Generation, report: dict[str, object], day: date) -> N
     report["pending"] = await asyncio.to_thread(pending_by_branch, gen.retry, through)
     closed = await asyncio.to_thread(gen.retry.close, through=through)
     report["retry"] = retry_summary(closed)
-
-
-# ── 3：读序列 ───────────────────────────────────────────────────────────
 
 
 async def series_step(
@@ -98,9 +93,6 @@ async def series_step(
 
 
 def _unreported_from(gen: Generation, day: date) -> date:
-    """``unwatched`` 从哪一天收起（裁定 123）：上一份完成标记的那一天（那一代收到它的前一天为止）；没有上一份、或标记读不了
-    （和触发同一口径）只收昨天。同一天重做时今天的标记不算上一份。"""
-
     yesterday = day - timedelta(days=1)
     try:
         latest = max((item for item in gen.marks.days() if item < day), default=None)
@@ -109,14 +101,11 @@ def _unreported_from(gen: Generation, day: date) -> date:
     return yesterday if latest is None else min(latest, yesterday)
 
 
-# ── 4：数词表 ─────────────────────────────────────────────────────
-
-
 async def active_step(
     gen: Generation, report: dict[str, object], series: EventSeries, day: date, result: GenerationResult,
     holder: list[Counted],
 ) -> None:  # fmt: skip
-    """数词表（裁定 101）：按这一代的序列先退出、删掉久没被选中的，再转在用，词表状态落盘，在用的集合
+    """数词表：按这一代的序列先退出、删掉久没被选中的，再转在用，词表状态落盘，在用的集合
     交给这一代的语义树。纯计数、不调模型。没做成走退路：语义树按盘上已有的在用状态（下一代重数补上）。"""
 
     counted = await asyncio.to_thread(gen.vocabulary.count, series, day)
@@ -136,9 +125,6 @@ async def active_step(
             "candidate_words": counted.candidates,
         }
     )
-
-
-# ── 5：语义树 ───────────────────────────────────────────────────────────
 
 
 async def scene_step(
@@ -176,9 +162,6 @@ async def scene_step(
         )
 
 
-# ── 6–8：算权重表、提醒表、关系卡片 ───────────────────────────────────
-
-
 async def weights_step(
     gen: Generation,
     report: dict[str, object],
@@ -187,10 +170,7 @@ async def weights_step(
     result: GenerationResult,
     holder: list[WeightTable],
 ) -> None:
-    """算权重表（尽力而为）：这一代的序列、语义树一步交出的概念集（上下级）、当地日历 → 截至昨天的表，整张写盘，同一份交给
-    关系卡片。没做成：盘上最晚的一张照旧。不在语义树写锁里，概念集不再读盘，用语义树一步交出的那一份。接了"说了"的流水时
-    报告多三个数：标了几次被提醒才做的（``reminded``）、读流水时读不出的行数（``said.unreadable``）、整份读不了按没有算的
-    日子数（``said.failed_days``，裁定 130）。"""
+    """算权重表（尽力而为）：这一代的序列、语义树一步交出的概念集（上下级）、当地日历 → 截至昨天的表，整张写盘，同一份交给关系卡片。"""
 
     if gen.weights is None:
         raise Skip("没接权重表")
@@ -219,7 +199,7 @@ async def gate_step(
     scene: list[SceneStepReport],
     result: GenerationResult,
 ) -> None:
-    """提醒表（裁定 128，尽力而为）：漏掉的日子起到昨天，每一天用截止日早于它的最晚一张权重表、整天切段，接上一晚的提醒表
+    """提醒表（尽力而为）：漏掉的日子起到昨天，每一天用截止日早于它的最晚一张权重表、整天切段，接上一晚的提醒表
     用门禁算这一天每一段的账和当晚的表，一天一份写盘；报告里只有数。没做成：下一代从盘上最晚一份的后一天补起。一天都没算成
     （盘上还没有截止日早于那几天的表，例如第一代）是跳过。"""
 
@@ -253,13 +233,10 @@ async def relation_cards_step(gen: Generation, report: dict[str, object], tables
     report.update({"written": synced.written, "deleted": synced.deleted})
 
 
-# ── 9–10：习惯卡片、完成标记 ───────────────────────────────────────────
-
-
 async def habits_step(
     gen: Generation, report: dict[str, object], series: EventSeries, scene: list[SceneStepReport]
 ) -> None:
-    """习惯卡片（裁定 113，只做记录、预测不读）尽力而为：按词表此刻的状态对一遍这一支的卡片，数取这一代语义树一步算出的复现
+    """习惯卡片（只做记录、预测不读）尽力而为：按词表此刻的状态对一遍这一支的卡片，数取这一代语义树一步算出的复现
     （没有就只对停用与删除、不清数）。写的是 habitus 树，不在语义树写锁里；同一支的换代在这一支的归约循环里一轮一轮串行，同一支不会有两个在写。"""
 
     if gen.habits is None:

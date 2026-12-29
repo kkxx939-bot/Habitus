@@ -1,9 +1,4 @@
-"""检索第 1 步"清单"：从各目录的模板概览读出卡片清单，配上冷热，不调模型。
-
-最冷一档的卡片不混进普通清单，单列一组只给名字；退休的卡片不出现。清单太长或目录概览本身截断时，没列出的
-卡片记下来，留给"挑"那一步给的关键词在名字和说明里匹配。每一行的 ``updated_at``、``revision`` 只给系统算冷热，
-不给模型看。
-"""
+"""检索第 1 步"清单"：从各目录的模板概览读出卡片清单，配上冷热，不调模型。"""
 
 from __future__ import annotations
 
@@ -157,7 +152,7 @@ class MemoryCatalogReader:
                     cards.append(card)
             if overview.omitted_cards:
                 omitted.append((directory, overview.omitted_cards))
-            # 只往卡片的目录里走：树根下还有事件与空白的目录，它们不归清单（裁定 112），不靠根概览刚好没列出它们
+            # 只往卡片的目录里走：树根下还有事件与空白的目录，它们不归清单，不靠根概览刚好没列出它们
             pending.extend(
                 MemoryDirectory((*directory.parts, child.name))
                 for child in overview.children
@@ -281,8 +276,6 @@ class MemoryCatalogReader:
         now: datetime,
         on_failure: Callable[[BaseException], None],
     ) -> tuple[tuple[CatalogCard, ...], tuple[CatalogCard, ...]]:
-        """按热度从高到低；退休的剔掉，最冷一档单列。冷热读不出时不分档，照清单顺序给。"""
-
         if not cards:
             return (), ()
         batch = self.recall_lifecycle.config.max_batch_size
@@ -318,8 +311,6 @@ class MemoryCatalogReader:
         normal: tuple[CatalogCard, ...],
         cold: tuple[CatalogCard, ...],
     ) -> tuple[list[CatalogCard], list[CatalogCard], list[CatalogCard]]:
-        """按热度从高到低放进清单，直到字数上限，普通卡片先放、最冷的后放；放不下的记作没列出。"""
-
         used = 400
         shown: list[CatalogCard] = []
         shown_cold: list[CatalogCard] = []
@@ -476,8 +467,6 @@ def _match_catalog_in_memory(
 
 
 def _prioritize_non_cold(cards: tuple[CatalogCard, ...], *, limit: int) -> tuple[CatalogCard, ...]:
-    """优先保留活跃/温卡片，不让多张 COLD_2 挤掉热门命中，并严格遵守 ``limit`` 上限。"""
-
     non_cold = [card for card in cards if card.temperature is not MemoryTemperature.COLD_2]
     cold = [card for card in cards if card.temperature is MemoryTemperature.COLD_2]
     return tuple((*non_cold, *cold))[:limit]

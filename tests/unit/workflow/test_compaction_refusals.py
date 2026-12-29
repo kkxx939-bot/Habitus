@@ -1,5 +1,3 @@
-"""裁定 108：摘要压缩被模型以"这一条输入有问题"拒收后，同一组来源不再重问；来源变了才再试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -52,8 +50,8 @@ def test_a_refused_source_group_is_not_asked_again_until_its_sources_change(tmp_
     first = asyncio.run(compactor.compact_once(address, now=later))
     assert first.summary is None and "content_safety" in first.reason
     second = asyncio.run(compactor.compact_once(address, now=later))
-    assert asked == [2] and second.summary is None  # 同一组不再问
-    _summaries(manager, address, (4,))  # 多了一份来源：这一组变了，再试一次
+    assert asked == [2] and second.summary is None
+    _summaries(manager, address, (4,))
     asyncio.run(compactor.compact_once(address, now=later + timedelta(days=30)))
     assert asked == [2, 3]
 

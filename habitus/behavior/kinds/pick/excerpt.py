@@ -1,13 +1,4 @@
-"""选词原话的确定性去噪与头尾摘录（零外部依赖，不调模型、不依赖融合/会话模块）。
-
-两步分工：
-- 写盘与门控去噪（``smart_clean_excerpt`` / ``extract_clean_excerpt``）：
-  - 干净短轮原样保真、干净长轮直接头尾裁剪不剃代码块（消除预算边界悬崖）；
-  - 含宿主脏壳（XML/IDE 壳、引用文件 dump、进度条、图片标记、shell 提示符）时先剥脏壳再去噪，并在纯人话过短
-    或代码/报错证据被剃除时按剩余预算回填头尾路径与异常根因；
-- 展示（``head_tail_excerpt``）：读回已去噪的 ``v2`` 摘录拼进【最近的记录】/冷上文时只做纯头尾裁剪，不二次跑正则；
-- 热上文（``format_hot_earlier_turn``）与 D2-v2 判同首轮（``format_d2_current``）：统一门控口径，确保冷热一致。
-"""
+"""选词原话的确定性去噪与头尾摘录（零外部依赖，不调模型、不依赖融合/会话模块）。"""
 
 from __future__ import annotations
 
@@ -154,7 +145,7 @@ def smart_clean_excerpt(raw_text: str, budget: int) -> str:
 
 
 def format_d2_current(current: str, chars: int = 1600) -> str:
-    """D2-v2 跨会话判同当前首轮摘录：干净短轮原样保真，干净长轮直接头尾裁剪不剃代码块，脏壳轮去噪+证据回填。"""
+    """跨会话判同当前首轮摘录：干净短轮原样保真，干净长轮直接头尾裁剪不剃代码块，脏壳轮去噪+证据回填。"""
 
     raw = (current or "").strip()
     if chars <= 0 or not raw:

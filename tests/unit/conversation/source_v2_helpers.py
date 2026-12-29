@@ -174,8 +174,6 @@ class FakeMemoryConsumer:
 def behavior_session_output(
     source_value: ConversationSourceEnvelope, processor_fingerprint: str
 ) -> BehaviorSessionOutput | None:
-    """按"人说的话"给一份源写出回执（一条人说的话算一轮）；没有人说的话就没有回执。"""
-
     turns = tuple(
         BehaviorSessionTurnRecord(
             start_sequence=item.sequence,
@@ -193,8 +191,6 @@ def behavior_session_output(
 
 
 class FakeBehaviorConsumer:
-    """行为侧会话 lane 消费者的替身：不调模型，回执只由这份源决定。真的那个在 ``runtime/session_lane.py``。"""
-
     consumer = ConversationSourceConsumer.BEHAVIOR_SESSION
     ordered_within_conversation = False
     skips_released_sources = True
@@ -269,8 +265,6 @@ def stores(root: Path):
 
 
 class RecordingObserver:
-    """收集交付层观察事件，供断言使用。"""
-
     def __init__(self) -> None:
         self.events: list[ObservationEvent] = []
 
@@ -320,8 +314,6 @@ def recovery(
     clock: Callable[[], datetime] = lambda: NOW,
     salvaged: list[ConversationSourceEnvelope] | None = None,
 ) -> ConversationSourceRecovery:
-    """恢复连同它的重试账；账落在会话根目录下，时钟默认停在 ``NOW``（退避期不会自己过去）。"""
-
     retries = RetryLedger(
         service.ledger.pending.root,
         owner="conversation-source-recovery",

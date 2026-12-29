@@ -1,8 +1,4 @@
-"""行为管线（观测 → 融合 → 归约 → 行为树）的运行配置。
-
-本模块只有纯标量、不 import ``behavior``：上下文窗口的默认值唯一出处是 ``behavior/fusion/config.py``
-（此处留 ``None``，由 Runtime 组合根解析），组合根用同一份数值喂融合与归约两处，避免两处各配一份而分叉。
-"""
+"""行为管线（观测 → 融合 → 归约 → 行为树）的运行配置。"""
 
 from __future__ import annotations
 
@@ -27,11 +23,7 @@ OVERRIDE_PREFIXES = (
 
 @dataclass(frozen=True)
 class BehaviorConfig:
-    """行为侧的产品事实与运行节奏。
-
-    ``primary_subject`` 是这套系统跟踪谁的产品事实（两条 lane 写的判断都记在他名下）；
-    留空表示行为侧未启用，组合根将完全跳过行为组件的组装与 Worker 启动。
-    """
+    """行为侧的产品事实与运行节奏。"""
 
     primary_subject: str = ""
     # 归约的封口视界（秒）：一条判断的证据齐备之后过了这么久才封口落树；留空取 behavior/fusion/config.py 的默认。
@@ -39,8 +31,8 @@ class BehaviorConfig:
     # 归约 sweep 节奏；纯运维数，不影响正确性。
     # Worker 优雅停止的等待上界也在这里（运维参数不藏 Python 构造器）。
     reduction_sweep_interval_seconds: float = 300.0
-    # 会话一支每一轮归约之前量空当：离确知在看到的那一刻超过这么久（秒），那一段记成「未观测」空白（关机、合盖、进程没跑；
-    # 裁定 121）。默认 1800 秒，沿用原来的取值；必须大于一轮的间隔，否则每一轮都会给自己写一段空白。
+    # 会话一支每一轮归约之前量空当：离确知在看到的那一刻超过这么久（秒），那一段记成「未观测」空白（关机、合盖、进程没跑）。
+    # 默认 1800 秒；必须大于一轮的间隔，否则每一轮都会给自己写一段空白。
     unwatched_tolerance_seconds: float = 1800.0
     # 归约 sweep 的租约时长；留空取 behavior/reduction 的默认（600s）。周尺度回填写入大量小文件时，
     # 单篇 publish 可能被文件系统拖到秒级，需要更长的租约，所以是运维参数而不是常量。
@@ -51,10 +43,10 @@ class BehaviorConfig:
     # （否则会被当成没判过重做），所以它不限制下游停机时长、不丢数据。
     # 树上的数据不受它影响（撞车消歧的占用集合以树上既有地址为最终真相，不依赖账本窗口）。
     coverage_window_days: int = 7
-    # 重试的堆每一支最多留几项（保护闸，裁定 67）：满了新来的只落「没读懂」、不进堆，计数留信号。
-    # 量级按一天的轮数给：模型断一整天也大多装得下，又不至于让模型恢复后队列就近重试把额度一下烧光（裁定 97 第 5 条）。
+    # 重试的堆每一支最多留几项（保护闸）：满了新来的只落「没读懂」、不进堆，计数留信号。
+    # 量级按一天的轮数给：模型断一整天也大多装得下，又不至于让模型恢复后队列就近重试把额度一下烧光。
     retry_backlog_max: int = 500
-    # 基础词表的门槛（裁定 6）：全部可调字段，留空取 ``behavior/kinds/config.py`` 的默认值
+    # 基础词表的门槛：全部可调字段，留空取 ``behavior/kinds/config.py`` 的默认值
     # （默认值只在领域模块）。字段名 = ``kinds_`` + BehaviorKindConfig 的同名字段，组合根按前缀派生注入。
     # 会话 lane 的保护上限：留空取 ``behavior/fusion/lanes/session/config.py`` 的默认值。
     # 字段名 = ``session_`` + SessionLaneConfig 的同名字段，组合根按前缀派生注入。

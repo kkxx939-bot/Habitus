@@ -1,5 +1,3 @@
-"""Batch 1A M2-V3 提取读隔离、targets.py 跨仓防撞与候选层作用域守卫对抗单测。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -107,7 +105,6 @@ def _setup_workspace_env(tmp_path: Path):
     lock_store = SQLiteLockStore(tmp_path / "locks.sqlite3")
     ws_store = ConversationWorkspaceStore(layout, PathLock(lock_store))
 
-    # 预写：global 偏好、repo_a 偏好、repo_b 偏好（同通用主题碰撞）、repo_b 实体
     tree.write(
         document(
             MemoryKind.PREFERENCE,
@@ -147,7 +144,6 @@ def _setup_workspace_env(tmp_path: Path):
             },
         )
     )
-    # 登记两个仓到账本（让 known_workspaces 认识 repo_b）
     addr_b = ConversationAddress("conv-b", date(2026, 4, 13))
     msg_b = ConversationMessage(
         message_id="mb-0",
@@ -219,12 +215,6 @@ def test_m2_read_isolation_foreign_collision_redaction_and_candidate_scope_guard
     scope_a = format_workspace_scope(repo_a)
     scope_b = format_workspace_scope(repo_b)
 
-    # 模拟模型在第一轮候选里同时犯下多种越界：
-    # 1) 新建 preference topic="build_command" 撞盘上 repo_b 的同名卡片 -> targets.py 必须脱敏拦截、绝不泄 SECRET_REPO_B_RULE！
-    # 2) 新建 entity category="项目" name="swm-pool-data" -> 抢注兄弟仓实体被拦！
-    # 3) 试图写 scope=scope_b 的偏好 -> 跨仓写被拦！
-    # 4) 试图把 repo_a 路径与 .env 写进共享 tools/bash.md -> 共享工具污染被拦！
-    # 5) 同时带一条合法的本仓偏好 -> 合法卡片在修补与过滤后必须完好保留！
     bad_batch = {
         "profile": [],
         "preferences": [
@@ -271,7 +261,6 @@ def test_m2_read_isolation_foreign_collision_redaction_and_candidate_scope_guard
         "identity_proposals": [],
         "relations": [],
     }
-    # 修补轮假设模型顽固不改越界项，但把碰撞项改名并存
     repaired_batch = {
         **bad_batch,
         "preferences": [
@@ -282,8 +271,8 @@ def test_m2_read_isolation_foreign_collision_redaction_and_candidate_scope_guard
                 "page_id": 100,
                 "scope": scope_a,
             },
-            bad_batch["preferences"][1],  # 仍跨仓 -> 必须被 scope_guard 剔除
-            bad_batch["preferences"][2],  # 合法 -> 必须保留
+            bad_batch["preferences"][1],
+            bad_batch["preferences"][2],
         ],
     }
 
@@ -293,7 +282,6 @@ def test_m2_read_isolation_foreign_collision_redaction_and_candidate_scope_guard
 
     result = asyncio.run(loop.extract(seg, address=addr_a))
 
-    # 1) 验证检索与候选请求中完全不包含 repo_b 卡片内容（连名字清单与修补轮都零泄露）
     all_prompt_text = "\n".join(msg.content for req in provider.requests for msg in req.messages)
     assert "SECRET_REPO_B_RULE" not in all_prompt_text
     assert "REPO_B_PRIVATE" not in all_prompt_text
@@ -301,12 +289,10 @@ def test_m2_read_isolation_foreign_collision_redaction_and_candidate_scope_guard
     assert "habitus://preferences/repo_a_test.md" in provider.requests[0].messages[-1].content
     assert "habitus://preferences/global_style.md" in provider.requests[0].messages[-1].content
     assert repo_a in provider.requests[1].messages[-1].content
-    # 修补提示包含脱敏改名提示，不含 B 仓正文
     repair_user_msg = provider.requests[2].messages[-1].content
     assert "已被其他工作区卡片占用" in repair_user_msg
     assert "SECRET_REPO_B_RULE" not in repair_user_msg
 
-    # 2) 验证最终候选仅保留两条合法本仓偏好，越界项全部被精准剔除
     kept_topics = sorted(item.fields["topic"] for item in result.candidates.preferences)
     assert kept_topics == ["scraper_build_command", "scraper_pytest"]
     assert result.candidates.entities == ()
@@ -318,7 +304,6 @@ def test_unscoped_extraction_cannot_widen_or_invent_workspace_scope(tmp_path: Pa
     repo_a, _repo_b, registry, tree, reader, ws_store, _addr_a, seg = _setup_workspace_env(tmp_path)
     scope_a = format_workspace_scope(repo_a)
 
-    # 未绑定单仓的对话地址（账本里没有）-> active_workspace is None
     unscoped_addr = ConversationAddress("conv-generic", date(2026, 4, 14))
     attempt = {
         "profile": [],
@@ -350,7 +335,6 @@ def test_unscoped_extraction_cannot_widen_or_invent_workspace_scope(tmp_path: Pa
     result = asyncio.run(loop.extract(seg, address=unscoped_addr))
     assert [item.fields["topic"] for item in result.candidates.preferences] == ["legit_global"]
     assert any("without a confirmed single active workspace" in item.reason for item in result.source_rejections)
-    # 无明确单仓时，repo_a/repo_b 的 workspace:* 卡片也不应暴露在名字清单里
     first_user = provider.requests[0].messages[-1].content
     assert "habitus://preferences/repo_a_test.md" not in first_user
     assert "habitus://preferences/global_style.md" in first_user
@@ -392,7 +376,6 @@ def test_read_unread_targets_separates_visible_and_blocked_collisions(tmp_path: 
     unread, blocked = read_unread_targets(context, batch)
     assert [uri for _cand, uri in unread] == [str(MemoryURI.from_address(MemoryAddress.preference("repo_a_test")))]
     assert [uri for _cand, uri in blocked] == [str(MemoryURI.from_address(MemoryAddress.preference("build_command")))]
-    # B 仓卡片绝没有进入 context.snapshots
     assert str(MemoryURI.from_address(MemoryAddress.preference("build_command"))) not in {
         s.identity for s in context.snapshots.snapshots
     }
@@ -408,11 +391,9 @@ def test_m2_scope_guard_blocks_privatization_retag_missing_scope_mixed_tool_cros
 ) -> None:
     repo_a, repo_b, registry, tree, reader, ws_store, addr_a, seg = _setup_workspace_env(tmp_path)
     scope_a = format_workspace_scope(repo_a)
-    # 1) 在盘上再建一个从未进账本的兄弟 Git 仓，验证 sibling .git 目录发现也能防抢注！
     disk_sibling = (Path(repo_a).parent / "unseen-sibling-repo").resolve()
     (disk_sibling / ".git").mkdir(parents=True)
 
-    # 2) 写一张旧无 scope 的历史偏好卡片，验证单仓提取不能把它静默改标成 workspace:A
     tree.write(
         document(
             MemoryKind.PREFERENCE,
@@ -423,7 +404,6 @@ def test_m2_scope_guard_blocks_privatization_retag_missing_scope_mixed_tool_cros
     attack_batch = {
         "profile": [],
         "preferences": [
-            # a) 试图把已存在的 global 卡片私有化成 workspace:A -> 必须拦截！
             {
                 **memory_fields(MemoryKind.PREFERENCE),
                 "topic": "global_style",
@@ -431,7 +411,6 @@ def test_m2_scope_guard_blocks_privatization_retag_missing_scope_mixed_tool_cros
                 "page_id": 100,
                 "scope": scope_a,
             },
-            # b) 试图把旧无 scope 卡片改标成 workspace:A -> 必须拦截！
             {
                 **memory_fields(MemoryKind.PREFERENCE),
                 "topic": "legacy_unscoped",
@@ -439,14 +418,12 @@ def test_m2_scope_guard_blocks_privatization_retag_missing_scope_mixed_tool_cros
                 "page_id": 101,
                 "scope": scope_a,
             },
-            # c) 单仓提取新建偏好却省略 scope -> 必须拦截！
             {
                 **memory_fields(MemoryKind.PREFERENCE),
                 "topic": "missing_scope_card",
                 "content": "forgot scope",
                 "page_id": 102,
             },
-            # 合法的本仓偏好与合法的全局偏好（用于下面测试跨作用域关系拦截）
             {
                 **memory_fields(MemoryKind.PREFERENCE),
                 "topic": "valid_a_card",
@@ -463,7 +440,6 @@ def test_m2_scope_guard_blocks_privatization_retag_missing_scope_mixed_tool_cros
             },
         ],
         "entities": [
-            # d) 试图抢注盘上未进账本的兄弟 Git 仓名 -> 必须拦截！
             {
                 **memory_fields(MemoryKind.ENTITY),
                 "category": "项目",
@@ -476,7 +452,6 @@ def test_m2_scope_guard_blocks_privatization_retag_missing_scope_mixed_tool_cros
         "tools": [],
         "identity_proposals": [],
         "relations": [
-            # e) 试图在 workspace:A (104) 与 global (105) 之间建跨作用域关系 -> 必须拦截！
             {
                 "action": "add",
                 "from_page_id": 104,
@@ -498,7 +473,6 @@ def test_m2_scope_guard_blocks_privatization_retag_missing_scope_mixed_tool_cros
     assert "scope" in reasons
     assert "sibling" in reasons or "unseen-sibling-repo" in reasons
 
-    # 2b) 验证 SAME_MEMORY 跨作用域合并（workspace:A 与 global）同样被 scope_guard 拦下！
     from habitus.memory.editor.candidate import (
         MemoryCandidateBatch,
         MemoryIdentityProposal,
@@ -533,7 +507,6 @@ def test_m2_scope_guard_blocks_privatization_retag_missing_scope_mixed_tool_cros
     )
     assert len(same_rej) == 1
 
-    # 3) 混合/无单仓会话（active_workspace=None）写带仓路径/密钥的共享工具卡片同样必须被拦！
     mixed_addr = ConversationAddress("conv-mixed", date(2026, 4, 14))
     mixed_tool_attack = {
         "profile": [],
@@ -556,7 +529,6 @@ def test_m2_scope_guard_blocks_privatization_retag_missing_scope_mixed_tool_cros
     assert res_mixed.candidates.tools == ()
     assert len(res_mixed.source_rejections) == 1
 
-    # 4) R6 P1-2: 正常英文工具描述含 "Make sure..." 不得误伤，但命令字段里的 "just deploy-prod" / "make\tclean" 必须被拦！
     english_ok = {
         "profile": [],
         "preferences": [],

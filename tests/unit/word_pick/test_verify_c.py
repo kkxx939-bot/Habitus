@@ -1,13 +1,3 @@
-"""第二步甲阶段 C 补的测试：预期表里阶段 A 没写成的几条、撤回即失败没变红的两处、对抗输入。
-
-- C18 后半句：在用上限满了，够条件却等着的词数报在换代结果、"数在用的词"那一步的报告、换代读数与每代报告文件里；
-- D3：新的选词触点只有一个结构化输出名（``behavior_word_pick``），会话一轮一次、物理一条一次；
-- 叫醒标记是轮上的结构信息，进重试堆的编解码（共享说明 3.2）；
-- 选词结果进判断的内容身份（撤回即失败：去掉它时阶段 A 的测试不红）；
-- 在用状态落盘、带"哪一天转的在用"，下一代不重算日子（撤回即失败：改成每次现算时阶段 A 的测试不红）；
-- 对抗：初始词表数据文件、在用状态文件、判断上的选词结果、树上记录的 ``kind_token`` 坏了都明确报错并点出文件。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -59,9 +49,6 @@ def site(tmp_path: Path):  # type: ignore[no-untyped-def]
     built.close()
 
 
-# ── C18 后半句：等着的个数报出来 ────────────────────────────────────────────
-
-
 def test_c18_the_generation_reports_how_many_qualified_words_wait_behind_the_cap(tmp_path: Path) -> None:
     site = Site(tmp_path / "site", edit=_cap_two)
     try:
@@ -89,9 +76,6 @@ def test_c18_the_generation_reports_how_many_qualified_words_wait_behind_the_cap
         site.close()
 
 
-# ── D3：新的选词触点 ──────────────────────────────────────────────────────
-
-
 def test_d3_one_session_turn_and_one_physical_record_are_each_one_word_pick_call(site: Site) -> None:
     site.router.picks.extend([Word("s-k0002"), Word("p-k0005")])
     site.consume(site.turn("conv-d3", at(D13, 9), "帮我写一份本周周报"))
@@ -100,7 +84,6 @@ def test_d3_one_session_turn_and_one_physical_record_are_each_one_word_pick_call
     site.reduce(site.physical)
     picks = [call for call in site.router.calls if call.kind == "pick"]
     assert [call.name for call in picks] == [PICK_NAME, PICK_NAME]
-    # 选词这一种调用只在一个地方发出
     sources = [
         path
         for path in (REPOSITORY_ROOT / "habitus").rglob("*.py")
@@ -109,9 +92,6 @@ def test_d3_one_session_turn_and_one_physical_record_are_each_one_word_pick_call
     assert [path.relative_to(REPOSITORY_ROOT).as_posix() for path in sources] == [
         "habitus/behavior/kinds/pick/picker.py"
     ]
-
-
-# ── 叫醒标记进编解码 ──────────────────────────────────────────────────────
 
 
 def _woken_turn(site: Site) -> Any:
@@ -143,9 +123,6 @@ def test_the_wake_up_mark_is_structural_and_survives_the_retry_codec(site: Site)
         decode_turn(bad)
 
 
-# ── 选词结果进判断的内容身份 ──────────────────────────────────────────────
-
-
 def _with_token(token: str | None) -> Any:
     batch = batch_from(body())
     first = batch.judgements[0]
@@ -165,12 +142,9 @@ def test_the_picked_word_is_part_of_the_judgement_identity_and_round_trips(tmp_p
     assert len({one.judgement_id, other.judgement_id, none.judgement_id}) == 3
     store = BehaviorJudgementStore(tmp_path)
     store.put(one)
-    store.put(other)  # 同一份描述配上另一个词是另一条判断，不撞车
+    store.put(other)
     read = store.read(one.judgement_id)
     assert read is not None and read["kind_token"] == "s-k0002"
-
-
-# ── 在用状态落盘 ──────────────────────────────────────────────────────────
 
 
 def test_the_in_use_state_is_on_disk_with_the_day_it_turned_and_is_not_recounted(site: Site) -> None:
@@ -185,22 +159,17 @@ def test_the_in_use_state_is_on_disk_with_the_day_it_turned_and_is_not_recounted
     site.record("conv-b", at(D15, 9), "再写一份周报", Word("s-k0002"))
     site.generate(D16)
     again = store.read()
-    assert dict(again.active) == {ClassId(Lane.SESSION, 2): D15}  # 转在用的那一天不随下一代变
+    assert dict(again.active) == {ClassId(Lane.SESSION, 2): D15}
     assert again.revision == 1
 
 
 def test_a_word_in_use_stays_in_use_even_if_the_series_no_longer_shows_two_days(site: Site) -> None:
-    """盘上已经在用的词，下一代即使序列里数不到两天也不退出（二乙起只有退出天数没被选中才退出，见 word_grow）。"""
-
     store = site.session.kind_store
     store.update(lambda current: current.with_active({ClassId(Lane.SESSION, 4): D13}))
     site.record("conv-a", at(D14, 9), "帮我写一份本周周报", Word("s-k0002"))
     site.generate(D15)
     assert set(behaviours(site)) == {"s-k0004"}
     assert dict(store.read().active) == {ClassId(Lane.SESSION, 4): D13}
-
-
-# ── 对抗：初始词表数据文件 ────────────────────────────────────────────────
 
 
 def _session_words() -> dict[str, Any]:
@@ -246,9 +215,6 @@ def test_a_broken_initial_word_file_is_refused_and_names_the_file(label: str, co
     assert "words/session.json" in str(caught.value), label
 
 
-# ── 对抗：在用状态文件 ────────────────────────────────────────────────────
-
-
 def _state_store(tmp_path: Path) -> tuple[BehaviorKindStore, Path, dict[str, Any]]:
     store = BehaviorKindStore(
         tmp_path, lane=Lane.SESSION, lock_store=SQLiteLockStore(tmp_path / "locks.sqlite3"), lock_ttl_seconds=30
@@ -287,13 +253,9 @@ def test_a_broken_in_use_state_file_stops_the_generation_count(site: Site) -> No
     path = site.session.kind_store.root / STATE_FILENAME
     path.write_text('{"schema_version": "behavior_kinds_state_v1", "lane": "session"', encoding="utf-8")
     result = site.generate(D15)
-    # 二乙起读序列也要过词表状态的换算口：状态文件坏了，必须成的读序列一步就没成，这一代没有、不写完成标记
     assert not result.complete
     assert [step.outcome for step in result.steps if step.step == "series"] == ["failed"]
-    assert behaviours(site) == {}  # 没数成：语义树没有凭空长出概念
-
-
-# ── 对抗：判断上的选词结果 ────────────────────────────────────────────────
+    assert behaviours(site) == {}
 
 
 @pytest.mark.parametrize("token", ["s-未知", "s-k0002x", "写周报", "s-k00002", "s-k0000", ""])
@@ -316,19 +278,14 @@ def test_a_judgement_file_with_an_unknown_kind_token_is_refused_and_names_the_fi
     path.write_text(
         json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n",
         encoding="utf-8",
-        newline="",  # 规范编码只认 \n：Windows 文本模式会写成 \r\n
+        newline="",
     )
     with pytest.raises(BehaviorFusionError) as caught:
         store.read(judgement.judgement_id)
     assert judgement.judgement_id in str(caught.value) or path.name in str(caught.value)
 
 
-# ── 对抗：树上记录的 kind_token ───────────────────────────────────────────
-
-
 def _publish_raw(tree: Any, token: str) -> str:
-    """绕过写入守卫把一条 kind_token 坏了的记录规范地写进树（模拟盘上的坏数据），返回它的 URI。"""
-
     started = datetime(2026, 4, 13, 10, tzinfo=CST)
     writer = BehaviorDocumentWriter(tree, ProcessLocalLockStore(), clock=lambda: started + timedelta(hours=3))
     payload = occurrence_payload(
@@ -353,7 +310,6 @@ def _chain(error: BaseException | None) -> list[str]:
     return found
 
 
-#: 词编号与四个占位标记以外的写法（含旧形状的类编号 ``s-c0001``、英文标记、序号 0）。
 BAD_TOKENS = ["s-垃圾", "s-c0001", "写周报", "s-pending", "s-k0000", "s-k00002"]
 
 
@@ -383,16 +339,13 @@ def test_a_tree_record_with_an_arbitrary_kind_token_on_disk_is_refused(
     assert any("kind_token" in text and repr(token) in text for text in chain), chain
 
 
-@pytest.mark.xfail(strict=True, reason="阶段 C 发现：树的读路径报出坏值但不点出是哪条记录（URI / 文件），见报告")
+@pytest.mark.xfail(strict=True, reason="树的读路径报出坏值但不点出是哪条记录（URI / 文件）")
 def test_a_tree_record_with_an_arbitrary_kind_token_on_disk_names_the_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     chain, uri = _bad_record_on_disk(tmp_path, "s-垃圾", monkeypatch)
     leaf = uri.rsplit("/", 1)[-1]
     assert any(uri in text or leaf in text for text in chain), chain
-
-
-# ── 选词上文（【最近的记录】）的两处偏差：钉住现状，修了就翻 ────────────────
 
 
 def _records_block(text: str) -> list[str]:
@@ -402,7 +355,7 @@ def _records_block(text: str) -> list[str]:
     for line in lines[start + 1 :]:
         if not line.strip():
             break
-        if re.match(r"^\d+\. ", line):  # 段名（这场对话里的 / 别的对话里的）与"（还没有）"不算
+        if re.match(r"^\d+\. ", line):
             block.append(line)
     return block
 
@@ -427,7 +380,6 @@ def test_recent_records_survive_a_restart(tmp_path: Path) -> None:
 
 
 def test_recent_records_show_the_local_time_when_messages_arrive_in_utc(site: Site) -> None:
-    # 生产里会话源的消息时刻归一成 UTC（``pre/conversation/adapters.py``）；09:00（东八区）= 01:00Z
     site.router.picks.extend([Word("s-k0002"), Word("s-k0003")])
     site.consume(site.turn("conv-utc", at(D13, 9).astimezone(UTC), "帮我写一份本周周报"))
     site.reduce()

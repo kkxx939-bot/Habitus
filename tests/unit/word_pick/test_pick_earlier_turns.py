@@ -1,16 +1,3 @@
-"""选词那次调用看到的【这场对话里之前的几轮】（``WordPicker._earlier``；kinds.earlier_turns / earlier_chars）。
-
-经组合根装出的会话 lane 走，断言落在选词那次请求的用户消息上：
-
-- 同一会话的第一轮没有之前几轮；
-- 只给这场对话自己的、时刻早于这一轮的轮，不含这一轮自己；
-- 最多 ``earlier_turns`` 轮（默认 3）、每轮截 ``earlier_chars`` 字（默认 600）；配成 0 轮时说没有；
-- 晚到（处理得晚、开口时刻早）的一轮只看到时刻比它早的轮，进程里记满以后也是。
-
-这批用例原在 ``tests/unit/turn_contents/test_earlier.py``，随"记内容"删除时一并删掉；这里只留对选词成立的部分。
-所有对话都是造的。
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
@@ -29,16 +16,12 @@ DAY = date(2026, 4, 13)
 
 
 def earlier_section(user: str) -> str:
-    """用户消息里【这场对话里之前的几轮】那一节的正文（标题行之后、【这一轮】之前）。"""
-
     start = user.index(EARLIER)
     body = user.index("\n", start) + 1
     return user[body : user.index(f"\n\n{THIS_TURN}", body)]
 
 
 def pick_users(site: Site) -> list[str]:
-    """每一次选词请求的用户消息，按调用先后。"""
-
     return [
         next(content for role, content in call.messages if role == "user")
         for call in site.router.calls
@@ -93,7 +76,7 @@ def test_only_this_conversations_turns_are_shown(site: Site) -> None:
     site.router.picks += [Word("s-k0002"), Word("s-k0001"), Continue(said="帮我把周报的第一节写了")]
     consume_each(site, [first, other, third])
     picks = pick_users(site)
-    assert earlier_section(picks[1]) == NO_EARLIER  # conv-2 的第一轮看不到 conv-1
+    assert earlier_section(picks[1]) == NO_EARLIER
     shown = earlier_section(picks[2])
     assert "帮我把周报的第一节写了" in shown
     assert "另一场对话里" not in shown
@@ -106,12 +89,12 @@ def test_at_most_three_earlier_turns_each_cut_to_the_char_limit(site: Site) -> N
     site.router.picks += [Word("s-k0002")] + [Continue(said="第一轮写周报")] * 4
     consume_each(site, turns)
     fifth = earlier_section(pick_users(site)[4])
-    assert "第一轮写周报" not in fifth  # 只给最近的 3 轮
+    assert "第一轮写周报" not in fifth
     assert all(text in fifth for text in ("第二轮的背景很长", "第三轮补第二节", "第四轮改标题"))
     second_turn = fifth.split("\n\n")[0]
     second_body = second_turn.split("\n", 1)[1]
     assert len(second_body) <= 600
-    assert "尾巴上的最终诉求也要保留" in second_body  # 头尾保真而非硬切前 600 字
+    assert "尾巴上的最终诉求也要保留" in second_body
     assert "助手最后说：" in second_body
     assert "…" in second_body
 
@@ -147,8 +130,6 @@ def test_with_no_earlier_turns_configured_the_section_says_none(tmp_path: Path) 
 
 
 def test_a_turn_handled_late_sees_only_the_turns_that_came_before_it(site: Site) -> None:
-    """重试堆补回的一轮：处理得晚、开口的时刻却早。"""
-
     first = site.turn("conv-1", at(DAY, 10), "帮我把周报的第一节写了")
     late = site.turn("conv-1", at(DAY, 10, 5), "再把第二节补上")
     after = site.turn("conv-1", at(DAY, 10, 10), "第三节先空着")
@@ -164,8 +145,6 @@ def test_a_turn_handled_late_sees_only_the_turns_that_came_before_it(site: Site)
 
 
 def test_a_late_turn_after_the_conversation_memory_is_full_sees_only_earlier_moments(site: Site) -> None:
-    """这场对话进程里记满了（3 轮）以后补回早的一轮：不含时刻比它晚的轮，被热队列挤掉的第 1 轮经冷读补回并按时间排序。"""
-
     said = ["第一轮写周报", "第二轮补第二节", "第三轮改标题", "第五轮再检查一遍"]
     turns = [site.turn("conv-1", at(DAY, 10, minute), text) for minute, text in zip((0, 5, 10, 20), said, strict=True)]
     late = site.turn("conv-1", at(DAY, 10, 15), "第四轮晚到的一轮")

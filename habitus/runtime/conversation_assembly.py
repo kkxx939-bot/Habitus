@@ -322,8 +322,6 @@ def _observe_envelope(
 def _start(
     observe: Callable[[ConversationSourceEnvelope], None] | None, consumer: BehaviorSessionConsumer
 ) -> Callable[[ConversationSourceEnvelope], None] | None:
-    """Source 落盘成功、派发消费者之前：登记序号门闸、按 ``source_id`` 写暂存工作区，再看提醒出口（各自没有就跳过）。"""
-
     workspaces, gate = consumer.workspaces, consumer.sequence_gate
     if workspaces is None and gate is None:
         return observe
@@ -348,7 +346,7 @@ def _session_consumer(
     observe: Callable[[ConversationSourceEnvelope], None] | None = None,
 ) -> BehaviorSessionConsumer:
     # 行为侧没启用时消费者仍要注册（交付层要求名单里每一项都有实现），它把每份源落成"跳过"。跨会话判同开着（不是 off）
-    # 才记工作区；active 时同一会话的几份源在进程里排队（裁定 132 修订 ④）。
+    # 才记工作区；active 时同一会话的几份源在进程里排队。
     kinds = behavior_domain_configs(config.behavior).kinds
     mode = "off" if behavior is None else kinds.cross_session_mode
     zone, root = config.locale.zone(), config.behavior_root / "session"
@@ -371,7 +369,7 @@ def _salvage(
     observe: Callable[[ConversationSourceEnvelope], None] | None = None,
     workspaces: WorkspaceLog | None = None,
 ) -> SourceSalvage:
-    # 行为侧的账坏了的会话源：逐轮补救（没写过的轮落「没读懂」、进重试的堆，裁定 67、68）
+    # 行为侧的账坏了的会话源：逐轮补救（没写过的轮落「没读懂」、进重试的堆）
     return SourceSalvage(
         config.conversation_root,
         salvagers={

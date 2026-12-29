@@ -1,15 +1,4 @@
-"""可信根目录内的原子耐久字节文件操作（Windows 实现，与 POSIX 的 ``atomic_file`` 同一接口）。
-
-Windows 没有 ``dir_fd`` / ``*at()``、不能打开或 fsync 目录，所以这里按路径逐级操作：
-
-- 每一级都用 ``lstat`` 确认是真实目录，拦住符号链接、目录联接和挂载点（名字代理重解析点）；
-  读文件的最终句柄带 ``FILE_FLAG_OPEN_REPARSE_POINT`` 打开再校验。检查与使用之间残留一个极小竞争窗口。
-- 原子替换与仅创建一次都用 ``MoveFileExW`` 加 ``MOVEFILE_WRITE_THROUGH``：改名落盘后才返回，
-  替代 POSIX 上"fsync 父目录"的耐久保证。
-- "仅本人可访问"用只含当前用户 SID、关闭继承的 DACL 表达，替代 0600 / 0700。
-- 所有系统调用都走 ``\\\\?\\`` 扩展长度路径，越过 260 字符的 MAX_PATH，不需要改注册表。``\\\\?\\`` 会关掉
-  路径规范化，所以每一段都先拒绝 ``.``、``..`` 以及以空格或点结尾的名字。
-"""
+"""可信根目录内的原子耐久字节文件操作（Windows 实现，与 POSIX 的 ``atomic_file`` 同一接口）。"""
 
 from __future__ import annotations
 
@@ -68,8 +57,6 @@ def _is_real_directory(path: Path) -> bool:
 
 
 def _make_directory(path: Path) -> bool:
-    """新建一级目录并收成仅本人；已存在返回假。"""
-
     try:
         windows_api.create_owner_only_directory(_long(path))
     except FileExistsError:
@@ -85,8 +72,6 @@ def _try_restrict_directory(path: Path) -> None:
 
 
 def _walk_boundary(boundary: Path, *, create: bool) -> None:
-    """从盘符或共享根起逐级确认（必要时新建）可信根的每一级都是真实目录。"""
-
     normalized = boundary.expanduser().absolute()
     if not normalized.anchor:
         raise DurablePathIntegrityError("artifact root must be an absolute path")
@@ -296,11 +281,7 @@ def atomic_replace_bytes(
     restrict_existing_directories: bool = True,
     short_temporary_name: bool = False,
 ) -> None:
-    """原子创建或替换一个可变普通文件（仅本人可访问）。
-
-    写进用户自己的目录（如配置所在目录）时传 ``restrict_existing_directories=False``：只有新建的目录收成
-    仅本人，已有目录的 DACL 不动。目标文件名可能接近 255 限制且无需从临时名反推目标名时可传 ``short_temporary_name=True``。
-    """
+    """原子创建或替换一个可变普通文件（仅本人可访问）。"""
 
     parent = _control_parent(path, artifact_root, restrict_existing_directories=restrict_existing_directories)
     destination = parent / path.name
@@ -330,11 +311,7 @@ def append_regular_bytes(
     label: str = "durable append file",
     require_empty: bool = False,
 ) -> bool:
-    """向可信根目录内的普通文件原子追加字节（仅本人 DACL，不 fsync）；支持可选字节上限判断。
-
-    底层通过 ``FILE_APPEND_DATA`` 句柄（不含 ``FILE_WRITE_DATA``）与进程内按路径互斥锁，消除 Windows UCRT
-    ``O_APPEND`` 多线程两步寻址覆写丢行。``require_empty=True`` 时若打开后发现目标已有字节，立即抛 ``FileExistsError`` 且不写入。
-    """
+    """向可信根目录内的普通文件原子追加字节（仅本人 DACL，不 fsync）；支持可选字节上限判断。"""
 
     candidate = require_safe_artifact_path(artifact_root, path, label=label)
     with _append_path_lock(candidate):
@@ -431,8 +408,6 @@ def regular_file_exists(path: Path, *, artifact_root: str | Path) -> bool:
 
 
 def _require_listable_directory(path: Path, message: str) -> bool:
-    """目录存在且真实时返回真，不存在返回假，其余一律以 ``message`` 拒绝。"""
-
     try:
         is_directory = _is_real_directory(path)
     except FileNotFoundError:

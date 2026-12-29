@@ -101,8 +101,6 @@ class BehaviorSchemaRegistry:
 
     @staticmethod
     def _address_for_validated(kind: BehaviorKind, normalized: Mapping[str, Any]) -> BehaviorAddress:
-        """只接受本注册表已经规范化完成的领域字段。"""
-
         if kind is BehaviorKind.OCCURRENCE:
             return BehaviorAddress.occurrence(
                 normalized["occurred_on"],
@@ -117,8 +115,6 @@ class BehaviorSchemaRegistry:
 
 
 def _storage_fields(fields: Mapping[str, Any]) -> dict[str, Any]:
-    """把强类型领域字段转成保留行为本地 offset 的规范 JSON 值。"""
-
     stored = _storage_value(fields)
     if not isinstance(stored, dict):
         raise BehaviorSchemaError("behavior storage fields must be a JSON object")

@@ -1,8 +1,3 @@
-"""第二步丙二：应当不变的（预期表第 1 节 S2、S4、S5；S1 是重放比对、S3 是现有三组测试不动就过，见报告）。
-
-改动前后都应当通过。会话一支的语义树目录用 ``World.session_scene``（改动前 ``<scene_root>/``、改动后 ``<scene_root>/session/``）。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -37,7 +32,6 @@ def test_s2_no_physical_record_the_session_branch_generates_and_the_physical_one
             world.turn("conv", at(day, 9), "帮我写本周周报")
             calls = len(world.router.calls)
             world.generation_hours(day + timedelta(days=1))
-            # 夜里那几槽：两支的选词 0 次（会话一支的判断带着词；物理一支一条判断都没有）
             assert [call.kind for call in world.router.calls[calls:] if call.kind == "pick"] == []
         assert world.marks("session") == ["2026-04-14", "2026-04-15", "2026-04-16"]
         assert world.router.physical_calls() == []
@@ -64,16 +58,16 @@ def test_s4_the_physical_entry_fusion_and_reduction_land_records_and_pick_at_the
             sent_at=at(D13 + timedelta(days=1), 0),
         )
         outcomes = world.deliver(payload, now=at(D13 + timedelta(days=1), 0, 5))
-        assert len(outcomes) == 3  # 两段行为 + 一段没在看
-        assert world.router.physical_calls() == []  # 物理的判断不带选词结果
-        again = world.deliver(payload)  # 同一份再送一遍不重复写
+        assert len(outcomes) == 3
+        assert world.router.physical_calls() == []
+        again = world.deliver(payload)
         assert [item.disposition.value for item in again] != [item.disposition.value for item in outcomes]
         world.set_clock(at(D13 + timedelta(days=1), 1, 30))
         world.reduce()
-        assert len(world.router.physical_calls()) == 2  # 归约那一步一条一次
+        assert len(world.router.physical_calls()) == 2
         assert sorted(world.tokens("physical").values()) == sorted([MEDICINE, RUN])
         assert len(world.gaps("physical")) == 1
-        with pytest.raises(PhysicalDeliveryError):  # 早于补发跨度的整份拒收
+        with pytest.raises(PhysicalDeliveryError):
             world.deliver(day_delivery(D13 - timedelta(days=30), [("吃药", 8, 0, 10)]))
     finally:
         world.close()

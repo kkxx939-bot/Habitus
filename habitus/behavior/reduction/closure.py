@@ -1,11 +1,4 @@
-"""定稿日的规划：哪些本地日历日现在可以记为"定稿"。纯函数，读写由归约 runner 负责。
-
-一天定稿 = 那天没有未封口的判断，且封口视界已过那天在本地偏移下的结束时刻。定稿是事实，之后到达的补发
-照常进树、不改变它；派生层（换代）只处理定稿的日子。
-
-没有任何记录的日子也要定稿：会话 lane 周六没写代码，周六照样要定稿，换代才能接着往下做。没有记录就没有偏移可取，用那天之前最近一条记录的偏移（人没换时区，空白的一天也按同一个钟算）。
-所以候选不只是"树变了的日子"，还包括上一个定稿日之后、视界之前的每一天。
-"""
+"""定稿日的规划：哪些本地日历日现在可以记为"定稿"。"""
 
 from __future__ import annotations
 
@@ -66,8 +59,6 @@ def plan_closure(
 
 
 def _silent_days(state: DayClosureState, candidates: set[date], *, until: date) -> set[date]:
-    """上一个定稿日之后（还没有定稿日时，从最早的候选起）到 ``until`` 的每一天里，既没定稿、也不在候选里的。"""
-
     if state.closed:
         start = max(state.closed) + timedelta(days=1)
     elif candidates:

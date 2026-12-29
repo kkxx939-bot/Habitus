@@ -1,5 +1,3 @@
-"""超大工具结果的确定性关键信息抽取与纯媒体结果描述（裁定 72 第 3 条、裁定 73）。"""
-
 import hashlib
 import json
 import re
@@ -75,9 +73,6 @@ def _tool_result(content: object, *, tool_name: str = "Bash") -> ConversationMes
     )
 
 
-# ---------------------------------------------------------------- 纯文本：诊断行、结尾、开头
-
-
 def test_an_error_in_the_middle_of_a_long_output_is_kept_with_its_context() -> None:
     lines = _normal_lines(3_000)
     lines[1_499:1_499] = [
@@ -90,8 +85,8 @@ def test_an_error_in_the_middle_of_a_long_output_is_kept_with_its_context() -> N
     assert _kind(output) == "纯文本"
     assert "sqlite3.OperationalError: database is locked" in output
     assert "Traceback (most recent call last):" in output
-    assert lines[1_498] in output  # 报错前一行上下文
-    assert lines[-1] in output  # 结尾照样留
+    assert lines[1_498] in output
+    assert lines[-1] in output
     assert re.search(r"……省略了第 \d+–\d+ 行（[\d,]+ 字）……", output)
 
 
@@ -110,8 +105,6 @@ def test_lines_that_differ_only_in_numbers_fold_and_name_the_values_that_differ(
 
 
 def test_r6_two_errors_that_differ_only_in_status_code_both_keep_their_values() -> None:
-    """R6：只差状态码 / 退出码的两行折叠后，不同的那个值仍在输出里，说明不说"同样的行"。"""
-
     lines = _normal_lines(3_000)
     lines[1_000] = "GET /api/user failed with HTTP 404"
     lines[2_000] = "GET /api/user failed with HTTP 500"
@@ -153,8 +146,6 @@ def test_camel_case_words_inside_a_sentence_are_not_exception_lines() -> None:
 
 
 def test_r7_a_mid_output_traceback_with_folded_frames_keeps_the_exception_line() -> None:
-    """R7：同一文件、只差行号的栈帧被折叠，不再给末行提供上下文；KeyError 那行本身是诊断行，照样留。"""
-
     pad = [f"ok line {number}" for number in range(3_000)]
     frames: list[str] = []
     for depth in range(40):
@@ -178,8 +169,6 @@ def test_r7_a_mid_output_traceback_with_folded_frames_keeps_the_exception_line()
 
 @pytest.mark.parametrize("offset", [196, 197, 198, 199, 200])
 def test_r8_a_diagnostic_word_across_the_200_character_grid_is_still_found(offset: int) -> None:
-    """R8：规则在整行上匹配再定位到段；error 从第 197–199 列开始（跨过 200 字切段边界）也认得出、留得下。"""
-
     lines = _normal_lines(600)
     lines[300] = "x" * offset + " error happened " + "y" * 300
     output = _extract("\n".join(lines))
@@ -189,8 +178,6 @@ def test_r8_a_diagnostic_word_across_the_200_character_grid_is_still_found(offse
 
 
 def test_r9_omission_notes_count_the_characters_actually_omitted() -> None:
-    """R9：省略说明与总长都按原文实际字数（一行 1,000 字切成 5 段也只算 1,000）。"""
-
     text = "head\n" + "ab." * 333 + "a" + "\ntail"
     output = _extract(text, tool_name="bash", maximum=200)
 
@@ -224,7 +211,7 @@ def test_plain_output_keeps_the_ending_then_the_beginning_and_names_the_omitted_
     assert kept[kept.index(gap) - 1] == lines[first - 2]
     assert kept[kept.index(gap) + 1] == lines[last]
     tail_lines = len(kept) - kept.index(gap) - 1
-    assert tail_lines > kept.index(gap) - 1  # 结尾优先于开头
+    assert tail_lines > kept.index(gap) - 1
 
 
 def test_text_lists_its_section_headers() -> None:
@@ -249,9 +236,6 @@ def test_binary_like_runs_are_described_instead_of_copied() -> None:
     assert "〔省略 120,011 字符的编码样长串〕" in output
     assert not re.search(r"[A-Za-z0-9+/=]{200,}", output)
     assert "trailer: done" in output
-
-
-# 测试工程师第二轮存活变异（TR04 / TR05 / TR06 / TR08 / TR16）对应规则各一条
 
 
 def test_tr04_lowercase_warn_is_not_a_warning_but_upper_case_warn_is() -> None:
@@ -298,9 +282,6 @@ def test_tr16_panic_abort_and_segfault_are_fatal() -> None:
     assert _diagnostic_summary(_extract("\n".join(lines))) == "诊断行：致命 3（行数，同一行可属多类）；去重后 3 处。"
 
 
-# ---------------------------------------------------------------- 按内容分类（裁定 73 第 1 条）
-
-
 def test_the_content_kind_table_is_ordered_as_the_ruling_lists_it() -> None:
     assert [rule.kind for rule in CONTENT_KINDS] == [
         "空",
@@ -340,8 +321,6 @@ def test_code_keeps_imports_symbols_and_both_ends_and_is_not_scanned_for_error_w
 
 
 def test_a_tool_named_read_whose_output_is_a_log_still_keeps_its_diagnostics() -> None:
-    """不按工具名认读文件——自定义叫 read 的工具输出日志，中段报错照样留。"""
-
     lines = _normal_lines(3_000)
     lines[1_500] = "ERROR worker 7 lost its lease"
     output = _extract("\n".join(lines), tool_name="read")
@@ -454,8 +433,6 @@ def test_extraction_never_exceeds_the_configured_bound(maximum: int) -> None:
 
 
 def test_the_incrementally_tracked_length_is_the_rendered_length(monkeypatch: pytest.MonkeyPatch) -> None:
-    """往上限里装段时增量维护的长度必须与真实渲染逐字相等，否则上限判断会装多或装少。"""
-
     render = tool_result_extraction._Layout.render
 
     def checked(layout: tool_result_extraction._Layout) -> str:
@@ -481,16 +458,11 @@ def test_the_incrementally_tracked_length_is_the_rendered_length(monkeypatch: py
             ToolResultExtractor(maximum).extract(separator.join(lines))
 
 
-# ---------------------------------------------------------------- 行号前缀与分类判据的边界
-
-
 def _numbered(lines: list[str], *, arrow: bool = False) -> str:
     return "\n".join(f"{number:6}{'→' if arrow else chr(9)}{line}" for number, line in enumerate(lines, 1))
 
 
 def test_code_read_back_with_two_layers_of_line_numbers_keeps_its_code_facts() -> None:
-    """``cat -n`` 的转储再被读文件工具读一次：分类与代码事实都去两层前缀。"""
-
     source = ["import os", "import sys", "from pathlib import Path", "", "class Foo:", "    def bar(self):"]
     source += ["        return 1", "", "def main():", "    print(Path(os.getcwd()))"]
     twice = _numbered(_numbered(source * 40).split("\n"), arrow=True)
@@ -513,8 +485,6 @@ def test_a_log_read_back_with_two_layers_of_line_numbers_keeps_its_diagnostics()
 
 
 def test_a_numbered_dump_with_gaps_in_the_numbers_is_still_code() -> None:
-    """``cat -n | grep -v`` 去掉空行后行号有缺口：仍按行号前缀去掉再分类，不认成两列的 TSV。"""
-
     source = [
         "import os",
         "",
@@ -575,9 +545,6 @@ def test_a_log_whose_top_level_lines_are_not_all_keys_is_not_yaml() -> None:
 
     assert _kind(output) == "纯文本"
     assert _diagnostic_summary(output) is not None
-
-
-# ---------------------------------------------------------------- 诊断扫描的窗口、分组上限、折叠、上下文
 
 
 def _filler(characters: int) -> str:
@@ -649,12 +616,7 @@ def test_the_overflow_trailer_drops_the_line_list_when_it_does_not_fit() -> None
     assert "因上限未装下：第" not in output
 
 
-# ---------------------------------------------------------------- R3 / R4：时间与内存有上界
-
-
 def test_r3_runs_just_under_the_encoded_threshold_are_scanned_in_linear_time() -> None:
-    """R3：16 MiB 的"511 字长串 + 空格"重复输入，编码长串正则只从串开头匹配；修前要约 3.7 s。"""
-
     text = ("A" * 511 + " ") * (16 * 1024 * 1024 // 512)
     started = time.perf_counter()
     tool_result_extraction._ENCODED_RUN.sub("", text)
@@ -663,8 +625,6 @@ def test_r3_runs_just_under_the_encoded_threshold_are_scanned_in_linear_time() -
 
 @pytest.mark.parametrize("unit", ["\n", "x\n"])
 def test_r4_extraction_streams_instead_of_materialising_every_line(unit: str) -> None:
-    """R4：4 MiB 全换行 / 两字一行的输入，峰值内存与耗时有上界；修前按行建对象约 0.7 GiB、6 s。"""
-
     text = unit * (4 * 1024 * 1024 // len(unit))
     tracemalloc.start()
     started = time.perf_counter()
@@ -676,9 +636,6 @@ def test_r4_extraction_streams_instead_of_materialising_every_line(unit: str) ->
     assert time.perf_counter() - started < 10
     assert peak < 64 * 1024 * 1024
     assert len(output) <= 8_000
-
-
-# ---------------------------------------------------------------- 只有媒体的工具结果
 
 
 def _claude_code_turn(tool_content: object) -> list[dict[str, object]]:
@@ -706,8 +663,6 @@ def _claude_code_turn(tool_content: object) -> list[dict[str, object]]:
 
 @pytest.mark.parametrize("payload_chars", [370_096, 2_000])
 def test_image_only_tool_results_are_stored_as_a_description(payload_chars: int) -> None:
-    """B28：只有图片、没有文字的工具结果，适配器原样给出段列表；降载曾对它 json.dumps 抛 TypeError，整轮存不进去。"""
-
     payload = "A" * payload_chars
     image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": payload}}
     adapted = ConversationAdapterRegistry.with_builtins().adapt(
@@ -729,8 +684,6 @@ def test_image_only_tool_results_are_stored_as_a_description(payload_chars: int)
 
 
 def test_plugin_media_placeholders_carry_the_original_payload_size_and_digest() -> None:
-    """插件占位带原载荷的字节数与 sha256，本地服务按它记；经不经插件同一条记录同一种解释。"""
-
     payload = "iVBORw0KGgo" + "A" * 4_085
     raw = ({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": payload}},)
     digest = hashlib.sha256(payload.encode()).hexdigest()
@@ -799,10 +752,7 @@ def test_the_write_path_summarizes_a_read_result_by_its_content(tmp_path: Path) 
     assert stored.content_mode is ConversationToolResultContentMode.SUMMARIZED
     assert _kind(stored.content) == "纯文本"
     assert "ERROR: replica 3 refused the write" in stored.content
-    assert live.messages[1].content == {"file_path": "/repo/big.log"}  # 调用本身（含路径）全量在记忆里
-
-
-# ---------------------------------------------------------------- BUG-22：结构化 JSON 诊断与关键字段优先摘录
+    assert live.messages[1].content == {"file_path": "/repo/big.log"}
 
 
 @pytest.mark.parametrize("as_json_text", [False, True])
@@ -810,8 +760,6 @@ def test_the_write_path_summarizes_a_read_result_by_its_content(tmp_path: Path) 
 def test_bug22_json_large_early_content_keeps_late_exit_code_status_and_stderr(
     as_json_text: bool, maximum: int
 ) -> None:
-    """BUG-22：字母序靠前的 50KB+ content 不能吃光预算把靠后的 exit_code / status / stderr 切丢。"""
-
     payload = {
         "content": "normal output record line\n" * 2_500,
         "exit_code": 1,
@@ -826,13 +774,11 @@ def test_bug22_json_large_early_content_keeps_late_exit_code_status_and_stderr(
     assert "exit_code" in output
     assert "status" in output
     assert "PermissionError: denied" in output
-    assert "normal output record line" in output  # 头部样例与尾部诊断并存
-    assert '"exit_code":' in output  # 尾部原文片段也留下来
+    assert "normal output record line" in output
+    assert '"exit_code":' in output
 
 
 def test_bug22_pretty_printed_json_captures_buried_traceback_in_ordinary_output_field() -> None:
-    """多行缩进 JSON 的普通 output 字段中段埋有 Traceback / KeyError：诊断摘要与正文摘录均捕获且不被 content 挤掉。"""
-
     payload = {
         "content": "benign record line of prose " * 2_000,
         "output": "\n".join(
@@ -857,8 +803,6 @@ def test_bug22_pretty_printed_json_captures_buried_traceback_in_ordinary_output_
 
 
 def test_bug22_pretty_printed_json_string_array_captures_embedded_error() -> None:
-    """多行 JSON 中普通字符串数组（如 logs）中段的 Traceback / KeyError 同样被捕获。"""
-
     payload = {
         "content": "filler prose text " * 2_500,
         "logs": [
@@ -877,8 +821,6 @@ def test_bug22_pretty_printed_json_string_array_captures_embedded_error() -> Non
 
 
 def test_bug22_json_long_stderr_keeps_traceback_tail_and_normalized_late_keys() -> None:
-    """超长 stderr 保留尾行异常；超过 32 个前置键与大小写/连字符变体键名也能优先摘录。"""
-
     payload: dict[str, object] = {f"a{index:02d}": f"filler {index} " * 120 for index in range(45)}
     payload.update(
         {
@@ -905,8 +847,6 @@ def test_bug22_json_long_stderr_keeps_traceback_tail_and_normalized_late_keys() 
 
 
 def test_bug22_healthy_json_skips_empty_error_keys_and_avoids_false_diagnostics() -> None:
-    """健康的 JSON 含 error: null / errors: [] / failed: false / stderr: '' 时不报空错误噪声、不误触诊断。"""
-
     payload = {
         "content": "normal output record line\n" * 2_000,
         "error": None,
@@ -930,8 +870,6 @@ def test_bug22_healthy_json_skips_empty_error_keys_and_avoids_false_diagnostics(
 
 
 def test_bug22_json_boundary_safety_deep_nesting_large_array_and_trailing_garbage() -> None:
-    """深层嵌套、超大数组、共享引用 DAG 与非法尾随字符 JSON：不超遍历上限、确定性输出且严格 <= maximum。"""
-
     deep: dict[str, object] = {"status": "failed", "stderr": "deep boom"}
     for _ in range(200):
         deep = {"nest": deep}
@@ -977,8 +915,6 @@ def test_bug22_json_boundary_safety_deep_nesting_large_array_and_trailing_garbag
 
 
 def test_bug22_json_layout_incremental_length_matches_rendered_length(monkeypatch: pytest.MonkeyPatch) -> None:
-    """单行与多行 JSON 含诊断命中时，_Layout 增量维护长度仍与真实渲染逐字相等。"""
-
     render = tool_result_extraction._Layout.render
 
     def checked(layout: tool_result_extraction._Layout) -> str:

@@ -1,5 +1,3 @@
-"""从远程调用方视角验证 HTTP 产品边界，而不是重复 Runtime 领域测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -33,7 +31,6 @@ from habitus.memory.workflow import MemoryJob, MemoryJobStatus
 from habitus.runtime import Runtime
 
 UTC = UTC
-# 分块请求体要读完才往下走：中间件丢了请求体或卡在 receive 上时，测试在这个时限内失败而不是挂住
 _BODY_WAIT_SECONDS = 10
 
 
@@ -74,8 +71,6 @@ def _job(sequence: int = 7, *, status: str = "failed") -> JobStatusResult:
 
 
 def _accepted_job(conversation_id: str, started_on: date) -> MemoryJob:
-    """路由只从受理的 Job 上取观测关联用的序号，内部字段不进响应。"""
-
     moment = datetime(2026, 7, 30, 1, tzinfo=UTC)
     return MemoryJob(
         memory_sequence=7,
@@ -97,8 +92,6 @@ def _accepted_job(conversation_id: str, started_on: date) -> MemoryJob:
 
 
 class CapabilityHandlers:
-    """只替代领域执行，保留真实 FastAPI、Schema 和中间件链。"""
-
     def __init__(self) -> None:
         self.calls: list[tuple[str, object]] = []
 
@@ -321,7 +314,7 @@ def test_memory_routes_expose_public_results_and_preserve_handler_inputs(monkeyp
     assert recalled.json()["result"]["memories"][0]["uri"].startswith("habitus://")
     assert jobs.json()["result"]["jobs"][0]["manual_action_required"] is True
     assert failed.json()["result"]["count"] == 1
-    assert "blocking" not in failed.json()["result"]["jobs"][0]  # 失败任务不再挡后面，没有"阻塞中"这一说
+    assert "blocking" not in failed.json()["result"]["jobs"][0]
     assert ("failed_jobs", 5) in handlers.calls
     assert status.json()["result"]["memory_sequence"] == 7
     remember_call = next(value for name, value in handlers.calls if name == "remember")
@@ -488,8 +481,6 @@ def test_chunked_oversized_request_cannot_bypass_body_limit(monkeypatch: pytest.
 def test_chunked_body_over_limit_after_a_complete_json_prefix_never_reaches_the_handler(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """分块请求的第一块已是完整 JSON、第二块才超限：必须在路由执行前拒绝，handler 一次都不被调用。"""
-
     app, _runtime_value, handlers, _observer = _app(monkeypatch, max_bytes=1024)
     encoded = json.dumps(
         {
@@ -575,8 +566,6 @@ def test_chunked_request_from_a_foreign_host_or_origin_is_refused_before_reading
     monkeypatch: pytest.MonkeyPatch,
     headers: list[tuple[bytes, bytes]],
 ) -> None:
-    """不带 Content-Length 的请求：Host / Origin 不合格时一块请求体也不读就拒绝（分块限长先读完整份请求体）。"""
-
     app, _runtime_value, handlers, _observer = _app(monkeypatch)
     read = 0
     sent: list[dict[str, object]] = []
@@ -619,11 +608,8 @@ def test_chunked_request_from_a_foreign_host_or_origin_is_refused_before_reading
 @pytest.mark.parametrize(
     ("host", "origin", "detail"),
     [
-        # 带 userinfo 的 Origin：主机部分是回环也要拒（杀"去掉 userinfo 检查"）
         ("127.0.0.1:8787", "http://user:secret@127.0.0.1:8787", "user information"),
-        # 非 HTTP scheme 的回环 Origin（杀"去掉 scheme 检查"）
         ("127.0.0.1:8787", "ftp://127.0.0.1:8787", "loopback HTTP origin"),
-        # Host 前后带空白（杀"去掉 Host 空白检查"）：urlsplit 会静默删掉制表符，只有这条检查拦得住
         ("\t127.0.0.1:8787", None, "Host"),
         ("127.0.0.1:8787\t", None, "Host"),
         (" 127.0.0.1:8787", None, "Host"),

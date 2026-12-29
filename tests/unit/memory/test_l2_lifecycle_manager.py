@@ -948,11 +948,6 @@ _COLD_ENTITY_CONFIG = MemoryRecallLifecycleConfig(entity_half_life_days=14.0, en
 
 
 def _run_until_deleted(value, recall, current, uri, *, start, limit_days, hourly_near):
-    """推进真实维护循环直到删除，记录标候选与删除的时刻。
-
-    关键时刻前后一天逐小时推进，其余每 12 小时一轮，控制单测耗时。
-    """
-
     seen: dict[str, datetime] = {}
     moment = start
     while moment <= start + timedelta(days=limit_days):
@@ -1164,8 +1159,6 @@ def _operation_dict() -> dict[str, object]:
 def test_lifecycle_operation_decoder_rejects_wrongly_typed_disk_fields(
     field: str, bad: object, error: type[Exception], message: str
 ) -> None:
-    """磁盘读回的生命周期操作字段类型错时在 ``from_dict`` 就被拒（W16：类型检查在边界）。"""
-
     value = _operation_dict()
     value[field] = bad
     with pytest.raises(error, match=message):
@@ -1257,9 +1250,6 @@ def test_retirement_interrupted_after_neighbour_write_finishes_on_rerun(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """退休一张卡片先清邻居的关联再删它（阶段 3 裁定）；删之前中断，邻居已经写成、卡片还在，留下一条只有一边的关联。
-    再跑一次时这条单边关联被跳过，卡片删掉、邻居上不留悬空关联。"""
-
     from habitus.memory.document import MemoryLinkType, MemoryStoredLink
     from habitus.memory.editor import MemoryCommitError
 
@@ -1292,10 +1282,6 @@ def test_retirement_interrupted_after_neighbour_write_finishes_on_rerun(
 
 
 def test_bug12a_relation_only_neighbour_write_preserves_cold2_recovery_and_compaction_state(tmp_path) -> None:
-    """BUG-12a 回归：邻居 B 写入指向已压缩 COLD_2 卡片 A 的关联时，A 仅改关联不改内容，
-    恢复基线与冷热压缩态同步重绑，不误打回 WARM，后续使用确认仍无损恢复原稿且保留新关联；
-    而 A 自身发生内容更新时，绝不错误重绑旧基线。"""
-
     from habitus.infrastructure.editor.snapshot import SnapshotBatch
     from habitus.memory.compaction.lifecycle_fences import recall_candidate
     from habitus.memory.document import MemoryLinkType
@@ -1353,7 +1339,6 @@ def test_bug12a_relation_only_neighbour_write_preserves_cold2_recovery_and_compa
     uri_a = MemoryURI.from_address(card_a.address)
     uri_b = MemoryURI.from_address(card_b.address)
 
-    # 1) A 压缩为 COLD_2（revision=2）并激活恢复基线
     compacted = asyncio.run(value.maintain())
     assert compacted.compacted == (uri_a,)
     snap_a_rev2 = value.snapshot_reader.read(uri_a)
@@ -1362,7 +1347,6 @@ def test_bug12a_relation_only_neighbour_write_preserves_cold2_recovery_and_compa
     assert state_before.compacted_at == NOW
     assert state_before.lifecycle_activity_at == card_a.metadata.updated_at
 
-    # 2) 卡片 B 更新内容并新增一条指向 A 的关系（A 只是 relation-only 邻居，content_changed=False）
     current[0] = NOW + timedelta(hours=1)
     snap_b_rev1 = value.snapshot_reader.read(uri_b)
     b_candidate = MemoryCandidate(
@@ -1397,7 +1381,6 @@ def test_bug12a_relation_only_neighbour_write_preserves_cold2_recovery_and_compa
     rel_plan = MemoryRelationPlanner().plan(identities, (op,), rel_read_set)
     value.committer.writer.commit(MemoryCommitPlan.build(mutation_plan, identities, rel_plan))
 
-    # 3) A 推进到 revision=3、带新 backlink，但仍保持压缩态与活动恢复基线，不误复位为 WARM
     snap_a_rev3 = value.snapshot_reader.read(uri_a)
     assert snap_a_rev3.revision == 3
     assert snap_a_rev3.value is not None
@@ -1414,7 +1397,6 @@ def test_bug12a_relation_only_neighbour_write_preserves_cold2_recovery_and_compa
     assert ranking.state.compacted_at == state_before.compacted_at
     assert value.expand_for_probe(snap_a_rev3.value).fields == card_a.fields
 
-    # 4) 随后使用确认仍能无损还原 A 的完整字段，同时保留 B->A 的新 backlink
     current[0] = NOW + timedelta(hours=2)
     used = asyncio.run(value.record_context_use((value._target(snap_a_rev3.value),), used_at=current[0]))
     assert used.rejected_uris == ()
@@ -1429,8 +1411,6 @@ def test_bug12a_relation_only_neighbour_write_preserves_cold2_recovery_and_compa
 def test_bug12a_content_update_does_not_rebind_old_baseline_and_hook_error_is_non_fatal(
     tmp_path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """内容更新（content_changed=True）不触发只改关联重绑；回调抛异常只记 warning 不破坏已落盘 commit。"""
-
     import logging
 
     from habitus.infrastructure.editor.snapshot import SnapshotBatch
@@ -1466,7 +1446,6 @@ def test_bug12a_content_update_does_not_rebind_old_baseline_and_hook_error_is_no
     uri_b = MemoryURI.from_address(card_b.address)
     assert asyncio.run(value.maintain()).compacted == (uri_a,)
 
-    # 内容更新（replace_fields -> content_changed=True）绝不重绑旧基线
     updated, _ = value.committer.replace_fields(
         value.snapshot_reader.read(uri_a),
         {"topic": "回答风格", "content": "- 改成详细说明"},
@@ -1476,7 +1455,6 @@ def test_bug12a_content_update_does_not_rebind_old_baseline_and_hook_error_is_no
     assert value.recovery_store.for_compacted(snap_updated) is None
     assert recall.store.read_many((uri_a,))[0].document_revision == 2
 
-    # 回调抛异常只记 warning，不让已成功落盘的 relation-only commit 崩溃
     def failing_hook(_before, _written) -> None:
         raise RuntimeError("hook boom")
 
@@ -1508,12 +1486,6 @@ def test_bug12a_content_update_does_not_rebind_old_baseline_and_hook_error_is_no
 def test_mf1_and_mf2_half_failure_preserves_baseline_and_probe_preserves_new_backlinks(
     tmp_path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """MF-1 & MF-2 回归：
-    1) _relation_only_rebinder 半失败（active.json 已重绑到 rev=3 而 SQLite 停在 rev=2）时，
-       expand_for_probe 与 record_context_use 绝不删掉恢复基线，仍无损自愈恢复并保住新 backlinks；
-    2) 反向半失败（rebind_compacted 抛错）不阻止第 2 步 rebind_relation_revision；
-    3) expand_for_probe 保留压缩后新增的 backlinks，且并发 TOCTOU 异常时打 warning 安全降级回 L2。"""
-
     import logging
 
     from habitus.infrastructure.editor.snapshot import SnapshotBatch
@@ -1553,7 +1525,6 @@ def test_mf1_and_mf2_half_failure_preserves_baseline_and_probe_preserves_new_bac
     uri_a, uri_b = MemoryURI.from_address(card_a.address), MemoryURI.from_address(card_b.address)
     assert asyncio.run(value.maintain()).compacted == (uri_a,)
 
-    # 1) 模拟第 2 步 SQLite BUSY 失败：active.json 重绑到 rev=3，SQLite 滞留在 rev=2
     orig_rebind_recall = recall.rebind_relation_revision
     monkeypatch.setattr(
         recall, "rebind_relation_revision", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("busy"))
@@ -1586,13 +1557,11 @@ def test_mf1_and_mf2_half_failure_preserves_baseline_and_probe_preserves_new_bac
     assert value.recovery_store.for_compacted(snap_a_rev3) is not None
     assert recall.store.read_many((uri_a,))[0].document_revision == 2
 
-    # MF-2: expand_for_probe 展开完整字段，同时保留 rev=3 新增的 backlinks 与 metadata
     probed = value.context_use.expand_for_probe(snap_a_rev3.value)
     assert "完整细节：保留全部代码行号" in probed.fields["content"]
     assert probed.backlinks == (op.to_stored(),)
     assert probed.metadata == snap_a_rev3.value.metadata
 
-    # MF-2: 并发 TOCTOU 抛 MemoryRecoveryError 时安全降级回 L2 文档
     orig_restore = value.recovery_store.restore
     monkeypatch.setattr(
         value.recovery_store,
@@ -1606,7 +1575,6 @@ def test_mf1_and_mf2_half_failure_preserves_baseline_and_probe_preserves_new_bac
     assert "failed to expand COLD_2 probe baseline" in caplog.text
     monkeypatch.setattr(value.recovery_store, "restore", orig_restore)
 
-    # MF-1: 随后 record_context_use 走自愈 RESTORE（不误删 active.json），恢复完整原稿并保住新 backlinks
     monkeypatch.setattr(recall, "rebind_relation_revision", orig_rebind_recall)
     current[0] = NOW + timedelta(hours=2)
     target = MemoryRecallTarget(uri_a, 3, snap_a_rev3.value.metadata.created_at)
@@ -1617,7 +1585,6 @@ def test_mf1_and_mf2_half_failure_preserves_baseline_and_probe_preserves_new_bac
     assert ack.documents[0].backlinks == (op.to_stored(),)
     assert recall.store.read_many((uri_a,))[0].document_revision == ack.documents[0].metadata.revision
 
-    # MF-1 反向半失败：rebind_compacted 抛错不跳过 rebind_relation_revision
     called: list[int] = []
     monkeypatch.setattr(
         value.recovery_store,
@@ -1634,13 +1601,6 @@ def test_mf1_and_mf2_half_failure_preserves_baseline_and_probe_preserves_new_bac
 
 
 def test_atomic_record_context_use_with_neighbor_fences_and_mixed_cold_batch(tmp_path) -> None:
-    """S3 原子记账围栏回归：
-    1) 一跳只读邻居漂移时 atomic 批记账原子拒收全部主卡且不涨主卡热度；
-    2) 邻居未漂移（哪怕只读邻居为缺失恢复基线的 COLD_2）时主卡正常记账、邻居不记账；
-    3) COLD_2 + 普通卡混合原子批中冷卡恢复失败时，普通卡不被提前记账且双双拒收；
-    4) COLD_2 + 普通卡混合原子批均健康时，冷卡恢复 + 普通卡记账均成功、邻居仍为 0 次。
-    """
-
     value, recall, current, _refreshed = manager(
         tmp_path,
         [
@@ -1667,7 +1627,6 @@ def test_atomic_record_context_use_with_neighbor_fences_and_mixed_cold_batch(tmp
     value.tree.write(cold_doc)
     value.tree.write(neighbor_doc)
 
-    # 压缩 cold_doc 与 neighbor_doc 为 COLD_2；删除只读邻居的恢复基线以验证只读围栏不误杀 COLD_2 邻居
     asyncio.run(value.maintain())
     cold_compacted = value.tree.read(cold_doc.address)
     neighbor_compacted = value.tree.read(neighbor_doc.address)
@@ -1678,8 +1637,7 @@ def test_atomic_record_context_use_with_neighbor_fences_and_mixed_cold_batch(tmp
     cold_uri = MemoryURI.from_address(cold_doc.address)
     value.recovery_store.delete(neighbor_uri)
 
-    # 1) 邻居版本漂移：stale fence (rev=1) 必须原子拒收 main_doc 且不涨热度
-    stale_neighbor_fence = value._target(neighbor_doc)  # rev=1, 盘上已是 rev=2
+    stale_neighbor_fence = value._target(neighbor_doc)
     current[0] = NOW + timedelta(hours=1)
     rejected_ack = asyncio.run(
         value.record_context_use(
@@ -1693,7 +1651,6 @@ def test_atomic_record_context_use_with_neighbor_fences_and_mixed_cold_batch(tmp
     assert rejected_ack.rejected_uris == (main_uri,)
     assert recall.store.read_many((main_uri,)) == ()
 
-    # 2) 混合 COLD_2 + 普通卡原子批：若冷卡恢复中途抛错，普通卡不得被提前记账、两者均拒收，且无残留操作供维护误补记
     fresh_neighbor_fence = value._target(neighbor_compacted)
     orig_replace = value.operation_runner.restore_steps.committer.replace_fields
 
@@ -1715,7 +1672,6 @@ def test_atomic_record_context_use_with_neighbor_fences_and_mixed_cold_batch(tmp
     assert recall.store.read_many((main_uri,)) == ()
     assert value.operation_store.try_read(cold_uri) is None
 
-    # 2b) Codex P0-2: 编辑器持 memory-document 锁时，原子批记账等待超时必须整批拒收而非绕过围栏提交
     from habitus.memory.tree.lock_key import MemoryDocumentLockKeyspace
 
     doc_keys = MemoryDocumentLockKeyspace(value.tree.root)
@@ -1734,7 +1690,6 @@ def test_atomic_record_context_use_with_neighbor_fences_and_mixed_cold_batch(tmp
     assert locked_ack.skipped_uris == ()
     assert recall.store.read_many((main_uri,)) == ()
 
-    # 2c) Codex P0-3 + Carbon P1-3: SQLite record_use 抛出退休拒收时绝不归入 skipped，必须原子拒收
     from habitus.memory.recall import MemoryRecallRetiredError
 
     orig_record_use = recall.record_use
@@ -1756,7 +1711,6 @@ def test_atomic_record_context_use_with_neighbor_fences_and_mixed_cold_batch(tmp
     assert retiring_ack.rejected_uris == (main_uri,)
     assert retiring_ack.skipped_uris == ()
 
-    # 3) 邻居未漂移（哪怕只读 COLD_2 邻居无恢复基线）：冷卡恢复 + 普通卡记账双双成功，邻居热度保持 0
     current[0] = NOW + timedelta(hours=2)
     ok_mix = asyncio.run(
         value.record_context_use(
@@ -1775,22 +1729,12 @@ def test_atomic_record_context_use_with_neighbor_fences_and_mixed_cold_batch(tmp
 
 
 def test_atomic_batch_r2_codex_p1_2pc_abort_sqlite_stale_retire_and_error_classification(tmp_path) -> None:
-    """Codex R2/R3 + Carbon R3 专项回归：
-    1) 混合 COLD_2 + 普通卡 Phase 2 普通卡锁超时时，双卡热度均为 0，且冷卡停在 DERIVED_PENDING；
-       随后维护任务运行会触发 derived_refresh 刷新 .overview.md 并收尾操作，但仍不误补记热度（Carbon R3 P1-1 & Codex R3 P1-1）；
-    2) CancelledError 清理未写盘 PREPARED 操作；若 L2 已写入 rev+1 后 advance_owned 抛 OSError，则保留 PREPARED 供维护续跑；
-    3) 真实 SQLiteLockStore 下清理过期 RETIRE 操作不发生 fenced BEGIN IMMEDIATE 自阻塞；
-    4) 底层 store._write 抛意外 RuntimeError 包装为普通 MemoryRecallLifecycleError 并在 atomic=True 下拒收，
-       仅底层 sqlite3.OperationalError（MemoryRecallStorageError）才记 skipped 且保留真实错误名。
-    """
     import sqlite3
 
     from habitus.infrastructure.store.sqlite import SQLiteLockStore
     from habitus.memory.recall import MemoryRecallTarget
     from habitus.memory.tree.lock_key import MemoryDocumentLockKeyspace
 
-    # 1) 混合 COLD_2 + 普通卡 2PC：Phase 1 写 L2 并直接推至 DERIVED_PENDING，Phase 2 锁超时拒收 ->
-    #    双卡热度均为 0，且 maintain() 刷新派生层(.overview.md)后收尾 op，依然不误涨热度！
     val1, rec1, cur1, refreshed1 = manager(
         tmp_path / "p1_2pc",
         [{"operations": [{"field": "content", "operation": "update", "content": "- 冷摘要"}]}],
@@ -1831,14 +1775,11 @@ def test_atomic_batch_r2_codex_p1_2pc_abort_sqlite_stale_retire_and_error_classi
     assert rec1.store.read_many((reg1_uri,)) == ()
     aborted_op = val1.operation_store.try_read(cold1_uri)
     assert aborted_op is not None and aborted_op.phase is MemoryLifecycleOperationPhase.DERIVED_PENDING
-    # Carbon R3 P1-1 + Codex R3 P1-1: 随后 maintain() 刷新派生层(.overview.md)并完成 op，但绝不补记被拒收的使用！
     asyncio.run(val1.maintain())
     assert val1.operation_store.try_read(cold1_uri) is None
     assert (cold1_uri,) in refreshed1
     assert rec1.store.read_many((cold1_uri,))[0].useful_recall_count == 0
 
-    # 2) Codex R4 P1-1 & P1-2: 2PC record_derived_pending_owned 抛 OSError 后无 PREPARED 残留、maintain() 不误加计数；
-    #    非原子路径 prepare 后 CancelledError 仍能按 (uri, rev, created_at) 精确清理 PREPARED 操作
     val2, rec2, cur2, _ = manager(
         tmp_path / "p2_abort",
         [{"operations": [{"field": "content", "operation": "update", "content": "- 冷摘要2"}]}],
@@ -1857,7 +1798,6 @@ def test_atomic_batch_r2_codex_p1_2pc_abort_sqlite_stale_retire_and_error_classi
     asyncio.run(val2.maintain())
     assert rec2.store.read_many((cold2_uri,))[0].useful_recall_count == 0
 
-    # 非原子路径：prepare 工作线程在拿锁前被取消，abort_prepared_restore 先返回后工作线程恢复也不得再写入 PREPARED
     val2b, rec2b, cur2b, _ = manager(
         tmp_path / "p2b_cancel",
         [{"operations": [{"field": "content", "operation": "update", "content": "- 冷摘要2b"}]}],
@@ -1877,7 +1817,6 @@ def test_atomic_batch_r2_codex_p1_2pc_abort_sqlite_stale_retire_and_error_classi
     def acquire_pause_second(uri, *, wait_timeout_seconds: float = 0.0):
         nonlocal acq_calls
         acq_calls += 1
-        # 第 1 次是 _prepare_context_use，第 2 次是 _prepare_restore_cancellable 工作线程拿锁前
         if acq_calls == 2:
             worker_paused.set()
             assert worker_release.wait(timeout=3.0)
@@ -1898,7 +1837,6 @@ def test_atomic_batch_r2_codex_p1_2pc_abort_sqlite_stale_retire_and_error_classi
         assert val2b.operation_store.try_read(cold2b_uri) is None
         worker_release.set()
         assert await asyncio.to_thread(worker_done.wait, 3.0)
-        # 再进一次锁确保工作线程已完全退出 with 块
         with orig_acquire(cold2b_uri, wait_timeout_seconds=3.0):
             assert val2b.operation_store.try_read(cold2b_uri) is None
 
@@ -1907,7 +1845,6 @@ def test_atomic_batch_r2_codex_p1_2pc_abort_sqlite_stale_retire_and_error_classi
     asyncio.run(val2b.maintain())
     assert rec2b.store.read_many((cold2b_uri,))[0].useful_recall_count == 0
 
-    # 且若在 prepare_owned 写盘之后、resume 之前取消，abort_prepared_restore 仍准确撤回 PREPARED
     orig_prep_owned = val2b.operation_store.prepare_owned
 
     def prep_owned_then_cancel(*args, **kwargs):
@@ -1922,7 +1859,6 @@ def test_atomic_batch_r2_codex_p1_2pc_abort_sqlite_stale_retire_and_error_classi
     asyncio.run(val2b.maintain())
     assert rec2b.store.read_many((cold2b_uri,))[0].useful_recall_count == 0
 
-    # 3) 真实 SQLiteLockStore 下清理过期 RETIRE 不发生 fenced 自阻塞；且 scan_store.clear_failure 抛 OSError 不反悔已提交批次
     sql_root = tmp_path / "p3_sqlite_lock"
     tree3 = MemoryTree(sql_root / "memory", document_codec=codec())
     reader3 = MemorySnapshotReader(tree3)
@@ -1953,7 +1889,6 @@ def test_atomic_batch_r2_codex_p1_2pc_abort_sqlite_stale_retire_and_error_classi
     assert ack3.rejected_uris == () and ack3.skipped_uris == () and len(ack3.documents) == 1
     assert op_store3.try_read(uri3) is None
 
-    # 3b) Codex R4 P1-1: 多卡批中 SQLite 已有更新版本状态时预检整批拒收，不得出现部分提交
     doc3_peer = document(MemoryKind.PREFERENCE, fields={"topic": "s3_peer", "content": "- 伴卡"}, timestamp=NOW)
     tree3.write(doc3_peer)
     peer_uri = MemoryURI.from_address(doc3_peer.address)
@@ -1965,8 +1900,6 @@ def test_atomic_batch_r2_codex_p1_2pc_abort_sqlite_stale_retire_and_error_classi
     assert ack_stale_sql.documents == () and ack_stale_sql.rejected_uris == (uri3, peer_uri)
     assert rec3.store.read_many((uri3,))[0].useful_recall_count == before_u3
 
-    # 4) Codex R3 P1-4: 底层 store._write 抛意外 RuntimeError 经 _update_targets 包装后在 atomic=True 下仍必须拒收；
-    #    底层 sqlite3.OperationalError（转为 MemoryRecallStorageError）才记 skipped 且保留真实错误名！
     orig_write3 = rec3.store._write
     rec3.store._write = lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("unexpected write invariant bug"))  # type: ignore[method-assign]
     ack_bug = asyncio.run(val3.record_context_use((val3._target(doc3_v2),), used_at=NOW + timedelta(hours=2), atomic=True))

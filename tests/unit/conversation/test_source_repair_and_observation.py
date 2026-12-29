@@ -21,8 +21,6 @@ from tests.unit.conversation.source_v2_helpers import (
 
 
 async def _write_orphan_output(service, consumer, source_value):
-    """绕过交付层直接写一份没有 Outcome 的 Output，模拟被外力放入的产物。"""
-
     async with service.fence.acquire(
         source_value,
         consumer.consumer,
@@ -61,7 +59,6 @@ def test_repair_keeps_the_output_matching_the_current_processor(tmp_path) -> Non
         recovered = service.inspect(source_value, ConversationSourceConsumer.MEMORY)
         assert recovered.state is ConversationConsumerDeliveryState.OUTPUT_READY
 
-        # 修复只保留既有产物，绝不让 Consumer 重新执行。
         calls_before = current_memory.calls
         await service.ensure_outcome(source_value, ConversationSourceConsumer.MEMORY)
         assert current_memory.calls == calls_before
@@ -84,7 +81,6 @@ def test_repair_refuses_when_no_output_matches_the_current_processor(tmp_path) -
                 source_value,
                 ConversationSourceConsumer.MEMORY,
             )
-        # 拒绝修复时一个文件都不能被删除。
         assert len(current_memory.output_store.list(source_value)) == 2
 
     asyncio.run(scenario())
@@ -165,7 +161,6 @@ def test_ordered_predecessor_wait_is_degraded_not_failure(tmp_path) -> None:
             for event in observer.events
             if event.attributes["consumer"] == ConversationSourceConsumer.MEMORY.value
         ]
-        # 前序未完成是排队，不是损坏：两者不能塌缩成同一个状态。
         assert ObservationStatus.DEGRADED in statuses
         assert ObservationStatus.FAILURE in statuses
 

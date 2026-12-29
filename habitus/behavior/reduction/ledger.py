@@ -1,12 +1,4 @@
-"""归约消费账本：哪些判断已经被物化成了哪个树节点。
-
-一物两用：
-1. 幂等重放：账本条目按节点身份（``chain_digest``）add-only 落盘（字节相同幂等成功），崩溃重试不重复归约；
-2. 释放门槛：判断存储的生命周期以"已被归约消费"为依据。
-
-账本只存关联不存语义；条目内容与 staged 检查点逐字节一致，重放路径上
-没有任何重新计算。
-"""
+"""归约消费账本：哪些判断已经被物化成了哪个树节点。"""
 
 from __future__ import annotations
 
@@ -130,11 +122,7 @@ class BehaviorReductionLedger:
         return tuple(entries)
 
     def expire(self, before: datetime) -> int:
-        """删掉 ``staged_at`` 早于 ``before`` 的消费记录。
-
-        账本两个用途都只在封口窗口附近有效：幂等重放看当轮检查点；释放门槛在判断被 discard 后
-        自然成立。窗口之外的条目只是堆积。
-        """
+        """删掉 ``staged_at`` 早于 ``before`` 的消费记录。"""
 
         if before.utcoffset() is None:
             raise TypeError("before must be a timezone-aware datetime")

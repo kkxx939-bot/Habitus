@@ -1,5 +1,3 @@
-"""旧版本快照、租约、fencing 与路径锁组合测试。"""
-
 from contextlib import contextmanager
 from dataclasses import replace
 

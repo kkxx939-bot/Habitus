@@ -1,14 +1,4 @@
-"""``habitus-server init`` 定主体所在地（``locale.timezone``、``locale.region``）：检测系统时区，交互时请用户确认。
-
-为什么 init 要问：时区决定"今天是哪一天"——记忆抽取按它换算日期，行为侧、换代与白天判按它定本地日界；
-地区决定读哪一份当地放假安排。默认值（新加坡）只是兜底，装在别处的人不该悄悄按新加坡算。
-
-- 检测用 ``tzlocal``：macOS、Linux 读 ``TZ`` 与 ``/etc/localtime``，Windows 把注册表里的时区名换成 IANA 名，三个平台一套
-  代码。拿到的名字必须是 tzdata 名字表里有的（逐字、区分大小写；链接名如 ``Singapore``、``PRC`` 也算）；``UTC``、``Etc/*`` 这类不代表真实所在地的名字，与拿不到、抛异常一样算检测不到。
-- 地区码只从"随包带了放假数据的地区"推（``holidays/<地区码>/``：SG、CN）；别的时区推不出地区，交互时请用户填，非交互时
-  写 SG 并在输出里说明要去改。
-- 只在新建或 ``--force`` 重建配置时调用；已有配置的 locale 由用户自己维护，init 不碰。
-"""
+"""``habitus-server init`` 定主体所在地（``locale.timezone``、``locale.region``）：检测系统时区，交互时请用户确认。"""
 
 from __future__ import annotations
 
@@ -165,19 +155,13 @@ def _ask_region(timezone: str, output: TextIO) -> str:
 
 
 def _prompts() -> tuple[Callable[[str, str], str], Callable[[str], str]]:
-    """沿用 init 那一套输入函数（输入流结束统一变成 ``WizardCancelled``，配置不写）；用时再取，测试替换得到。"""
-
     from habitus.integrations.local_service import cli
 
     return cli._prompt_text, cli._prompt_required_text
 
 
 def with_locale(payload: Mapping[str, object], choice: LocaleChoice, output: TextIO | None = None) -> dict[str, object]:
-    """把定下来的时区与地区写进待写配置；``locale`` 里别的项（名义周末等）原样留着。
-
-    例外是 ``calendar_path``：它指向的放假数据是某一个地区的，地区换了还留着，读日历时会因地区对不上而整年未知、
-    且没有提示。所以地区变了就清掉它、改读随包数据，并在输出里说一声；地区没变就保留。
-    """
+    """把定下来的时区与地区写进待写配置；``locale`` 里别的项（名义周末等）原样留着。"""
 
     existing = payload.get("locale")
     locale = dict(existing) if isinstance(existing, Mapping) else {}
@@ -233,15 +217,7 @@ def recorded_locale(existing: Path | None) -> LocaleChoice | None:
 
 
 def locale_change_notice(previous: LocaleChoice, choice: LocaleChoice) -> str:
-    """所在地换了：写清换了什么、会影响什么。
-
-    - 已存的行为 occurrence、记忆 Event、观测都在写入时把日期与偏移定死，换了不改写（``behavior/model.py``、
-      ``memory/model.py`` 的地址带本地日期）；
-    - 每代从行为树全量重读算统计：复现（习惯卡片上的数）按记录自带的偏移（``temporal/profile.py``），所以换时区前后
-      是两段墙钟接在一起；
-    - 日型不存盘、读时现算，"那天人在哪个地区"还没接（``runtime/conditions.py`` 模块说明的待办），所以换地区后
-      过去的日子按新地区重新打日型。
-    """
+    """所在地换了：写清换了什么、会影响什么。"""
 
     lines = [f"Locale changed: {previous.timezone} / {previous.region} -> {choice.timezone} / {choice.region}."]
     lines.append("What this changes (nothing already recorded is rewritten):")

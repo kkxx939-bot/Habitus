@@ -1,16 +1,4 @@
-"""归约写入层的编排：扫描 → 封口 → 定格（stage）→ 确定性落盘 → 消费账本。
-
-选词、时间戳这些会随时间漂移的输入全部
-发生在 stage 之前；stage 之后只有确定性落盘：检查点里存的就是将要落盘的最终 payload（时间已是
-ISO 字符串）与文档时间戳，崩溃重试逐字节重放，落盘器的同字节幂等保证不撞车。
-
-运行节奏是运维决定（由组合根/调度器调用 ``run_once``，本层不自带定时器）；同样的存储内容，无论哪一轮扫到，产出的文档逐字节相同。
-
-树的单一写入口：新文档只由本 runner 经 ``BehaviorDocumentWriter`` 发布，已落树的文档不改——观测 → 融合 → 归约，没有旁路。
-
-本类只留 sweep 编排骨架与落盘、释放、过期、记脏日；检查点文件（``checkpoint``）、定稿日账（``day_ledger``）
-与物化（``stager``）各是独立协作者。事件与空白的目录不生成概览（裁定 112）。
-"""
+"""归约写入层的编排：扫描 → 封口 → 定格（stage）→ 确定性落盘 → 消费账本。"""
 
 from __future__ import annotations
 
@@ -72,7 +60,7 @@ class BehaviorReductionReport:
     # 词表侧的事件与信号（新建/命中/过期/降级），与归约本身的丢边、隔离分开列——面板数"异常"时
     # 不把"新建了一个 kind"这种正常事件数进去。
     kind_signals: tuple[str, ...] = ()
-    #: 这一轮因为模型整个用不了、换成「错误」放一边的链（就近重试据它判这一支归约时模型用不了、没补回的项留到下一轮，裁定 97）。
+    #: 这一轮因为模型整个用不了、换成「错误」放一边的链（就近重试据它判这一支归约时模型用不了、没补回的项留到下一轮）。
     unavailable: int = 0
     #: 这一轮拦住的我们自己的 bug（归类抛了模型之外的异常）：常驻节拍把它挂到健康面，当场报出。
     bugs: tuple[str, ...] = ()
@@ -88,8 +76,6 @@ class PinnedFrontier:
 
 @dataclass(frozen=True)
 class _Sealed:
-    """一轮封口的结果：定稿视界、落树的链与空白段、仍未封口的日子。"""
-
     horizon: datetime
     ready_indexes: tuple[int, ...]
     ready_gaps: tuple[ReducibleJudgement, ...]
@@ -97,8 +83,6 @@ class _Sealed:
 
 
 def _never_reminded(kind_token: str, started_at: datetime) -> bool:
-    """没接预测层时的查法：从没提醒过。"""
-
     return False
 
 
@@ -126,13 +110,7 @@ class BehaviorReductionRunner:
         dirty_days: DirtyDayLog | None = None,
         failed_chains: FailedChains,
     ) -> None:
-        """``context_lookback_seconds`` 必须与融合 runner 实际使用的值一致（同一配置源）——
-        融合"还能续"与归约"已封口"是同一个窗口的两面，各配一个数会静默分叉。``seal_on_arrival``：这一支的记录一送到就封口
-        （会话 lane，裁定 31），落树不等这个窗口；定稿日仍看它（``sealing``）。
-
-        ``reminded(kind_token, started_at)``：这一类在这一刻开始之前有没有被系统提醒过，由组合根注入（本层对提醒那一侧
-        零知识）；组合根现在不接，恒为假。它在物化 payload 时定格（stage 之前），查不出来就整轮失败，
-        不许静默记成没提醒（被提醒的发生混进自然率事后分不开）。"""
+        """``context_lookback_seconds`` 必须与融合 runner 实际使用的值一致（同一配置源）——融合"还能续"与归约"已封口"是同一个窗口的两面，各配一个数会静默分叉。"""
 
         if context_lookback_seconds <= 0:
             raise ValueError("context_lookback_seconds must be a positive number")
@@ -159,17 +137,15 @@ class BehaviorReductionRunner:
         self.write_config = write_config
         self.coverage = coverage or BehaviorCoverageIndex(observations.root)
         self._path_lock = PathLock(lock_store)
-        # 一支一把 sweep 锁（一轮同时写事件和空白，不按类分）：两支共用一棵树，按树根派生再接上支（裁定 112）
+        # 一支一把 sweep 锁（一轮同时写事件和空白，不按类分）：两支共用一棵树，按树根派生再接上支
         self._sweep_lock_key = f"{root_lock_prefix('behavior-reduction', tree.root)}:{tree.lane}"
         self.observer: Observer = observer or NullObserver()
         self.reminded: Callable[[str, datetime], bool] = reminded if reminded is not None else _never_reminded
-        #: 最近一轮认出的"封口视界被哪几份观测钉住"（按钉住的时刻排，没有是空），健康面读它（裁定 94）。
+        #: 最近一轮认出的"封口视界被哪几份观测钉住"（按钉住的时刻排，没有是空），健康面读它。
         self.pinned: tuple[PinnedFrontier, ...] = ()
         self._build_collaborators()
 
     def _build_collaborators(self) -> None:
-        """检查点、定稿日账都落在消费账本的根下。"""
-
         root = self.ledger.root
         self.checkpoints = CheckpointStore(root)
         self.day_ledger = DayClosureLedger(root, tree=self.tree, now=self._now)
@@ -181,16 +157,7 @@ class BehaviorReductionRunner:
         self.reminded = lookup
 
     async def run_once(self) -> BehaviorReductionReport:
-        """执行一轮归约；先重放遗留检查点，再归约新封口的链与空白段。
-
-        全程持一把这一支的租约：单写入方是机械保证不是运维假设，两个归约
-        进程并跑会各自 stage 出时间戳不同的同址文档，互相把对方的检查点变成永久撞车。锁被
-        占用时本轮直接让路（``BehaviorReductionBusyError``），下一轮 sweep 自然重试。
-
-        刻意不把整轮包进 fenced：SQLite 锁实现的 fenced 会跨整个临界区持一个未提交写事务，
-        里面的 writer 文档锁 acquire 撞它即死锁，且共享锁库被占住整轮。互斥由租约承担、阶段间 ``guard.checkpoint()`` 续约；围栏只围检查点文件的两次
-        小写；树文档的写入由 writer 自己的逐文档 fenced 保护。
-        """
+        """执行一轮归约；先重放遗留检查点，再归约新封口的链与空白段。"""
 
         with ExitStack() as held:
             guard = self._hold_sweep_lock(held)
@@ -308,15 +275,13 @@ class BehaviorReductionRunner:
         )
 
     def _seal(self, pending: PendingJudgements, now: datetime, guard: LeaseGuard) -> _Sealed:
-        """封口：认出钉住视界的交付、报出读不出来的交付，定这一轮落树的链与空白段。"""
-
         with observe_operation(self.observer, OBSERVATION_CATEGORY, "reduction_seal") as attributes:
             frontier_cutoff = self._frontier_cutoff(guard)
             self._sweep_signals.extend(
                 f"seal horizon pinned by observation delivery {pinned.source_id[:12]} since {pinned.since.isoformat()}"
                 for pinned in self.pinned
             )
-            # 读不出来的交付被存储放进了隔离区（数据坏了，裁定 94）：不钉住视界、不挡定稿，在这里报出
+            # 读不出来的交付被存储放进了隔离区（数据坏了）：不钉住视界、不挡定稿，在这里报出
             self._sweep_signals.extend(
                 f"observation delivery {source_id[:12]} unreadable; isolated"
                 for source_id in self.observations.take_isolated()
@@ -357,8 +322,6 @@ class BehaviorReductionRunner:
             raise BehaviorReductionBusyError(str(exc)) from exc
 
     def _record_dirty(self, days: set[date]) -> None:
-        """这些天的树刚变过：记一笔脏日（读序列靠它增量读盘）。"""
-
         if days and self.dirty_days is not None:
             self.dirty_days.record(days)
 
@@ -380,8 +343,6 @@ class BehaviorReductionRunner:
             released, retained = self._release_unreferenced(guard)
             attributes.update(envelopes_released=released, envelopes_retained=retained)
 
-    # ── 定稿日：派生层（换代）只处理已定稿的历史 ────────────────────────────
-
     def closed_days(self) -> tuple[date, ...]:
         """已定稿的本地日历日（升序）：那一天的链都已落树、且封口视界已过那天的本地结束。"""
 
@@ -396,9 +357,9 @@ class BehaviorReductionRunner:
         with observe_operation(self.observer, OBSERVATION_CATEGORY, "kind_pick") as attributes:
             try:
                 stamps = await self.kinds.classify(records, checkpoint=guard.checkpoint)
-            except Exception as exc:  # noqa: BLE001 - 选词失败不拖住那天：这批链换成「错误」放一边（裁定 94）
+            except Exception as exc:  # noqa: BLE001 - 选词失败不拖住那天：这批链换成「错误」放一边
                 guard.checkpoint()  # 租约丢了（另一进程接手）照常整轮失败，不当成选词失败
-                # 按错误分类分开（裁定 94）：模型整个用不了的放一边等模型队列就近重试（裁定 97），
+                # 按错误分类分开：模型整个用不了的放一边等模型队列就近重试，
                 # 别的是我们自己的 bug，当场报出（``bugs``，常驻节拍据它挂到健康面）、不白试
                 failure = call_failure(exc)
                 if failure is CallFailure.BUG:
@@ -419,12 +380,7 @@ class BehaviorReductionRunner:
             )
             return stamps
 
-    # ── 落盘：stage 之后只有确定性动作 ────────────────────────────────────────────────
-
     def _isolate_failed_chains(self, failed: Sequence[Failed], guard: LeaseGuard, *, consumed: frozenset[str]) -> None:
-        """stage 里出了错误的判断进重试堆，换成一条「错误」判断，下一轮归约成空白（``failed.py``）；重试又失败的
-        直接撤下。"""
-
         for record, reason, cause in failed:
             guard.checkpoint()
             with guard.fenced():
@@ -450,8 +406,6 @@ class BehaviorReductionRunner:
             attributes["judgements_released"] = self._release(documents, guard)
 
     def _publish_documents(self, checkpoint: Mapping[str, Any], guard: LeaseGuard) -> list[Any]:
-        """逐篇落盘、记账；返回文档，供调用方计数与释放。"""
-
         staged_at_raw = checkpoint.get("staged_at")
         if not isinstance(staged_at_raw, str):
             raise BehaviorReductionError("reduction checkpoint is missing staged_at")
@@ -475,11 +429,7 @@ class BehaviorReductionRunner:
             self.ledger.append(entry)
         return documents
 
-    # ── 释放：原料被消费后即删，真正的数据只在树上 ─────────────────────────────────────
-
     def _release(self, documents: list[Any], guard: LeaseGuard) -> int:
-        """删掉本批已发布链消费的判断（判断在发布后零读者）；交付的释放见 ``_release_unreferenced``。"""
-
         judgement_ids: set[str] = set()
         for item in documents:
             if not isinstance(item, Mapping):
@@ -494,12 +444,6 @@ class BehaviorReductionRunner:
         return len(judgement_ids)
 
     def _release_unreferenced(self, guard: LeaseGuard) -> tuple[int, int]:
-        """每轮释放"全部观测已被回执覆盖、且不再被任何存储中判断引用"的交付——不靠从判断反查交付。
-
-        从判断反查收不到两类交付：内容重复投递的、崩溃重放时判断已删的；它们会一直留在存储里。被隔离判断
-        引用的交付仍然保留（可见、等人处置），封口前沿按覆盖记录把它们排除在外。
-        """
-
         guard.checkpoint()
         covered = self.coverage.covered_observation_ids()
         guard.checkpoint()
@@ -521,8 +465,6 @@ class BehaviorReductionRunner:
         return released, retained
 
     def _expire(self, now: datetime, guard: LeaseGuard | None = None) -> dict[str, int]:
-        """回执、覆盖索引、消费账本按同一个窗口整块过期；窗口 = 上游最大补发跨度。"""
-
         before = now - timedelta(days=self.coverage.window_days)
         # 覆盖记录只在其观测已释放后才过期：交付还在存储里，它的"已融合"就还得答得出来。
         stored_ids: set[str] = set()
@@ -538,8 +480,6 @@ class BehaviorReductionRunner:
             "stored_observations": len(stored),
         }
 
-    # ── 机械读取 ─────────────────────────────────────────────────────────────────────
-
     def _now(self) -> datetime:
         value = self.clock()
         if value.utcoffset() is None:
@@ -547,20 +487,6 @@ class BehaviorReductionRunner:
         return value.astimezone(UTC)
 
     def _frontier_cutoff(self, guard: LeaseGuard | None = None) -> datetime | None:
-        """还没写成判断的观测把封口视界往回拉到哪里；一切观测都已融合完成时为 None。
-
-        判据：尚未被任何融合回执覆盖的观测的最早 ``available_at``。两条 lane 都是先落凭据（观测）、再落判断、
-        最后落回执与覆盖记录，凭据已在而回执未落的（正在判、做到一半崩了）都没有覆盖记录，一网打尽。
-        每轮列一遍观测存储与覆盖记录：两者都随释放保持小量（观测发布即释放，覆盖按释放条件删），
-        解码按文件缓存。释放的顺序保证"已释放的观测都已有覆盖记录"，否则旧观测会被误判为未融合、把封口视界
-        永远拖在过去。
-
-        顺手认出"封口视界被哪几份观测钉住"（``pinned``，裁定 94）：一份交付里没被覆盖的观测，比它晚的观测已有被回执覆盖
-        的——正在判的那一轮之后不会有更晚的已覆盖观测，所以不是"还在判"，而是它的回执不会来了。几份各卡在不同时刻的逐份都报；
-        比所有已覆盖观测都晚、还没覆盖的（还在判）不报。不加时限、不隔离（两条 lane 逐份都落回执由融合保证），只报出是哪份、
-        从哪一刻起钉住，交健康面等人看。
-        """
-
         covered = self.coverage.covered_observation_ids()
         #: 每份交付里最早一条没被覆盖的观测
         waiting: dict[str, datetime] = {}
@@ -592,8 +518,6 @@ class BehaviorReductionRunner:
 def _unsealed_days(
     pending: PendingJudgements, ready_indexes: Sequence[int], ready_gaps: Sequence[ReducibleJudgement]
 ) -> frozenset[date]:
-    """仍有未封口的判断（行为或空白段）落在哪些本地日历日：派生层不该归组还会长的日子。"""
-
     ready = set(ready_indexes)
     ready_gap_ids = {item.judgement_id for item in ready_gaps}
     days = {record.started_at.date() for index, record in enumerate(pending.occurrences) if index not in ready}

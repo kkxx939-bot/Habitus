@@ -1,5 +1,3 @@
-"""Conversation 宽语义摘要、来源绑定和两级压缩 Schema 测试。"""
-
 from dataclasses import replace
 from datetime import timedelta
 

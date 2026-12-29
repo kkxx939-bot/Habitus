@@ -1,7 +1,4 @@
-"""换代的结果与口径（``runtime.generation``）：各步与它们的先后、哪几步必须成、一步的结局、做一代的结果。
-
-换代里没有模型调用：调模型的活都归模型队列（``runtime.model_queue``），步骤表里没有它们；换代只记下"换代时模型队列各类
-还欠着几项"（``GenerationResult.queue_owed``）。"""
+"""换代的结果与口径（``runtime.generation``）：各步与它们的先后、哪几步必须成、一步的结局、做一代的结果。"""
 
 from __future__ import annotations
 
@@ -15,10 +12,10 @@ CALENDAR, RETRY = "calendar", "retry"
 SERIES, ACTIVE, SCENE, MARK = "series", "active", "scene", "mark"
 WEIGHTS, GATE, RELATION_CARDS = "weights", "gate", "relation_cards"
 HABITS = "habits"
-#: 换代的各步，按先后。"数在用的词"在读序列之后、语义树之前（裁定 101：要按日子数就得先有序列；
+#: 换代的各步，按先后。"数在用的词"在读序列之后、语义树之前（要按日子数就得先有序列；
 #: 数出来的集合显式交给这一代的语义树）。
-#: 算权重表、提醒表（裁定 128）、关系卡片（只做记录）排在语义树之后（要它交出的概念集）、习惯卡片之前；提醒表
-#: 排在算权重表之后（盘上的表已按这一代留好）；习惯卡片（裁定 113）只做记录、排在完成标记之前。
+#: 算权重表、提醒表、关系卡片（只做记录）排在语义树之后（要它交出的概念集）、习惯卡片之前；提醒表
+#: 排在算权重表之后（盘上的表已按这一代留好）；习惯卡片只做记录、排在完成标记之前。
 STEPS = (CALENDAR, RETRY, SERIES, ACTIVE, SCENE, WEIGHTS, GATE, RELATION_CARDS, HABITS, MARK)
 #: 必须成的几步：失败 = 今天没有这一代。
 MUST = frozenset({SERIES, MARK})

@@ -13,7 +13,7 @@ authors = [{ name = "gulf" }]
 # tzdata：Windows 没有系统 IANA 时区库，zoneinfo 要靠它（habitus/config/locale.py 构造时就调 ZoneInfo）。
 # truststore：调模型服务时默认读操作系统证书库（公司代理做 TLS 解密时根证书在那里），见配置 network.trust_store。
 # certifi：network.trust_store: bundled 直接用它（habitus/foundation/network.py），不靠 httpx 间接带进来。
-# tzlocal：habitus-server init 检测系统时区（macOS / Linux 读 /etc/localtime 与 TZ，Windows 把注册表时区名换成 IANA 名），W3。
+# tzlocal：habitus-server init 检测系统时区（macOS / Linux 读 /etc/localtime 与 TZ，Windows 把注册表时区名换成 IANA 名）。
 dependencies = [
     "PyYAML>=6.0.2,<7",
     "httpx>=0.28,<1",

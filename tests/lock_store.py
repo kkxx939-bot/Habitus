@@ -1,8 +1,3 @@
-"""测试用的进程内租约锁：在单个进程内协调文件系统操作。
-
-生产装配只用跨进程的持久化锁；这份实现不协调多个操作系统进程，只给不需要跨进程 fencing 的测试注入。
-"""
-
 from __future__ import annotations
 
 import threading
@@ -17,8 +12,6 @@ _PROCESS_COORDINATION_DOMAIN = f"process:{uuid.uuid4().hex}"
 
 
 class ProcessLocalLockStore:
-    """维护进程内租约、所有权令牌和单调递增 fencing 序号。"""
-
     def __init__(self) -> None:
         self.locks: dict[str, tuple[str, int, datetime, datetime]] = {}
         self.fences: dict[str, int] = {}
@@ -29,8 +22,6 @@ class ProcessLocalLockStore:
         return _PROCESS_COORDINATION_DOMAIN
 
     def acquire(self, lock_key: str, ttl_seconds: int = 30) -> LockToken:
-        """获取未被有效租约占用的锁，并返回新的 fencing 令牌。"""
-
         with self._guard:
             now = datetime.now(UTC)
             existing = self.locks.get(lock_key)
@@ -48,8 +39,6 @@ class ProcessLocalLockStore:
             return LockToken(lock_key=lock_key, token=token, fence=fence)
 
     def renew(self, token: LockToken, ttl_seconds: int = 30) -> LockToken:
-        """验证所有权后延长租约。"""
-
         with self._guard:
             self._assert_owned_unlocked(token)
             self.locks[token.lock_key] = (
@@ -61,15 +50,11 @@ class ProcessLocalLockStore:
         return token
 
     def assert_owned(self, token: LockToken) -> None:
-        """确认令牌身份匹配且租约尚未过期。"""
-
         with self._guard:
             self._assert_owned_unlocked(token)
 
     @contextmanager
     def fenced(self, tokens: Sequence[LockToken], ttl_seconds: int = 30) -> Iterator[None]:
-        """在临界区前后同时验证并续期一组锁。"""
-
         with self._guard:
             for token in tokens:
                 self._assert_owned_unlocked(token)
@@ -83,16 +68,12 @@ class ProcessLocalLockStore:
                 self.locks[token.lock_key] = (token.token, token.fence, expires_at, self.locks[token.lock_key][3])
 
     def release(self, token: LockToken) -> None:
-        """仅释放仍与给定令牌完全匹配的锁。"""
-
         with self._guard:
             current = self.locks.get(token.lock_key)
             if current is not None and current[:2] == (token.token, token.fence):
                 self.locks.pop(token.lock_key, None)
 
     def discard_idle(self, lock_key: str) -> bool:
-        """空闲（不存在、已释放或已过期）时删掉这把锁的全部状态，连同 fence 计数。"""
-
         with self._guard:
             existing = self.locks.get(lock_key)
             if existing is not None and existing[2] > datetime.now(UTC):
@@ -102,8 +83,6 @@ class ProcessLocalLockStore:
             return removed
 
     def observability_snapshot(self, *, warning_seconds: float) -> LockStoreSnapshot:
-        """返回当前有效锁数量和年龄，不暴露任何锁身份。"""
-
         now = datetime.now(UTC)
         with self._guard:
             active = [item for item in self.locks.values() if item[2] > now]

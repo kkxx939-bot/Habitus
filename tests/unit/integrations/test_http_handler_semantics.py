@@ -1,5 +1,3 @@
-"""验证 HTTP Handler 对 Runtime 结果的语义表达，不重复路由测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -274,8 +272,6 @@ def test_job_list_gives_no_next_page_cursor_when_the_page_holds_every_match() ->
 
 
 def test_retry_accepts_any_failed_job_not_only_the_oldest() -> None:
-    """失败不再挡后面、没有"当前阻塞"的那一条：任何一条 FAILED 都能按版本重试。"""
-
     older = _job(2, MemoryJobStatus.FAILED, updated_offset=2)
     newer = _job(3, MemoryJobStatus.FAILED, updated_offset=3)
     runtime = _job_runtime((older, newer))
@@ -328,8 +324,6 @@ def test_retry_refuses_a_job_that_is_not_failed_and_maps_a_released_history_to_c
 
 
 def test_job_version_changes_when_only_the_last_error_changes() -> None:
-    """只差等长的错误文本也算不同版本（版本看错误内容，不只看长度）。"""
-
     failed = _job(3, MemoryJobStatus.FAILED)
     assert failed.last_error is not None
 

@@ -1,7 +1,4 @@
-"""带时区时刻的统一解析：``datetime`` 或 ISO-8601 文字（``Z`` 记作 UTC）规范成 UTC。
-
-各层的时刻校验都走这一份，只各自把错误翻成本层的错误类型。
-"""
+"""带时区时刻的统一解析：``datetime`` 或 ISO-8601 文字（``Z`` 记作 UTC）规范成 UTC。"""
 
 from __future__ import annotations
 
@@ -51,11 +48,7 @@ def format_utc_z(value: datetime, *, microseconds: bool = False) -> str:
 
 
 def parse_utc_z(value: object, *, invalid: str, naive: str, empty_is_invalid: bool = True) -> datetime:
-    """落盘读回的 ISO-8601 文字 → UTC。
-
-    不是文字（``empty_is_invalid`` 为真时空串也算）抛 ``ValueError(invalid)``；``fromisoformat`` 解析不了的原样抛
-    它自己的 ``ValueError``；没带时区抛 ``ValueError(naive)``。
-    """
+    """落盘读回的 ISO-8601 文字 → UTC。"""
 
     if not isinstance(value, str) or (empty_is_invalid and not value):
         raise ValueError(invalid)

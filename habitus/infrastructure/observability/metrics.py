@@ -157,8 +157,6 @@ def _domain_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, ...]:
 
 
 def _by_lane(event: ObservationEvent, updates: tuple[MetricUpdate, ...]) -> tuple[MetricUpdate, ...]:
-    """换代、模型队列两支各一条管线（裁定 42、102）：事件带着是哪一支时，指标多一个 ``lane`` 标签（两个取值，基数恒定）。"""
-
     lane = event.attributes.get("lane")
     if not isinstance(lane, str) or not lane:
         return updates
@@ -171,9 +169,6 @@ def _by_lane(event: ObservationEvent, updates: tuple[MetricUpdate, ...]) -> tupl
 
 
 def _model_queue_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, ...]:
-    """模型队列：每一项的用时与结局（按类别）、各类还欠多少与最老一项等了多久、整体退避的次数与时长、按（类别, 触点）的
-    调模型次数与其中没成的。标签只放低基数的（类别、结局、触点都是封闭枚举）。"""
-
     attributes = event.attributes
     category = (("category", _label_value(attributes.get("category"))),)
     if event.operation == "item":
@@ -208,8 +203,6 @@ def _model_queue_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, 
 
 
 def _generation_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, ...]:
-    """换代：每步耗时与结局、每代写成没有与多久、从昨天定稿到写出隔多久、关系表的双向变化。标签只放低基数的。"""
-
     attributes = event.attributes
     operation = (event.category, event.operation)
     if operation == ("generation", "step"):
@@ -237,7 +230,7 @@ def _generation_metric_updates(event: ObservationEvent) -> tuple[MetricUpdate, .
         gaps = _non_negative_number(attributes.get("unreduced_gaps"))
         if gaps is not None:
             updates.append(MetricUpdate("generation_unreduced_gaps", "gauge", gaps))
-        # 在用、等着、这一代删掉、退出在用、此刻候选的词数（裁定 101），记成 generation_<读数名>；没数是 -1，不记
+        # 在用、等着、这一代删掉、退出在用、此刻候选的词数，记成 generation_<读数名>；没数是 -1，不记
         for attribute in ("active_words", "waiting_words", "deleted_words", "exited_words", "candidate_words"):
             value = _non_negative_number(attributes.get(attribute))
             if value is not None:

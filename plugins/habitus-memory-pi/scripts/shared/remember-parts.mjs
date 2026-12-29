@@ -1,7 +1,7 @@
 // GENERATED FROM plugins/memory-plugin-shared/lib. DO NOT EDIT.
-// 单独一轮的文字本身就超过本地服务请求体上限时的分块上传（remember_parts_v1，裁定 72 第 2 条）。
+// 单独一轮的文字本身就超过本地服务请求体上限时的分块上传（remember_parts_v1）。
 // 分的是这一批 remember 请求体序列化后的字节，不是轮：本地服务收齐、核对摘要后拼回原请求体，
-// 再按 /memory/remember 原样处理（一轮在语义上不拆，裁定 69）。每块带同一个投递号、块序号、总块数、整批的字节数与 SHA-256，
+// 再按 /memory/remember 原样处理（一轮在语义上不拆）。每块带同一个投递号、块序号、总块数、整批的字节数与 SHA-256，
 // 字节段用标准 base64 装进 JSON（base64 字符在 JSON 里不需要转义，块的大小可以事先算准）。
 // 任何一块失败都整批从第 0 块重送：本地服务见到第 0 块就作废这个投递号旧的暂存，重送幂等。
 import { createHash } from "node:crypto";

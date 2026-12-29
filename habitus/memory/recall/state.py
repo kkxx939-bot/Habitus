@@ -314,11 +314,7 @@ def memory_hotness(
 
 
 def memory_activity_at(state: MemoryRecallState, *, updated_at: datetime) -> datetime:
-    """最近一次活动：内容更新与最近一次被用到中较晚者。
-
-    压缩写回会推进文档 revision 和 ``updated_at``，但它不是内容更新：压缩发布状态时把压缩前的活动时刻
-    记进 ``lifecycle_activity_at``，此处以它为准，所以冷热与退休时钟都不因压缩而重置。
-    """
+    """最近一次活动：内容更新与最近一次被用到中较晚者。"""
 
     activity_at = state.lifecycle_activity_at or _utc_timestamp(updated_at, "updated_at")
     if state.last_useful_recall_at is not None:

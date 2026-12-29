@@ -1,5 +1,3 @@
-"""词表口的实现（``runtime.scene_vocabulary``）：在用状态读成语义树要的在用的词与修订号（裁定 101）。"""
-
 from __future__ import annotations
 
 from datetime import date

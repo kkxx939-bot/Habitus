@@ -52,12 +52,7 @@ def require_record(
     label: str,
     schema_version: str | None = None,
 ) -> Mapping[str, Any]:
-    """解码耐久记录前的统一守卫：必须是对象、键集合完全相等、Schema 版本吻合。
-
-    键集合用相等而不是包含关系判断，未知字段和缺失字段一律拒绝；这一条是
-    所有 Source、Outcome 与 Consumer Output 记录共享的严格解码前提，集中在
-    这里可以避免每个 ``from_dict`` 各写一份而逐渐漂移。
-    """
+    """解码耐久记录前的统一守卫：必须是对象、键集合完全相等、Schema 版本吻合。"""
 
     if not isinstance(value, Mapping) or set(value) != expected:
         raise ConversationSourceError(f"{label} schema is invalid")
@@ -67,11 +62,7 @@ def require_record(
 
 
 def encode_durable_record(record: Mapping[str, Any], *, max_bytes: int, label: str) -> bytes:
-    """把一条记录编码成带换行的规范 UTF-8 JSON，并执行统一的文件上限检查。
-
-    读路径会用同一函数重新编码并与磁盘内容逐字节比对，规范编码因此必须只有
-    这一个实现；容量上限由各 Store 从 Config 传入，不在此处设默认值。
-    """
+    """把一条记录编码成带换行的规范 UTF-8 JSON，并执行统一的文件上限检查。"""
 
     encoded = (canonical_json(record) + "\n").encode("utf-8")
     if len(encoded) > max_bytes:

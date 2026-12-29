@@ -1,14 +1,4 @@
-"""一天的提醒表（v2，纯函数）：某一天完整的事 + 那一天用的权重表 + 上一晚的表 → 当天每一段的账和今晚的表；报告里的数。
-
-- 切段用 ``cut_day``，转成门禁的事实只经 ``gate_facts``，算账只经 ``settle_gate_day``；到门槛的时刻和把握由账带出来，不另找。
-- 记录：这一天白天判用的基准线（= 上一晚的 ``line``）、接的是哪一天的那份表、用的权重表的截止日、表里有的词每一段的账、
-  当晚算出的表（基准线与每件事的独立软偏移及冷却截止日）。
-- "说了"对不上：挂不到段上的（``unplaced``，见 ``gate_facts``）；挂上了、但按规矩重算这一段不会"说"的（``mismatched``）；
-  挂上了、但落进来的那条的到线时刻和晚上这一段按上一晚该词生效门槛算出的不一样（含晚上没到门槛）的（``shifted``）。
-- 说了、做了、但取走时他已经开始做了的段数（``after_start``，裁定 129）从记录里数。
-- loss：到了该词当天生效门槛、答案是做了或没做的段，做了 −ln p、没做 −ln(1−p)，p 是到门槛那一刻的把握、先夹在
-  [0.0001, 0.9999]；不知道的没有 loss，一开段就结束的段不算。
-"""
+"""一天的提醒表（v2，纯函数）：某一天完整的事 + 那一天用的权重表 + 上一晚的表 → 当天每一段的账和今晚的表；报告里的数。"""
 
 from __future__ import annotations
 
@@ -155,8 +145,6 @@ def _entry(segment: GateSegment, account: SegmentAccount) -> GateEntry:
 
 
 def _mismatched(rules: GateRules, last_night: GateTable, segments: Sequence[GateSegment]) -> int:
-    """说了的段里，按规矩重算这一段不会"说"的条数；这件事今天已经占了几次 = 按段号排在前面、说了的段数。"""
-
     taken: dict[str, int] = {}
     found = 0
     for segment in sorted(segments, key=lambda item: (item.word, item.number)):
@@ -233,8 +221,6 @@ def _loss(item: GateEntry) -> float | None:
 
 
 def _after_start(item: GateEntry) -> bool:
-    """显式撞车标记（P7a）：只读 ``said_after_start``，不再把「已做」等 ``DONE + UNCOUNTED`` 误算撞车。"""
-
     return item.said_after_start
 
 

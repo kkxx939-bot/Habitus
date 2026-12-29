@@ -1,7 +1,3 @@
-"""提醒表记录落盘（``habitus.scene.gate/v2``）：``<这一支的根>/gate/<lane>/<日子>.json``，一天一份规范 JSON、只认当前版本；
-读回来和写进去的相同，同一天重写整份盖掉；坏文件与旧版（v1 / v0）各自报存储自己的错误、点出 lane 和日子；``latest()`` 与
-``latest(before=)`` 坏的或旧版跳过、往前退；清旧文件不删盘上最晚一份读得出的。"""
-
 from __future__ import annotations
 
 import json

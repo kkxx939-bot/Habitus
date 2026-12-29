@@ -1,5 +1,3 @@
-"""L0/L1 模板刷新器的目录顺序、模板内容和资源边界矩阵。"""
-
 from __future__ import annotations
 
 from datetime import timedelta
@@ -249,9 +247,6 @@ def test_lock_key_is_stable_per_tree_and_distinct_per_directory(tmp_path: Path) 
 def test_profile_with_non_printable_characters_refreshes_root_and_does_not_poison_subsequent_refreshes(
     tmp_path: Path,
 ) -> None:
-    """BUG-04 回归：profile.md 前 160 字含复合 Emoji（\\u200d）、零宽空格（\\u200b）、BOM（\\ufeff）与控制字符时，
-    根目录概览刷新、解析与后续卡片刷新都必须保持正常，不得抛 ValueError 毒化全库。"""
-
     instance = make_refresher(tmp_path)
     profile = document(
         MemoryKind.PROFILE,
@@ -269,7 +264,6 @@ def test_profile_with_non_printable_characters_refreshes_root_and_does_not_poiso
     assert "后端工程师" in card.description and "脚本" in card.description
     assert parsed.render() == root_text
 
-    # 后续写入普通卡片并刷新祖先链（会重刷根目录）也必须成功
     pref = preference("代码规范", minutes=5)
     instance.tree.write(pref)
     followup = instance.refresh_for_many((pref.address,))
@@ -296,7 +290,6 @@ def test_overview_card_defensively_cleans_non_printable_description_and_preserve
     parsed = Overview.parse("记忆根", legacy_overview)
     assert parsed.cards[0].description == "👨 💻 旧概览"
 
-    # 额外制表符破坏 5 列模板结构时仍必须拒收
     broken_tab = (
         "# 记忆根\n"
         "<!-- 每行：文件名、创建时间、更新时间、版本、说明；由模板生成，可删除重建 -->\n\n"

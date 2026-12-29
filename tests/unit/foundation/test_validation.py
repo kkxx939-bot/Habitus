@@ -1,5 +1,3 @@
-"""边界解码公共类型判定（W16）：bool 不能冒充数字，空白串不算文本，无时区的时间不算带偏移。"""
-
 from datetime import UTC, date, datetime
 
 import pytest

@@ -243,7 +243,6 @@ def test_skipped_outcome_with_behavior_output_is_corrupted(tmp_path) -> None:
             ConversationSourceConsumer.BEHAVIOR_SESSION,
         )
         assert skipped.outcome.state is ConversationConsumerOutcomeState.SKIPPED
-        # 已经落了"跳过"，却又冒出一份回执：两者矛盾，只能判损坏。
         output = BehaviorSessionOutput.create(
             source=source_value,
             processor_fingerprint=behavior.processor_fingerprint,
@@ -295,8 +294,6 @@ def test_first_memory_output_replay_is_not_changed_by_later_source(tmp_path) -> 
 
 
 def _rewrite_field(path: Path, field: str, bad: object) -> None:
-    """把盘上记录的一个字段（``a.b`` 表示嵌套）换成类型错的值，其余字节照旧规范编码。"""
-
     value = json.loads(path.read_text(encoding="utf-8"))
     *parents, leaf = field.split(".")
     target = value
@@ -323,8 +320,6 @@ def _rewrite_field(path: Path, field: str, bad: object) -> None:
 def test_source_record_with_wrong_field_types_is_corrupt_on_read(
     tmp_path: Path, field: str, bad: object, message: str
 ) -> None:
-    """盘上信封字段类型错：读回时在解码器就被拒，Store 报 corrupt（W16：类型检查在边界）。"""
-
     sources, *_others = stores(tmp_path)
     stored = sources.put(source())
     _rewrite_field(long_path(sources._path(stored.source_id)), field, bad)  # noqa: SLF001 - 直接改盘上的字节
@@ -362,8 +357,6 @@ def test_source_record_with_non_boolean_after_turn_is_rejected_on_read(tmp_path:
 def test_outcome_with_wrong_field_types_is_corrupt_on_read(
     tmp_path: Path, state: str, field: str, bad: object, message: str
 ) -> None:
-    """盘上 Outcome（含其 Output 引用）字段类型错：读回时在解码器就被拒，Store 报 corrupt。"""
-
     _sources, outcomes, *_others = stores(tmp_path)
     source_value = source()
     fingerprint = canonical_digest("processor")

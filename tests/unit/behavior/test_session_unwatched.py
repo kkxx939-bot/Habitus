@@ -1,6 +1,3 @@
-"""会话一支的「未观测」（实时化方案第 6 节）：系统没在跑的那一段写成一条空判断（依据 ``unobserved``、两条凭据、回执照常），
-身份由起止派生、重写幂等，归约认成「未观测」空白。"""
-
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -34,15 +31,13 @@ def test_an_unwatched_span_is_one_empty_judgement_the_reduction_reads_as_unobser
     assert first is not None
     (payload,) = stores.judgements.list()
     assert payload["behavior"] is None and payload["status_basis"] == "unobserved"
-    assert len(payload["observation_ids"]) == 2  # 这一段的开头与结尾
-    assert recorder.record(at(0), at(240)) is None and len(stores.judgements.list()) == 1  # 写完过：不再写
+    assert len(payload["observation_ids"]) == 2
+    assert recorder.record(at(0), at(240)) is None and len(stores.judgements.list()) == 1
     (gap,) = pending_judgements(stores.judgements, BehaviorReductionLedger(tmp_path / "reduction")).gaps
     assert gap_kind_of(gap) == UNOBSERVED_GAP_KIND and gap.started_at == at(0) and gap.last_observed_at == at(240)
     with pytest.raises(ValueError):
         recorder.record(at(10), at(10))
 
-
-# ── 补完写到一半的「未观测」（裁定 121）──
 
 SEAMS = ("put", "put_payload", "receipts", "coverage")
 
@@ -86,14 +81,14 @@ def test_complete_finishes_a_half_written_span_from_the_stored_envelope(
     stores.now = at(300)
     done = recorder.complete()
     if seam == "put":
-        assert done == ()  # 什么都没落：没有要补的
+        assert done == ()
         return
     assert [(start.astimezone(ZONE), end.astimezone(ZONE)) for start, end in done] == [(at(0), at(240))]
     (payload,) = stores.judgements.list()
     assert payload["status_basis"] == "unobserved"
     covered = stores.coverage.covered_observation_ids()
     assert set(payload["observation_ids"]) <= covered
-    assert recorder.complete() == ()  # 补完了：下一次没有要补的
+    assert recorder.complete() == ()
     assert recorder.record(at(0), at(240)) is None
 
 
@@ -107,14 +102,12 @@ def test_complete_reuses_the_stored_envelope_after_the_zone_changed(
             _recorder(stores).record(at(0), at(240))
     moved = _recorder(stores, ZoneInfo("Asia/Tokyo"))
     stores.now = at(300)
-    (span,) = moved.complete()  # 不抛 delivery_id conflicts
+    (span,) = moved.complete()
     assert span == (at(0), at(240))
     assert len(stores.observations.list()) == 1 and len(stores.judgements.list()) == 1
 
 
 def test_complete_leaves_other_writers_envelopes_alone(tmp_path: Path) -> None:
-    """会话的一轮写到一半（只落了凭据）：观察者不是 ``system:unwatched``，补完不认它，原样留着。"""
-
     stores = Stores(tmp_path)
     observer = session_observer("conv-x")
     evidence = BehaviorObservation.create(
@@ -142,8 +135,6 @@ def test_complete_leaves_other_writers_envelopes_alone(tmp_path: Path) -> None:
     assert _recorder(stores).complete() == ()
     assert not stores.judgements.list() and len(stores.observations.list()) == 1
 
-
-# ── 判法（纯函数）──
 
 TOLERANCE = timedelta(minutes=30)
 NOW = datetime(2026, 4, 14, 8, 0, tzinfo=ZONE)

@@ -1,5 +1,3 @@
-"""L2 生命周期维护的单节点纯决策：退休优先于压缩，两类名额各自封顶。"""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime

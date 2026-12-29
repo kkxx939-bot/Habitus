@@ -1,21 +1,4 @@
-"""行为管线在组合根的组装。
-
-行为侧是可选启用的：``config.behavior.primary_subject`` 留空时组合根完全跳过本模块，Runtime 与既有
-行为零差异。启用后按 lane 各接一整条、互不相通的链（两条 lane 是 habitus 树里事件与空白的两支 ``occurrences/<lane>``、
-``gaps/<lane>``，树外的存储各在 ``behavior/<lane>/`` 下）：
-
-    会话那一支：会话源的交付 → ``runtime/session_lane.py`` 的桥 → 一轮一条判断（LLM 描述 + 选词）
-    物理那一支：上游的一份交付（Runtime 正门）→ 一段一条判断（不调模型）
-    每一支各自：判断 / 回执存储 → 归约 sweep（封口 → 落 kind_token（物理一支在这里选词）→ 这一支的事件与空白 → 定稿日记账）
-    → 换代、语义树、预测层（两支各一条管线；见 runtime/pipeline.py）
-
-两支不共用任何存储、词表、归约或归约循环：一支上的记录、空白、词表的词，另一支看不到（裁定 35）；树是同一棵，每一支一个
-只看得到自己那支的视图（裁定 112）。
-
-模型路由与 memory 共用同一个 structured chat client。锁沿组合根现状共享
-（SQLite 锁库；取舍与观测盲区记录在 ``behavior/reduction/runner.py`` 的 sweep 锁 docstring）。
-归约是无队列的定拍 sweep，每支一个常驻循环带动（``runtime.behavior_loop``，在组合根下游装配之后建）。
-"""
+"""行为管线在组合根的组装。"""
 
 from __future__ import annotations
 
@@ -77,12 +60,7 @@ from habitus.runtime.unsealed import WordedFromJudgements
 
 @dataclass(frozen=True)
 class BehaviorRuntimeComponents:
-    """一条 lane 这一支的全部已组装部件：它自己的存储、融合、归约、树视图与词表。
-
-    ``fusion`` 是这条 lane 的融合前端（会话 lane 或物理 lane），与 ``lane`` 对得上。
-    ``__post_init__`` 按仓库既有纪律做实例同一性校验：融合、归约引用的存储必须
-    就是组件字段那一份——这些是"自己产物自洽"类约束，违反只可能是接线错误。
-    """
+    """一条 lane 这一支的全部已组装部件：它自己的存储、融合、归约、树视图与词表。"""
 
     lane: Lane
 
@@ -96,7 +74,7 @@ class BehaviorRuntimeComponents:
     picker: WordPicker
     reduction_runner: BehaviorReductionRunner
     fusion: SessionLane | PhysicalLane
-    #: 这一支重试的堆（裁定 67）：会话 lane 放写成「没读懂」的轮，归约放失败的链。没开语义树就没有换代、没人来试，
+    #: 这一支重试的堆：会话 lane 放写成「没读懂」的轮，归约放失败的链。没开语义树就没有换代、没人来试，
     #: 不建堆（读不懂的只落「没读懂」）。
     retry_backlog: RetryBacklogStore | None = None
 
@@ -173,7 +151,7 @@ class BehaviorBranches:
                 raise TypeError(f"behavior branch {name} must be the {lane.value} lane's components")
         if self.session.observations.root == self.physical.observations.root:
             raise ValueError("the two behavior branches must not share one observations root")
-        # 一棵树、两个视图：树根相同，支不同（裁定 112）
+        # 一棵树、两个视图：树根相同，支不同
         if self.session.tree is self.physical.tree or self.session.tree.lane == self.physical.tree.lane:
             raise ValueError("the two behavior branches must use different lane views of the tree")
         if self.session.tree.root != self.physical.tree.root:
@@ -230,10 +208,7 @@ class BehaviorDomainConfigs:
 
 
 def behavior_domain_configs(behavior: BehaviorConfig) -> BehaviorDomainConfigs:
-    """值域只由领域配置校验（配置层只查类型）；拒了报的是配置键（``config.behavior.kinds_active_cap``）。
-
-    ``build_runtime`` 不论行为侧开没开都先调一次：写错的值在启动时拒，不因为这一侧没开就被静默收下。
-    """
+    """值域只由领域配置校验（配置层只查类型）；拒了报的是配置键（``config.behavior.kinds_active_cap``）。"""
 
     def domain[T](factory: Callable[..., T], prefix: str) -> T:
         return construct_overrides(factory, behavior.overrides_for(prefix), path="config.behavior", prefix=prefix)
@@ -275,13 +250,7 @@ def build_behavior_components(
     kind_stores: Mapping[Lane, BehaviorKindStore],
     outlet: ReminderOutlet | None,
 ) -> BehaviorBranches | None:
-    """组装行为管线的两支；``primary_subject`` 未配置时返回 None（行为侧未启用）。``source_settled`` 答"这份会话源的
-    Behavior 到终态了没有"（会话 lane 的覆盖记录据它释放）；behavior 不 import conversation，由这里注入。``calendar`` 是组合根
-    两支共用的当地日历（会话一支"这一轮记下来了"的口用它，裁定 119）。``kind_stores`` 是组合根先造好的两支词表状态
-    （``vocabulary_stores``），``outlet`` 是组合根造的那一个提醒出口（预测层没开是 None），交给会话一支。
-
-    无存储写入、无模型请求——与 ``build_runtime`` 同一纪律。
-    """
+    """组装行为管线的两支；``primary_subject`` 未配置时返回 None（行为侧未启用）。"""
 
     if not config.behavior.enabled:
         return None
@@ -383,8 +352,6 @@ def _reduction_runner(
     clock: Callable[[], datetime] | None,
     observer: Observer | None,
 ) -> BehaviorReductionRunner:
-    """一支的归约：读这一支的判断、回执、覆盖索引，写这一支的树视图；物理一支在这里选词。"""
-
     behavior_config = config.behavior
     context_lookback = (
         float(behavior_config.context_lookback_seconds)
@@ -405,7 +372,7 @@ def _reduction_runner(
         failed_chains=FailedChains(judgements, ledger=ledger, clock=clock or _utc_now, backlog=backlog),
         clock=clock,
         context_lookback_seconds=context_lookback,
-        # 会话 lane 的记录一送到就封口（裁定 31）；物理 lane 仍等满窗口
+        # 会话 lane 的记录一送到就封口；物理 lane 仍等满窗口
         seal_on_arrival=lane is Lane.SESSION,
         write_config=domain.write,
         coverage=coverage,
@@ -438,9 +405,6 @@ def _fusion(
     outlet: ReminderOutlet | None,
     clock: Callable[[], datetime] | None,
 ) -> SessionLane | PhysicalLane:
-    """一支的融合前端，写的是这一支同一套存储：会话一支一轮一条判断（描述、选词两次调用）；物理一支上游一份交付一段一条判断
-    （不调模型）。"""
-
     behavior_config = config.behavior
     if lane is Lane.SESSION:
         recorder = SessionTurnRecorder(
@@ -472,7 +436,7 @@ def _fusion(
 
 
 def retry_stage_of(branches: Iterable[BehaviorRuntimeComponents]) -> RetryStage | None:
-    """重试堆的编排（裁定 67、68；模型队列就近试、换代的重试收尾丢弃，共用这一份）：各支有重试堆的接进来——会话一支的
+    """重试堆的编排（模型队列就近试、换代的重试收尾丢弃，共用这一份）：各支有重试堆的接进来——会话一支的
     会话轮交给会话 lane，两支的链交给各自的归约；一支都没有就是 None。"""
 
     found: list[RetryBranch] = []
@@ -491,7 +455,7 @@ _UNREACHABLE: tuple[type[BaseException], ...] = (ModelUnreachable, *MODEL_UNAVAI
 
 
 def _reduce(branch: BehaviorRuntimeComponents) -> Callable[[], Awaitable[Reduction]]:
-    """就近重试里这一支的那一次归约（裁定 97 第 5 条）：锁被另一进程拿着 = ``BUSY``（写回的项留着等下一次）；归类时模型
+    """就近重试里这一支的那一次归约：锁被另一进程拿着 = ``BUSY``（写回的项留着等下一次）；归类时模型
     用不了 = ``UNREACHABLE``（抛的、或归约自己吞了只在报告里记的；没补回的项留着等下一次）；别的异常是 bug，原样抛出。"""
 
     async def reduce() -> Reduction:
@@ -512,11 +476,7 @@ def deliver_physical(
     *,
     observer: Observer | None = None,
 ) -> tuple[UnitOutcome, ...]:
-    """物理 lane 的正门：上游的一份交付进来，校验、一段一条写成判断；返回每一段的去向。
-
-    不合约定的整份拒收（``PhysicalDeliveryError``）。幂等：同一段再送一遍不重复写，上游改判不收。
-    全是同步的文件读写，调用方放到线程里做。落树由归约的定拍 sweep 接手。
-    """
+    """物理 lane 的正门：上游的一份交付进来，校验、一段一条写成判断；返回每一段的去向。"""
 
     with observe_operation(observer or NullObserver(), "behavior", "physical_delivery") as attributes:
         lane = branches.physical_lane
@@ -549,8 +509,6 @@ def _session_lane(
     ledger: BehaviorReductionLedger,
     outlet: ReminderOutlet | None,
 ) -> SessionLane:
-    """会话一支融合（裁定 119、129、133）：接白天判与提醒反馈口（预测层没开为 None/空实现）。"""
-
     worded = WordedFromJudgements(recorder.judgements, ledger)
     daytime = build_daytime_gate(
         settings, calendar, tree=tree, kinds=kinds, unsealed=worded, outlet=outlet, clock=recorder.clock

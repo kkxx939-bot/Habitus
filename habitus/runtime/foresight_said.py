@@ -1,10 +1,10 @@
-"""提醒"说了"的流水（裁定 129、133）：``<foresight_root>/<lane>/said/<那一天>.jsonl``，转写里实证 agent 用宿主的提问工具把提醒摆到
+"""提醒"说了"的流水：``<foresight_root>/<lane>/said/<那一天>.jsonl``，转写里实证 agent 用宿主的提问工具把提醒摆到
 他面前以后由出口加一行（哪条请求、哪件事、哪一天、到线的时刻、问出口的时刻），换代的"算权重表""提醒表"两步只读它
-（``runtime.said_days``，裁定 130）。
+（``runtime.said_days``）。
 
 一行一条 JSON（键排序、带版本号），``O_APPEND`` 一次写一行，不加跨进程锁、不 fsync（照白天判的文件）；只往后加，第二天
 不改写。读回时读不出的行（形状、版本、时刻、``day`` 和文件名不一致、写了半行）另数、不算失败；没有文件是"没有"。不按天数清
-（权重表每晚用全部历史，被提醒才做的标记也要全部历史的，裁定 130）。``claimed_at`` 是宿主那台机器的时刻（晚上拿它和那一段的
+（权重表每晚用全部历史，被提醒才做的标记也要全部历史的）。``claimed_at`` 是宿主那台机器的时刻（晚上拿它和那一段的
 结束比）。
 """
 
@@ -136,8 +136,6 @@ def _win_target(path: Path) -> str | Path:
 
 
 def _lstat_or_missing(path: Path) -> os.stat_result | None:
-    """仅把真正的 ``FileNotFoundError`` 判成缺失；``EIO`` / ``PermissionError`` 等错误一律上抛。"""
-
     try:
         return os.lstat(_win_target(path))
     except FileNotFoundError:
@@ -173,8 +171,6 @@ def _is_allowed_win_mount(current: Path, *, is_strict_ancestor: bool) -> bool:
 
 
 def _confirm_missing(root: Path, path: Path, exc: FileNotFoundError, *, label: str) -> None:
-    """逐级核实目标确实不存在：任一级为别名或非目录、目标仍在盘上或 ``lstat`` 失败（如 ``EIO``）均上抛，绝不静默误判缺失。"""
-
     anchor, candidate, boundary_parts, relative_parts = _resolve_relative_parts(root, path, label=label)
     current = anchor
     for idx, part in enumerate((*boundary_parts, *relative_parts[:-1])):
@@ -293,9 +289,6 @@ def read_regular_text(root: Path, path: Path, *, label: str) -> str | None:
 
 
 def _inspect_tail(root: Path, path: Path, *, label: str, must_exist: bool = False) -> tuple[bool, bool]:
-    """检查目标常规文件尾部：返回 ``(needs_leading_newline, existed)``。
-    文件确实不存在且 ``must_exist=False`` 返回 ``(False, False)``；``must_exist=True`` 或任何读盘/路径完整性错误一律上抛。"""
-
     try:
         fd = _open_regular_read(root, path, label=label)
     except IsADirectoryError as exc:
@@ -317,9 +310,6 @@ def _inspect_tail(root: Path, path: Path, *, label: str, must_exist: bool = Fals
 
 
 def _needs_leading_newline(root: Path, path: Path, *, label: str, must_exist: bool = False) -> bool:
-    """若目标常规文件已存在、非空且末尾缺换行（上次短写/崩盘残行），返回 True 以隔离残行；
-    文件确实不存在且 ``must_exist=False`` 返回 False；``must_exist=True`` 或任何读盘/路径完整性错误一律上抛，绝不静默丢行。"""
-
     return _inspect_tail(root, path, label=label, must_exist=must_exist)[0]
 
 
@@ -370,8 +360,6 @@ def _encode(line: SaidLine) -> dict[str, object]:
 
 
 def _decode(raw: str) -> SaidLine | None:
-    """一行读回成一条；形状、版本、时刻任何一样不对是 None。"""
-
     try:
         payload: Any = json.loads(raw)
     except ValueError:

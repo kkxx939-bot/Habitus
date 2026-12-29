@@ -1,13 +1,3 @@
-"""丙一对抗测试（阶段 C）：盘上的概念文件被改坏成"上下级"规则不允许的样子，读的时候要明确报错、点出是哪一份。
-
-- 概念文件里行为概念管的第一个类不是它自己；
-- 概念管的编号里混进别的 lane 的编号；
-- 两个不相干（谁也不是谁的上级）的概念管同一个编号。
-
-概念文件是换代的语义树一步（``site.World.generate``）真写出来的，改的时候正文与末尾的结构注释一起改（保持规范形式，
-只让"上下级"那一条不成立）。
-"""
-
 from __future__ import annotations
 
 import json
@@ -34,13 +24,11 @@ def _concept_world(tmp_path: Path) -> World:
 
 
 def _rewrite_classes(world: World, identity: str, classes: list[str]) -> Path:
-    """把盘上 ``identity`` 那份概念文件管的编号改成 ``classes``（正文"类："一行与结构注释一起改）。"""
-
     path = world.config.scene_root / "session" / "concepts" / f"{identity}.md"
     text = path.read_text(encoding="utf-8")
     text = re.sub(r"^类：.*$", "类：" + " / ".join(classes), text, count=1, flags=re.MULTILINE)
     text = re.sub(r'"classes":\[[^\]]*\]', '"classes":' + json.dumps(classes, separators=(",", ":")), text, count=1)
-    path.write_text(text, encoding="utf-8", newline="")  # 原样写回：Windows 不把换行改成 \r\n
+    path.write_text(text, encoding="utf-8", newline="")
     return path
 
 
@@ -71,5 +59,4 @@ def test_two_unrelated_concepts_managing_the_same_class_are_refused_naming_both(
     message = str(raised.value)
     print(message)
     assert QUERY in message and WEEKLY in message
-    # 两个概念的身份就是它们的文件名（concepts/<身份>.md）
     assert WRITE_DOC in message

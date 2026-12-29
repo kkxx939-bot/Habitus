@@ -1,5 +1,3 @@
-"""行为侧会话 lane 留在会话源这边的回执：形状自洽、写入不可变、损坏能认出来。"""
-
 from __future__ import annotations
 
 import json
@@ -91,7 +89,7 @@ def test_removing_a_receipt_empties_the_listing(tmp_path) -> None:
 @pytest.mark.parametrize(
     "broken",
     [
-        lambda: turn(3, 1),  # 序号倒了
+        lambda: turn(3, 1),
     ],
 )
 def test_malformed_turn_records_are_rejected(broken) -> None:  # type: ignore[no-untyped-def]
@@ -123,8 +121,6 @@ def test_a_receipt_needs_at_least_one_turn_in_order(tmp_path) -> None:
     ],
 )
 def test_a_receipt_with_wrong_field_types_is_corrupt_on_read(tmp_path, field: str, bad: object, message: str) -> None:
-    """盘上回执（含每一轮）字段类型错：读回时在解码器就被拒，Store 报 corrupt（W16：类型检查在边界）。"""
-
     *_others, store = stores(tmp_path)
     source_value = source()
     output = store.put(source_value, receipt(source_value))

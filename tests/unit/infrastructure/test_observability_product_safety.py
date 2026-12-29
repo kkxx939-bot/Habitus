@@ -1,5 +1,3 @@
-"""验证可观测旁路的失败隔离、最小审计和敏感信息边界。"""
-
 from __future__ import annotations
 
 import json
@@ -92,7 +90,7 @@ def test_json_logging_redacts_secrets_and_posix_paths_but_keeps_correlation() ->
     assert "/Users/alice" not in payload["message"]
     assert payload["request_id"] == "request-log"
     assert payload["memory_sequence"] == 9
-    assert "transaction_id" not in payload  # 阶段 3 去掉事务后关联字段里不再有事务身份
+    assert "transaction_id" not in payload
 
 
 @pytest.mark.parametrize(
@@ -238,8 +236,6 @@ def test_managed_observability_preserves_business_error_when_span_exit_fails(
 
 
 def test_json_logging_keeps_the_last_line_of_an_overlong_stack() -> None:
-    """B24：超长消息原先只截前 2000 字符，深栈末行的异常（真正原因）被截掉；现在保留头尾、总长不超过上限。"""
-
     frames = "".join(
         f'  File "/srv/app/habitus/module_{index}.py", line {index}, in handler_{index}\n    result = step_{index}(payload)\n'
         for index in range(40)
@@ -270,8 +266,6 @@ def test_json_logging_keeps_the_last_line_of_an_overlong_stack() -> None:
 
 @pytest.mark.parametrize("value", [None, ["a"], {"a": 1}])
 def test_observation_attributes_hold_bounded_scalars_only(value: object) -> None:
-    """观测属性只放有界标量：列表、对象、None 进不了审计、指标与日志（数据形状契约，W16 复核保留）。"""
-
     with pytest.raises(TypeError, match="observation attributes must contain scalar values"):
         ObservationEvent(
             category="memory",

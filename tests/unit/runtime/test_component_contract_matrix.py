@@ -1,5 +1,3 @@
-"""Runtime 五组组件的类型、共享实例和跨领域接线契约矩阵。"""
-
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError, replace

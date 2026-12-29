@@ -1,5 +1,3 @@
-"""照脚本回答的模型后端：按顺序返回准备好的答复，并记下被调了几次、每次问了什么。"""
-
 from __future__ import annotations
 
 import json
@@ -10,8 +8,6 @@ from habitus.model_client import ChatRequest, ModelResponse, PreparedChatRequest
 
 
 class ScriptedProvider:
-    """按脚本依次返回响应，并记录调用次数——检查点的断言全靠它。"""
-
     provider_name = "fake"
     model = "fake-1"
     is_remote = False
@@ -44,19 +40,19 @@ class ScriptedProvider:
             finish_reason="stop",
         )
 
-    def complete(self, request: PreparedChatRequest) -> ModelResponse:  # pragma: no cover
+    def complete(self, request: PreparedChatRequest) -> ModelResponse:
         raise NotImplementedError
 
-    def stream(self, request: PreparedChatRequest) -> Iterator[Any]:  # pragma: no cover
+    def stream(self, request: PreparedChatRequest) -> Iterator[Any]:
         raise NotImplementedError
 
-    def stream_async(self, request: PreparedChatRequest) -> AsyncIterator[Any]:  # pragma: no cover
+    def stream_async(self, request: PreparedChatRequest) -> AsyncIterator[Any]:
         raise NotImplementedError
 
-    def health_check(self) -> Mapping[str, object]:  # pragma: no cover
+    def health_check(self) -> Mapping[str, object]:
         return {}
 
-    async def aclose(self) -> None:  # pragma: no cover
+    async def aclose(self) -> None:
         return None
 
 

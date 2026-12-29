@@ -99,7 +99,7 @@ def build_lifecycle(
         config.lifecycle.worker,
         lock_store=lifecycle_lock_store,
         lease_key=conversation_lease_key(workflow.conversation_lifecycle.journal),
-        # 闲置封存每一拍都跑，其余按 lifecycle.worker 的周期（裁定 107）
+        # 闲置封存每一拍都跑，其余按 lifecycle.worker 的周期
         frequent=(
             ConversationIdleSealParticipant(
                 workflow.enqueuer,

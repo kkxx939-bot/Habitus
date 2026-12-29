@@ -1,5 +1,3 @@
-"""记忆地址、URI、文档元数据、关系与编解码的组合契约矩阵。"""
-
 from __future__ import annotations
 
 import json
@@ -528,8 +526,6 @@ def test_codec_rejects_invalid_system_metadata_types(field: str, value: object) 
 
 @pytest.mark.parametrize("value", ["1", True, 1.0, None, [1]])
 def test_codec_decoder_rejects_non_integer_revision_before_building_metadata(value: object) -> None:
-    """注释里 revision 类型错时在解码器就被拒（W16：类型检查在边界，不靠 ``DocumentMetadata``）。"""
-
     source = document(MemoryKind.PREFERENCE)
     corrupted = _replace_metadata(CODEC.encode(source), lambda metadata: metadata.__setitem__("revision", value))
     with pytest.raises(MemoryDocumentIntegrityError, match="do not satisfy their Schema") as raised:

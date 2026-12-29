@@ -98,7 +98,7 @@ function applyPartsDirAnchorToSlice(records, anchor, opts) {
   return records.map((r, idx) => (idx === userIdx ? updated : r));
 }
 
-// 一轮读到最后一条完成了的助手消息为止（info.time.completed 有了才算完成）；只切在一轮结束处（裁定 69）：OpenCode 每调一次
+// 一轮读到最后一条完成了的助手消息为止（info.time.completed 有了才算完成）；只切在一轮结束处：OpenCode 每调一次
 // 模型是一条助手消息，要接着调工具的那条 finish = "tool-calls"，不切——压缩前送的那一批也不把一轮拆开
 export function selectCompletedMessages(records, injectionReceipts, { stripHookContextPrefix = false } = {}) {
   const accepted = [];

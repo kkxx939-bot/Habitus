@@ -1,8 +1,4 @@
-"""``habitus://`` 地址里事件与空白那一部分：``<occurrences|gaps>/<支>/YYYY[/MM[/DD[/<叶名>.md]]]``。
-
-支（``session`` / ``physical``）在路径里、不在文档字段里：同一个 ``BehaviorAddress`` 在两支里是两个地址（裁定 112）。
-叶名与百分号编码和合并之前逐字节相同，同一支内地址的先后不变。
-"""
+"""``habitus://`` 地址里事件与空白那一部分：``<occurrences|gaps>/<支>/YYYY[/MM[/DD[/<叶名>.md]]]``。"""
 
 from __future__ import annotations
 
@@ -161,8 +157,6 @@ def _with_lane(lane: str, kind: BehaviorKind, inner: tuple[str, ...]) -> tuple[s
 
 
 def _inner_segments(address: BehaviorAddress | None, directory: BehaviorDirectory | None) -> tuple[str, ...]:
-    """一支之内的路径段（不含支）：文档是「类型前缀 + YYYY/MM/DD + 叶文件」。"""
-
     if address is None:
         assert directory is not None
         return directory.identity_parts

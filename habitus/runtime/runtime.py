@@ -111,10 +111,7 @@ class RuntimeConversationProtocolIngestResult:
 
 
 class RuntimeObservabilityRefresh:
-    """只读刷新队列、Worker 和锁聚合值并发布 gauge；采集失败不阻断业务或指标端点。
-
-    与门面同文件：尺寸闸的类型检查基线按文件计，搬出去会成为新文件的新增条目。
-    """
+    """只读刷新队列、Worker 和锁聚合值并发布 gauge；采集失败不阻断业务或指标端点。"""
 
     def __init__(self, config: HabitusConfig, components: RuntimeComponents) -> None:
         self.config = config
@@ -147,8 +144,6 @@ class RuntimeObservabilityRefresh:
         return registry.snapshot()
 
     async def _collect_queue(self, attributes: dict[str, str | int | float | bool]) -> bool:
-        """队列聚合值并进 ``attributes``；失败记错误类型并返回 False（降级）。"""
-
         try:
             queue = await asyncio.to_thread(self.components.workflow.jobs.observability_snapshot)
             attributes.update(
@@ -319,12 +314,7 @@ class Runtime:
         self._state = RuntimeState.READY
 
     async def deliver_physical(self, payload: object) -> tuple[UnitOutcome, ...]:
-        """物理 lane 的正门：上游（手表等）的一份交付进来，一段一条写成判断，返回每一段的去向。
-
-        交付的形状与对上游的约定见 ``behavior/fusion/lanes/physical``；不合约定的整份拒收。按上游的段编号幂等
-        （同一段再送一遍不重复写，上游改判不收）；行为侧未启用时明确拒绝，而不是静默丢弃。
-        同步的耐久落盘下沉线程，与 Runtime 其余同步存储调用同一形态。会话 lane 不走这里，走会话源的交付。
-        """
+        """物理 lane 的正门：上游（手表等）的一份交付进来，一段一条写成判断，返回每一段的去向。"""
 
         self._require_initialized("physical behavior delivery")
         return await asyncio.to_thread(
@@ -342,7 +332,7 @@ class Runtime:
     async def claim_reminders(
         self, *, host: str, session: str, at: datetime, limit: int
     ) -> tuple[ClaimedReminder, ...]:
-        """提醒出口取口（裁定 64、133）：预测层关闭或本会话有在途 ``BEHAVIOR_SESSION`` 分析时避让并埋点。"""
+        """提醒出口取口：预测层关闭或本会话有在途 ``BEHAVIOR_SESSION`` 分析时避让并埋点。"""
 
         self._require_initialized("reminder claim")
         if at.utcoffset() is None:
@@ -463,13 +453,7 @@ class Runtime:
         source_id: str,
         consumer: ConversationSourceConsumer,
     ) -> ConversationSourceRepairResult:
-        """人工修复同一 Source Consumer 上的多个孤儿 Output。
-
-        与 FAILED Job 的重试入口同形态：正式运维动作只从 Runtime 发起，且必须
-        指名具体来源。交付层保持 fail-closed，不会自动做这件事——出现多个孤儿
-        意味着存储被外力动过，需要人确认过再修。修复后该 Consumer 会在下一次
-        恢复时采用保留下来的那份，不会重新执行。
-        """
+        """人工修复同一 Source Consumer 上的多个孤儿 Output。"""
 
         self._require_initialized("conversation source output repair")
         envelope = self.components.conversation.sources.read(source_id)
@@ -686,8 +670,6 @@ class Runtime:
             raise RuntimeStateError(f"{operation} requires an initialized runtime")
 
     def _ensure_storage_root(self) -> None:
-        """逐级创建共同根目录，并拒绝沿途符号链接和非目录节点。"""
-
         root = Path(self.config.storage_root)
         missing: list[Path] = []
         current = root

@@ -1,19 +1,4 @@
-"""一支的归约循环（裁定 121）：每支一个常驻循环，每一轮固定三步——
-
-1. 量空当（只有会话一支）：把系统没在跑的那一段写成「未观测」（``runtime.session_lane.UnwatchedGauge``，这里只认 ``GapGauge``
-   这个只收普通值的口）；
-2. 归约 ``run_once``；
-3. 看一眼换代（只有装了换代的那一支，``GenerationRunner.attempt``）。
-
-③ 只看 ① 有没有抛：② 抛了错、sweep 锁被占、归约报了 ``bugs`` 都照样看——"换代读序列时空白已经在树上"由换代触发的条件
-（没有开头早于今天、还没归约的空判断）保证，先后只是让空白当轮落树、换代当轮就做。三步各自接住自己的错，一轮结束时统一定
-``last_error``：① 的错 > ② 的错 > 归约报的 bugs；①、② 都没出错才清掉上一次的错。③ 的错记在换代那一眼自己身上。
-
-等下一轮分小段等（每段不超过 ``wait_slice_seconds``）：墙上的钟到点、或单调钟满一个间隔，哪个先到就结束等待——Mac 合盖时
-单调钟不走，醒来以后不把剩下的等完；墙上的钟被往回拨时也不多等。``wake()`` 与停机立刻打断等待。
-
-模型队列就近重试里的归约（``runtime.behavior._reduce``）只调 ② 那个 runner，不量空当、不看换代。
-"""
+"""每支一个常驻归约循环，每轮固定执行量空当、归约与换代触发。"""
 
 from __future__ import annotations
 
@@ -120,7 +105,7 @@ class BehaviorLoop(ResidentWorker):
                 "reduction_sweep", ObservationStatus.FAILURE, {"error_type": type(exc).__name__}, started=started
             )
             return exc, ()
-        # 归约拦住了我们自己的 bug（这批链已换成「错误」、那天照常定稿）：挂到健康面（裁定 94）
+        # 归约拦住了我们自己的 bug（这批链已换成「错误」、那天照常定稿）：挂到健康面
         return None, tuple(report.bugs)
 
     async def _run_loop(self) -> None:
@@ -129,8 +114,6 @@ class BehaviorLoop(ResidentWorker):
             await self._rest()
 
     async def _rest(self) -> None:
-        """等下一轮：墙上的钟到点、或单调钟满一个间隔，哪个先到算哪个；``wake()`` 与停机立刻结束。"""
-
         wall, steady = self._clock(), self._monotonic()
         while not self._stop_requested.is_set():
             remaining = min(
@@ -153,8 +136,7 @@ def build_behavior_loops(
     observer: Observer | None = None,
     span_controller: SpanController | None = None,
 ) -> tuple[BehaviorLoop, ...]:
-    """各支的归约循环（会话在前）：会话一支带量空当 ``gauge``（组合根造好交进来），物理一支不带（在没在看是上游的事，
-    裁定 43）；装了换代的那一支带它的换代那一眼（语义树没开就都不带）。行为侧没开是空的。"""
+    """各支的归约循环（会话在前）：会话一支带量空当 ``gauge``（组合根造好交进来），物理一支不带（在没在看是上游的事）；装了换代的那一支带它的换代那一眼（语义树没开就都不带）。行为侧没开是空的。"""
 
     if behavior is None:
         return ()
@@ -180,8 +162,6 @@ def build_behavior_loops(
 
 
 def _span(controller: SpanController | None, operation: str) -> AbstractContextManager[object]:
-    """归约那一步的根 span；未配置追踪时是空上下文。作业身份等属性由 runner 的事件带上同一个 span。"""
-
     if controller is None:
         return nullcontext()
     return controller.start_span("behavior", operation)

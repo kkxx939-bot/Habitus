@@ -1,17 +1,4 @@
-"""语义树各支存储共用的底座：根校验、容量预检、durable_io 原语的错误归一。
-
-各支（现在只有概念）都落在同一个 ``scene`` 根下，守同一套纪律：
-
-- 根本身是符号链接就拒，不静默跟过去；
-- 路径只校验、返回未解析的形式——返回 ``resolve()`` 之后的路径等于替它把符号链接洗白了
-  （例如 ``kinds/打球 → kinds/real`` 会让两个候选的历史被合并）；
-- 目录条目有上限，写之前预检——写成一个列不出来的目录比拒绝写更糟（那个目录从此只能写不能读）；
-- 每次写都回读比对；
-- 崩溃遗留的原子写临时文件与 ``.DS_Store`` 这类点文件是噪音：读时跳过，重做时清掉，
-  不当记录解码、也不让它们把一天锁死。
-
-每支只需要给出自己的错误类型，剩下的这里管。
-"""
+"""语义树各支存储共用的底座：根校验、容量预检、durable_io 原语的错误归一。"""
 
 from __future__ import annotations
 
@@ -52,17 +39,11 @@ class SceneStore:
         self.root = requested.resolve(strict=False)
         self.max_directory_entries = max_directory_entries
 
-    # ── 路径 ────────────────────────────────────────────────────────────────
-
     def _inside(self, relative: Path) -> Path:
-        """只校验，返回未解析的路径。"""
-
         candidate = (self.root / relative).resolve(strict=False)
         if candidate != self.root and self.root not in candidate.parents:
             raise self.error_type("scene path cannot be used outside its tree root")
         return self.root / relative
-
-    # ── 文件系统 ────────────────────────────────────────────────────────────
 
     def _atomic_write(self, path: Path, payload: bytes, *, maximum: int) -> None:
         """原子写 + 回读逐字节比对；写之前预检目录容量。"""
@@ -138,8 +119,6 @@ class SceneStore:
         return tuple(records), tuple(noise)
 
     def _require_capacity(self, directory: Path, name: str) -> None:
-        """与行为树同一条：算规范身份，同名覆写不占新位。"""
-
         entries = tuple(
             entry
             for entry in self._children(directory)

@@ -70,11 +70,9 @@ test("chat.message injects recalled memory and the reminder block as one synthet
   assert.match(injected.text, /<habitus-memory-context receipt="[0-9a-f]{32}">/);
   assert.match(injected.text, /<habitus-reminder receipt="[0-9a-f]{32}">/);
   assert.match(injected.text, /question/);
-  // 同一次取走再来（租约内重取、claimed_at 不变）：不再注入提醒
   const again = { message: { id: "msg_2", sessionID: "ses_1" }, parts: [{ type: "text", text: "再看看" }] };
   await hooks["chat.message"]({ sessionID: "ses_1", messageID: "msg_2" }, again);
   assert.doesNotMatch(again.parts[0].text, /habitus-reminder/);
-  // 服务出错：静默放行，不注入
   const broken = new PluginCore(config, { service: { capabilities: async () => ({ ok: false, error: "down" }) } });
   const quiet = await HabitusMemoryPlugin({ client: {} }, { config, core: broken });
   const untouched = { message: { id: "msg_3", sessionID: "ses_1" }, parts: [{ type: "text", text: "x" }] };
@@ -102,13 +100,12 @@ test("session.idle mirrors completed messages once and sends them to the service
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_1" } } });
 
   const lines = (await readFile(transcriptPath(stateRoot, "ses_1"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
-  assert.deepEqual(lines.map((item) => item.info.id), ["msg_1", "msg_2", "msg_3"]); // 没完成的助手消息先不镜像，后面的也不越过它
-  assert.deepEqual(lines[1].parts[0].state.metadata.answers, [["这次不用"]]); // 作答原样带着，服务端据此认
+  assert.deepEqual(lines.map((item) => item.info.id), ["msg_1", "msg_2", "msg_3"]);
+  assert.deepEqual(lines[1].parts[0].state.metadata.answers, [["这次不用"]]);
   assert.equal(remembered.length, 1);
   assert.equal(remembered[0].protocol, "opencode");
   assert.equal(remembered[0].conversationId, "opencode-ses_1");
-  assert.deepEqual(remembered[0].payload.records.map((item) => item.info.id), ["msg_1", "msg_2"]); // 到最后一条完成的助手消息为止
-  // 再空闲一次：已镜像的不重复写
+  assert.deepEqual(remembered[0].payload.records.map((item) => item.info.id), ["msg_1", "msg_2"]);
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_1" } } });
   const again = (await readFile(transcriptPath(stateRoot, "ses_1"), "utf8")).trim().split("\n");
   assert.equal(again.length, 3);
@@ -142,7 +139,6 @@ test("installing for OpenCode writes a managed entry file and removing it delete
   assert.equal(status.harnesses[0].marketplaceSource, marketplace);
   await executePluginLifecycle({ action: "remove", harnesses: ["opencode"], root: marketplace }, { runner, env });
   await assert.rejects(readFile(fileEntryPath(definition, env), "utf8"), /ENOENT/);
-  // 用户自己的同名文件不覆盖、不删
   await mkdir(join(env.XDG_CONFIG_HOME, "opencode", "plugins"), { recursive: true });
   await writeFile(fileEntryPath(definition, env), "export default async () => ({})\n");
   await assert.rejects(
@@ -151,8 +147,6 @@ test("installing for OpenCode writes a managed entry file and removing it delete
   );
   assert.equal(await readFile(fileEntryPath(definition, env), "utf8"), "export default async () => ({})\n");
 });
-
-// ── review 确认的缺陷（2026-10-21）────────────────────────────────────────────────────────────────
 
 test("concurrent mirrors of one session write each message once", async (t) => {
   const stateRoot = await temporaryRoot(t);
@@ -208,16 +202,13 @@ test("the first capture also delivers other sessions' stuck outbox items, and a 
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
   const transcript = (id) => [message(`${id}_1`, "user", [{ type: "text", text: "a" }]), message(`${id}_2`, "assistant", [{ type: "text", text: "b" }])];
   const client = { session: { messages: async ({ path }) => ({ data: transcript(path.id) }) } };
-  // 服务没起时 ses_A 空闲：排进 outbox，没送出去
   const down = new PluginCore(config, { service: { capabilities: async () => ({ ok: false, error: "down" }) } });
   await (await HabitusMemoryPlugin({ client }, { config, core: down })).event({ event: { type: "session.idle", properties: { sessionID: "ses_A" } } });
-  // OpenCode 重启、服务起来了，另一个会话 ses_B 空闲：ses_A 一并补送
   const remembered = [];
   const up = new PluginCore(config, { service: fakeService({ remembered }) });
   const hooks = await HabitusMemoryPlugin({ client }, { config, core: up });
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_B" } } });
   assert.deepEqual(remembered.map((item) => item.conversationId).sort(), ["opencode-ses_A", "opencode-ses_B"]);
-  // 删会话：送完、收尾后镜像文件删掉
   await hooks.event({ event: { type: "session.deleted", properties: { info: { id: "ses_B" } } } });
   await assert.rejects(readFile(transcriptPath(stateRoot, "ses_B"), "utf8"), /ENOENT/);
   assert.ok(await readFile(transcriptPath(stateRoot, "ses_A"), "utf8"));
@@ -228,7 +219,6 @@ test("a subagent session's task prompt neither recalls memory nor claims reminde
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20, reminderClaimLimit: 3 };
   let claims = 0;
   const core = new PluginCore(config, { service: { ...fakeService({ context: "记忆" }), claimReminders: async () => { claims += 1; return { ok: true, result: { reminders: [] } }; } } });
-  // 插件进程重启过：没收到 session.created，父会话问 OpenCode
   const client = { session: { get: async ({ path }) => ({ data: { id: path.id, parentID: path.id === "ses_child" ? "ses_parent" : undefined } }) } };
   const hooks = await HabitusMemoryPlugin({ client, directory: "/repo" }, { config, core });
   const task = { message: { id: "msg_1", sessionID: "ses_child" }, parts: [{ type: "text", text: "去查一下这个报错的根因" }] };
@@ -241,7 +231,6 @@ test("a subagent session's task prompt neither recalls memory nor claims reminde
   assert.equal(claims, 1);
 });
 
-// task 工具起的子会话不进记忆——空闲、压缩、删除时都不镜像、不送；主会话照常
 test("a subagent session is neither mirrored nor sent when it goes idle, compacts or is deleted", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const config = { enabled: true, stateRoot, timeoutMs: 1000, maxTranscriptBytes: 1 << 20 };
@@ -362,16 +351,14 @@ test("session.deleted sends what was already mirrored without fetching the delet
   await assert.rejects(readFile(transcriptPath(stateRoot, "ses_1"), "utf8"), /ENOENT/);
 });
 
-
-test("a batch never ends on an OpenCode step that is about to call tools (one turn is never split, ruling 69)", () => {
+test("a batch never ends on an OpenCode step that is about to call tools (one turn is never split)", () => {
   const user = { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "看下报错" }] };
   const step = { info: { id: "a1", role: "assistant", finish: "tool-calls", time: { created: 1, completed: 2 } }, parts: [] };
   const final = { info: { id: "a2", role: "assistant", finish: "stop", time: { created: 3, completed: 4 } }, parts: [] };
-  assert.equal(selectCompletedMessages([user, step], []), null);  // 压缩前来取：这一轮还在调工具，不送
+  assert.equal(selectCompletedMessages([user, step], []), null);
   assert.equal(selectCompletedMessages([user, step, final], []).records.length, 3);
 });
 
-// 一段里有几轮就给几个轮边界
 test("an OpenCode delta holding two finished turns reports both turn ends", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const file = join(stateRoot, "mirror.jsonl");
@@ -385,7 +372,6 @@ test("an OpenCode delta holding two finished turns reports both turn ends", asyn
   assert.deepEqual(delta.turns.map((turn) => turn.records.map((record) => record.info.id)), [["m1", "m2"], ["m3", "m4"]]);
 });
 
-// 助手消息要有 time.completed 才算答完；中途断掉、没写完成时刻的不是切点
 test("an assistant message without a completion time is not where a turn ends", () => {
   const records = [
     message("u1", "user", [{ type: "text", text: "改登录页" }]),
@@ -397,8 +383,6 @@ test("an assistant message without a completion time is not where a turn ends", 
   assert.deepEqual(done.boundaries, [{ consumedCount: 4, recordCount: 4 }]);
 });
 
-// 压缩前那条消息里插件注入的 synthetic 段、宿主标了 ignored 的段
-// 不是人话；重放那条只有人话时照样认得出是重放，不进转写
 test("an overflow replay is recognised by what was said, leaving out synthetic and ignored parts", async (t) => {
   const stateRoot = await temporaryRoot(t);
   const summary = message("s", "assistant", [{ type: "text", text: "## Summary" }]);
@@ -419,7 +403,6 @@ test("an overflow replay is recognised by what was said, leaving out synthetic a
   assert.deepEqual(ids, ["u1", "a1", "c", "a2"]);
 });
 
-// HABITUS_PLUGIN_DEBUG（config.debug）在 OpenCode 进程内也生效：出错照常只记日志、放行，开着时另把堆栈打到 stderr
 test("with debug on, an error inside the OpenCode plugin prints its stack to stderr; with it off nothing is printed", async (t) => {
   for (const debug of [true, false]) {
     const stateRoot = await temporaryRoot(t);

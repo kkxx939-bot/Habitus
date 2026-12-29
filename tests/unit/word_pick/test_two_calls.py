@@ -1,9 +1,3 @@
-"""会话一支每轮只调两次模型（描述、选词），判断记录与落树的事件上没有"记下的内容"那一栏（裁定 126）。
-
-经真实组合根 ``build_runtime`` 记一轮，模型是确定性替身。替身对描述、选词以外的任何调用都答一份合格的空清单：
-要是还有第三次调用，它会被记下、判断和事件上也会多出那一栏。所有对话都是造的。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -20,8 +14,6 @@ DAY = date(2026, 4, 13)
 
 
 class _AnswersAnyThirdCall(Router):
-    """描述、选词照 ``Router``；别的调用答 ``{"contents": []}``（旧的第三次调用认它是"记了、这一轮没有"）。"""
-
     async def complete_async(self, prepared: Any) -> ModelResponse:
         response = await super().complete_async(prepared)
         if self.calls[-1].kind != "other":

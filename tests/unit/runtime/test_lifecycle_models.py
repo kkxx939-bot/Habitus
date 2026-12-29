@@ -1,5 +1,3 @@
-"""Runtime 与生命周期 Worker 的可观察状态模型边界测试。"""
-
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path

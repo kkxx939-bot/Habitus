@@ -1,9 +1,4 @@
-"""Anthropic Messages 协议的最终响应与 SSE 流解码，换成供应商无关的 ``ModelResponse`` / ``ModelStreamEvent``。
-
-只做协议转换：内容块按顺序归并（``text`` 拼成正文、``thinking`` 拼成推理文本、``tool_use`` 成工具调用，其余块类型
-不携带本契约能表达的内容，跳过）；``stop_reason`` 换成运行层认的终止原因；用量把缓存写入、缓存命中与未缓存三段输入
-加总成输入 Token。流里的 ``error`` 事件按协议文档的错误类型换回对应 HTTP 状态码，交给运行层统一分类与重试。
-"""
+"""Anthropic Messages 协议的最终响应与 SSE 流解码，换成供应商无关的 ``ModelResponse`` / ``ModelStreamEvent``。"""
 
 from __future__ import annotations
 

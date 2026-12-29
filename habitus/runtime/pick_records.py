@@ -1,22 +1,4 @@
-"""会话一支选词时【最近的记录】与【之前的几轮】冷读的读口与写口（裁定 132 及 2026-12-23 部分修订；选词器只认
-``behavior.kinds.pick.picker`` 里的 Protocol）。
-
-- 写口 ``PickTurnLog``：行为这边、会话一支的小文件 ``<behavior_root>/session/pick_turns/<本地日子>.jsonl``
-  （``habitus.pick_turn/v2``，向后兼容读 ``v1``），每一轮选词时加一行：开口时刻带本地偏移、是哪场对话、脱敏去噪后的摘录
-  （截到 ``said_stored_chars`` 个字）、可选 ``turn_id``、``completed_at`` 以及预留 ``workspace`` / ``thread_id``。
-  ``O_APPEND`` 一次写一行、不加跨进程锁、不 fsync（照白天判的记录文件）。每写一行删一次：日子早于"这一进程写过的最晚的日子 −
-  ``recent_days``"的整份删（比清单往回看的范围多留一天）。写不成、删不成都只写日志并计数，不抛。
-- 读口 ``TreeRecentRecords``：
-  - ``recent(at)``：这一轮开口那一天往前共 ``recent_days`` 天，先读还没落树的判断、再一天一天读树（``read_days``，
-    不走缓存，词不换算），用树上这几天全部事件的 ``chain_digest`` 去掉没落树那一路里已经在树上的；按开口时刻对上小文件
-    （记录与条目两侧都按开口时刻分组：两侧各恰一条时，条目带 ``completed_at`` 须等于 ``last_observed_at`` 才配、缺省的旧
-    ``v1`` 行直接配；任一侧多于一条时只配 ``completed_at == last_observed_at`` 在两侧都唯一的，其余跳过，绝不串会话）。正赶上归约在删判断时
-    整组重读一次，再不行只列树上的；树上某一天、小文件某一天读不出的跳过这一天，都写日志并计数。
-  - ``earlier(conversation, at, limit)``：冷读同一场对话早于 ``at`` 且已完成（``completed_at <= at`` 或缺省）的最近若干轮
-    脱敏摘录（实现 ``EarlierTurns``；``cleaned`` 标明是已去噪的 ``v2`` 行），供重启或热队列淘汰后冷水化【这场对话里之前的几轮】。
-
-这份小文件不是预测层"说了"的流水（``<foresight_root>/<lane>/said/``）。
-"""
+"""会话一支选词时【最近的记录】与【之前的几轮】冷读的读口与写口（选词器只认``behavior.kinds.pick.picker`` 里的 Protocol）。"""
 
 from __future__ import annotations
 
@@ -77,16 +59,12 @@ class PickTurnDay:
 
 
 def _same_turn(first: PickTurnEntry, second: PickTurnEntry) -> bool:
-    """统一身份匹配：两边都有 ``turn_id`` 时比 ``turn_id``，任一边缺时退回比 ``(conversation, at_utc)``。"""
-
     if first.turn_id is not None and second.turn_id is not None:
         return first.turn_id == second.turn_id
     return first.conversation == second.conversation and first.at.astimezone(UTC) == second.at.astimezone(UTC)
 
 
 def _fold_entries(entries: Iterable[PickTurnEntry]) -> tuple[PickTurnEntry, ...]:
-    """按文件出现先后折叠重复轮（同轮后来原地替换前者，兼容 ``v1`` 重试升级为 ``v2`` 不留双条）。"""
-
     folded: list[PickTurnEntry] = []
     by_id: dict[str, int] = {}
     by_key: dict[tuple[str, datetime], list[int]] = {}
@@ -168,8 +146,6 @@ class PickTurnLog:
         append_regular_bytes(self.path(day), data, artifact_root=self.root, label="pick turn lines")
 
     def _prune(self, day: date) -> None:
-        """每写一行删一次：早于"这一进程写过的最晚的日子 − ``recent_days``"的整份删（晚到的一轮写回的旧日子当场删掉）。"""
-
         try:
             prune_dated(self.directory, self.root, day - timedelta(days=self.recent_days), suffix=_SUFFIX)
         except Exception:
@@ -263,10 +239,6 @@ def _decode(raw: bytes) -> PickTurnEntry | None:
 
 
 def _pair(records: Sequence[SeriesRecord], entries: Iterable[PickTurnEntry]) -> dict[int, PickTurnEntry]:
-    """记录与小文件条目按开口时刻对上（键是 ``id(record)``）：同一开口时刻两侧都恰有一条时，条目带 ``completed_at`` 就须与
-    ``last_observed_at`` 相同才配（缺省的旧 ``v1`` 行直接配）；任一侧多于一条时只配完成时刻在两侧都唯一的，其余跳过——
-    一侧漏写时不把别人的话挂到这条记录上。"""
-
     by_start: dict[datetime, tuple[list[SeriesRecord], list[PickTurnEntry]]] = {}
     for record in records:
         by_start.setdefault(record.started_at.astimezone(UTC), ([], []))[0].append(record)

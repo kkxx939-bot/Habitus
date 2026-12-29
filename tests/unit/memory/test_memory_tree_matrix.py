@@ -1,5 +1,3 @@
-"""物理记忆树的路径、原子读写、枚举、容量和损坏防御矩阵。"""
-
 from __future__ import annotations
 
 import sys
@@ -20,7 +18,6 @@ from habitus.memory.uri import MemoryURI
 from tests.helpers import BASE_TIME, codec, document, memory_fields
 from tests.lock_store import ProcessLocalLockStore
 
-# 当前平台实际生效的耐久写入实现（POSIX: atomic_file；Windows: windows_file）。
 atomic_file_module = sys.modules[durable_io.read_regular_bytes.__module__]
 
 ADDRESSES = (
@@ -123,7 +120,6 @@ def test_tree_reads_and_updates_one_legacy_case_preserving_path(tmp_path: Path) 
         fields={"topic": "Theme", "content": "- legacy"},
     )
     legacy_path = tree.root / "preferences" / "Theme.md"
-    # 按字节写：Windows 文本模式会把 \n 写成 \r\n，文档就不再是规范编码
     legacy_path.write_bytes(document_codec.encode(legacy).encode("utf-8"))
 
     canonical_address = MemoryAddress.preference("theme")
@@ -577,21 +573,16 @@ def test_tree_overwrite_preserves_address_and_accepts_next_revision(tmp_path: Pa
 
 
 def test_lock_keys_derived_from_the_memory_root_keep_their_literal_strings() -> None:
-    """锁键是跨进程协调用的字符串：根摘要前缀改由 ``tree.lock_key`` 统一算之后，每种键必须与原来逐字相同。"""
-
     class _Generator:
-        def generate(self, snapshot):  # pragma: no cover - 只为构造刷新器
+        def generate(self, snapshot):
             raise AssertionError(snapshot)
 
-    # 根摘要取的是规范化后的根路径字符串：POSIX 上是 /habitus-lock-key-fixture/memory；Windows 上无盘符的路径会落到
-    # 当前盘（随运行目录变），所以给一个带盘符的根，各钉一个字面值
     if sys.platform == "win32":
         fixture = Path("C:/habitus-lock-key-fixture")
         root_digest = "36684d3069bad6102d6cf96e"
     else:
         fixture = Path("/habitus-lock-key-fixture")
         root_digest = "6988d8f5be62511ef8ed9bb0"
-    # 地址协议换成 habitus:// 之后（裁定 112）同一张卡片的地址字符串变了，文档锁的摘要随之变；根摘要与各前缀不变
     uri_digest = "b9af83363d5a64e6e32e9c22dbba862945bb09640a7f861e94db3db182035d87"
     tree = MemoryTree(fixture / "memory")
     path_lock = PathLock(ProcessLocalLockStore())

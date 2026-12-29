@@ -1,5 +1,3 @@
-"""生命周期 Worker 的健康面：单个参与者失败、容量到告警线都报 degraded（非 critical），整体仍可就绪。"""
-
 from __future__ import annotations
 
 from datetime import timedelta
@@ -26,7 +24,7 @@ def _lifecycle_check(tmp_path: Path, cycle: LifecycleMaintenanceCycleResult | No
         path_lock=PathLock(ProcessLocalLockStore()),
     )
     worker = runtime.components.workflow.lifecycle_worker
-    worker._last_cycle = cycle  # 只读健康面的输入；一轮维护要真实 lease 与全部参与者，这里不必跑
+    worker._last_cycle = cycle
     return RuntimeHealthService(runtime.components)._lifecycle_check()
 
 
@@ -57,8 +55,6 @@ def test_all_participants_ok_is_healthy(tmp_path: Path) -> None:
 
 
 def test_participant_signals_show_up_on_the_health_surface(tmp_path: Path) -> None:
-    """参与者报的"要人看的情况"原先没人读（L10.10）：现在报 degraded（非 critical），内容带参与者名。"""
-
     signal = "1 conversation source deliveries are broken and wait for repair"
     check = _lifecycle_check(
         tmp_path,

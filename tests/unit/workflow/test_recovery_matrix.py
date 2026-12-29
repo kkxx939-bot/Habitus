@@ -1,5 +1,3 @@
-"""STAGED 发布恢复的状态组合矩阵（多文件事务的恢复已随阶段 3 去掉）。"""
-
 from __future__ import annotations
 
 from datetime import date, timedelta
@@ -32,8 +30,6 @@ def staged_job(tmp_path: Path):
 
 
 class FakeJobStore:
-    """记录 STAGED 恢复分支，不模拟真实持久化实现。"""
-
     def __init__(self, *, ready_error: BaseException | None = None) -> None:
         self.ready_error = ready_error
         self.failed_with: BaseException | None = None

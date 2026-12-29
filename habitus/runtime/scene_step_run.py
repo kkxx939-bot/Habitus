@@ -1,8 +1,4 @@
-"""``SceneStep.generate`` 的那一段串法：同步词表 → 材料。
-没有模型调用（调模型的那几段归模型队列）。
-
-``failures`` 给了的时候一步抛了就记下、走退路接着做。
-"""
+"""``SceneStep.generate`` 的那一段串法：同步词表 → 材料。"""
 
 from __future__ import annotations
 
@@ -59,15 +55,11 @@ class SceneStepRun:
         )
 
     def _tolerate(self, step: str, exc: Exception) -> None:
-        """一步抛了：严格跑法（没给 ``failures``）原样抛，尽力而为的记下这一步、走退路。"""
-
         if self.failures is None:
             raise exc
         self.failures.append((step, exc))
 
     async def _b1(self) -> Synced:
-        """同步词表。失败步名 ``b1`` 会进换代报告与降级原因，名字不改。"""
-
         scene = self.scene
         try:
             with span("scene.sync") as attributes:

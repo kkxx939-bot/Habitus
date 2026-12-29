@@ -10,7 +10,7 @@ function inspectHarness(definition, runner, env) {
   return registrationOf(definition).inspect(definition, runner, env);
 }
 
-// 出错时记下"哪个宿主、哪一步"（W5）：只往错误对象上加 habitusStep，不改原报错文字（调用方与测试照旧按原文判），
+// 出错时记下"哪个宿主、哪一步"：只往错误对象上加 habitusStep，不改原报错文字（调用方与测试照旧按原文判），
 // 命令行据此告诉用户卡在哪。嵌套时最里层先记的为准。
 export async function atStep(step, work) {
   try {

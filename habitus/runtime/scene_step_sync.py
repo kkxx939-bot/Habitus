@@ -1,8 +1,4 @@
-"""同步词表（裁定 20）：让行为概念跟上在用的词（不在用了的停用），记下同步到的版本。不调模型。
-
-``plan`` 是纯读盘、纯计算；``run`` 把概念落盘（按全部在用的词核对，幂等）、记下同步到的版本（在用状态的修订号）。
-在用的词由调用方显式交进来（换代交这一代数出来的那一份，裁定 101）；没给就读盘上此刻的在用状态。
-"""
+"""同步词表：让行为概念跟上在用的词（不在用了的停用），记下同步到的版本。"""
 
 from __future__ import annotations
 
@@ -69,8 +65,6 @@ class SyncStage:
         return Synced(plan.version, concepts, coverage)
 
     def _write_concepts(self, plan: SyncPlan, signals: list[str]) -> ConceptSet:
-        """概念落盘（新生成 / 改名改定义 / 停用），读回整个概念集。"""
-
         for definition in plan.write:
             self.concepts.write(definition)
         concepts = self.concepts.read_all()

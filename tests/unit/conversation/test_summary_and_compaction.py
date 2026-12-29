@@ -1,5 +1,3 @@
-"""Segment Summary 的来源绑定、不可变存储和两阶段连续压缩规划测试。"""
-
 import hashlib
 import json
 from datetime import date, timedelta
@@ -146,7 +144,6 @@ def test_compaction_frontier_and_plan_reject_overlap_disorder_and_cross_conversa
     gapped = segment_summary(segment(segment_id="000000000004-000000000005", messages=closed_turn(start_sequence=4)))
     from habitus.memory.conversation import ConversationSummaryCompactionPlan
 
-    # 计划只要求来源有序、不重叠；能不能跨过空档由规划器按"空档里原文是否已释放"判（阶段 3 裁定）
     with pytest.raises(ValueError, match="ordered and non-overlapping"):
         ConversationSummaryCompactionPlan(ConversationRangeSummaryStage.RANGE, (gapped, first), "source_count")
     assert ConversationSummaryCompactionPlan(
@@ -179,8 +176,6 @@ _ARCHIVE_ID = "000000000000-000000000003"
 def test_retirement_manifest_read_rejects_wrongly_typed_fields(
     tmp_path: Path, field: str, bad: object, message: str
 ) -> None:
-    """磁盘上类型错的退休清单字段在 ``from_dict`` 解码时就被拒（W16：类型检查在边界）。"""
-
     address = ConversationAddress("conversation-1", date(2026, 7, 1))
     reference = ConversationSummaryReference(address, ConversationSummaryStage.ARCHIVE, _ARCHIVE_ID)
     archive: dict[str, object] = {"identity": reference.identity, "digest": "a" * 64}

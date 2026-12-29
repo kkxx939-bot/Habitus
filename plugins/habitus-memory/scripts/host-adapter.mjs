@@ -42,7 +42,7 @@ function startsNewUserTurn(cleanedItem, injectionOnly) {
 
 // 一批只切在一轮结束处：Codex 给每一轮的最终答复标 phase = "final_answer"（本机 0.147–0.162 的 74 个做完的轮，每轮恰好
 // 一条、都是最后一条答复）。中途的进度答复不切——压缩前（PreCompact）也只送已经结束的轮，做到一半的那一轮留在转写文件里，
-// 等它做完连同压缩后的那一半一起送；一轮不再被拆成两批（裁定 69：一轮 = 宿主的一轮）。
+// 等它做完连同压缩后的那一半一起送；一轮不再被拆成两批（一轮 = 宿主的一轮）。
 // skipped 里的是原样超过读取额度、没读的行（jsonl.mjs），看不到内容：它可能就是挂着的那个工具调用的输出，越过它时挂着的全部放下，
 // 不然这一轮再也等不到输出、这个会话往后一轮都切不出来；同理，遇到新轮（task_started / turn_context / 新用户话）或打断
 // （turn_aborted / <turn_aborted> / task_complete）时清空上一轮残留的未闭合工具调用，避免一次打断让后续所有轮永久停采
@@ -179,7 +179,7 @@ export const hostAdapter = Object.freeze({
   protocol: "codex_rollout",
   requireWorkspaceScope: true,
   isolateReminderBudget: true,
-  // agent 向人提问、等人作答的工具（裁定 64）：CLI 是 request_user_input，Desktop 用 request_user_input_async
+  // agent 向人提问、等人作答的工具：CLI 是 request_user_input，Desktop 用 request_user_input_async
   questionTool: "request_user_input（Desktop 里是 request_user_input_async）",
   renderReminderInstruction: createPathYReminderRenderer({
     questionTool: "request_user_input（Desktop 里是 request_user_input_async）",

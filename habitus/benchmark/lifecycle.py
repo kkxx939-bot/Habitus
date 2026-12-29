@@ -188,8 +188,6 @@ def _tree_bytes(root: Path) -> int:
 
 
 def _lifecycle_benchmark_config(config: HabitusConfig, source_count: int) -> HabitusConfig:
-    """缩短阶段门槛但保留同一生产执行器，使一次基准可覆盖 Range 与 Archive。"""
-
     compaction = config.conversation.lifecycle.summary_compaction
     accelerated = replace(
         compaction,

@@ -119,11 +119,7 @@ def build_batch_workspace_record(
     explicit_cwd: str | None = None,
     home: Path | None = None,
 ) -> BatchWorkspaceRecord | None:
-    """在 _after_interruption / chunking 之前，按 logical_message_id 锚定每条消息的工作区归属。
-
-    - 避免把单一 HTTP `explicit_cwd` 盲目倒灌到包含多仓历史补采轮次的整批消息上；
-    - 无任何显式工作区事实时返回 ``None``，保持存量 13 键 v2 信封逐字节兼容。
-    """
+    """在 _after_interruption / chunking 之前，按 logical_message_id 锚定每条消息的工作区归属。"""
 
     extracted = extract_batch_workspaces(protocol, payload, batch)
     if _batch_contradicts_explicit(extracted, explicit_cwd=explicit_cwd, home=home):
@@ -163,8 +159,6 @@ def _normalized_raw_path(raw: str | None) -> Path | None:
 
 
 def _same_workspace(raw_a: str | None, raw_b: str | None, *, home: Path | None) -> bool:
-    """判断两个原始目录是否指向同一工作区/目录：严格 git 仓优先，其次普通规范目录，最后规范绝对路径，杜绝不同非 git 目录误判相等。"""
-
     strict_a = canonicalize_strict_workspace(raw_a, home=home)
     strict_b = canonicalize_strict_workspace(raw_b, home=home)
     if strict_a is not None or strict_b is not None:
@@ -178,8 +172,6 @@ def _same_workspace(raw_a: str | None, raw_b: str | None, *, home: Path | None) 
 
 
 def _switched_to_explicit(extracted: BatchWorkspaces, *, explicit_cwd: str | None, home: Path | None) -> bool:
-    """判断批内逐轮工作区是否合法从会话头切到了 ``explicit_cwd``（如 Codex ``turn_context`` 换仓，含切仓后无持久化 PROMPT 的轮）。"""
-
     if not extracted.session_explicit or explicit_cwd is None:
         return False
     if _same_workspace(extracted.session_cwd, explicit_cwd, home=home):
@@ -201,8 +193,6 @@ def _session_contradicts_explicit(extracted: BatchWorkspaces, *, explicit_cwd: s
 
 
 def _batch_contradicts_explicit(extracted: BatchWorkspaces, *, explicit_cwd: str | None, home: Path | None) -> bool:
-    """判定整批最终显式转写目录是否与显式 HTTP ``cwd`` 矛盾（覆盖带会话头与无会话头的全部协议）。"""
-
     if explicit_cwd is None:
         return False
     if extracted.session_explicit:

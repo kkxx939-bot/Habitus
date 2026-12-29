@@ -1,10 +1,4 @@
-"""把规划好的节点内容、删除和双向关系逐个原子写进记忆树。
-
-写法照 OpenViking：一批要碰的地址（含关联的另一端）排好序一次拿齐锁，锁里核对每个文件的版本与内容摘要，
-再逐个文件原子写。没有多文件事务的预备日志、回滚和崩溃恢复：中途某个文件写失败就停下，已经写成的留着，
-由调用方按失败处理、整条重做（裁定 111）。写的顺序固定为"新建和更新 → 只改关联的邻居 → 删除"，
-合并的目标没写成就不会删来源。
-"""
+"""把规划好的节点内容、删除和双向关系逐个原子写进记忆树。"""
 
 from __future__ import annotations
 
@@ -66,8 +60,6 @@ class MemoryCommitConfig:
 
 @dataclass(frozen=True)
 class _LogicalWrite:
-    """写之前确定的最终业务内容，不含系统生成的时间与版本。"""
-
     before: VersionedSnapshot[MemoryDocument]
     uri: MemoryURI
     kind: MemoryKind

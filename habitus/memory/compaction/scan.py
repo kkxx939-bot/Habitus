@@ -60,11 +60,7 @@ class MemoryLifecycleScanFailure:
 
 @dataclass(frozen=True)
 class MemoryCompactionKeep:
-    """压缩模型对某一版 L2 答 KEEP 的记录。
-
-    键是内容版本（revision 与快照摘要）加最近一次被用到的时刻：内容变了、或被用到过（回到热区再冷下来），
-    记录就不再匹配，下一次冷下来会重新送模型判。
-    """
+    """压缩模型对某一版 L2 答 KEEP 的记录。"""
 
     uri: MemoryURI
     revision: int
@@ -287,8 +283,6 @@ class _ScanState:
 
 
 def _decode_after_uri(value: object) -> str | None:
-    """扫描游标：``null`` 或一个 L2 URI；类型错的文字照抄 ``MemoryURI.__init__``。"""
-
     if value is None:
         return None
     if not isinstance(value, str):
@@ -298,8 +292,6 @@ def _decode_after_uri(value: object) -> str | None:
 
 
 def _decode_failure(value: object) -> MemoryLifecycleScanFailure:
-    """磁盘读回的一条失败退避记录；字段类型错的文字照抄 ``MemoryLifecycleScanFailure.__post_init__``。"""
-
     if not isinstance(value, Mapping) or set(value) != {"uri", "attempts", "retry_at", "error_type", "message"}:
         raise ValueError("invalid failure")
     attempts, error_type, message = value["attempts"], value["error_type"], value["message"]
@@ -319,8 +311,6 @@ def _decode_failure(value: object) -> MemoryLifecycleScanFailure:
 
 
 def _decode_compaction_keep(value: object) -> MemoryCompactionKeep:
-    """磁盘读回的一条 KEEP 记录；字段类型错的文字照抄 ``MemoryCompactionKeep.__post_init__``。"""
-
     if not isinstance(value, Mapping) or set(value) != {
         "uri",
         "revision",

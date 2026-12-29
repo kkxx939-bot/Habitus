@@ -1,7 +1,3 @@
-"""会话 lane 的"这一轮记下来了"的口（片 4b）：只有正常描述、选词、记成的那一轮调它，交出的只有普通值；调用在 ``_consume`` 的
-``try/except`` 外面——口漏出的异常不会被当成描述失败、把刚记下的判断改写成「错误」。重试成功、接着写完、写完了的、通知轮、
-放弃、落「错误」、补救都不调。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -20,8 +16,6 @@ CONVERSATION = "conv-hook"
 
 
 class Spy:
-    """记下每一次调用交出来的值；``error`` 给了就在记下以后抛它。"""
-
     def __init__(self, error: BaseException | None = None) -> None:
         self.calls: list[dict[str, Any]] = []
         self.error = error
@@ -57,8 +51,8 @@ def test_a_described_turn_hands_over_plain_facts_once(tmp_path: Path) -> None:
             "completed_at": turn.completed_at,
             "judgement_id": outcome.judgement_id,
         }
-    ]  # 普通轮不传 continued_token
-    assert spy.calls[0]["completed_at"] == at(3)  # 这一轮最后一条消息的时刻，不是他最后一次开口
+    ]
+    assert spy.calls[0]["completed_at"] == at(3)
     for value in spy.calls[0].values():
         assert value is None or isinstance(value, str | datetime)
 
@@ -83,8 +77,6 @@ def test_a_continued_turn_passes_its_transient_target_without_persisting_it(tmp_
 
 
 class SixArgumentHook:
-    """没有 ``continued_token`` 参数的旧实现。"""
-
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
 
@@ -169,7 +161,7 @@ def test_a_notice_turn_does_not_call_the_hook(tmp_path: Path) -> None:
 
     (outcome,) = asyncio.run(session.consume((turn,)))
 
-    assert outcome.disposition is TurnDisposition.RECORDED  # 「非事件」照样记成
+    assert outcome.disposition is TurnDisposition.RECORDED
     assert provider.calls == 0
     assert spy.calls == []
 
@@ -240,9 +232,6 @@ def test_salvage_does_not_call_the_hook(tmp_path: Path) -> None:
     "error", [DeterministicFailure("口里没料到的错"), RuntimeError("口里没料到的错")], ids=["deterministic", "runtime"]
 )
 def test_an_error_leaking_from_the_hook_never_rewrites_the_turn_as_an_error(tmp_path: Path, error: Exception) -> None:
-    """口漏出来的异常不在 ``_consume`` 的 try 里：这一轮照常记成、判断还在、不是「错误」，也不进重试堆；异常往上走（这份源之后
-    重做时这一轮已经写完，不会再调口）。"""
-
     stores = Stores(tmp_path)
     spy = Spy(error)
     session, _provider = lane(stores, [description()], turn_recorded=spy)
@@ -262,8 +251,6 @@ def test_an_error_leaking_from_the_hook_never_rewrites_the_turn_as_an_error(tmp_
 
 
 def test_the_hook_is_given_at_construction_and_cannot_be_attached_later(tmp_path: Path) -> None:
-    """口只从构造器进来（不用延迟 setter 注入）：没有事后接上的方法。"""
-
     spy = Spy()
     session, _provider = lane(Stores(tmp_path), [description()], turn_recorded=spy)
 

@@ -16,10 +16,7 @@ from habitus.conversation.source.store import ConversationSourceStore
 
 @dataclass(frozen=True)
 class ConversationSourceDispatchHandle:
-    """分离各 Consumer 的等待与状态检查；等待取消不会传播到底层任务。
-
-    ``tasks`` 覆盖全部已注册 Consumer，``wait``/``inspect`` 是通用入口。
-    """
+    """分离各 Consumer 的等待与状态检查；等待取消不会传播到底层任务。"""
 
     envelope: ConversationSourceEnvelope
     delivery: ConversationConsumerDelivery

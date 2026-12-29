@@ -1,6 +1,3 @@
-"""白天"今天到此刻为止的事"怎么拼（片 4b）：还没落树的判断里 ``chain_digest`` 在树上（这几天全部事件文档，被跳过的也算）已经
-有的丢掉、在转成序列记录之前丢；不按开始时刻去重——两件不同的事可以同一刻开始。另有桥上读法只交普通值。"""
-
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -74,8 +71,8 @@ def test_the_bridge_hands_over_plain_values_of_unsealed_worded_judgements(tmp_pa
     site = DaytimeSite(tmp_path)
     try:
         site.record(at("8:00"), at("8:05"), A)
-        site.record(at("9:00"), at("9:05"), None)  # 「表外」也带着编号，交出去；剔不剔由序列那一边判
-        bridge = site.hook.unsealed  # 口自己那一份读法（判断存储 + 消费账本），不借下游那座桥
+        site.record(at("9:00"), at("9:05"), None)
+        bridge = site.hook.unsealed
 
         rows = bridge.worded()
 

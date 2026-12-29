@@ -1,29 +1,4 @@
-"""换代里"提醒表"那一步要的材料怎么搬（裁定 128）：这一代的序列、语义树一步交出的概念集（上下级）、当地日历、盘上的权重表
-和提醒表记录 → ``scene.weights`` 算出每一天的账和当晚的提醒表 → 一天一份写盘。算法全在 ``scene.weights``，这里只取材料、调用、
-落盘。
-
-- 算哪几天：盘上最晚一份读得出的记录的后一天起到昨天，每一天一份（漏掉的日子在这里补上）；一份都没有、或最晚一份就是昨天，
-  只算昨天（同一天重算整份盖掉）。
-- 上一晚的表：日子严格早于要算的第一天的最晚一份读得出的记录；一份都没有用起步表。之后每算成一天，下一天接它。
-- 某一天用哪张权重表：盘上截止日早于那一天的最晚一张；没有就那一天不算、不写，数进"没有表的日子"，线和状态原样带到下一天；
-  截止日不是前一天的照算，数进"用了更早的表的日子"。
-- 规矩（``rules``）由组合根按启动时读到的配置给一份，这一次补算的每一天都用它。
-- "说了"（裁定 129、130）：接了这一支的流水（``said``，组合根注入，只读）就用和算权重表一步同一份读法（``runtime.said_days``）
-  只读这一代要算的那几天：切段用的事按它标出被提醒才做的（``lane_history``；某一天哪一次被标只看那一天的事和那一天的
-  "说了"，``settle_day`` 只切开始在要算那一天的那些次，所以这几天的流水就够，标出的和算权重表一步同一批），要算的那一天的
-  ``{词: [(到线时刻, 取走时刻), …]}`` 交给 ``settle_day``；补算几天每天用各自那一天的；没接、或那一天没有文件就是空的；要算的
-  某一天整份读不了也按空的算、照算照写（别的日子不受影响），天数进报告 ``said.failed_days``——不然一个坏文件会让这一步每一代
-  停在同一天。要算的那几天里读不出的行数进报告 ``said.unreadable``；没有能用的权重表、那一天不算的，那一天流水里读得出的
-  行数进 ``said.no_table``（不回头补算）。
-- 晚到证据回放（P7a）：出口允许时限后 24 小时补证，换代在 ``FEEDBACK_REPLAY_DAYS = 2`` 回望窗内探测已结算日的"说了"与终结
-  显式反馈（``正`` / ``负`` / ``已做``）规范指纹（``said_digest``）；仅在证据指纹相对落盘记录发生变化且原权重表与前序门禁基线
-  完整时，从最早受影响日顺推重算并向后传播状态（无新证据、仅非终结「中」或仅规矩配置变更时绝不误重写）；若已结算日或回放日遭遇
-  流水读盘失败（``OSError``），记入 ``said.failed_days``、保留盘上原记录并按词级差分合并传播状态，不丢失前序回放更新。
-- 对账：算出的每一天顺带读那一天白天判的文件（``daytime``，组合根注入；没接、或那一天没有白天的文件，数都是 0），按落在
-  晚上算的哪一段对，几天的数加在一起进这一步的报告（``daytime``）；白天的文件不改写。
-- 按天数清：白天的文件和提醒表记录一起清（``prune``），由换代在这一代写成以后调（``runtime.generation_runner``），这一步不清；
-  "说了"的流水不清（标记每晚要全部历史的，裁定 130）。
-"""
+"""换代里"提醒表"那一步要的材料怎么搬：这一代的序列、语义树一步交出的概念集（上下级）、当地日历、盘上的权重表和提醒表记录 → ``scene.weights`` 算出每一天的账和当晚的提醒表 → 一天一份写盘。"""
 
 from __future__ import annotations
 
@@ -203,8 +178,6 @@ class LaneGate:
         return first, probe_failed
 
     def _can_replay(self, day: date, existing: GateDay) -> bool:
-        """确认原结算权重表与前序门禁记录均在盘上且一致，避免在残缺历史基线上盲目重算丢失状态。"""
-
         try:
             self.weights.read(existing.table_through)
         except WeightStoreError:
@@ -228,8 +201,6 @@ class LaneGate:
         feedback: Mapping[str, Sequence[Sequence[SaidFeedback]]] | None = None,
         prefer_existing_table: bool = False,
     ) -> SettledDay | None:
-        """算一天、写盘；那一天没有能用的权重表是 None（不算不写）。"""
-
         table = None
         if prefer_existing_table:
             existing = self._preserved_record(day)
@@ -263,7 +234,7 @@ class LaneGate:
 
     def prune(self, yesterday: date, kept_days: int) -> None:
         """提醒表记录、白天的文件里早于 ``yesterday − kept_days`` 的删掉（最晚一份读得出的提醒表记录不删；接了补证回放时
-        提醒表至少留 ``FEEDBACK_REPLAY_DAYS + 1`` 天保住前序基线）；"说了"的流水不清（裁定 130）。"""
+        提醒表至少留 ``FEEDBACK_REPLAY_DAYS + 1`` 天保住前序基线）；"说了"的流水不清。"""
 
         gate_kept = max(kept_days, FEEDBACK_REPLAY_DAYS + 1) if self.feedback is not None else kept_days
         self.store.prune(yesterday, gate_kept)
@@ -314,9 +285,6 @@ def _expired_word(state: WordGate, day: date, cap: float) -> WordGate:
 def _merge_preserved_table(
     last: GateTable, preserved: GateTable, old_prev: GateTable, day: date, rules: GateRules
 ) -> GateTable:
-    """回放经过读盘失败日时，按词合并前序回放更新与该日原有状态：该日未触碰的词沿用新回放态，仅该日改动的词保留原态，
-    两边同改的词取更保守的偏移上限与更晚冷却截止日。"""
-
     if last == old_prev:
         return preserved
     words: dict[str, WordGate] = {}

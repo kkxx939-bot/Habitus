@@ -43,11 +43,7 @@ class ConversationToolResultReducer:
         description: str | None = None,
         maximum: int | None = None,
     ) -> ConversationMessage:
-        """保留小结果；把大文本抽成关键信息，把媒体或不可保留结果明确省略。
-
-        只有媒体的结果记原载荷的字节数与 sha256（经不经插件占位都相同，见 ``describe_media_only``）；
-        其余结果记整份内容规范 JSON 的字节数与 sha256。``maximum`` 是摘录字数上限，缺省取配置值。
-        """
+        """保留小结果；把大文本抽成关键信息，把媒体或不可保留结果明确省略。"""
 
         if message.role is not ConversationMessageRole.TOOL_RESULT:
             raise ValueError("only tool_result messages can be reduced")
@@ -98,8 +94,6 @@ class ConversationToolResultReducer:
         size: int,
         digest: str,
     ) -> ConversationMessage:
-        """用降载后的内容、模式与原载荷的大小、摘要值重建同一条工具结果。"""
-
         return ConversationMessage(
             message_id=message.message_id,
             sequence=message.sequence,
@@ -139,12 +133,7 @@ class ConversationToolResultReducer:
         originals: Mapping[str, ConversationMessage],
         omit_tool_call_ids: frozenset[str] = frozenset(),
     ) -> ConversationBatch:
-        """让这一批里每组切不开的工具交换都放得进一段。
-
-        超限的一组按当前 Token 从大到小，逐个把工具结果或调用参数从原文（``originals`` 按 message_id 取）
-        重新抽取，放得下就停；全抽过仍放不下，摘录字数减半再来，直到下限。只看这一批本身，同一批重放结果相同。
-        放不进的（消息条数超限、或切不开的部分不是工具消息）原样留给规划器报错。
-        """
+        """让这一批里每组切不开的工具交换都放得进一段。"""
 
         messages = list(batch.messages)
         changed = False

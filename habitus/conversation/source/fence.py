@@ -85,11 +85,7 @@ class ConversationConsumerExecutionFence:
         *,
         conversation_ordered: bool = False,
     ) -> AsyncIterator[ConversationConsumerExecutionLease]:
-        """按固定顺序取得本次执行需要的锁。
-
-        ``conversation_ordered`` 由调用方从 Consumer 自身声明传入；栅栏不认识
-        任何具体 Consumer，只负责按稳定顺序取锁。
-        """
+        """按固定顺序取得本次执行需要的锁。"""
 
         resolved_consumer = ConversationSourceConsumer(consumer)
         keys = self._keys(source, resolved_consumer, conversation_ordered=conversation_ordered)
@@ -168,8 +164,6 @@ async def _enter_or_release_on_cancel(context: AbstractContextManager[LeaseGuard
 
 
 async def _finish_despite_cancel(work: asyncio.Future[Any]) -> None:
-    """等一件已经在线程里跑的事做完；中途再被取消也接着等（取消在调用方收尾后照常抛出）。"""
-
     while not work.done():
         with suppress(asyncio.CancelledError):
             await asyncio.wait((work,))

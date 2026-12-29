@@ -1,9 +1,4 @@
-"""换代里"算权重表"那一步要的材料怎么搬：这一代的序列、语义树一步交出的概念集（上下级）、当地日历 → ``scene.weights`` 训练出
-这条 lane 的权重表 → 写盘。算法全在 ``scene.weights``，这里只取材料、调用、落盘。
-
-一支的语义树根（``scene_branch_root``）、算权重表的数（``weights_config``）与门禁的规矩（``gate_rules``）也在这里：换代
-（``runtime.scene``）和白天判的口（``runtime.daytime_gate``，行为侧装会话一支时造）都要，这个文件不 import 组合根的别处，两边
-从它取不成环。"""
+"""换代里"算权重表"那一步要的材料怎么搬：这一代的序列、语义树一步交出的概念集（上下级）、当地日历 → ``scene.weights`` 训练出这条 lane 的权重表 → 写盘。"""
 
 from __future__ import annotations
 
@@ -25,7 +20,7 @@ from habitus.series import EventSeries
 
 
 def scene_branch_root(config: HabitusConfig, lane: str) -> Path:
-    """一支的语义树根 ``<scene_root>/<lane>``（裁定 42）：这一支的概念集、完成标记、换代报告、模型队列流水与重试账
+    """一支的语义树根 ``<scene_root>/<lane>``：这一支的概念集、完成标记、换代报告、模型队列流水与重试账
     都在它下面，锁与租约的键也由它派生。"""
 
     return config.scene_root / lane
@@ -118,7 +113,7 @@ class LaneWeights:
         self, series: EventSeries, concepts: ConceptSet, calendar: DayTypeCalendar, *, through: date
     ) -> WeightsRun:
         """用 ``through``（含）以前的全部历史从头训练出这一代的表，整张写盘。接了流水就读序列里这一支有记录的每一天的，
-        标出被提醒才做的（裁定 130）；某一天整份读不了那一天按没有算、计数，表照训照写（标记每晚从头重算，读得了以后
+        标出被提醒才做的；某一天整份读不了那一天按没有算、计数，表照训照写（标记每晚从头重算，读得了以后
         下一晚就对了）。"""
 
         cutoff = through + timedelta(days=1)

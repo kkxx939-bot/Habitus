@@ -1,11 +1,4 @@
-"""原子批量 L2 使用确认与只读邻居围栏锁定辅助实现。
-
-按严格无环锁序（Tier 1: ``memory-lifecycle-operation`` 字典序 → Tier 2: ``memory-document`` 字典序）
-同时锁定全部主卡与一跳邻居围栏，并用 ``PathLock.fenced`` 在提交前核验全部租约所有权。
-含 COLD_2 的原子批采用两阶段提交：Phase 1 在单个 Tier-1 锁内一次完成校验、L2 写盘并直接落盘
-``DERIVED_PENDING``（全程不暴露 ``PREPARED``/``L2_COMMITTED`` 给维护线程或取消路径），Phase 2 持全量
-Tier-1 + Tier-2 锁一次验齐（含 SQLite 陈旧状态预检）后用单事务 ``record_use`` 原子提交全部卡片。
-"""
+"""原子批量 L2 使用确认与只读邻居围栏锁定辅助实现。"""
 
 from __future__ import annotations
 
@@ -476,8 +469,6 @@ def _clear_scan_failures_best_effort(ack: MemoryContextUseAcknowledger, uris: li
 
 
 def _assert_no_stale_recall_states(ack: MemoryContextUseAcknowledger, targets: tuple[MemoryRecallTarget, ...]) -> None:
-    """写 SQLite 前预检任一目标在热度库中是否已有更新版本或退休态，避免多卡批在 SQLite 内出现部分跳过/部分提交。"""
-
     if not ack.recall_lifecycle.config.enabled:
         return
     for target in targets:

@@ -1,8 +1,4 @@
-"""L2 生命周期耐久操作的续跑入口与收尾。
-
-按 operation 种类把逐相位续跑交给 ``operation_steps`` 里的三组步骤；到 DERIVED_PENDING 后按需刷新派生层，再由
-同一 operation 在锁内收尾。这里只负责续跑与收尾，不决定何时创建 operation。
-"""
+"""L2 生命周期耐久操作的续跑入口与收尾。"""
 
 from __future__ import annotations
 
@@ -83,8 +79,6 @@ class MemoryLifecycleOperationRunner:
         return current.kind if completed else None
 
     def _finish_operation(self, operation: MemoryLifecycleOperation) -> bool:
-        """只清理由同一耐久 operation 仍拥有的派生与状态，避免清掉并发新修订。"""
-
         with self.operation_store.acquire(operation.uri, wait_timeout_seconds=5.0):
             current = self.operation_store.try_read(operation.uri)
             if current is None or current.operation_id != operation.operation_id:

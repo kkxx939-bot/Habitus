@@ -1,5 +1,3 @@
-"""模型公共契约、供应商路由和显式 Adapter 工厂测试。"""
-
 from dataclasses import dataclass
 
 import pytest
@@ -111,8 +109,6 @@ def test_usage_response_and_capabilities_reject_invalid_shapes() -> None:
 
 @dataclass
 class FakeChatProvider:
-    """只满足工厂组件校验的假 Chat Provider，不做任何网络调用。"""
-
     provider_name: str = "test-provider"
     model: str = "test-model"
     is_remote: bool = True

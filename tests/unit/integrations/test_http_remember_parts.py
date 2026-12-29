@@ -1,10 +1,3 @@
-"""单独一轮超过请求体上限时的分块上传（``remember_parts_v1``，裁定 72 第 2 条）。
-
-插件把一批 remember 请求体切块按顺序上传，本地服务收齐、核对摘要后拼回原请求体，走与一次送来完全相同的
-remember 路径（真实 FastAPI 路由、Schema、中间件与 ``RuntimeHTTPHandlers``，只把 Runtime 的写入换成记下适配结果）。
-插件那一半在 ``plugins/memory-plugin-shared/test/request-limit.test.mjs``。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -47,8 +40,6 @@ class _Clock:
 
 
 def _recording_runtime(adapted: list[tuple[str | None, object]]) -> Runtime:
-    """真 ``RuntimeHTTPHandlers`` 之下的 Runtime：用内置协议适配器适配、记下投递号与适配结果，不落盘。"""
-
     runtime = object.__new__(Runtime)
     runtime.start = AsyncMock()  # type: ignore[method-assign]
     runtime.close = AsyncMock()  # type: ignore[method-assign]
@@ -79,8 +70,6 @@ def _client(adapted: list[tuple[str | None, object]], **config: Any) -> TestClie
 
 
 def _huge_codex_turn() -> dict[str, object]:
-    """一轮 40 MiB 以上的纯文字：五个大工具结果，带引号、反斜杠与中文，没有媒体。"""
-
     records: list[dict[str, object]] = [
         {"type": "event_msg", "payload": {"type": "task_started"}},
         {
@@ -138,8 +127,6 @@ def _remember_body(payload: object, *, delivery_id: str = _DELIVERY) -> bytes:
 
 
 def _parts(body: bytes, limit: int, *, delivery_id: str = _DELIVERY) -> list[dict[str, object]]:
-    """与插件同样的切法：整批字节按 3 的倍数切段、base64 装进 JSON，每块请求体留 512 字节给信封字段。"""
-
     chunk_bytes = (limit - 512) // 4 * 3
     digest = hashlib.sha256(body).hexdigest()
     chunks = [body[offset : offset + chunk_bytes] for offset in range(0, len(body), chunk_bytes)]
@@ -205,7 +192,6 @@ def test_a_restart_mid_upload_asks_for_part_0_again_and_the_resend_is_remembered
     adapted: list[tuple[str | None, object]] = []
     with _client(adapted) as client:
         assert [response.status_code for response in _upload(client, parts[:2])] == [200, 200]
-    # 本地服务重启：新进程的暂存是空的，接着送的那一块接不上
     with _client(adapted) as client:
         refused = client.post("/api/v1/memory/remember/parts", content=json.dumps(parts[2]), headers=_JSON)
         assert refused.status_code == 409
@@ -213,7 +199,6 @@ def test_a_restart_mid_upload_asks_for_part_0_again_and_the_resend_is_remembered
         assert error["code"] == "ABORTED" and error["retryable"] is True
         assert error["details"] == {"conflict_type": "remember_parts_restart"}
         assert adapted == []
-        # 插件整批从第 0 块重送
         assert [response.status_code for response in _upload(client, parts)] == [200] * len(parts)
     assert [delivery for delivery, _adaptation in adapted] == [_DELIVERY]
 
@@ -225,10 +210,9 @@ def test_a_failed_part_and_a_resend_from_part_0_leave_one_remember_with_the_same
     parts = _parts(body, 16 * MiB)
     adapted: list[tuple[str | None, object]] = []
     with _client(adapted) as client:
-        list(_upload(client, parts[:2]))  # 第 2 块在路上丢了
+        list(_upload(client, parts[:2]))
         assert [response.status_code for response in _upload(client, parts)] == [200] * len(parts)
         assert [delivery for delivery, _adaptation in adapted] == [_DELIVERY]
-        # 最后一块的确认丢了，插件整批重送：同一个投递号再走一次 remember，由 Runtime 的投递幂等不重复记
         assert [response.status_code for response in _upload(client, parts)] == [200] * len(parts)
     assert [delivery for delivery, _adaptation in adapted] == [_DELIVERY, _DELIVERY]
 
@@ -237,7 +221,6 @@ def test_a_tampered_part_is_refused_and_nothing_is_remembered() -> None:
     body = _remember_body({"records": [{"text": "长" * 600}]})
     parts = _parts(body, 1024 + 256)
     assert len(parts) >= 2
-    # 改的那几个字节仍是合法 JSON、长度不变：只有摘要能认出它
     chunk = base64.b64decode(str(parts[-1]["data"]))
     altered = chunk.replace(b"T08:00", b"T09:00")
     assert altered != chunk and len(altered) == len(chunk)
@@ -288,7 +271,6 @@ async def _staged_parts_expire() -> None:
     with pytest.raises(RememberPartsRestartError):
         await staging.accept(_part("c" * 64, 1, 2, body[5:], body))
     assert staging.staged_bytes == 0 and staging.pending_deliveries == ()
-    # 另一个投递号的过期暂存也在下一次收块时清掉
     assert await staging.accept(_part("d" * 64, 0, 2, body[:5], body)) is None
     clock.now = 200
     assert await staging.accept(_part("e" * 64, 0, 2, body[:5], body)) is None
@@ -343,8 +325,6 @@ def _small_codex_turn(text: str) -> dict[str, object]:
 
 
 def _small_parts(*, delivery_id: str = _DELIVERY, body_delivery_id: str = _DELIVERY) -> list[dict[str, object]]:
-    """一轮约 1.5 KB，按 1 KiB 的请求上限切成 4 块。"""
-
     body = _remember_body(_small_codex_turn("长" * 300), delivery_id=body_delivery_id)
     parts = _parts(body, 1024, delivery_id=delivery_id)
     assert len(parts) == 4 and all(len(json.dumps(part)) <= 1024 for part in parts)
@@ -352,8 +332,6 @@ def _small_parts(*, delivery_id: str = _DELIVERY, body_delivery_id: str = _DELIV
 
 
 def test_a_repeated_part_asks_for_part_0_again_instead_of_failing_the_digest() -> None:
-    """同一块送了两遍（插件重试了一块）：接不上，409 ABORTED 可重试、让插件从第 0 块重送，不是 400 摘要不符。"""
-
     parts = _small_parts()
     adapted: list[tuple[str | None, object]] = []
     with _client(adapted, max_request_bytes=1024, remember_parts_max_bytes=4096) as client:
@@ -367,8 +345,6 @@ def test_a_repeated_part_asks_for_part_0_again_instead_of_failing_the_digest() -
 
 
 def test_full_staging_is_retryable_and_leaves_the_other_upload_intact() -> None:
-    """暂存被另一个上传占满：429 RESOURCE_EXHAUSTED 可重试（插件稍后重送，不把这一项标成 blocked）。"""
-
     first = _small_parts()
     second = _small_parts(delivery_id="c" * 64, body_delivery_id="c" * 64)
     adapted: list[tuple[str | None, object]] = []
@@ -379,7 +355,6 @@ def test_full_staging_is_retryable_and_leaves_the_other_upload_intact() -> None:
         error = responses[-1].json()["error"]
         assert error["code"] == "RESOURCE_EXHAUSTED" and error["retryable"] is True
         assert error["details"] == {"conflict_type": "remember_parts_capacity"}
-        # 被拒的那个上传放掉了暂存，先来的那个照常收齐
         finished = client.post("/api/v1/memory/remember/parts", content=json.dumps(first[3]), headers=_JSON)
     assert finished.status_code == 200, finished.text[:500]
     assert finished.json()["result"]["remember"] is not None
@@ -399,8 +374,6 @@ def test_an_assembled_request_with_another_delivery_id_is_refused() -> None:
 
 
 def test_twenty_thousand_small_parts_stage_in_bounded_time() -> None:
-    """暂存字节数随收块增减，不每块从头累加：2 万个 16 字节的块在 1 秒内收完（从头累加时约 6 秒）。"""
-
     asyncio.run(_many_small_parts())
 
 
@@ -446,7 +419,6 @@ async def _parts_that_do_not_follow() -> None:
     with pytest.raises(RememberPartsRestartError):
         await staging.accept(_part("c" * 64, 2, 3, body[3:6], body))
     assert staging.staged_bytes == 0 and staging.pending_deliveries == ()
-    # 同一个投递号、同样长度但摘要不同的另一批：接不上
     other = b"9876543210"
     assert await staging.accept(_part("c" * 64, 0, 2, body[:5], body)) is None
     with pytest.raises(RememberPartsRestartError):
@@ -462,7 +434,6 @@ async def _resend_from_part_0() -> None:
     staging = RememberPartsStaging(max_bytes=12, ttl_seconds=60, clock=_Clock())
     body = b"0123456789"
     assert await staging.accept(_part("c" * 64, 0, 2, body[:8], body)) is None
-    # 插件整批重送：旧的 8 字节作废，不和新的 8 字节一起算进 12 字节的上限
     assert await staging.accept(_part("c" * 64, 0, 2, body[:8], body)) is None
     assert staging.staged_bytes == 8
     assert await staging.accept(_part("c" * 64, 1, 2, body[8:], body)) == body
@@ -480,7 +451,6 @@ async def _ttl_counts_from_the_last_part() -> None:
     assert await staging.accept(_part("c" * 64, 0, 3, body[:3], body)) is None
     clock.now = 50
     assert await staging.accept(_part("c" * 64, 1, 3, body[3:6], body)) is None
-    # 离第 0 块已 100 秒、离上一块 50 秒：没过期
     clock.now = 100
     assert await staging.accept(_part("c" * 64, 2, 3, body[6:], body)) == body
 

@@ -1,5 +1,3 @@
-"""BUG-13 回归：摘要全字段检索、结构化优先裁剪、关键词聚焦渲染与 walk() 日期下推。"""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -89,14 +87,12 @@ def test_render_summary_tight_budgets_preserve_priority_fields_and_keyword_excer
         ending_state="状态：等待灰度结果。",
         open_threads=("待办：核对监控告警。",),
     )
-    # 优先级字段本身超过 max_chars 时，不能因为超长 overview 把后面的 corrections/ending_state/open_threads 砍光
     tight = render_summary(summary, max_chars=500)
     assert len(tight) <= 500
     assert "禁止全量覆盖" in tight
     assert "等待灰度结果" in tight
     assert "核对监控告警" in tight
 
-    # 关键词命中的单条 chronology 本身比剩余预算更长时，围绕关键词摘录保留命中词
     with_room = replace(summary, overview="简短总览。")
     excerpted = render_summary(with_room, max_chars=260, keywords=("关键令牌-99",))
     assert len(excerpted) <= 260
@@ -152,7 +148,6 @@ def test_walk_pushes_down_date_to_without_disk_reads_and_preserves_multiday_conv
         ConversationRangeSummaryGenerator(object()),  # type: ignore[arg-type]
     )
 
-    # 1) 跨天长对话：6 月 1 日开始，但 7 月 5 日仍有新段——绝不能因 started_on < date_from 而误跳
     span_addr = ConversationAddress("conv-span", date(2026, 6, 1))
     _seal_and_store(
         journal,
@@ -171,7 +166,6 @@ def test_walk_pushes_down_date_to_without_disk_reads_and_preserves_multiday_conv
         overview="跨天七月五日续聊",
     )
 
-    # 2) 时区边界对话：started_on = date_to + 1d (7 月 6 日 01:00Z = UTC-8 的 7 月 5 日 17:00)——必须保留在安全余量内
     tz_addr = ConversationAddress("conv-tz-edge", date(2026, 7, 6))
     _seal_and_store(
         journal,
@@ -182,7 +176,6 @@ def test_walk_pushes_down_date_to_without_disk_reads_and_preserves_multiday_conv
         overview="时区边界摘要",
     )
 
-    # 3) 未来对话：started_on = 7 月 8 日 > date_to + 1d——必须直接跳过，绝不读盘
     future_addr = ConversationAddress("conv-future", date(2026, 7, 8))
     _seal_and_store(
         journal,
@@ -209,7 +202,6 @@ def test_walk_pushes_down_date_to_without_disk_reads_and_preserves_multiday_conv
     overviews = {item.summary.overview for item in filtered}
     assert overviews == {"跨天七月五日续聊", "时区边界摘要"}
 
-    # 无参 walk() 100% 向后兼容
     visited.clear()
     all_matches = reader.walk()
     assert len(all_matches) == 4
@@ -220,7 +212,6 @@ def test_walk_pushes_down_date_to_without_disk_reads_and_preserves_multiday_conv
         "未来对话摘要",
     }
 
-    # 空倒置区间直接返回且不读盘
     visited.clear()
     assert reader.walk(date_from=date(2026, 7, 10), date_to=date(2026, 7, 5)) == ()
     assert visited == []
@@ -256,8 +247,6 @@ def test_walk_summaries_forwards_dates_when_supported_and_preserves_zero_arg_stu
 
 
 def test_si1_search_context_reader_returns_empty_instead_of_invalid_brace_when_budget_is_one(tmp_path: Path) -> None:
-    """SI-1 回归：max_summary_context_chars=1 时不能产出非法单字符 '{'，应返回空串并保持 empty=True。"""
-
     from habitus.memory.retrieval.context import ConversationSearchContextReader
     from habitus.memory.retrieval.model import MemorySearchServiceConfig
 

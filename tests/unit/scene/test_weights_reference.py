@@ -1,16 +1,3 @@
-"""权重表（v3：Batch Pure-L2 CCD + 全段 6 桶经验贝叶斯尾生存 + 6 桶推理拨钟）和独立洁净室参考实现
-（``weights_causal_oracle``）逐项对上：
-
-- 不篡改任何既有二进制夹具文件（``tests/fixtures/scene_weights/*.json.gz`` 保持原样）：
-  1. 对照未改动的 ``{,mixed_,off_,off_mixed_}table.json.gz``，确认词集、``natural_count``、``usual_per_day``、
-     ``last_day``、``recent_days``、``first_natural`` 仍 100% 逐项相等；
-  2. 对照独立洁净室参考实现（零算法内部导入），确认 ``bias``、``weights``、``presence``、``survival``、
-     ``survival_repeat`` 及对照日全部时刻的 ``at`` / ``new`` / ``present`` / ``confidence`` / ``without_new``
-     均在 ``1e-9`` 以内完全一致；
-  3. 按真实因果完成前缀（``last_seen <= moment.at``）比对白天读 ``read_moment`` 与夜间 ``cut_day``：在无进行中目标交叠的
-     ``input`` / ``off_input`` 上 100% 零偏移。
-"""
-
 from __future__ import annotations
 
 import gzip
@@ -85,8 +72,6 @@ def _input(prefix: str) -> tuple[LaneHistory, WeightsConfig]:
 
 
 def settings_of(setting: dict[str, Any]) -> WeightsConfig:
-    """对照 input 里的合并窗口与分档 → v3 ``WeightsConfig``；参考算法不学被提醒才做的段，所以 ``learn_reminded=False``。"""
-
     assert setting["隔多久分档"] == "A9六档"
     return WeightsConfig(
         merge_window_seconds=setting["并成一次的窗口秒"],
@@ -153,7 +138,6 @@ def test_the_table_trained_on_the_whole_history_matches_the_reference(prefix: st
     assert largest <= TOLERANCE, largest
     assert compared > INPUTS[prefix][0]
 
-    # 独立验证冻结数据集上每个词的真实一阶 KKT 梯度残差严格 < 1e-4（打破循环验证）
     all_segs = lane_segments(history, config, through=through)
     worst_kkt = 0.0
     for word, entry in table.words.items():

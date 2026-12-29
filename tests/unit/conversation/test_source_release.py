@@ -1,5 +1,3 @@
-"""会话源的释放：门槛三条、删除顺序崩溃可续、已释放源重投不再执行 Behavior、有序检查读标记、恢复清残留、迁移补标记。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -25,8 +23,6 @@ from tests.unit.conversation.source_v2_helpers import recovery as source_recover
 
 
 class _Context:
-    """生命周期上下文的替身：持有一把真的全局 lease，fence 才能校验。"""
-
     def __init__(self, lock_store) -> None:
         self._token = lock_store.acquire("runtime:lifecycle:test", ttl_seconds=60)
 
@@ -42,8 +38,6 @@ class _Context:
 
 
 def _setup(root: Path, *, sealed: set[SourceAddress] | None = None):
-    """``sealed`` 里的地址算"会话已没有没封存的消息"；默认都还有。"""
-
     service, memory, behavior = delivery(root)
     lock_store = service.fence.path_lock.lock_store
     sealed_addresses = set() if sealed is None else sealed
@@ -122,7 +116,7 @@ def test_a_crash_after_the_watermark_is_written_resumes_on_the_next_round(
         monkeypatch.setattr(service.outcomes, "discard", crash)
         with pytest.raises(OSError):
             releaser.release_address(directory, ctx)
-        assert service.sources.read(first.source_id) is None  # 信封已删、Outcome 还在
+        assert service.sources.read(first.source_id) is None
 
         monkeypatch.setattr(service.outcomes, "discard", original)
         assert releaser.release_address(directory, ctx) == 1
@@ -133,9 +127,6 @@ def test_a_crash_after_the_watermark_is_written_resumes_on_the_next_round(
 
 
 def test_a_new_source_under_the_watermark_is_not_released_before_it_is_consumed(tmp_path: Path) -> None:
-    """水位盖住的标记不一定是"上一轮删到一半"：插件状态重建后序号从头数，同一地址会来一份内容不同、序号已在水位以下
-    的新源。它还没被两个消费者处理，不能删；处理完、到终态之后才按续删放掉（26 号清单 L10.1）。"""
-
     async def scenario() -> None:
         service, _memory, _behavior, releaser, ctx = _setup(tmp_path)
         await _deliver(service, source(sequence=0, delivery_seed="d0"))
@@ -155,10 +146,6 @@ def test_a_new_source_under_the_watermark_is_not_released_before_it_is_consumed(
 
 
 def test_a_broken_behavior_source_is_salvaged_and_stops_holding_up_its_address(tmp_path: Path) -> None:
-    """Behavior 坏了不会自愈（两份孤儿输出、没有 Outcome）：不处置的话它过不了释放门槛第 2 条，同地址后面的源按第 3 条
-    也一份都放不了。恢复把信封交给行为侧逐轮补救、记"已补救"，Behavior 按终态算，地址照常往下放；释放时标记一起删
-    （26 号清单 2.1.7 / L10.2；裁定 67 第 5 条）。"""
-
     async def scenario() -> None:
         service, _memory, behavior, releaser, ctx = _setup(tmp_path)
         broken = service.sources.put(source(sequence=0, delivery_seed="d0"))
@@ -225,12 +212,12 @@ def test_ordered_check_reads_markers_and_tells_recording_from_released(tmp_path:
     async def scenario() -> None:
         service, _memory, _behavior, _releaser, _ctx = _setup(tmp_path)
         earlier, later = source(sequence=0, delivery_seed="d0"), source(sequence=1, delivery_seed="d1")
-        service.ledger.index.mark(earlier)  # 标记打了、信封还没写：put 进行中
+        service.ledger.index.mark(earlier)
         stored = service.sources.put(later)
         with pytest.raises(ConversationOrderedPredecessorPendingError, match="still being recorded"):
             await service.ensure_outcome(stored, ConversationSourceConsumer.MEMORY)
 
-        service.ledger.watermarks.advance(SourceAddress.of(earlier), earlier.batch.end_sequence)  # 已释放
+        service.ledger.watermarks.advance(SourceAddress.of(earlier), earlier.batch.end_sequence)
         result = await service.ensure_outcome(stored, ConversationSourceConsumer.MEMORY)
         assert result.outcome.state is ConversationConsumerOutcomeState.COMMITTED
 
@@ -244,7 +231,7 @@ def test_recovery_clears_marks_of_terminal_and_released_sources(tmp_path: Path) 
         second = await _deliver(service, source(sequence=1, delivery_seed="d1"))
         waiting = service.sources.put(source(sequence=2, delivery_seed="d2"))
         releaser.release_address(_directory(service), ctx)
-        service.ledger.pending.mark(first)  # 释放后残留的"还没终态"标记
+        service.ledger.pending.mark(first)
 
         recovery = source_recovery(service)
         pending = recovery.plan().attempt
@@ -260,9 +247,6 @@ def test_recovery_clears_marks_of_terminal_and_released_sources(tmp_path: Path) 
 def test_the_watermark_is_written_before_the_envelope_is_deleted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """2.1.9 的顺序：先写水位、再删信封。反过来时，删了信封、水位没写成就被杀，这份源"信封不在、水位没盖住"，
-    被当成 put 写到一半的孤儿，同地址后面的源全被它挡住。这里让写水位失败：信封必须还在（L10.14 补测）。"""
-
     async def scenario() -> None:
         service, _memory, _behavior, releaser, ctx = _setup(tmp_path)
         first = await _deliver(service, source(sequence=0, delivery_seed="d0"))
@@ -281,9 +265,6 @@ def test_the_watermark_is_written_before_the_envelope_is_deleted(
 
 
 def test_behavior_skips_a_redelivered_source_only_because_it_declares_so(tmp_path: Path) -> None:
-    """2.1.5：已释放的源重投时，交付层只对声明了 ``skips_released_sources`` 的消费者直接记 SKIPPED（L10.14 补测：
-    原先把声明改成 False，测试照样全过）。"""
-
     async def scenario() -> None:
         service, _memory, behavior, releaser, ctx = _setup(tmp_path)
         assert behavior.skips_released_sources is True
@@ -303,8 +284,6 @@ def test_behavior_skips_a_redelivered_source_only_because_it_declares_so(tmp_pat
 
 
 def test_a_rewound_source_below_the_watermark_is_released_without_moving_the_watermark(tmp_path: Path) -> None:
-    """插件状态重建、序号从头数：水位已越过这份新源的 end_sequence。它两边都终态之后照常释放，水位不动、不后退。"""
-
     async def scenario() -> None:
         service, _memory, _behavior, releaser, ctx = _setup(tmp_path)
         first = [await _deliver(service, source(sequence=n, delivery_seed=f"d{n}")) for n in range(3)]
@@ -324,8 +303,6 @@ def test_a_rewound_source_below_the_watermark_is_released_without_moving_the_wat
 
 
 def test_one_address_failing_to_release_does_not_stop_the_others_or_settling(tmp_path: Path) -> None:
-    """释放一轮里某个地址出错：记一条信号，排在后面的地址照常释放，``settle_pending`` 照常跑。"""
-
     from habitus.runtime.lifecycle_sources import ConversationSourceParticipant
 
     async def scenario() -> None:
@@ -356,8 +333,6 @@ def test_one_address_failing_to_release_does_not_stop_the_others_or_settling(tmp
 
 @pytest.mark.parametrize("how", ["truncated", "missing_address", "ds_store"])
 def test_a_bad_pending_entry_does_not_fail_every_release_round(tmp_path: Path, how: str) -> None:
-    """一份坏的"还没终态"标记、或那个目录里的 ``.DS_Store``：释放一轮照常跑完（U16），别的源的标记照常清。"""
-
     import json
 
     from habitus.runtime.lifecycle_sources import ConversationSourceParticipant
@@ -381,15 +356,13 @@ def test_a_bad_pending_entry_does_not_fail_every_release_round(tmp_path: Path, h
         report = participant._maintain_blocking(ctx)
 
         assert not (pending_root / f"{good.source_id}.json").exists()
-        remaining = 2 if how == "ds_store" else 1  # 坏的那份（与杂文件）留着等人工处置，照样占容量
+        remaining = 2 if how == "ds_store" else 1
         assert {reading.name: reading.count for reading in report.readings}["pending_sources"] == remaining
 
     asyncio.run(scenario())
 
 
 def test_an_unlistable_pending_directory_is_a_signal_not_a_failed_round(tmp_path: Path) -> None:
-    """"还没终态"目录整个列不出来（超过枚举上限）：释放照常做完，这一轮带一条信号，不整轮失败。"""
-
     from habitus.runtime.lifecycle_sources import ConversationSourceParticipant
 
     async def scenario() -> None:
@@ -407,8 +380,6 @@ def test_an_unlistable_pending_directory_is_a_signal_not_a_failed_round(tmp_path
     asyncio.run(scenario())
 
 def test_the_last_source_is_released_once_its_conversation_is_fully_sealed(tmp_path: Path) -> None:
-    """裁定 107：会话闲置封存完（live 已空），每个地址最后一份源连同锁行一起放；没封存完时照旧留着。"""
-
     async def scenario() -> None:
         sealed: set[SourceAddress] = set()
         service, _memory, _behavior, releaser, ctx = _setup(tmp_path, sealed=sealed)
@@ -452,7 +423,7 @@ def test_new_messages_after_the_last_source_was_released_are_delivered_as_usual(
         service, memory, behavior, releaser, ctx = _setup(tmp_path, sealed=sealed)
         await _deliver(service, first)
         assert releaser.release_address(_directory(service), ctx) == 1
-        sealed.clear()  # 新消息进来，会话又有没封存的内容
+        sealed.clear()
         calls = (memory.calls, behavior.calls)
 
         later = await _deliver(service, source(sequence=1, delivery_seed="d1"))

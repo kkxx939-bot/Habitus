@@ -1,9 +1,4 @@
-"""会话 lane 对"开着的提醒"的接口（裁定 61、62、133）：每段会话进融合时把还开着的提醒带给模型，
-模型判这段会话在回应哪一条、正 / 中 / 负 / 已做；判出来的回应经这个口写回去。
-
-行为侧对预测层零知识：谁给开着的提醒、回应写到哪里，由组合根注入；预测层没开时用 ``NoReminders``——材料里没有这一节，
-模型也不被问。
-"""
+"""会话 lane 对"开着的提醒"的接口：每段会话进融合时把还开着的提醒带给模型，模型判这段会话在回应哪一条、正 / 中 / 负 / 已做；判出来的回应经这个口写回去。"""
 
 from __future__ import annotations
 
@@ -16,9 +11,9 @@ from typing import Protocol, runtime_checkable
 from habitus.behavior.fusion.errors import BehaviorFusionError
 from habitus.behavior.fusion.lanes.session.model import EMPTY_TURN_COMPLETION, SessionMessage, SessionMessageRole
 
-#: 回应的方向：模型只判这四种（裁定 61；「已做」= 他说这一次已经做过了，裁定 91）。
+#: 回应的方向：模型只判这四种（「已做」= 他说这一次已经做过了）。
 POLARITIES = ("正", "中", "负", "已做")
-#: 同轮采纳提醒拆出 Task B 时的内部作答开头，供 without_answered 识别并换成独立语义标签（裁定 69 修订）。
+#: 同轮采纳提醒拆出 Task B 时的内部作答开头，供 without_answered 识别并换成独立语义标签。
 ACCEPTED_ANSWER_PREFIX = "（采纳系统提醒「现在就做」）"
 #: 剥离已采纳提醒作答后给 Task B 的开头标签：明确标示这是独立开始办理的提醒事项，避免选词器误判「续话」。
 ACCEPTED_ANSWERED_LABEL = "（他采纳了系统提醒「现在就做」，独立开始办下面这件事）"
@@ -58,7 +53,7 @@ class ReminderResponse:
 
 @dataclass(frozen=True)
 class AnsweredQuestion:
-    """出口已按固定选项记过回话的一道提问：哪次调用、第几题（``None`` 表示整次调用）、题文原样、可选宿主题目身份、提问时刻与是否单题调用（裁定 133）。"""
+    """出口已按固定选项记过回话的一道提问：哪次调用、第几题（``None`` 表示整次调用）、题文原样、可选宿主题目身份、提问时刻与是否单题调用。"""
 
     call_id: str
     index: int | None = None
@@ -93,7 +88,7 @@ class ReminderFeedback(Protocol):
 
 @runtime_checkable
 class ScopedReminderFeedback(ReminderFeedback, Protocol):
-    """带会话作用域、逐题剔除与两段式防崩盘暂存的提醒反馈口（裁定 133）。"""
+    """带会话作用域、逐题剔除与两段式防崩盘暂存的提醒反馈口。"""
 
     def open_for(self, at: datetime, conversation_id: str) -> tuple[PendingReminder, ...]:
         """``at`` 时刻这场会话里还开着的提醒（按历史时点可见）。"""
@@ -108,7 +103,7 @@ class ScopedReminderFeedback(ReminderFeedback, Protocol):
     def accepted_questions(
         self, calls: frozenset[str], at: datetime, conversation_id: str
     ) -> frozenset[AnsweredQuestion]:
-        """``calls`` 里这场会话已按固定选项答「正」（现在就做）的那几道题（裁定 69 修订）。"""
+        """``calls`` 里这场会话已按固定选项答「正」（现在就做）的那几道题。"""
         ...
 
     def stage(self, turn: str, responses: tuple[ReminderResponse, ...], *, at: datetime) -> None:
@@ -168,7 +163,7 @@ def accepted_split_opener(
     *,
     wakes: Callable[[str], bool],
 ) -> SessionMessage | None:
-    """同轮/跨批采纳提醒拆分（裁定 69 部分修订）：仅当同步提问作答命中 ``accepted``（「正」）且同一宿主轮内
+    """同轮/跨批采纳提醒拆分：仅当同步提问作答命中 ``accepted``（「正」）且同一宿主轮内
     随后存在执行证据（后续 ``TOOL_CALL`` 或非空 ``COMPLETION``）时，构造 Task B 的合成开头消息（确保 ``occurred_at > asked_at``）。"""
 
     if not accepted or not message.tool_call_id:

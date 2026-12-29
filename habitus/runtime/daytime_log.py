@@ -1,4 +1,4 @@
-"""白天判的记录文件（裁定 119、128、129）：``<foresight_root>/<lane>/gate/<那一天>.jsonl``，一行一条 JSON（键排序、带版本号），
+"""白天判的记录文件：``<foresight_root>/<lane>/gate/<那一天>.jsonl``，一行一条 JSON（键排序、带版本号），
 ``O_APPEND`` 一次写一行，不加跨进程锁、不 fsync（照模型队列流水）；口那一天第一次真的去看时就建出来（一条都没记也有一个空
 文件），没有文件的日子对账都是 0。读回时读不出的行另数、不算失败；换代写成以后按 ``scene.generation_kept_days`` 清
 （``LaneGate.prune``）。白天的文件只往后加，第二天不改写。一行的值对象与对账在 ``scene.weights.daytime``。版本
@@ -139,8 +139,6 @@ def _shaped(payload: object) -> bool:
 
 
 def _decode(raw: str) -> DaytimeLine | None:
-    """一行读回成一条；形状、版本、时刻、数值范围任何一样不对是 None。"""
-
     try:
         payload: Any = json.loads(raw)
     except (ValueError, RecursionError):

@@ -210,10 +210,7 @@ class MemoryTypeSchema:
         return normalized
 
     def validate_new_payload(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        """模型新给出的字段：在 ``validate_payload`` 之上，拼进路径的名字再卡字节上限。
-
-        读回已落盘的文档只走 ``validate_payload``——旧文件名字超长也照常读，上限只拦新写入。
-        """
+        """模型新给出的字段：在 ``validate_payload`` 之上，拼进路径的名字再卡字节上限。"""
 
         normalized = self.validate_payload(payload)
         for field in self.address_fields:
@@ -241,8 +238,6 @@ class MemoryTypeSchema:
             raise MemorySchemaError("memory markdown rendering failed") from exc
 
     def _without_empty_sections(self, payload: Mapping[str, Any]) -> str:
-        """删除全部引用字段为空的二级 Markdown 模板区块。"""
-
         lines = self.markdown_template.splitlines(keepends=True)
         starts = [index for index, line in enumerate(lines) if line.startswith("## ")]
         if not starts:

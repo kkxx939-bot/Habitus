@@ -1,7 +1,4 @@
-"""预测层的运行配置：开关、提醒出口的取法与落盘的保护闸。
-
-时间尺子在 ``config.temporal``；「未观测」的容差在 ``config.behavior.unwatched_tolerance_seconds``（裁定 121）。
-"""
+"""预测层的运行配置：开关、提醒出口的取法与落盘的保护闸。"""
 
 from __future__ import annotations
 
@@ -46,17 +43,15 @@ class ForesightStoreConfig:
 
 @dataclass(frozen=True)
 class ForesightConfig:
-    """预测层是否启用、提醒出口与几道保护闸。开着时会话一支白天判、能说的写进出口（裁定 128、129）。"""
+    """预测层是否启用、提醒出口与几道保护闸。开着时会话一支白天判、能说的写进出口。"""
 
     enabled: bool = False
-    # ── 提醒出口（裁定 64、133）──
     # 取走的那个会话的活跃租约（不超过最晚时限）：租约内锁定原会话；租约过期仍未问出则释放名额并在下轮重签给当前活跃宿主。
     outlet_lease_minutes: float = 30.0
     # 一次取最多给几条（插件来取时带的 limit 不得超过它）。
     outlet_claim_limit: int = 3
     # 白天判"正在做"（doing_now）与续话短期活跃区间的保护窗口（分钟，独立于历史合并窗口 temporal.merge_window_minutes）。
     doing_now_minutes: float = 15.0
-    # ── 落盘的容量闸 ──
     store: ForesightStoreConfig = field(default_factory=ForesightStoreConfig)
 
     @property

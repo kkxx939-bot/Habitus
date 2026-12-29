@@ -64,8 +64,6 @@ function runEntry(script, stateRoot) {
   });
 }
 
-// 宿主只加载安装器暂存出来的插件目录（<根>/plugins/<名>），仓库里的兄弟目录不在那里：每个入口在暂存副本里都要加载得起来。
-// hook 脚本按宿主的方式起一个进程跑（记忆关着，只验证模块能解析、能跑完）；进程内插件的入口直接 import
 test("every plugin entry loads from the installer's staged copy, without the repository around it", async (t) => {
   const parent = await mkdtemp(join(tmpdir(), "habitus-packaging-test-"));
   t.after(() => rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
@@ -96,9 +94,6 @@ test("every plugin entry loads from the installer's staged copy, without the rep
   }
 });
 
-// 撤回即失败（hook 命令不加引号）：marketplace 根默认在用户主目录下，Windows 用户名常带空格（C:\\Users\\张三 李四）。
-// 宿主把 ${CLAUDE_PLUGIN_ROOT} / ${PLUGIN_ROOT} 换成插件目录再交给 shell 跑；路径不带引号时 node 只收到空格前那一截。
-// 这里照宿主的做法：把插件暂存到带中文和空格的目录，替换变量后经 shell 执行（POSIX 是 /bin/sh，Windows 是 cmd.exe）
 test("every hook command still runs when the plugin directory has Chinese characters and spaces", async (t) => {
   const parent = await mkdtemp(join(tmpdir(), "habitus 张三 李四-"));
   t.after(() => rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
@@ -137,8 +132,6 @@ function runShell(command, stateRoot) {
   });
 }
 
-// 仓库放在带中文和空格的路径下时，靠 import.meta.url 找文件的测试照样找得到（URL 的 pathname 保留百分号编码，要用 fileURLToPath）。
-// 把 plugins/ 与根目录的 marketplace 清单复制到这样的目录里，跑按文件位置找夹具与清单的那两条
 test("tests that locate files from their own URL still pass when the repository path has non-ASCII characters", async (t) => {
   const parent = await mkdtemp(join(tmpdir(), "habitus 中文路径-"));
   t.after(() => rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));

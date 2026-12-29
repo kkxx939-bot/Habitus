@@ -1,8 +1,3 @@
-"""归约 runner 端到端：真实存储进、真实行为树出。
-
-模型触点（白天归类）用按名字配对的确定性假模型：判断原话与某个类名逐字相同就归那一类，否则进待定。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -45,26 +40,22 @@ OBS_B = observation(40, "人打肥皂搓手")
 OBS_C = observation(62, "人冲水擦干")
 OBS_BLUR = observation(120, "画面模糊")
 
-# 版本标签由写判断的那条 lane 给；这里用测试用的。
 FUSION_PROMPT_VERSION = "behavior_test_rule_v1"
 
 
 class Harness:
-    """一套真实存储 + 可拨时钟的归约现场。"""
-
     def __init__(
         self,
         tmp_path,
         known_kinds: tuple[str, ...] = ("洗手",),
         seal_on_arrival: bool = False,
     ) -> None:
-        self.now = at(7200)  # 默认拨到 lookback(1h) 之外
+        self.now = at(7200)
         self.observations = BehaviorObservationStore(tmp_path / "observations")
         self.judgements = BehaviorJudgementStore(tmp_path / "judgements")
         self.lock_store = ProcessLocalLockStore()
         self.receipts = BehaviorFusionReceiptStore(tmp_path / "receipts", lock_store=self.lock_store)
         self.tree = BehaviorTree(tmp_path / "tree", lane="session")
-        # 判断上没带选词结果的在归约里选：known_kinds 是这份测试词表（按顺序编号 s-k0001…）
         self.provider = NameMatchingProvider()
         self.kinds = kind_components(names=known_kinds, provider=self.provider)
         self.ledger = BehaviorReductionLedger(tmp_path / "reduction")
@@ -88,12 +79,6 @@ class Harness:
         )
 
     def deliver(self, *observations_batch, seed: str = "delivery", fused: bool = True) -> str:
-        """投递一批观测；``fused=True`` 时同时写一份覆盖它们的融合回执。
-
-        封口前沿的判据是"未被任何回执覆盖的观测"——测试直接绕过融合层播种判断时，必须
-        把观测标成已融合，否则它们会被当成待融合积压、把封口视界永远压住。
-        """
-
         envelope = BehaviorObservationEnvelope.create(
             observer_id=OBSERVER,
             protocol="habitus_behavior_observation_v1",
@@ -115,14 +100,11 @@ class Harness:
                     judged_at=at(600),
                 )
             )
-            # 覆盖信息由索引回答（回执只服务作业期幂等），融合 runner 在落回执的同一步写它。
             self.runner.coverage.record(stored)
         return envelope.source_id
 
 
 def seed_wash(harness: Harness, source: str, *, kind_token: str | None = None) -> None:
-    """一条洗手的判断；``kind_token`` 是判断上带着的选词结果（会话 lane 带；不给就像物理 lane 那样在归约里选）。"""
-
     harness.judgements.put_payload(
         judgement_record(
             "wash",
@@ -166,7 +148,6 @@ def test_full_pipeline_reduces_a_chain_and_a_gap_into_the_tree(tmp_path) -> None
     assert report.published_occurrences == 1
     assert report.published_gaps == 1
     occurrences = harness.tree.list_addresses(BehaviorKind.OCCURRENCE)
-    # 改树改到的日子记进脏日日志，按天缓存的序列据此重读（26 号清单 6.7）
     assert {address.occurred_on for address in occurrences} <= harness.runner.dirty_days.after(0)[1]
     gaps = harness.tree.list_addresses(BehaviorKind.GAP)
     assert [address.name for address in occurrences] == ["洗手"]
@@ -175,7 +156,7 @@ def test_full_pipeline_reduces_a_chain_and_a_gap_into_the_tree(tmp_path) -> None
     document = harness.tree.read(occurrences[0])
     assert document.fields["started_at"] == at(18).isoformat(timespec="microseconds")
     assert document.fields["started_at"].endswith("+08:00")
-    assert document.fields["kind_token"] == "s-k0001"  # known_kinds 的第一类 = 洗手
+    assert document.fields["kind_token"] == "s-k0001"
     assert document.fields["status"] == "completed"
     assert document.fields["summary"] == "在水池边洗手；冲水擦干结束"
     assert document.fields["onset_available_at"] == at(64).isoformat(timespec="microseconds")
@@ -185,14 +166,11 @@ def test_full_pipeline_reduces_a_chain_and_a_gap_into_the_tree(tmp_path) -> None
     gap_document = harness.tree.read(gaps[0])
     assert gap_document.fields["started_at"] == gap_document.fields["ended_at"]
 
-    # 消费账本闭环：全部判断都已入账
     consumed = harness.ledger.consumed_judgement_ids()
     assert {record_id("wash"), record_id("blur")} <= consumed
 
 
 def test_a_round_reads_the_consumption_ledger_once_after_expiry(tmp_path, monkeypatch) -> None:
-    """26 号清单 6.3：过期自己读一遍，之后拼链与物化共用一份——不再各读一遍全量。"""
-
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C, OBS_BLUR)
     seed_wash(harness, source)
@@ -206,12 +184,10 @@ def test_a_round_reads_the_consumption_ledger_once_after_expiry(tmp_path, monkey
     monkeypatch.setattr(harness.ledger, "load", counted)
     report = asyncio.run(harness.runner.run_once())
     assert report.published_occurrences == 1
-    assert len(calls) == 2  # 过期一遍 + 这一轮共用的一遍
+    assert len(calls) == 2
 
 
 def test_the_reminded_flag_is_asked_from_the_injected_port_before_staging(tmp_path) -> None:
-    """预测层接上之后（第 0 步）：物化 payload 时按（类, 开始时刻）问一次端口，答案盖在 occurrence 上。"""
-
     harness = Harness(tmp_path)
     asked: list[tuple[str, datetime]] = []
 
@@ -246,7 +222,7 @@ def test_chains_inside_the_window_stay_pending(tmp_path) -> None:
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C)
     seed_wash(harness, source)
-    harness.now = at(600)  # 判断 evidence(64s) 仍在 1h 窗口内
+    harness.now = at(600)
 
     report = asyncio.run(harness.runner.run_once())
 
@@ -259,43 +235,37 @@ def test_chains_inside_the_window_stay_pending(tmp_path) -> None:
 def test_a_session_record_lands_as_soon_as_it_arrives_while_a_physical_one_waits_out_the_window(
     tmp_path, seal_on_arrival, published
 ) -> None:  # type: ignore[no-untyped-def]
-    """裁定 31：会话 lane 的记录一送到就封口落树；物理 lane 仍等满 lookback。定稿日两支都仍看 lookback。"""
 
     harness = Harness(tmp_path, seal_on_arrival=seal_on_arrival)
     seed_wash(harness, harness.deliver(OBS_A, OBS_B, OBS_C))
-    harness.now = at(64 + 60)  # 证据齐备之后 1 分钟
+    harness.now = at(64 + 60)
 
     report = asyncio.run(harness.runner.run_once())
 
     assert report.published_occurrences == published
     assert len(harness.tree.list_addresses(BehaviorKind.OCCURRENCE)) == published
-    end_of_day = at(16_200)  # 16 日本地日终（at(0) 是 19:30 CST）
+    end_of_day = at(16_200)
     harness.now = end_of_day + timedelta(minutes=1)
     asyncio.run(harness.runner.run_once())
-    assert harness.runner.closed_days() == ()  # 视界还没过那天的日终
+    assert harness.runner.closed_days() == ()
     harness.now = end_of_day + timedelta(seconds=3_600 + 60)
     asyncio.run(harness.runner.run_once())
     assert harness.runner.closed_days() == (date(2026, 8, 16),)
 
 
 def test_an_unfused_observation_blocks_sealing_despite_the_wall_clock(tmp_path) -> None:
-    """停机补算：墙钟早已出窗，但还有观测没被任何融合回执覆盖——它将来会切成
-    cutoff 是历史时刻的段、仍可能引用旧判断，不许封口。"""
-
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C)
     seed_wash(harness, source)
     backlog = observation(300, "人在客厅走动")
-    harness.deliver(backlog, seed="backlog", fused=False)  # 已交付、未融合
+    harness.deliver(backlog, seed="backlog", fused=False)
     harness.now = at(7200)
 
     report = asyncio.run(harness.runner.run_once())
 
-    # 前沿 cutoff = 302s（backlog 的 available_at），视界 = 302s - 3600s < 判断 evidence
     assert report.published_occurrences + report.published_gaps == 0
     assert report.chains_pending == 1
 
-    # 该观测融合完成（回执覆盖）后，同一墙钟下立即可封。
     harness.runner.coverage.record(
         harness.receipts.put(
             build_fusion_receipt(
@@ -314,8 +284,6 @@ def test_an_unfused_observation_blocks_sealing_despite_the_wall_clock(tmp_path) 
 
 
 def test_crash_after_stage_replays_byte_identically(tmp_path) -> None:
-    """死规则⑤：stage 之后崩溃，重放逐字节落盘——不重算、不撞车。"""
-
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C)
     seed_wash(harness, source)
@@ -326,7 +294,7 @@ def test_crash_after_stage_replays_byte_identically(tmp_path) -> None:
     )
     with pytest.raises(RuntimeError, match="crash after stage"):
         asyncio.run(harness.runner.run_once())
-    assert harness.tree.list_addresses(BehaviorKind.OCCURRENCE) == ()  # 没落盘，检查点在
+    assert harness.tree.list_addresses(BehaviorKind.OCCURRENCE) == ()
 
     harness.runner._publish_checkpoint = original_publish  # type: ignore[method-assign]
     report = asyncio.run(harness.runner.run_once())
@@ -338,8 +306,6 @@ def test_crash_after_stage_replays_byte_identically(tmp_path) -> None:
 
 
 def test_same_address_collision_gets_a_deterministic_suffix(tmp_path) -> None:
-    """写入层保命阀（死规则②）：融合层漏网的同址双链，后序加序号后缀、原始名照存。"""
-
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B)
     for seed, obs in (("first", OBS_A), ("second", OBS_B)):
@@ -367,7 +333,7 @@ def test_same_address_collision_gets_a_deterministic_suffix(tmp_path) -> None:
         if address.name == "洗手-2"
     )
     assert suffixed.fields["original_name"] == "洗手"
-    assert suffixed.fields["summary"] == "second 洗手"  # 后序 = evidence_ready 更晚的那条
+    assert suffixed.fields["summary"] == "second 洗手"
 
 
 def test_same_second_gaps_merge_and_cross_batch_collision_consumes_by_reference(
@@ -391,7 +357,6 @@ def test_same_second_gaps_merge_and_cross_batch_collision_consumes_by_reference(
 
     report = asyncio.run(harness.runner.run_once())
 
-    # 批内同秒空白机械合并成一个节点：终点取最大、溯源并集。
     assert report.published_gaps == 1
     gap = harness.tree.read(harness.tree.list_addresses(BehaviorKind.GAP)[0])
     assert gap.fields["ended_at"] == at(150).isoformat(timespec="microseconds")
@@ -399,7 +364,6 @@ def test_same_second_gaps_merge_and_cross_batch_collision_consumes_by_reference(
     assert gap.fields["chain_digest"] == gap_entry.chain_digest
     assert set(gap_entry.judgement_ids) == {record_id("blur"), record_id("blur-b")}
 
-    # 跨批撞已落盘空白：记账指向既有节点，不重复、不丢账、不卡队列。
     blur_c = observation(121, "第三路模糊画面")
     source_c = harness.deliver(blur_c, seed="delivery-c")
     harness.judgements.put_payload(
@@ -423,8 +387,6 @@ def test_same_second_gaps_merge_and_cross_batch_collision_consumes_by_reference(
 
 
 def test_a_corrupt_record_is_quarantined_without_stalling_the_sweep(tmp_path) -> None:
-    """单条坏记录隔离降级：留信号、不许瘫痪整轮归约；原记录从存储撤下，不再每轮重报。"""
-
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C)
     seed_wash(harness, source)
@@ -448,9 +410,8 @@ def test_a_corrupt_record_is_quarantined_without_stalling_the_sweep(tmp_path) ->
 
     report = asyncio.run(harness.runner.run_once())
 
-    assert report.published_occurrences == 1  # 好链照常落
+    assert report.published_occurrences == 1
     assert any("quarantined" in note for note in report.dropped_edges)
-    # 读不出的原记录从存储撤下（2.4.3）：读不出时间、没法重试，不进每晚重试的堆（裁定 67 第 10 条）；下一轮不再重报
     assert harness.judgements.read("f" * 64) is None
     assert harness.runner.failed_chains.backlog.count() == 0
     later = asyncio.run(harness.runner.run_once())
@@ -458,9 +419,6 @@ def test_a_corrupt_record_is_quarantined_without_stalling_the_sweep(tmp_path) ->
 
 
 def test_a_chain_with_an_unaddressable_name_is_isolated_and_becomes_an_unreadable_gap(tmp_path) -> None:
-    """绕过融合守卫写入的坏行为名：按链隔离，不吞整轮、不写检查点炸弹；原判断进每晚重试的堆、换成一条「没读懂」判断，
-    之后归约成空白，不再每轮重报（26 号清单 2.4.2；裁定 67）。"""
-
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C)
     seed_wash(harness, source)
@@ -486,10 +444,9 @@ def test_a_chain_with_an_unaddressable_name_is_isolated_and_becomes_an_unreadabl
     assert item.kind is RetryKind.CHAIN
     assert [record["judgement_id"] for record in item.payload["records"]] == [record_id("bad-name")]
     later = asyncio.run(harness.runner.run_once())
-    assert later.published_gaps == 1  # 顶替它的「没读懂」判断落成空白
+    assert later.published_gaps == 1
     assert not any("bad-name" in note or "set aside" in note for note in later.dropped_edges)
 
-    # 当晚重试：原判断放回存储再归约一次，同一份代码照样失败——撤下就完，不再造第二条「没读懂」、不再进堆
     harness.runner.failed_chains.backlog.discard(item.item_id for item in [item])
     for record in item.payload["records"]:
         harness.judgements.put_payload(record)
@@ -501,12 +458,9 @@ def test_a_chain_with_an_unaddressable_name_is_isolated_and_becomes_an_unreadabl
 
 
 def test_an_invalid_payload_is_dropped_before_the_checkpoint(tmp_path) -> None:
-    """stage 末端干跑校验：会在 publish 期炸的文档不进检查点，降级成带信号的跳过。"""
-
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C, OBS_BLUR)
     seed_wash(harness, source)
-    # 终点早于起点的没读懂段：解析层不查跨字段，schema 校验会拒——必须在 stage 前被拦下。
     harness.judgements.put_payload(
         judgement_record(
             "backwards-gap",
@@ -528,8 +482,6 @@ def test_an_invalid_payload_is_dropped_before_the_checkpoint(tmp_path) -> None:
 
 
 def test_the_checkpoint_byte_bound_fails_before_stage(tmp_path, monkeypatch) -> None:
-    """检查点写入与重放共用同一上界：超限在 stage 前失败，可重试，不留读不回的检查点。"""
-
     import habitus.behavior.reduction.checkpoint as checkpoint_module
 
     harness = Harness(tmp_path)
@@ -547,8 +499,6 @@ def test_the_checkpoint_byte_bound_fails_before_stage(tmp_path, monkeypatch) -> 
 
 
 def test_concurrent_sweeps_are_serialised_by_the_root_lock(tmp_path) -> None:
-    """单写入方是机械保证：同一 behavior-root 的第二个归约进程拿不到锁即失败。"""
-
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C)
     seed_wash(harness, source)
@@ -556,14 +506,11 @@ def test_concurrent_sweeps_are_serialised_by_the_root_lock(tmp_path) -> None:
     with lock.acquire(harness.runner._sweep_lock_key, ttl_seconds=30):
         with pytest.raises(TimeoutError):
             asyncio.run(harness.runner.run_once())
-    report = asyncio.run(harness.runner.run_once())  # 锁释放后照常
+    report = asyncio.run(harness.runner.run_once())
     assert report.published_occurrences == 1
 
 
 def test_a_day_is_closed_only_after_its_chains_seal_and_its_local_day_ends(tmp_path) -> None:
-    """定稿日是派生层（语义树、预测层的结算）处理历史的前提：树变了的日子先记为开放，链都封口且封口视界
-    过了那天的本地结束才记为定稿；之后的补发不改变这个事实。"""
-
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C)
     seed_wash(harness, source)
@@ -571,16 +518,15 @@ def test_a_day_is_closed_only_after_its_chains_seal_and_its_local_day_ends(tmp_p
     report = asyncio.run(harness.runner.run_once())
 
     assert report.published_occurrences == 1
-    assert harness.runner.closed_days() == ()  # 21:30 CST：那天还没结束
+    assert harness.runner.closed_days() == ()
 
-    harness.now = at(6 * 3600)  # 次日 01:30 CST，封口视界 00:30 已过 16 日本地结束
+    harness.now = at(6 * 3600)
     asyncio.run(harness.runner.run_once())
 
     assert harness.runner.closed_days() == (date(2026, 8, 16),)
     closure = json.loads((tmp_path / "reduction" / "day_closure.json").read_text())
     assert closure["open"] == [] and list(closure["closed"]) == ["2026-08-16"]
 
-    # 定稿后再来一条同一天的链：照常落树，定稿事实不变
     later = harness.deliver(OBS_A, OBS_B, OBS_C, seed="late")
     seed_wash(harness, later)
     asyncio.run(harness.runner.run_once())
@@ -588,14 +534,10 @@ def test_a_day_is_closed_only_after_its_chains_seal_and_its_local_day_ends(tmp_p
 
 
 def test_run_once_works_with_the_production_sqlite_lock_store(tmp_path) -> None:
-    """接缝测试：生产锁实现（SQLite）下整轮 sweep 必须能跑通——租约互斥 + 短围栏，
-    不许出现"sweep 事务压住 writer 文档锁"的自死锁（旧实现下实测过每轮必败）。"""
-
     from habitus.infrastructure.store.sqlite.lock_store import SQLiteLockStore
 
     lock_store = SQLiteLockStore(tmp_path / "locks.sqlite3")
     harness = Harness(tmp_path)
-    # 这里只换锁实现。
     kinds = harness.kinds
     harness.runner = BehaviorReductionRunner(
         judgements=harness.judgements,
@@ -618,8 +560,6 @@ def test_run_once_works_with_the_production_sqlite_lock_store(tmp_path) -> None:
 
 
 def test_an_address_already_on_the_tree_is_disambiguated_without_a_ledger_entry(tmp_path) -> None:
-    """账本按窗口过期、树不会：树上已有同址文档时照样消歧成 -2，而不是 publish 硬冲突卡死检查点。"""
-
     from habitus.behavior.tree.writer import BehaviorDocumentWriter
     from tests.unit.behavior.tree_payloads import local, occurrence_payload
 
@@ -639,29 +579,23 @@ def test_an_address_already_on_the_tree_is_disambiguated_without_a_ledger_entry(
         ))
     assert names == ["洗手", "洗手-2"]
     assert not (tmp_path / "reduction" / "staged.json").exists()
-    # 消歧记录 = 已知重复：词表整理与事件序列都不计（同一口径）
 
 
 def test_coverage_survives_the_window_while_its_delivery_is_still_stored(tmp_path) -> None:
-    """覆盖记录以观测释放为过期前提：交付还在，"已融合"就还答得出来——不重入队、不拖前沿；
-    释放后下一轮才过期。下游停机再久也不丢数据（不再按送达时间把观测当作已覆盖）。"""
-
     from datetime import timedelta
 
     harness = Harness(tmp_path)
-    orphan = harness.deliver(OBS_A, seed="orphan", fused=True)  # 有回执、无判断
+    orphan = harness.deliver(OBS_A, seed="orphan", fused=True)
     later = harness.now + timedelta(days=10)
     ids = {OBS_A.observation_id}
     harness.runner.coverage.expire(later, retain=frozenset(ids))
-    assert ids <= harness.runner.coverage.covered_observation_ids()  # 交付在，覆盖留
+    assert ids <= harness.runner.coverage.covered_observation_ids()
     harness.observations.discard(orphan)
     harness.runner.coverage.expire(later, retain=frozenset())
-    assert not (ids & harness.runner.coverage.covered_observation_ids())  # 释放后才过期
+    assert not (ids & harness.runner.coverage.covered_observation_ids())
 
 
 def test_an_old_unfused_observation_still_pins_the_frontier(tmp_path) -> None:
-    """从未融合的观测无论多旧都是待融合：它照常拖住封口前沿、照常入队——不按送达时间丢弃。"""
-
     from tests.unit.behavior.reduction_fixtures import observation
 
     harness = Harness(tmp_path)
@@ -671,39 +605,29 @@ def test_an_old_unfused_observation_still_pins_the_frontier(tmp_path) -> None:
 
 
 def test_covered_deliveries_without_judgements_are_released(tmp_path) -> None:
-    """全段旁人/无归属、或重复投递的交付：有回执覆盖、无判断引用 → 一轮 sweep 后释放，不等 7 天重入队。"""
-
     harness = Harness(tmp_path)
-    orphan = harness.deliver(OBS_A, seed="orphan", fused=True)  # 回执覆盖但没有任何判断
+    orphan = harness.deliver(OBS_A, seed="orphan", fused=True)
     assert harness.observations.read(orphan) is not None
     asyncio.run(harness.runner.run_once())
     assert harness.observations.read(orphan) is None
 
 
 def test_reduction_recovers_after_downtime_longer_than_the_coverage_window(tmp_path) -> None:
-    """归约停机超过覆盖窗口后照常开工：覆盖记录留得下也**读得回**，前沿不被钉死、交付照常释放。
-
-    读取侧曾同样按窗口过滤，于是"留得下、读不回"形成死锁——停机 > 7 天后 published 0 / pending 1、
-    封口视界永久钉在过去、已融合的交付被重新入队重跑模型（审计 NEW-1，无崩溃即可复现）。
-    """
-
     from datetime import timedelta
 
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C)
     seed_wash(harness, source)
-    harness.now = harness.now + timedelta(days=8)  # 归约停机八天后首次开跑
+    harness.now = harness.now + timedelta(days=8)
 
     report = asyncio.run(harness.runner.run_once())
 
     assert report.published_occurrences == 1 and report.chains_pending == 0
     assert harness.runner._frontier_cutoff() is None
-    assert harness.observations.list() == ()  # 交付照常释放，不会被重新入队
+    assert harness.observations.list() == ()
 
 
 def test_a_published_delivery_is_released_and_never_re_enqueued_after_the_window(tmp_path) -> None:
-    """发布之后再跨过窗口：交付已释放、覆盖记录随之过期，入队扫描不会把它当成未融合重跑。"""
-
     from datetime import timedelta
 
     harness = Harness(tmp_path)
@@ -719,12 +643,7 @@ def test_a_published_delivery_is_released_and_never_re_enqueued_after_the_window
     assert harness.runner._frontier_cutoff() is None
 
 
-# ── 词表：白天归类的三种结局落到树与待定池 ───────────────────────────────────────────
-
-
 def test_a_behaviour_the_vocabulary_has_no_word_for_is_published_as_missing(tmp_path) -> None:
-    """判断上没带选词结果、词表里没有说它的词：选词答 ``missing``，记录照常落树、标「表外」（没有待定池了）。"""
-
     harness = Harness(tmp_path, known_kinds=("擦桌子",))
     seed_wash(harness, harness.deliver(OBS_A, OBS_B, OBS_C))
     asyncio.run(harness.runner.run_once())
@@ -734,8 +653,6 @@ def test_a_behaviour_the_vocabulary_has_no_word_for_is_published_as_missing(tmp_
 
 
 def test_a_judgement_carrying_its_pick_lands_without_asking_the_model(tmp_path) -> None:
-    """判断上带着选词结果（会话 lane）：归约直接落成 ``kind_token``，不调模型；「非事件」照常落树。"""
-
     harness = Harness(tmp_path)
     seed_wash(harness, harness.deliver(OBS_A, OBS_B, OBS_C), kind_token="s-非事件")
     asyncio.run(harness.runner.run_once())
@@ -744,8 +661,6 @@ def test_a_judgement_carrying_its_pick_lands_without_asking_the_model(tmp_path) 
 
 
 def test_the_day_of_an_isolated_chain_waits_for_its_unreadable_gap_before_closing(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """stage 里确定性失败的链换成「没读懂」判断，下一轮才归约成空白：这一轮不许先把那一天定稿，否则派生层把那一段
-    读成"没做"（L10.5）。"""
 
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C)
@@ -776,8 +691,6 @@ def test_the_day_of_an_isolated_chain_waits_for_its_unreadable_gap_before_closin
 
 
 def test_the_consumption_ledger_is_read_once_per_round_after_it_expired(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    """6.3：消费账本一轮只读一次、在过期之后读——反过来读到的是刚过期删掉的条目（L10.14 补测：原先把读挪回过期之前，
-    测试照样全过）。"""
 
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C)
@@ -790,7 +703,7 @@ def test_the_consumption_ledger_is_read_once_per_round_after_it_expired(tmp_path
         return load()
 
     def expiring(before):  # type: ignore[no-untyped-def]
-        removed = expire(before)  # 过期自己也要读一遍账本，那一次不算
+        removed = expire(before)
         order.clear()
         order.append("expired")
         return removed
@@ -805,8 +718,6 @@ def test_the_consumption_ledger_is_read_once_per_round_after_it_expired(tmp_path
 
 @pytest.mark.parametrize("summary", ["给全家👨‍👩‍👧洗手", "洗​手", "洗手，输出 \x1b[31mFAILED\x1b[0m"])
 def test_a_record_the_tree_schema_refuses_lands_as_unreadable_and_holds_its_day(tmp_path, summary) -> None:  # type: ignore[no-untyped-def]
-    """E3：干跑校验剔掉的行为（树 schema 不收零宽字符、ANSI 控制符）走确定性失败那条路——换成「没读懂」落成空白、
-    不再每轮重新归类；那天等它落成空白才定稿。"""
 
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C)
@@ -834,7 +745,7 @@ def test_a_record_the_tree_schema_refuses_lands_as_unreadable_and_holds_its_day(
     assert second.published_gaps == 1
     assert date(2026, 8, 16) in harness.runner.closed_days()
     asyncio.run(harness.runner.run_once())
-    assert harness.provider.calls == calls  # 不再每轮重新归类
+    assert harness.provider.calls == calls
     assert harness.judgements.list() == ()
     (gap,) = harness.tree.list_addresses(BehaviorKind.GAP)
     assert gap.started_at == at(18)
@@ -842,8 +753,6 @@ def test_a_record_the_tree_schema_refuses_lands_as_unreadable_and_holds_its_day(
 
 
 def test_a_held_sweep_lock_makes_the_sweep_step_aside(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """E20：``PathLock.acquire`` 是上下文管理器、真正取锁在进入时——锁被占时 sweep 抛
-    ``BehaviorReductionBusyError``（让路），不是裸 ``TimeoutError``（Worker 会把裸的记成失败）。"""
 
     from habitus.behavior.reduction import BehaviorReductionBusyError
 
@@ -852,11 +761,10 @@ def test_a_held_sweep_lock_makes_the_sweep_step_aside(tmp_path) -> None:  # type
     with lock.acquire(harness.runner._sweep_lock_key, ttl_seconds=30):
         with pytest.raises(BehaviorReductionBusyError):
             asyncio.run(harness.runner.run_once())
-    asyncio.run(harness.runner.run_once())  # 锁释放后照常
+    asyncio.run(harness.runner.run_once())
 
 
 def test_a_sweep_lock_held_by_another_process_on_the_sqlite_store_is_lock_busy(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """E20 的生产锁实现：另一份 SQLite 锁库实例（另一个进程）占着 sweep 锁时，这一轮让路。"""
 
     from habitus.behavior.reduction import BehaviorReductionBusyError
     from habitus.infrastructure.store.sqlite.lock_store import SQLiteLockStore
@@ -882,8 +790,6 @@ def test_a_sweep_lock_held_by_another_process_on_the_sqlite_store_is_lock_busy(t
 
 
 def test_a_document_over_its_encoded_byte_bound_is_truncated_in_the_dry_run_and_leaves_no_checkpoint(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """E16：干跑与写盘同一道检查（含编码后字节）。600 步、每步 300 字的链编码后超出上限：当轮截断 basis 中段落树，
-    不留检查点。"""
 
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C)
@@ -910,12 +816,10 @@ def test_a_document_over_its_encoded_byte_bound_is_truncated_in_the_dry_run_and_
 
 
 def test_a_document_over_its_byte_bound_that_cannot_be_truncated_becomes_unreadable(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """截不动的（步骤本来就少）在干跑里剔除、走确定性失败那条路：换成「没读懂」，不进检查点、不每轮重试。"""
 
     from habitus.behavior.document import BehaviorDocumentConfig
 
     harness = Harness(tmp_path)
-    # 洗手那篇编码后约 1.85 KB，放不下；「没读懂」的空白放得下
     harness.tree.document_config = BehaviorDocumentConfig(max_encoded_bytes=1_500)
     seed_wash(harness, harness.deliver(OBS_A, OBS_B, OBS_C))
 
@@ -925,13 +829,11 @@ def test_a_document_over_its_byte_bound_that_cannot_be_truncated_becomes_unreada
     assert first.published_occurrences == 0
     assert any("fails validation before stage" in note for note in first.dropped_edges)
     assert not (tmp_path / "reduction" / "staged.json").exists()
-    assert second.published_gaps == 1  # 下一轮那一段落成「没读懂」
+    assert second.published_gaps == 1
     assert harness.tree.list_addresses(BehaviorKind.OCCURRENCE) == ()
 
 
 class _NoLease:
-    """直接调写待刷新集合时用的租约替身。"""
-
     def fenced(self):  # type: ignore[no-untyped-def]
         import contextlib
 
@@ -942,7 +844,6 @@ class _NoLease:
 
 
 def test_an_unfused_delivery_that_no_judgement_references_is_not_released(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """R18：没被回执覆盖（还没融合）的交付，即使没有判断引用它，收尾也不许释放——那是删原料。"""
 
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C, fused=False)
@@ -952,7 +853,6 @@ def test_an_unfused_delivery_that_no_judgement_references_is_not_released(tmp_pa
 
 
 def test_a_judgement_with_a_blank_name_is_isolated_in_its_first_round(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """R25：名字全是空白的可读判断给不出归类的内容：第一轮就隔离（换成「没读懂」），不是每轮跳过。"""
 
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C)
@@ -975,7 +875,6 @@ def test_a_judgement_with_a_blank_name_is_isolated_in_its_first_round(tmp_path) 
 
 
 def test_the_publish_loop_renews_the_sweep_lease_as_it_writes(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """R62：发布检查点时逐段续约（每 10 篇一次）：慢文件系统上一段慢写就能把租约耗光，发布循环里不能不续。"""
 
     harness = Harness(tmp_path)
     seed_wash(harness, harness.deliver(OBS_A, OBS_B, OBS_C))
@@ -998,17 +897,12 @@ def test_the_publish_loop_renews_the_sweep_lease_as_it_writes(tmp_path) -> None:
     report = asyncio.run(harness.runner.run_once())
 
     assert report.published_occurrences == 1
-    assert len(renewals) == 1  # 第 0 篇之前续一次
-
-
-# ── 裁定 94 第 3 条：错误放一边，不挡定稿 ────────────────────────────────────────────────
+    assert len(renewals) == 1
 
 
 def test_a_classification_the_model_cannot_reach_sets_the_chain_aside_as_an_error_and_lets_the_day_close(
     tmp_path, monkeypatch
 ) -> None:  # type: ignore[no-untyped-def]
-    """归类时模型调不通：不再"下轮再归"拖住那天——链换成「错误」判断、进夜里待处理的堆（原因 ``UNAVAILABLE``，夜里放回再归一次），
-    下一轮归约成「错误」空白，那天照常定稿。"""
 
     from habitus.behavior.retry import RetryCause
     from habitus.model_client import ModelQuotaError
@@ -1027,7 +921,7 @@ def test_a_classification_the_model_cannot_reach_sets_the_chain_aside_as_an_erro
     assert first.published_occurrences == 0
     assert any("classification unavailable" in note for note in first.dropped_edges)
     assert any(signal.startswith("kind_classify_failed unavailable ModelQuotaError") for signal in first.kind_signals)
-    assert first.unavailable == 1 and first.bugs == ()  # 夜里那一支的归约据 ``unavailable`` 停线（裁定 94 第 8 条）
+    assert first.unavailable == 1 and first.bugs == ()
     (item,) = harness.runner.failed_chains.backlog.snapshot().items
     assert (item.kind, item.cause) == (RetryKind.CHAIN, RetryCause.UNAVAILABLE) and item.cause.retried
 
@@ -1042,17 +936,13 @@ def test_a_classification_the_model_cannot_reach_sets_the_chain_aside_as_an_erro
 @pytest.mark.parametrize(
     ("error", "cause", "reason"),
     [
-        # 这一份触发内容安全：只这几条记「错误」、不重试，夜里按"内容安全"单列
         ("ModelContentSafetyError", "refused", "classification refused"),
-        # 输入超长：材料上限与模型窗口没对上，是我们自己处理不了的，不重试
         ("ModelInputTooLargeError", "deterministic", "classification too_large"),
     ],
 )
 def test_a_classification_refused_or_too_large_is_set_aside_without_asking_again(
     tmp_path, monkeypatch, error: str, cause: str, reason: str
 ) -> None:  # type: ignore[no-untyped-def]
-    """裁定 94 第 8 条：归约归类按错误分类分开——内容安全与超长不重问（同一份输入再问也一样），换成「错误」、按各自的原因进堆，
-    不落成「待定」、不按"模型调不通"停线。"""
 
     import habitus.model_client as model_client
     from habitus.behavior.retry import RetryCause
@@ -1067,7 +957,6 @@ def test_a_classification_refused_or_too_large_is_set_aside_without_asking_again
     harness.now = at(6 * 3600)
 
     report = asyncio.run(harness.runner.run_once())
-    # 选词只问了一次、不重问
     picked = [signal for signal in report.kind_signals if signal.startswith("kind_pick_")]
     assert len(picked) == 1 and picked[0].startswith(f"kind_pick_{reason.split()[-1]} ")
     assert report.published_occurrences == 0 and report.unavailable == 0 and report.bugs == ()
@@ -1077,8 +966,6 @@ def test_a_classification_refused_or_too_large_is_set_aside_without_asking_again
 
 
 def test_a_bug_in_classification_is_set_aside_and_reported_on_the_spot(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    """裁定 94 第 8 条：归类抛了模型之外的异常（我们自己的 bug）——这批链换成「错误」、不白试（``DETERMINISTIC``），
-    报告带上 ``bugs`` 让常驻节拍当场挂到健康面；不按"模型调不通"停线。"""
 
     from habitus.behavior.retry import RetryCause
 
@@ -1098,8 +985,6 @@ def test_a_bug_in_classification_is_set_aside_and_reported_on_the_spot(tmp_path,
 
 
 def test_an_unreadable_observation_delivery_is_isolated_and_does_not_stop_the_round(tmp_path) -> None:
-    """数据坏了（存储里一份交付读不出来）：隔离坏的那一份、报出，这一轮照常归约，不再整轮失败把那天拖住（裁定 94 错误分类）。"""
-
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C)
     seed_wash(harness, source)
@@ -1114,9 +999,6 @@ def test_an_unreadable_observation_delivery_is_isolated_and_does_not_stop_the_ro
 
 
 def test_a_seal_horizon_pinned_by_one_observation_is_reported_without_a_time_limit(tmp_path) -> None:
-    """裁定 94 第 8 条：一份交付里没被回执覆盖的观测、比它晚的观测已有被覆盖的——报出"封口视界被这份观测钉住"（哪份、从何时起），
-    不加时限、不隔离；比所有已覆盖观测都晚、还没覆盖的（还在判）不报。"""
-
     harness = Harness(tmp_path)
     stuck = harness.deliver(OBS_A, seed="stuck", fused=False)
     harness.deliver(OBS_B, OBS_C, seed="later")
@@ -1135,9 +1017,6 @@ def test_a_seal_horizon_pinned_by_one_observation_is_reported_without_a_time_lim
 
 
 def test_two_deliveries_stuck_at_different_moments_are_both_reported(tmp_path) -> None:
-    """review-94b 低 5：两份交付各卡在不同时刻（A 卡住、B 覆盖了、C 卡住、更晚的 D 覆盖了）——两份都报，按钉住的时刻排；
-    原来"只有一个卡住时刻才算钉住"的判据两份都漏报。最晚那份还没覆盖的（还在判）照旧不报。"""
-
     obs_d = observation(84, "人离开水池")
     obs_e = observation(100, "人走回书桌")
     harness = Harness(tmp_path)
@@ -1176,11 +1055,7 @@ def test_the_pinned_seal_horizon_reaches_the_health_surface(tmp_path) -> None:
     assert pinned.status is RuntimeHealthStatus.DEGRADED and stuck in pinned.detail
 
 
-# ── 工程化 S3：拆出的协作者里原先没有测试守着的三处 ─────────────────────────────────────
-
-
 def test_a_replayed_checkpoint_lands_the_documents_it_staged(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """重放落树的是检查点里定格的那一份：原料判断已经不在、时钟也往后拨了，树上仍是 stage 那一刻的文档。"""
 
     harness = Harness(tmp_path)
     seed_wash(harness, harness.deliver(OBS_A, OBS_B, OBS_C))
@@ -1191,7 +1066,7 @@ def test_a_replayed_checkpoint_lands_the_documents_it_staged(tmp_path) -> None: 
     with pytest.raises(RuntimeError, match="crash after stage"):
         asyncio.run(harness.runner.run_once())
     staged_at = harness.now
-    harness.judgements.discard(record_id("wash"))  # 原料没了：只有检查点里那一份能落树
+    harness.judgements.discard(record_id("wash"))
     harness.now = staged_at + timedelta(hours=1)
     harness.runner._publish_checkpoint = original_publish  # type: ignore[method-assign]
 
@@ -1203,7 +1078,6 @@ def test_a_replayed_checkpoint_lands_the_documents_it_staged(tmp_path) -> None: 
 
 
 def test_a_chain_whose_delivery_is_gone_still_lands_and_says_so(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """交付已不在存储里：没有 basis 的链照常落树（判断本体自带 summary），留一条信号是唯一的可见痕迹（审计 NEW-8）。"""
 
     harness = Harness(tmp_path)
     source = harness.deliver(OBS_A, OBS_B, OBS_C)

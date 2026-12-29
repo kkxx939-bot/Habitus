@@ -1,6 +1,3 @@
-"""白天读树和还没落树的判断（片 4b）：按天读不走按天缓存、不碰脏日日志和读者水位、不读空白，交回序列记录和这几天全部事件
-文档（被跳过的也算）的 ``chain_digest``；还没落树的判断转成序列记录和读树用同一套跳过、换算、认词。"""
-
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
@@ -22,16 +19,16 @@ def test_reading_days_never_serves_a_cached_today_and_leaves_the_dirty_log_alone
     publish(site.behavior_tree, DAY1, "写周报", 9, 0, kind="写周报", chain_digest="a" * 64)
     log = DirtyDayLog(tmp_path / "reduction")
     reader = SeriesReader(site.behavior_tree, (log,))
-    reader.read(cutoff=DAY2)  # 缓存里有了 DAY1，日志水位也推了
+    reader.read(cutoff=DAY2)
     first, _ = reader.read_days([DAY1])
-    later = publish(site.behavior_tree, DAY1, "写方案", 10, 0, kind="写方案", chain_digest="b" * 64)  # 不记脏
+    later = publish(site.behavior_tree, DAY1, "写方案", 10, 0, kind="写方案", chain_digest="b" * 64)
 
     second, chains = reader.read_days([DAY1])
 
     assert later not in {record.uri for record in first.records}
     assert later in {record.uri for record in second.records}
     assert chains == frozenset({"a" * 64, "b" * 64})
-    assert later not in {record.uri for record in reader.read(cutoff=DAY2).records}  # 换代那份缓存照旧
+    assert later not in {record.uri for record in reader.read(cutoff=DAY2).records}
 
 
 def test_reading_days_does_not_touch_the_readers_cache_or_watermark(tmp_path) -> None:
@@ -44,7 +41,7 @@ def test_reading_days_does_not_touch_the_readers_cache_or_watermark(tmp_path) ->
     reader.read_days([DAY1])
 
     assert reader._days == {} and reader._read_through is None
-    assert log.after(0) == (log.last(), frozenset({DAY1}))  # 日志没被这个读者截过
+    assert log.after(0) == (log.last(), frozenset({DAY1}))
 
 
 def test_today_is_read_and_skipped_documents_still_give_their_chain(tmp_path) -> None:
@@ -81,7 +78,7 @@ def test_an_unsealed_judgement_reads_like_the_same_record_on_the_tree(tmp_path) 
     publish(
         site.behavior_tree, DAY2, "写周报", 9, 0, kind="写周报", summary="他让助手写周报；助手写完了。",
         goal=None, place=None,
-    )  # fmt: skip
+    )
     (on_tree,) = SeriesReader(site.behavior_tree).read_days([DAY2])[0].records
 
     (unsealed,) = unsealed_records([_row(kind_id("写周报"), "f" * 64, 9)], resolve=None)

@@ -1,5 +1,3 @@
-"""失败的链（裁定 67）：判断进每晚重试的堆、顶上一条「没读懂」判断、撤原判断；中途崩溃重来是幂等的；当晚重试又失败的只撤下。"""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -47,7 +45,7 @@ def test_a_failed_chain_goes_to_the_backlog_and_is_replaced_by_an_unreadable_jud
     assert replacement is not None and store.read(record_id("first")) is None
     unreadable = parse_judgement_record(store.read(replacement))
     assert unreadable.behavior is None and unreadable.observation_ids == (OBS_A.observation_id,)
-    assert store.read(record_id("second")) is not None  # 别的判断不动
+    assert store.read(record_id("second")) is not None
     (item,) = backlog.snapshot().items
     assert (item.kind, item.cause, item.day) == (RetryKind.CHAIN, RetryCause.DETERMINISTIC, at(10).date())
     assert [record["judgement_id"] for record in item.payload["records"]] == [record_id("first")]
@@ -70,8 +68,6 @@ def test_setting_aside_twice_after_a_crash_is_idempotent(tmp_path, monkeypatch: 
 
 
 def test_a_chain_failing_again_on_retry_is_only_removed(tmp_path) -> None:
-    """它的「没读懂」已经归约过（消费账本里有）：不再造第二条、不再进堆（否则账本撞车、每晚无限推迟）。"""
-
     probe_store, _backlog, _failed, chain = _setup(tmp_path / "probe")
     records = [probe_store.read(record_id("first"))]
     done = frozenset({error_record(chain.chain_digest, records)["judgement_id"]})
@@ -90,8 +86,6 @@ def test_dropping_a_record_removes_it(tmp_path) -> None:
 
 
 def test_a_set_aside_chain_is_restored_judged_recovered_by_the_ledger_and_withdrawn_if_left_over(tmp_path) -> None:
-    """裁定 68 第 5 条：载荷格式只在这里——放回、归约之后按消费账本认成没成；上一晚中途被杀剩下的、放回了还没归约的撤下。"""
-
     from habitus.behavior.reduction.ledger import BehaviorReductionEntry
 
     store, backlog, failed, chain = _setup(tmp_path)
@@ -100,21 +94,19 @@ def test_a_set_aside_chain_is_restored_judged_recovered_by_the_ledger_and_withdr
     assert failed.restore(item) and store.read(record_id("first")) is not None
     assert not failed.recovered(item)
     failed.withdraw(item)
-    assert store.read(record_id("first")) is None  # 没归约就撤下：不让它白天落进已经跑过批的那一天
+    assert store.read(record_id("first")) is None
     assert failed.restore(item)
     failed.ledger.append(
         BehaviorReductionEntry("c" * 64, "occurrence", "occ:x", (record_id("first"),), NOW.isoformat(), "v")
     )
     assert failed.recovered(item)
     failed.withdraw(item)
-    assert store.read(record_id("first")) is not None  # 已经归约消费了的不撤（释放归归约自己管）
+    assert store.read(record_id("first")) is not None
     broken = type(item)(item.item_id, item.kind, item.cause, item.day, item.entered_at, {"records": []})
     assert not failed.restore(broken)
 
 
 def test_the_unreadable_replacement_spans_the_original_from_its_start_to_its_last_sighting() -> None:
-    """FA2（段 4 E19 探针）：顶替失败链的「没读懂」覆盖原判断那一整段：最早开始 → 最晚看到。"""
-
     record = judgement_record(
         "x",
         behavior="洗手",

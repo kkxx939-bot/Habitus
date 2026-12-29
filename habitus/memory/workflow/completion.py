@@ -60,8 +60,8 @@ class MemoryCommittedJobFinalizer:
             return self.store.complete(lease)
 
     async def finalize_skipped(self, lease: MemoryJobLease, reason: str) -> MemoryJob:
-        """这一段跳过了（裁定 108）：长期记忆不动；摘要要是已经做出来了，检索直接从摘要文件读到它。任务记成 SKIPPED，
-        原文照同一条规则到期释放（裁定 111）。"""
+        """这一段跳过了：长期记忆不动；摘要要是已经做出来了，检索直接从摘要文件读到它。任务记成 SKIPPED，
+        原文照同一条规则到期释放。"""
 
         self.store.assert_current(lease)
         with observe_operation(self.observer, "workflow", "job_skip"):

@@ -14,7 +14,7 @@ import { killHostProcess, runHostCommand, spawnHostCommand } from "./host-comman
 
 // 探测"本机有没有这个宿主"（`<命令> --version`）的超时。宿主 CLI 多是 Node 程序，冷启动在慢机器、Windows 杀毒扫描
 // 或高负载下可以到好几秒；超时被判成"没装"会让安装器和 doctor 直接跳过一个装好的宿主，比多等几秒糟得多。
-// 没装的命令是立刻 ENOENT，不吃这个超时；只有装了但卡住的宿主会等满（W19）。
+// 没装的命令是立刻 ENOENT，不吃这个超时；只有装了但卡住的宿主会等满。
 export const PROBE_TIMEOUT_MS = 10_000;
 
 // 宿主命令一律同步跑、带超时：到点直接 SIGKILL（spawnSync 的超时信号只发一次、发完还要同步等它退出，

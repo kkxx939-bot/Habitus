@@ -1,5 +1,3 @@
-"""Segment/Range Summary 的真实结构化生成、来源绑定和幂等边界测试。"""
-
 from __future__ import annotations
 
 import asyncio

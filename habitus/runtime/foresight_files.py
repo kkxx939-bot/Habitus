@@ -1,13 +1,4 @@
-"""出口传输状态用的 JSON 小文件读写："一个目录一批规范 JSON 小文件"的读写与坏文件的规矩只在这里写一遍。
-
-住在组合根：``foresight`` 不许 import infrastructure，这里只管目录与字节。
-
-- 记录文件：目录里以 ``.json`` 结尾、不以 ``.`` / ``_`` 开头的普通文件（``.`` 开头的是写到一半的临时文件）；别的名字不是记录，
-  跳过不报。
-- 坏文件：一个坏文件不许让整层停。按目录读回时读不出来的（字节读不了、不是 JSON 对象、形状不对）记下路径、跳过，调用方把条数带进
-  观测（``take_unreadable``）。点读（``read``）同一个口径：读不出来记下、当没有。盘本身读不了（读到一半的 IO 错）不是坏文件，
-  ``OSError`` 照旧抛给调用方。
-"""
+"""出口传输状态用的 JSON 小文件读写："一个目录一批规范 JSON 小文件"的读写与坏文件的规矩只在这里写一遍。"""
 
 from __future__ import annotations
 
@@ -46,8 +37,6 @@ class JsonFiles:
         #: 取口（HTTP 线程）与别的调用方共用同一个实例：共享的坏文件清单加锁。
         self._lock = threading.Lock()
 
-    # ── 目录 ────────────────────────────────────────────────────────────────
-
     def entries(self, directory: Path) -> tuple[DurableDirectoryEntry, ...]:
         """目录的直接条目（不在就是空）；目录本身不安全或条目超过上限是整层的错，抛。"""
 
@@ -62,8 +51,6 @@ class JsonFiles:
         """目录里的记录文件名（排好序）。"""
 
         return tuple(sorted(entry.name for entry in self.entries(directory) if is_record(entry)))
-
-    # ── 读 ──────────────────────────────────────────────────────────────────
 
     def load(self, path: Path) -> dict[str, Any]:
         """一份记录的 JSON 对象；读不出来、不是对象抛 ``ForesightError``（坏文件），读到一半的 IO 错照旧抛 ``OSError``。"""
@@ -108,8 +95,6 @@ class JsonFiles:
             return False
         return True
 
-    # ── 写 ──────────────────────────────────────────────────────────────────
-
     def encode(self, payload: Mapping[str, Any], identity: str) -> bytes:
         """规范编码并查大小：写入就查，超限的不落盘。"""
 
@@ -135,8 +120,6 @@ class JsonFiles:
             return durable_unlink(path, artifact_root=self.root)
         except DurablePathIntegrityError as exc:
             raise ForesightError(f"{self.label} path is not removable: {exc}") from exc
-
-    # ── 坏文件 ──────────────────────────────────────────────────────────────
 
     def note(self, path: Path, sink: list[str] | None) -> None:
         """记下一份坏文件（同一路径只记一次，最多 ``max_unreadable`` 条）。"""

@@ -224,8 +224,6 @@ def _adapter_configuration_check(
 
 
 def _setup_placeholder_check(config: HabitusConfig, catalog: AdapterCatalog) -> DoctorCheck:
-    """非交互 init 写出的模型模板还没填：在这里直接点名，免得等到发请求才报 DNS / 连接错误。"""
-
     from habitus.integrations.local_service.setup_placeholders import unfilled_settings
 
     try:
@@ -294,8 +292,6 @@ def _deep_checks(
     timeout_seconds: float,
     catalog: AdapterCatalog | None = None,
 ) -> list[DoctorCheck]:
-    """只在显式 deep 模式构造真实 Adapter，并执行有界远端探测。"""
-
     try:
         from habitus.runtime import build_runtime
 
@@ -342,8 +338,6 @@ def _deep_checks(
 
 
 def _chat_check(chat_result: Mapping[str, object], config: HabitusConfig) -> DoctorCheck:
-    """对话模型健康探测的结论；没通过时写一条结构化 ERROR 日志（CLI 已把日志配成 stderr 上的 JSON）。"""
-
     if chat_result.get("ok") is True:
         return DoctorCheck("chat_probe", DoctorStatus.PASS, "provider health endpoint responded")
     code = str(chat_result.get("error_code", "health check failed"))
@@ -352,8 +346,6 @@ def _chat_check(chat_result: Mapping[str, object], config: HabitusConfig) -> Doc
 
 
 def _network_check(config: HabitusConfig) -> DoctorCheck:
-    """调模型服务时生效的出站设置（不连网）：证书库、额外 CA、代理从哪来；SSL context 此刻建不出来就 FAIL。"""
-
     network = config.network
     try:
         build_ssl_context(network.trust_store, network.ca_bundle)
@@ -393,8 +385,6 @@ def _proxy_source(configured: str | None) -> str:
 
 
 def _probe_failure(code: str, config: HabitusConfig) -> str:
-    """deep 探测失败的说明：证书不被信任、代理要认证这两种写成"怎么配"，其余保持原来的错误码或异常名。"""
-
     from habitus.model_client import PROXY_AUTH_HINT, TLS_UNTRUSTED_HINT
 
     if code == "MODEL_TLS":
@@ -448,9 +438,6 @@ def _config_file_security(environ: Mapping[str, str]) -> DoctorCheck:
 
 
 def _plugin_connection_check(config: HabitusConfig, environ: Mapping[str, str]) -> DoctorCheck:
-    """插件的连接文件（init 写、serve 启动时刷新的那几份）指的是不是配置里的监听地址：改了端口还没重启服务时插件连不上，
-    这一项写出哪份文件指向哪里、配置是哪里。只提示（WARN），不挡启动。"""
-
     from habitus.integrations.local_service.initialization import (
         plugin_connection_paths,
         plugin_connection_url,

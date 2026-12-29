@@ -1,5 +1,3 @@
-"""S1 并到 foundation 的公共小工具：报错文字由调用方给、UTC 文字格式、读回字段解码与旁路观测记录。"""
-
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
@@ -33,7 +31,6 @@ def test_parse_utc_z_keeps_each_failure_text_and_the_empty_string_choice() -> No
         parse_utc_z("", invalid="bad", naive="naive")
     with pytest.raises(ValueError, match=r"^naive$"):
         parse_utc_z("2026-07-01T00:00:00", invalid="bad", naive="naive")
-    # 只查类型的调用方：空串交给 fromisoformat，透出它自己的报错
     with pytest.raises(ValueError) as caught:
         parse_utc_z("", invalid="bad", naive="naive", empty_is_invalid=False)
     assert str(caught.value) != "bad"
@@ -80,7 +77,6 @@ def test_record_observation_records_point_events_and_swallows_observer_failures(
     record_observation(recorder, "lock", "acquire", ObservationStatus.SUCCESS, started=0.0)
     assert recorder.events[1].duration_seconds > 0.0
 
-    # 后端失败与事件构造失败（属性越界）都只丢这条观察，不向业务抛
     record_observation(_Broken(), "lock", "acquire", ObservationStatus.FAILURE)
     record_observation(recorder, "lock", "acquire", ObservationStatus.SUCCESS, attributes={"k": "x" * 300})
     assert len(recorder.events) == 2

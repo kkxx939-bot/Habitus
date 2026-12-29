@@ -1,12 +1,3 @@
-"""插件与本地服务之间的契约：服务端这一份逐项等于插件测试共用的 fixture。
-
-分块上传（remember_parts_v1）：插件把 fixture 里的请求体切成的块逐字等于 fixture 的 parts，本地服务收下这几块拼回的
-就是 fixture 的请求体。
-
-插件那一半在 ``plugins/memory-plugin-shared/test/contract.test.mjs``，对着同一份 fixture 断言插件侧的常量；
-任何一侧改了契约而另一侧没改，两条测试里至少有一条失败。
-"""
-
 from __future__ import annotations
 
 import json
@@ -42,17 +33,12 @@ _FIXTURE = (
 )
 _CONTRACT: dict[str, Any] = json.loads(_FIXTURE.read_text(encoding="utf-8"))
 _LOOPBACK_CASES = [(case["host"], case["loopback"]) for case in _CONTRACT["loopback_hosts"]]
-# 插件送之前把媒体载荷换成占位（plugins/memory-plugin-shared/lib/media.mjs）：turns 是各宿主一轮剥前、剥后的样子，
-# media_only_tool_results 是只有媒体的工具结果剥前、剥后的样子与本地服务存下的 OMITTED 消息（omitted）；插件测试核"剥后"
-# 是它的输出、omitted 的字节数与 sha256 是占位上的值按同一口径合成的
 _MEDIA_FIXTURE: dict[str, Any] = json.loads((_FIXTURE.parent / "media-placeholder.json").read_text(encoding="utf-8"))
 _MEDIA: dict[str, Any] = _MEDIA_FIXTURE["turns"]
 _MEDIA_ONLY: list[dict[str, Any]] = _MEDIA_FIXTURE["media_only_tool_results"]
 
 
 def _served_contract() -> dict[str, Any]:
-    """服务真正对外给出的那一份：capabilities 走真 handler，协议表取内置适配器注册表。"""
-
     registry = ConversationAdapterRegistry.with_builtins()
     runtime = object.__new__(Runtime)
     runtime.conversation_protocols = registry.protocols  # type: ignore[method-assign]
@@ -69,7 +55,6 @@ def _served_contract() -> dict[str, Any]:
             for protocol in capabilities.protocols
         },
         "subagent_mark": _SUBAGENT_MARK,
-        # 插件拿不到 capabilities 里的 max_request_bytes（老服务）时按这个默认上限拆批
         "default_max_request_bytes": HTTPAPIConfig().max_request_bytes,
     }
 
@@ -106,8 +91,6 @@ def test_loopback_judgement_follows_the_shared_table(host: str, loopback: bool) 
 
 @pytest.mark.parametrize("protocol", sorted(_MEDIA))
 def test_the_plugin_media_placeholders_leave_the_stored_conversation_unchanged(protocol: str) -> None:
-    """经适配器再经工具结果保留策略：剥前、剥后存下的每条消息整条相同（只有媒体的工具结果存成 OMITTED，``message_id`` 也相同）。"""
-
     registry = ConversationAdapterRegistry.with_builtins()
     context = ConversationAdapterContext("media-placeholder", 0, datetime(2026, 10, 23, tzinfo=UTC))
     reducer = ConversationToolResultReducer()
@@ -154,8 +137,6 @@ def test_a_media_only_tool_result_reads_the_same_before_and_after_the_plugin_str
 
 @pytest.mark.parametrize("case", _MEDIA_ONLY, ids=[case["name"] for case in _MEDIA_ONLY])
 def test_a_media_only_tool_result_is_stored_field_for_field_the_same_with_or_without_the_plugin(case: dict[str, Any]) -> None:
-    """经插件（占位）与不经插件（原载荷）存下的 OMITTED 消息逐字段相同，大小与摘要值都指原载荷。"""
-
     reducer = ConversationToolResultReducer()
     via_plugin = reducer.reduce(_media_only_result(case["stripped"]))
     direct = reducer.reduce(_media_only_result(case["raw"]))
@@ -202,8 +183,6 @@ def _claude_code_transcript(tool_result_content: object) -> list[dict[str, Any]]
 def test_a_media_only_tool_result_adapts_and_stores_the_same_message_with_or_without_the_plugin(
     case: dict[str, Any],
 ) -> None:
-    """经适配器再经保留策略：原载荷与插件占位得到整条相同的消息，``message_id`` 也相同。"""
-
     registry = ConversationAdapterRegistry.with_builtins()
     context = ConversationAdapterContext("media-only", 0, datetime(2026, 10, 23, tzinfo=UTC))
     reducer = ConversationToolResultReducer()
@@ -231,8 +210,6 @@ def test_a_media_only_tool_result_adapts_and_stores_the_same_message_with_or_wit
     ],
 )
 def test_a_part_that_is_not_media_is_kept_inline(part: dict[str, Any]) -> None:
-    """占位要有非负字节数与 64 位十六进制摘要；带文字的段不当媒体，内容原样留下。"""
-
     assert describe_media_only([part]) is None
     original = _media_only_result([part])
     assert ConversationToolResultReducer().reduce(original) == original
@@ -240,9 +217,6 @@ def test_a_part_that_is_not_media_is_kept_inline(part: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("case", _MEDIA_FIXTURE["not_media"], ids=lambda case: case["name"])
 def test_the_shared_not_media_cases_are_kept_inline(case: dict[str, Any]) -> None:
-    """T21：共享 fixture 的 ``not_media`` 组（没有 type 的 data 对象、没有 type 也没有 mime 字段的 data URL）不当媒体，
-    内容原样留下；插件那一半（``stripMedia`` 原样返回）在 ``request-limit.test.mjs``。"""
-
     content = case["content"]
     assert describe_media_only(content) is None
     original = _media_only_result(content)
@@ -257,8 +231,6 @@ def test_a_typed_file_part_with_a_data_url_takes_its_media_type_from_the_url() -
 
 
 class _RecordingHandlers:
-    """只替代领域执行：记下 remember 收到的参数，回一个最小的结果。"""
-
     def __init__(self) -> None:
         self.remembered: list[dict[str, object]] = []
 

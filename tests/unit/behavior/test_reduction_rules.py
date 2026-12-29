@@ -1,5 +1,3 @@
-"""归约纯函数层：待归约判断的分拣、封口、payload 物化的机械规则。"""
-
 from __future__ import annotations
 
 from datetime import UTC, timedelta
@@ -76,12 +74,7 @@ def error_record(seed: str = "blur", *, offset: int = 120, **overrides: Any) -> 
     return judgement_record(seed, **values)
 
 
-# --- 分拣 -------------------------------------------------------------------------------
-
-
 def test_pending_splits_readable_and_empty_judgements_and_skips_consumed_ones(tmp_path) -> None:
-    """可读判断按行为时刻排（每条一条 occurrence），空判断按成立时刻排（每条一段空白）；账本里有的不再归约。"""
-
     store = BehaviorJudgementStore(tmp_path / "judgements")
     ledger = BehaviorReductionLedger(tmp_path / "reduction")
     later = wash("later", started_at=at(300), last_observed_at=at(320), evidence_ready_at=at(30))
@@ -107,15 +100,11 @@ def test_pending_splits_readable_and_empty_judgements_and_skips_consumed_ones(tm
     assert pending.quarantined == ()
 
 
-# --- 封口 -------------------------------------------------------------------------------
-
-
 def test_seal_horizon_takes_the_earlier_of_wall_clock_and_queue_frontier() -> None:
     now = at(7200)
     lookback = 3_600.0
     unblocked = seal_horizon(now=now, frontier_cutoff=None, lookback_seconds=lookback)
     assert unblocked == (now - timedelta(seconds=3600)).astimezone(UTC)
-    # 还没写成判断的观测更早时，封口视界必须跟着它走。
     frontier = at(300)
     blocked = seal_horizon(now=now, frontier_cutoff=frontier, lookback_seconds=lookback)
     assert blocked == (frontier - timedelta(seconds=3600)).astimezone(UTC)
@@ -138,9 +127,6 @@ def test_gaps_wait_out_the_window_before_materialising() -> None:
     assert sealed_gaps([blur], outside) == (blur,)
 
 
-# --- payload 物化 -----------------------------------------------------------------------
-
-
 def test_occurrence_payload_is_the_judgement_verbatim() -> None:
     record = parse(wash())
     payload = occurrence_payload(
@@ -153,7 +139,6 @@ def test_occurrence_payload_is_the_judgement_verbatim() -> None:
     assert payload["occurred_on"] == "2026-08-16"
     assert payload["goal"] == "清洁双手"
     assert payload["summary"] == "在水池边洗手，冲水擦干结束"
-    # 溯源只留节点身份（原料发布即释放）：所消费判断身份集合的摘要
     assert payload["chain_digest"] == record.chain_digest == canonical_digest({"judgement_ids": [record_id("wash")]})
     assert payload["reminded"] is False and payload["place"] is None
 
@@ -162,7 +147,6 @@ def test_onset_available_at_converts_evidence_instant_to_the_local_offset() -> N
     payload = occurrence_payload(
         parse(wash()), name="洗手", original_name=None, kind_token=kind_id("洗手"), observations=OBS_INDEX
     )
-    # evidence_ready_at 存储为 UTC；进树换算成行为开始时刻的本地偏移，瞬时不变。
     assert payload["onset_available_at"] == at(64).isoformat(timespec="microseconds")
     assert payload["onset_available_at"].endswith("+08:00")
 
@@ -195,13 +179,11 @@ def test_gap_payload_is_verbatim_and_zero_duration_is_legal() -> None:
     record = parse_judgement_record(error_record())
     payload = gap_payload(record, chain_digest="a" * 64)
     assert payload["gap_kind"] == "没读懂"
-    assert payload["started_at"] == payload["ended_at"]  # 单观测段：起止同刻，是事实不是矛盾
+    assert payload["started_at"] == payload["ended_at"]
     assert payload["chain_digest"] == "a" * 64
 
 
 def test_zero_offset_records_are_rejected_at_parse_time() -> None:
-    """零偏移与树同口径在门口现形，不许走到 stage 最深处才炸。"""
-
     bad = wash(started_at=at(18).astimezone(UTC), last_observed_at=at(40).astimezone(UTC))
     with pytest.raises(BehaviorReductionError, match="non-zero local offset"):
         parse(bad)
@@ -209,7 +191,5 @@ def test_zero_offset_records_are_rejected_at_parse_time() -> None:
 
 @pytest.mark.parametrize("subjects", [[1], [SUBJECT, None], [""], [SUBJECT, ["嵌套"]]])
 def test_a_record_whose_subjects_are_not_all_text_is_refused(subjects: list[object]) -> None:
-    """W16：判断记录的 ``subjects`` 在解析处逐项确认是非空文本（解析结果的类型因此是 ``tuple[str, ...]``）。"""
-
     with pytest.raises(BehaviorReductionError, match="judgement record subjects must contain non-empty text"):
         parse({**wash(), "subjects": subjects})

@@ -1,5 +1,3 @@
-"""回归测试：L2 共享只读检索原语、召回全卡 grep、超长 turn 防截断、压缩 turn 下钻与陈旧度提醒。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -93,9 +91,6 @@ def _msg(
     return ConversationMessage(**kwargs)
 
 
-# ── 1. 共享 L2 原语 + 召回 FullGrep_R1 ───────────────────────────────────────
-
-
 def test_shared_l2_lookup_respects_kinds_max_scan_and_retired_filter(tmp_path: Path) -> None:
     w = world(tmp_path)
     active_uri = w.put(
@@ -127,12 +122,11 @@ def test_shared_l2_lookup_respects_kinds_max_scan_and_retired_filter(tmp_path: P
     assert "6380" in hits[0].snippet
 
     all_hits = search_l2_cards(w.tree, w.lifecycle, keywords=("6380",), limit=5, now=NOW)
-    assert [hit.uri for hit in all_hits] == [pref_uri, active_uri]  # 同命中词数按最近更新排在前
+    assert [hit.uri for hit in all_hits] == [pref_uri, active_uri]
 
     bounded = search_l2_cards(w.tree, w.lifecycle, keywords=("6380",), limit=5, max_scan=1, now=NOW)
     assert len(bounded) <= 1
 
-    # 共享双向关联校验 + 非恒等冷卡展开包装
     doc_a = w.tree.read(active_uri.to_address())
     doc_b = w.tree.read(pref_uri.to_address())
     link = MemoryStoredLink(active_uri, pref_uri, MemoryLinkType.RELATED_TO)
@@ -143,13 +137,10 @@ def test_shared_l2_lookup_respects_kinds_max_scan_and_retired_filter(tmp_path: P
     expanded = expand_cold_document(doc_a, lambda d: dc_replace(d, markdown_body="EXPANDED_FULL_BODY\n"))
     assert expanded.markdown_body == "EXPANDED_FULL_BODY\n"
     assert expanded.metadata == doc_a.metadata
-    # 展开器返回不匹配地址文档时安全忽略
     assert expand_cold_document(doc_a, lambda _d: doc_b) == doc_a
 
 
 def test_recall_card_keywords_searches_listed_card_bodies_when_unlisted_is_zero(tmp_path: Path) -> None:
-    """FullGrep_R1：即使 unlisted_count == 0，card_keywords 也能命中已列出卡片 160 字说明之后的正文细节。"""
-
     w = world(tmp_path)
     target_uri = w.put(
         MemoryKind.ENTITY,
@@ -180,9 +171,6 @@ def test_recall_card_keywords_searches_listed_card_bodies_when_unlisted_is_zero(
     assert "所有记忆卡片正文里字面查找" in client.prompts[0][1]
 
 
-# ── 2. 超长 turn 防截断（live 保人话 + _materials 分桶 + assembler 主角优先）───
-
-
 def test_select_recent_messages_preserves_user_prompt_past_tool_storm_and_skips_interruption() -> None:
     messages = (
         _msg(0, ConversationMessageRole.PROMPT, "先帮我核对青藤制造的报备规则"),
@@ -190,7 +178,6 @@ def test_select_recent_messages_preserves_user_prompt_past_tool_storm_and_skips_
         *(_msg(2 + i * 2, ConversationMessageRole.TOOL_CALL, f"cmd {i}") for i in range(6)),
         *(_msg(3 + i * 2, ConversationMessageRole.TOOL_RESULT, f"ok {i}") for i in range(6)),
     )
-    # 按 sequence 交错排好
     ordered = tuple(sorted(messages, key=lambda m: m.sequence))
     with_interruption = (
         *ordered,
@@ -285,7 +272,6 @@ def test_assembler_prioritizes_judged_records_and_summaries_over_unjudged_one_ho
     )
     rec = record("关键记录", 11, summary="MUST_KEEP_RECORD_88")
 
-    # 预算 1,400 放得下 主卡 + 记录 + 摘要，放不下 1,500 字的 1 跳邻居
     assembler = MemoryContextAssembler(zone=CST, config=MemorySearchServiceConfig(max_context_chars=1_400))
     assembly = assembler.assemble((matched,), records=(rec,), summaries=(summary_match,), now=NOW)
 
@@ -297,9 +283,6 @@ def test_assembler_prioritizes_judged_records_and_summaries_over_unjudged_one_ho
     assert "MUST_KEEP_SUMMARY_99" in assembly.context
     assert "<related_memory" not in assembly.context
     assert assembly.budget_exhausted
-
-
-# ── 3. 被压缩 turn（Range/Archive 下钻 + 关键词优先展开）+ 92 天截断提示 ──────
 
 
 def test_compressed_archive_drill_down_and_keyword_focused_leaf_expansion(tmp_path: Path) -> None:
@@ -400,17 +383,14 @@ def test_compressed_archive_drill_down_and_keyword_focused_leaf_expansion(tmp_pa
     )
     assert "ACC-2026-8812" not in arch_match.content
 
-    # 1) match_children 命中且严守读盘预算
     hits, reads = expander.match_children(arch_match, ("ACC-2026-8812",), max_reads=50)
     assert hits == 1 and reads > 0
     hits_capped, reads_capped = expander.match_children(arch_match, ("ACC-2026-8812",), max_reads=2)
     assert hits_capped == 0 and reads_capped == 2
 
-    # 2) expand(keywords=...) 在 1,800 字紧预算下优先保住第 11 段命中叶子
     focused = expander.expand(arch_match, max_chars=1_800, keywords=("ACC-2026-8812",))
     assert "ACC-2026-8812" in focused.content and "王副总" in focused.content
 
-    # 3) 端到端通过 SearchService 搜出外层不含关键词的 Archive 摘要
     class _Summaries:
         config = ConversationSummaryReaderConfig(max_record_chars=1_800)
 
@@ -442,7 +422,6 @@ def test_records_truncation_past_max_record_days_emits_explicit_note(tmp_path: P
         record(f"任务{i}", 10, day=date(2026, 8, 1) + timedelta(days=i), summary=f"第{i}天任务") for i in range(6)
     )
     cfg = MemorySearchServiceConfig(max_record_days=3)
-    # 两轮都触发相同截断时，note 明确给出 date_to 上界且不重复写入
     client = ScriptedClient(
         [
             pick(records=source(None, None, ["不存在"])),
@@ -460,8 +439,6 @@ def test_records_truncation_past_max_record_days_emits_explicit_note(tmp_path: P
 
 
 def test_match_cards_exception_degrades_catalog_without_breaking_records_and_summaries(tmp_path: Path) -> None:
-    """盘面字面搜卡片异常时应降级记录 CATALOG，不得中断 records 与 summaries 召回。"""
-
     from habitus.memory.retrieval import MemorySearchDegradationStage
 
     w = world(tmp_path)
@@ -487,9 +464,6 @@ def test_match_cards_exception_degrades_catalog_without_breaking_records_and_sum
     )
 
 
-# ── 4. 陈旧度提醒与新旧冲突优先级 ────────────────────────────────────────────
-
-
 def test_stale_and_cold_cards_emit_freshness_note_while_fresh_cards_stay_quiet(tmp_path: Path) -> None:
     w = world(tmp_path)
     fresh_uri = w.put(
@@ -501,14 +475,12 @@ def test_stale_and_cold_cards_emit_freshness_note_while_fresh_cards_stay_quiet(t
         updated=NOW - timedelta(days=120),
     )
 
-    # 新鲜卡片：有冲突优先级头，无陈旧提醒
     c1 = ScriptedClient([pick(read=["preferences/新鲜偏好.md"]), judge(["c1"])])
     r1 = search(w.service(c1))
     assert [m.uri for m in r1.memories] == [fresh_uri]
     assert "不同材料相互矛盾时，以时间更晚的与当前对话为准" in r1.context
     assert "较久未更新" not in r1.context
 
-    # 120 天未更新卡片：自动附带陈旧度提醒
     c2 = ScriptedClient([pick(read=["entities/项目/陈旧项目.md"]), judge(["c1"])])
     r2 = search(w.service(c2))
     assert [m.uri for m in r2.memories] == [stale_uri]
@@ -518,8 +490,6 @@ def test_stale_and_cold_cards_emit_freshness_note_while_fresh_cards_stay_quiet(t
 def test_cold2_restored_card_shows_cold_caveat_never_zero_days_and_rejected_stale_card_is_scrubbed(
     tmp_path: Path,
 ) -> None:
-    """MF-2：COLD_2 卡在 RESTORE 后 updated_at 刷新为 now 时，显示「长期未用冷卡」而非矛盾的「0 天前更新」。"""
-
     from dataclasses import replace as dc_replace
 
     w = world(tmp_path)
@@ -563,8 +533,6 @@ def test_cold2_restored_card_shows_cold_caveat_never_zero_days_and_rejected_stal
 
 
 def test_select_recent_messages_strips_interruption_placeholders_even_on_early_return_and_zero_limit() -> None:
-    """MF-6：即使尾部含 PROMPT 或总条数 <= max_recent，也先过滤中断占位消息；max_recent<=0 返回空。"""
-
     interrupted_res = _msg(
         4,
         ConversationMessageRole.TOOL_RESULT,
@@ -596,15 +564,12 @@ def test_select_recent_messages_strips_interruption_placeholders_even_on_early_r
 
 
 def test_materials_high_item_bucket_and_steps_judge_room_preserve_summary_and_notes(tmp_path: Path) -> None:
-    """MF-5：80 条记录在紧预算下不折叠为空串；SearchSteps._fit_judge_inputs 动态按 material_room 分桶不尾切摘要。"""
-
     w = world(tmp_path)
     docs = {}
     for i in range(4):
         uri = w.put(MemoryKind.PREFERENCE, {"topic": f"大卡{i}", "content": "- " + ("甲" * 1_200)})
         docs[f"c{i + 1}"] = w.tree.read(uri.to_address())
     eighty_records = {f"r{i + 1}": record(f"记录{i + 1}", 9, summary="内容" * 10) for i in range(80)}
-    # 即使 80 条记录面对紧预算也不得坍缩成空，且严格 <= max_chars
     tight = render_judge_materials(
         cards={},
         records=eighty_records,
@@ -623,7 +588,6 @@ def test_materials_high_item_bucket_and_steps_judge_room_preserve_summary_and_no
         == ""
     )
 
-    # 端到端通过 SearchService + SearchSteps：material_room < max_material_chars 时，摘要和说明依然保住不被尾切
     addr = ConversationAddress("conv-tight-judge", date(2026, 8, 19))
     seg = ConversationSegmentSummary(
         conversation_id=addr.conversation_id,
@@ -660,8 +624,6 @@ def test_materials_high_item_bucket_and_steps_judge_room_preserve_summary_and_no
 
 
 def test_expander_handles_full_outer_header_long_matching_leaf_and_propagates_corruption(tmp_path: Path) -> None:
-    """MF-3 & MF-4：外层满载头仍给命中叶子留 2/3 预算；超长命中叶子聚焦渲染不被跳过；损坏子摘要必须抛错。"""
-
     from habitus.memory.conversation import ConversationSummaryExpansionError
 
     layout = ConversationLayout(tmp_path / "conv_edge", max_conversation_tree_entries=10_000)
@@ -685,7 +647,6 @@ def test_expander_handles_full_outer_header_long_matching_leaf_and_propagates_co
             conversation_id=addr.conversation_id, segment_id=f"{s0:012d}-{s1:012d}", messages=(m0, m1)
         )
         if i == 3:
-            # 超长命中叶子：完整渲染超过 2,000 字
             ch = tuple(f"无关背景段 {k}：" + ("长" * 180) for k in range(12)) + (
                 "核心关键码 LONG_LEAF_KEY_555 在此生效。",
             )
@@ -747,14 +708,13 @@ def test_expander_handles_full_outer_header_long_matching_leaf_and_propagates_co
     )
     range_store.create(addr, parent, tuple(segs))
     full_outer = summary_reader.render_summary(parent, max_chars=2_000)
-    assert len(full_outer) > 1_500  # 外层头几乎塞满 2,000 预算
+    assert len(full_outer) > 1_500
     match = ConversationSummaryMatch(summary_reference(addr, parent), parent, full_outer)
 
     expanded = expander.expand(match, max_chars=2_000, keywords=("LONG_LEAF_KEY_555",))
     assert len(expanded.content) <= 2_000
     assert "LONG_LEAF_KEY_555" in expanded.content
 
-    # MF-4：子文件缺失/损坏时 match_children 必须抛 ConversationSummaryExpansionError，不静默吞错
     from dataclasses import replace as dc_replace
 
     bad_ref = dc_replace(parent.source_refs[0], digest="0" * 64)
@@ -765,8 +725,6 @@ def test_expander_handles_full_outer_header_long_matching_leaf_and_propagates_co
 
 
 def test_match_cards_supports_max_unlisted_scan_zero_and_prevents_cold2_crowding_hot(tmp_path: Path) -> None:
-    """SI-1：max_unlisted_scan=0 仍做内存目录匹配；多张 COLD_2 不会挤掉同关键词的热门卡。"""
-
     w = world(tmp_path)
     hot_uri = w.put(
         MemoryKind.PREFERENCE,
@@ -774,7 +732,6 @@ def test_match_cards_supports_max_unlisted_scan_zero_and_prevents_cold2_crowding
         updated=NOW - timedelta(days=5),
     )
     old_ts = NOW - timedelta(days=500)
-    # 模拟 3 张刚压缩过或旧的 COLD_2 卡
     for i in range(3):
         w.put(
             MemoryKind.ENTITY,
@@ -782,11 +739,10 @@ def test_match_cards_supports_max_unlisted_scan_zero_and_prevents_cold2_crowding
             updated=old_ts - timedelta(days=i),
         )
 
-    # 1) max_unlisted_scan=0 时仍能在内存清单命中
     cfg0 = MemorySearchServiceConfig(max_unlisted_scan=0)
     reader0 = w.catalog(cfg0)
     cat0 = reader0.read(kinds=(), now=NOW, on_recall_failure=lambda _e: None)
     hits0 = reader0.match_cards(cat0, ("MAGIC_TAG_1",), limit=2, now=NOW)
     assert len(hits0) <= 2
     assert any(c.uri == hot_uri for c in hits0)
-    assert hits0[0].uri == hot_uri  # 热门卡排在 COLD_2 前面，不被挤掉
+    assert hits0[0].uri == hot_uri

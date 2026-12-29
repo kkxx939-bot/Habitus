@@ -1,9 +1,4 @@
-"""常驻 Worker 的循环骨架：启停、唤醒、可观测事件。
-
-各支的归约循环与模型队列共用这一份：它们的正确性都在各自的 runner 里，Worker 只负责
-"循环别死、停得下来、能被叫醒"。这段骨架不含任何领域判断，因此可以放在组合根共享——复制一份
-的代价是三处会各自漂移（停止超时的语义、观测事件的形状），而它们本该完全一致。
-"""
+"""常驻 Worker 的循环骨架：启停、唤醒、可观测事件。"""
 
 from __future__ import annotations
 
@@ -67,12 +62,6 @@ class ResidentWorker:
             await asyncio.wait_for(self._wake_event.wait(), timeout=timeout)
 
     def _succeeded(self) -> None:
-        """一拍成功就清掉上一次的错误。
-
-        不清零的话，一次磁盘抖动会让健康面永久 DEGRADED 直到进程重启，
-        后面再多次成功也翻不了案。告警变噪音之后就没人看了，那正是健康面要防的事。
-        """
-
         self.last_error = None
 
     def _observe(

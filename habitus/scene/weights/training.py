@@ -1,4 +1,4 @@
-"""Batch Pure-L2 逻辑回归（纯标准库循环坐标下降 CCD）+ 全段 6 桶经验贝叶斯尾生存曲线（E1c + O3_Seg2Surv）。
+"""Batch Pure-L2 逻辑回归（纯标准库循环坐标下降 CCD）+ 全段 6 桶经验贝叶斯尾生存曲线。
 
 每个词独立求解严格凸目标：
     min_{b, w} Σ_{s} (γ^{rank_max - rank(day(s))} / M_s) · Σ_{m ∈ s} log(1 + exp(-y_s' · z_{s,m}))
@@ -7,7 +7,7 @@
 曲率下界 1e-4、Hessian 护栏 +1e-6、停机阈值同时满足 max|Δ| < 1e-4 且最大绝对 KKT 梯度残差 < 1e-4），唯一全局最优解与
 全海森牛顿/L-BFGS 对齐至 1e-4 量级。
 
-全段经验贝叶斯尾生存（O3_Seg2Surv）：
+全段经验贝叶斯尾生存：
 - 用该 lane 全部词的自然第 1 段 DONE（非 reminded）按词等权平均并加 Dirichlet 平滑 ε（默认 0.05）得用户共享时段先验 π_user；
 - 每个词独立估计第 1 段（R_{w,1}）与第 2+ 段（R_{w,2}）尾生存曲线，均以先验强度 α（默认 5.0）向 π_user 收缩；
 - 仅统计自然完成（``not segment.reminded``），且活跃日衰减时钟也排除被提醒段，确保曲线与 ``learn_reminded`` 严格无关。
@@ -78,8 +78,6 @@ class WordState:
 def _prepare_moments(
     used: Sequence[Segment], decay_gamma: float
 ) -> tuple[list[float], list[float], list[Signal], list[list[int]]]:
-    """展开训练段的每个时刻，生成衰减权重、标签及规范字典序的特征倒排索引。"""
-
     day_wt = _active_day_weights([segment.day for segment in used], decay_gamma)
     m_w: list[float] = []
     m_y: list[float] = []
@@ -113,8 +111,6 @@ def _ccd_step(
     reg: float,
     value: float,
 ) -> tuple[float, float]:
-    """单坐标牛顿步（就地更新 ``z``），返回 ``(新参数值, 步长绝对值)``。"""
-
     exp = math.exp
     grad = reg * value
     hess = reg + _HESSIAN_EPS
@@ -143,8 +139,6 @@ def _max_kkt_residual(
     weights: Sequence[float],
     sig_ms: Sequence[Sequence[int]],
 ) -> float:
-    """计算目标函数在当前参数处的最大绝对坐标梯度（KKT 一阶残差）。"""
-
     exp = math.exp
     errs = [
         m_w[i] * ((1.0 / (1.0 + exp(-z[i])) if z[i] >= 0.0 else exp(z[i]) / (1.0 + exp(z[i]))) - m_y[i])
@@ -252,8 +246,6 @@ def _build_survival_curves(
     segments: Mapping[str, Sequence[Segment]],
     config: WeightsConfig,
 ) -> tuple[dict[str, tuple[float, ...]], dict[str, tuple[float, ...]]]:
-    """构建每个词第 1 段（R_{w,1}）与第 2+ 段（R_{w,2}）的经验贝叶斯尾生存曲线（只统计自然完成）。"""
-
     n_buckets = config.survival_buckets
     decay_gamma = config.decay_gamma
     alpha = config.survival_prior_strength
@@ -294,8 +286,6 @@ def _build_survival_curves(
 
 @dataclass
 class _WordLog:
-    """一个词到某一天为止的历史。"""
-
     done_days: list[date] = field(default_factory=list)
     counts: dict[date, int] = field(default_factory=dict)
     first_natural: date | None = None
@@ -307,8 +297,6 @@ class _WordLog:
 
 
 def _record_day(logs: dict[str, _WordLog], day: date, ordered: Sequence[Occurrence]) -> None:
-    """记下这一天：自己做过（自然的和被提醒的）、当天切了几次段（含下级做了）、自然发生。"""
-
     for item in ordered:
         if item.word is None:
             continue

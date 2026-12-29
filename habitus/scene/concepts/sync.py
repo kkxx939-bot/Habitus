@@ -1,14 +1,4 @@
-"""同步词表（换代的语义树一步，裁定 20）：让行为概念跟上在用的词。
-
-纯规划，不落盘：输入是现有概念集与这一代在用的词（裁定 101）；输出是要写的行为概念。
-落盘由换代按这份计划做。
-
-- 每个在用的词恰好一个在用的行为概念：身份 = 词编号，显示名 = 词名，定义 = 词的定义，管的编号 = 自己 + 全部活着的下级。
-  没有的生成；名字、定义、下级变了的跟着改（身份是编号）；停用过、又在用了的改回来。不在用的词（从没在用过的没有概念）：
-  退出在用、被删掉的那些，它的行为概念标成停用（裁定 101）。这一条按全部在用的词核对，所以中途丢了一次同步也会被补上。
-- 写盘前整体核对：计划写完的概念集必须自洽。会与在用概念撞显示名的那几份不写、连同理由交给换代报出来，其余照常
-  （这里不替词表改名）。
-"""
+"""同步词表（换代的语义树一步）：让行为概念跟上在用的词。"""
 
 from __future__ import annotations
 
@@ -63,11 +53,6 @@ def plan_sync(existing: ConceptSet, words: CatalogWords, *, now: datetime) -> Sy
 def _consistent(
     existing: ConceptSet, write: tuple[ConceptDefinition, ...]
 ) -> tuple[tuple[ConceptDefinition, ...], tuple[tuple[ConceptDefinition, str], ...]]:
-    """写盘之前整体核一遍：计划写完的概念集要自洽。不自洽时按计划顺序一份一份加，加进去不自洽的那份不写。
-
-    撞名（词与在用概念同一个显示名）不替它改名，只是不写、报出来：已有的概念照旧，其余照常同步。
-    """
-
     def compose(items: Iterable[ConceptDefinition]) -> ConceptSet:
         merged = dict(existing.items())
         merged.update((item.identity, item) for item in items)
@@ -93,8 +78,6 @@ def _consistent(
 
 
 def _reconcile(existing: ConceptSet, item: CatalogWord, *, now: datetime) -> ConceptDefinition | None:
-    """这个词的行为概念要不要写：没有就生成；名字、定义、下级变了、或盘上标着停用就更新（保留出处与生成时刻）。"""
-
     identity = existing.base_for(item.id)
     if identity is None:
         return base_concept(item, now=now)
@@ -111,8 +94,6 @@ def _reconcile(existing: ConceptSet, item: CatalogWord, *, now: datetime) -> Con
 
 
 def _retire(existing: ConceptSet, words: CatalogWords) -> tuple[ConceptDefinition, ...]:
-    """不在这一代在用集合里、还没停用的行为概念：标成停用（它的词退出了在用或被删了）。"""
-
     in_use = {word.id for word in words.words}
     return tuple(
         replace(existing[identity], retired=True)

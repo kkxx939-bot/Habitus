@@ -41,8 +41,8 @@ def judge_prompt(
 
     if not isinstance(policy, BenchmarkJudgePolicy):
         policy = BenchmarkJudgePolicy(policy)
-    if policy is BenchmarkJudgePolicy.OPENVIKING_DEFAULT and record.dataset == BenchmarkDatasetName.HABITUS.value:
-        raise ValueError("openviking-default judge policy is not defined for the Habitus native dataset")
+    if policy is BenchmarkJudgePolicy.PUBLIC_LENIENT and record.dataset == BenchmarkDatasetName.HABITUS.value:
+        raise ValueError("public-lenient judge policy is not defined for the Habitus native dataset")
     reference_answer = _reference_answer(record)
     evidence = ""
     if evidence_texts:
@@ -53,6 +53,7 @@ def judge_prompt(
         else _default_judge_rules(
             record.dataset,
             has_evidence=bool(evidence_texts),
+            question_type=record.question_type,
         )
     )
     return f"""You are an independent evaluator for a long-term-memory benchmark.
@@ -91,7 +92,7 @@ def _answer_rules(dataset: BenchmarkDatasetName) -> str:
 
 
 def _reference_answer(record: BenchmarkAnswerRecord) -> str:
-    # OpenViking 的 LoCoMo Judge 会在 category 3 的分号答案上只采用第一个规范答案。
+    # LoCoMo category 3 的分号分隔答案采用第一个规范答案。
     if record.dataset == BenchmarkDatasetName.LOCOMO.value and record.question_type == "category_3":
         return record.reference_answer.split(";", 1)[0].strip()
     return record.reference_answer
@@ -115,7 +116,7 @@ def _strict_judge_rules(dataset: str) -> str:
     return common
 
 
-def _default_judge_rules(dataset: str, *, has_evidence: bool) -> str:
+def _default_judge_rules(dataset: str, *, has_evidence: bool, question_type: str = "") -> str:
     evidence_rule = (
         " Source evidence may accept a better-supported answer when the gold answer is incomplete; never use evidence to "
         "reject an otherwise correct answer more strictly."
@@ -123,8 +124,17 @@ def _default_judge_rules(dataset: str, *, has_evidence: bool) -> str:
         else ""
     )
     if dataset == BenchmarkDatasetName.LOCOMO.value:
+        if question_type == "category_5":
+            return (
+                "1. This is a LoCoMo adversarial (category_5) question.\n"
+                "2. When the reference answer states that the information is not mentioned or unanswerable, mark "
+                "correct ONLY if the model clearly abstains or states the information is unavailable; mark wrong if "
+                "it guesses, invents facts, or accepts a false or adversarial premise.\n"
+                "3. When a concrete reference fact is provided instead of an abstention, judge semantic equivalence "
+                "against that reference fact without accepting unsupported claims."
+            )
         return (
-            "1. Follow the OpenViking default LoCoMo lenient policy: one correct item from a multi-item gold answer is enough.\n"
+            "1. Follow the standard LoCoMo lenient policy: one correct item from a multi-item gold answer is enough.\n"
             "2. Paraphrases and added non-contradictory detail are correct; judge semantic knowledge, not wording.\n"
             "3. Dates within 14 days and durations within roughly 50 percent are acceptable.\n"
             "4. Mark wrong only when no gold fact is present and source evidence does not support the response, or when the "
@@ -132,7 +142,7 @@ def _default_judge_rules(dataset: str, *, has_evidence: bool) -> str:
         )
     if dataset == BenchmarkDatasetName.LONGMEMEVAL.value:
         return (
-            "1. Follow the OpenViking default LongMemEval lenient policy: judge semantic equivalence and accept a correct "
+            "1. Follow the standard LongMemEval lenient policy: judge semantic equivalence and accept a correct "
             "superset unless an added claim is demonstrably wrong.\n"
             "2. Accept reasonable numeric approximations, equivalent date expressions, and clear abstention equivalents.\n"
             "3. For personalization, require awareness of the main user context rather than every rubric bullet.\n"

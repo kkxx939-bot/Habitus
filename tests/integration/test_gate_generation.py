@@ -1,12 +1,3 @@
-"""经组合根装一份全开的运行时，会话一支写十来天记录，连跑三天的换代（裁定 128）：
-
-- 换代正好 10 步、按这个顺序、每步 ``done``（第一代"提醒表"跳过），完成标记是 ``generation_mark_v4``；
-- 盘上的提醒表记录 ``<scene_root>/session/gate/session/<那一天>.json`` 一天一份，读回来和"拿同一份序列、同一张表（截止日是那一天
-  的前一天）、同一份上下级、上一晚那份表直接调 ``settle_day``"得到的逐项相同；第二份接第一份；
-- 这一步报告里的数和这几份记录数出来的一致，报告里没有词的编号和信息的文字；
-- 默认配置下一个词今天以前自然做过 5 次过门禁第 1 关、4 次卡在第 1 关（``scene.gate.min_occurrences``）。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -68,8 +59,6 @@ def _runtime(tmp_path: Path, scene: dict[str, Any] | None = None):  # type: igno
 
 
 def _seed(tree: Any, day: date, offset: int) -> None:
-    """每天 9:00 看邮件、9:30 回邮件；单数日 10:00 写周报，逢 3 的日子 15:00 写方案。"""
-
     rows = [(MAIL, 9, 0), (REPLY, 9, 30)]
     if offset % 2:
         rows.append((WEEKLY, 10, 0))
@@ -80,8 +69,6 @@ def _seed(tree: Any, day: date, offset: int) -> None:
 
 
 def _generations(runtime: Any, count: int) -> list[Any]:
-    """前 ``DAYS − 1`` 天的记录先写好；第 ``DAYS − 1`` 天起每天一代，每代之前补上前一天的记录。"""
-
     branch = runtime.components.behavior.session
     branch.kind_store.update(
         lambda current: current.with_active(
@@ -103,8 +90,6 @@ def _generations(runtime: Any, count: int) -> list[Any]:
 
 
 def _direct(runtime: Any, day: date, previous: date | None) -> SettledDay:
-    """同一份序列、同一张表、同一份上下级、上一晚那份表直接调纯函数。"""
-
     config = runtime.config
     branch_root = config.scene_root / "session"
     store = GateStore(branch_root, lane="session")
@@ -173,8 +158,6 @@ def test_with_the_default_config_five_natural_occurrences_pass_the_first_gate_an
         )
 
         def seed(day: date, offset: int) -> None:
-            """每天看邮件、回邮件；写周报最后 6 天、写方案最后 5 天（记录那一天之前各 5 次、4 次）。"""
-
             rows = [(MAIL, 9, 0), (REPLY, 9, 30)]
             rows += [(WEEKLY, 9, 40)] if offset >= DAYS - 6 else []
             rows += [(PLAN, 9, 50)] if offset >= DAYS - 5 else []

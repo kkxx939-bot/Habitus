@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import subprocess
 import time
 from collections.abc import Mapping
-from datetime import UTC, datetime
 from pathlib import Path
 
 from habitus.benchmark.context import select_answer_context
@@ -22,8 +20,20 @@ from habitus.benchmark.model import (
     BenchmarkSample,
     BenchmarkSession,
 )
+from habitus.benchmark.persistence import (
+    append_jsonl,
+    build_ingest_record,
+    file_sha256,
+    ingest_identity_of,
+    prepare_resume_manifest,
+    read_jsonl,
+    read_jsonl_unique_keys,
+    reuse_ingested_sample,
+    write_json,
+    write_manifest,
+)
 from habitus.benchmark.prompts import answer_prompt
-from habitus.benchmark.protocol import OPENVIKING_REFERENCE_REVISION
+from habitus.benchmark.protocol import PUBLIC_ANSWER_CONTEXT_CHARS, PUBLIC_RETRIEVAL_LIMIT
 from habitus.benchmark.replay import (
     ReplayClock,
     bind_replay_clocks,
@@ -61,8 +71,8 @@ class BenchmarkRunner:
         *,
         output_directory: str | Path,
         work_directory: str | Path,
-        top_k: int = 10,
-        max_answer_context_chars: int = 4_000,
+        top_k: int = PUBLIC_RETRIEVAL_LIMIT,
+        max_answer_context_chars: int = PUBLIC_ANSWER_CONTEXT_CHARS,
         question_concurrency: int = 8,
         resume: bool = False,
     ) -> None:
@@ -97,59 +107,47 @@ class BenchmarkRunner:
 
         self.output_directory.mkdir(parents=True, exist_ok=True)
         self.work_directory.mkdir(parents=True, exist_ok=True)
-        if not self.resume and (self.answers_path.exists() or self.ingest_path.exists()):
-            raise BenchmarkRunError("benchmark output exists; use --resume or a new output directory")
         identity = self._run_identity()
-        started_at = datetime.now(UTC).isoformat()
-        if self.manifest_path.exists():
-            previous = _read_object(self.manifest_path)
-            if not self.resume:
-                raise BenchmarkRunError("benchmark manifest exists; use --resume or a new output directory")
-            if previous.get("identity") != identity:
-                raise BenchmarkRunError("benchmark resume settings differ from the existing run")
-            raw_started_at = previous.get("started_at")
-            if isinstance(raw_started_at, str) and raw_started_at:
-                started_at = raw_started_at
-        _write_json(
-            self.manifest_path,
-            {
-                "schema_version": "habitus_benchmark_run_v2",
-                "status": "running",
-                "started_at": started_at,
-                "updated_at": datetime.now(UTC).isoformat(),
-                "identity": identity,
-            },
+        sample_manifests = tuple(
+            self.work_directory / self.dataset.name.value / sample.sample_id / "benchmark_ingest.json"
+            for sample in self.dataset.samples
+        )
+        started_at = prepare_resume_manifest(
+            manifest_path=self.manifest_path,
+            existing_outputs=(self.answers_path, self.ingest_path, *sample_manifests),
+            identity=identity,
+            resume=self.resume,
+            label="benchmark",
+            error_type=BenchmarkRunError,
         )
         existing = self._existing_answers() if self.resume else {}
+        ingested_ids = (
+            read_jsonl_unique_keys(
+                self.ingest_path, field="sample_id", label="ingest.jsonl", error_type=BenchmarkRunError
+            )
+            if self.resume
+            else set()
+        )
+        ingest_identity = ingest_identity_of(identity)
+        schema = "habitus_benchmark_run_v2"
+        write_manifest(self.manifest_path, schema, "running", started_at, identity)
         completed: list[BenchmarkAnswerRecord] = []
         try:
             for sample in self.dataset.samples:
-                sample_records = await self._run_sample(sample, existing)
-                completed.extend(sample_records)
+                completed.extend(await self._run_sample(sample, existing, ingested_ids, ingest_identity))
         except BaseException as exc:
-            _write_json(
-                self.manifest_path,
-                {
-                    "schema_version": "habitus_benchmark_run_v2",
-                    "status": "failed",
-                    "started_at": started_at,
-                    "updated_at": datetime.now(UTC).isoformat(),
-                    "identity": identity,
-                    "error": f"{type(exc).__name__}: {exc}",
-                },
+            write_manifest(
+                self.manifest_path, schema, "failed", started_at, identity, error=f"{type(exc).__name__}: {exc}"
             )
             raise
-        _write_json(
+        write_manifest(
             self.manifest_path,
-            {
-                "schema_version": "habitus_benchmark_run_v2",
-                "status": "completed",
-                "started_at": started_at,
-                "updated_at": datetime.now(UTC).isoformat(),
-                "identity": identity,
-                "answer_count": len(completed),
-                "answer_error_count": sum(bool(record.error) for record in completed),
-            },
+            schema,
+            "completed",
+            started_at,
+            identity,
+            answer_count=len(completed),
+            answer_error_count=sum(bool(record.error) for record in completed),
         )
         return tuple(completed)
 
@@ -159,15 +157,15 @@ class BenchmarkRunner:
         return {
             "dataset": self.dataset.name.value,
             "dataset_source": self.dataset.source_path,
-            "dataset_sha256": _file_sha256(Path(self.dataset.source_path)),
+            "dataset_sha256": file_sha256(Path(self.dataset.source_path)),
+            "work_directory": str(self.work_directory),
             "selected_sample_digests": [sample.digest for sample in self.dataset.samples],
             "sample_count": len(self.dataset.samples),
             "question_count": sum(len(sample.questions) for sample in self.dataset.samples),
             "top_k": self.top_k,
             "max_answer_context_chars": self.max_answer_context_chars,
             "benchmark_protocol": {
-                "name": "openviking-public-memory-compatible-v1",
-                "openviking_revision": OPENVIKING_REFERENCE_REVISION,
+                "name": "public-memory-benchmark-v1",
             },
             "question_concurrency": self.question_concurrency,
             "config_fingerprint": hashlib.sha256(repr(self.base_config).encode()).hexdigest(),
@@ -184,6 +182,8 @@ class BenchmarkRunner:
         self,
         sample: BenchmarkSample,
         existing: Mapping[tuple[str, str], BenchmarkAnswerRecord],
+        ingested_ids: set[str],
+        ingest_identity: Mapping[str, object],
     ) -> tuple[BenchmarkAnswerRecord, ...]:
         sample_root = self.work_directory / self.dataset.name.value / sample.sample_id
         sample_config = isolated_config(self.base_config, storage_root=sample_root)
@@ -191,7 +191,7 @@ class BenchmarkRunner:
         write_clock = bind_replay_clocks(runtime, sample)
         try:
             runtime.initialize()
-            await self._ingest_sample(runtime, sample, sample_root, write_clock)
+            await self._ingest_sample(runtime, sample, sample_root, write_clock, ingested_ids, ingest_identity)
             pending = [
                 question for question in sample.questions if (sample.sample_id, question.question_id) not in existing
             ]
@@ -203,7 +203,7 @@ class BenchmarkRunner:
 
             generated = tuple(await asyncio.gather(*(answer(question) for question in pending)))
             for record in generated:
-                _append_jsonl(self.answers_path, record.to_dict())
+                append_jsonl(self.answers_path, record.to_dict())
             retained = tuple(
                 existing[(sample.sample_id, question.question_id)]
                 for question in sample.questions
@@ -219,24 +219,24 @@ class BenchmarkRunner:
         sample: BenchmarkSample,
         sample_root: Path,
         write_clock: ReplayClock,
+        ingested_ids: set[str],
+        ingest_identity: Mapping[str, object],
     ) -> None:
         manifest_path = sample_root / "benchmark_ingest.json"
-        if manifest_path.exists():
-            manifest = _read_object(manifest_path)
-            if manifest.get("sample_digest") != sample.digest:
-                raise BenchmarkRunError(f"sample work tree differs from dataset: {sample.sample_id}")
-            if not self.resume:
-                raise BenchmarkRunError(f"sample work tree already contains an import: {sample.sample_id}")
-            return
-        has_conversation_data = runtime.config.conversation_root.exists() and any(
-            runtime.config.conversation_root.rglob("*.jsonl")
-        )
-        if (
-            runtime.components.workflow.jobs.high_watermark() != 0
-            or runtime.components.memory.tree.list_addresses(limit=10_000)
-            or has_conversation_data
+        if reuse_ingested_sample(
+            manifest_path=manifest_path,
+            ingest_path=self.ingest_path,
+            sample_id=sample.sample_id,
+            sample_digest=sample.digest,
+            resume=self.resume,
+            ingested_ids=ingested_ids,
+            ingest_identity=ingest_identity,
+            error_type=BenchmarkRunError,
         ):
-            raise BenchmarkRunError(f"sample work tree contains an incomplete prior import: {sample.sample_id}")
+            return
+        if sample.sample_id in ingested_ids:
+            raise BenchmarkRunError(f"ingest.jsonl contains sample without work manifest: {sample.sample_id}")
+        _assert_clean_work_tree(runtime, sample.sample_id)
 
         started = time.perf_counter()
         job_count = message_count = committed_jobs = 0
@@ -259,26 +259,22 @@ class BenchmarkRunner:
                 committed_jobs += result.job.status is MemoryJobStatus.COMMITTED
 
         addresses = runtime.components.memory.tree.list_addresses(limit=10_000)
-        kinds: dict[str, int] = {}
-        for memory_address in addresses:
-            kinds[memory_address.kind.value] = kinds.get(memory_address.kind.value, 0) + 1
-        ingest_record: dict[str, object] = {
-            "schema_version": "habitus_benchmark_ingest_v1",
-            "dataset": self.dataset.name.value,
-            "sample_id": sample.sample_id,
-            "source_id": sample.source_id,
-            "sample_digest": sample.digest,
-            "session_count": len(sample.sessions),
-            "message_count": message_count,
-            "job_count": job_count,
-            "committed_job_count": committed_jobs,
-            "memory_document_count": len(addresses),
-            "memory_documents_by_kind": dict(sorted(kinds.items())),
-            "ingest_latency_ms": (time.perf_counter() - started) * 1_000,
-            "completed_at": datetime.now(UTC).isoformat(),
-        }
-        _write_json(manifest_path, ingest_record)
-        _append_jsonl(self.ingest_path, ingest_record)
+        ingest_record = build_ingest_record(
+            dataset=self.dataset.name.value,
+            sample_id=sample.sample_id,
+            source_id=sample.source_id,
+            sample_digest=sample.digest,
+            ingest_identity=ingest_identity,
+            session_count=len(sample.sessions),
+            kind_names=tuple(addr.kind.value for addr in addresses),
+            message_count=message_count,
+            job_count=job_count,
+            committed_jobs=committed_jobs,
+            latency_ms=(time.perf_counter() - started) * 1_000,
+        )
+        write_json(manifest_path, ingest_record)
+        append_jsonl(self.ingest_path, ingest_record)
+        ingested_ids.add(sample.sample_id)
 
     async def _answer(
         self,
@@ -409,7 +405,7 @@ class BenchmarkRunner:
         if not self.answers_path.exists():
             return {}
         result: dict[tuple[str, str], BenchmarkAnswerRecord] = {}
-        for value in _read_jsonl(self.answers_path):
+        for value in read_jsonl(self.answers_path, error_type=BenchmarkRunError):
             record = answer_record_from_mapping(value)
             key = (record.sample_id, record.question_id)
             if key in result:
@@ -518,7 +514,7 @@ def answer_record_from_mapping(value: Mapping[str, object]) -> BenchmarkAnswerRe
 def load_answer_records(path: str | Path) -> tuple[BenchmarkAnswerRecord, ...]:
     """读取 answers.jsonl，并确保题目身份不重复。"""
 
-    records = tuple(answer_record_from_mapping(value) for value in _read_jsonl(Path(path)))
+    records = tuple(answer_record_from_mapping(value) for value in read_jsonl(Path(path), error_type=BenchmarkRunError))
     identities = tuple((record.sample_id, record.question_id) for record in records)
     if len(set(identities)) != len(identities):
         raise BenchmarkRunError("answers JSONL contains duplicate question identities")
@@ -688,54 +684,16 @@ def _metadata_optional_bool(metadata: Mapping[str, object], name: str) -> bool |
     return value
 
 
-def _read_jsonl(path: Path) -> tuple[Mapping[str, object], ...]:
-    result: list[Mapping[str, object]] = []
-    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        if not line.strip():
-            raise BenchmarkRunError(f"JSONL contains an empty line at {line_number}")
-        try:
-            value = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise BenchmarkRunError(f"JSONL is invalid at line {line_number}") from exc
-        if not isinstance(value, Mapping):
-            raise BenchmarkRunError(f"JSONL line {line_number} must be an object")
-        result.append(value)
-    return tuple(result)
-
-
-def _read_object(path: Path) -> Mapping[str, object]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise BenchmarkRunError(f"invalid benchmark manifest: {path}") from exc
-    if not isinstance(value, Mapping):
-        raise BenchmarkRunError(f"benchmark manifest must be an object: {path}")
-    return value
-
-
-def _write_json(path: Path, value: Mapping[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(
-        json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
-        encoding="utf-8",
+def _assert_clean_work_tree(runtime: Runtime, sample_id: str) -> None:
+    has_conversation_data = runtime.config.conversation_root.exists() and any(
+        runtime.config.conversation_root.rglob("*.jsonl")
     )
-    temporary.replace(path)
-
-
-def _append_jsonl(path: Path, value: Mapping[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n")
-        stream.flush()
-
-
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.expanduser().resolve(strict=True).open("rb") as stream:
-        while block := stream.read(1024 * 1024):
-            digest.update(block)
-    return digest.hexdigest()
+    if (
+        runtime.components.workflow.jobs.high_watermark() != 0
+        or runtime.components.memory.tree.list_addresses(limit=10_000)
+        or has_conversation_data
+    ):
+        raise BenchmarkRunError(f"sample work tree contains an incomplete prior import: {sample_id}")
 
 
 def _source_revision() -> str:

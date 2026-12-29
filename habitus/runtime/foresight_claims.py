@@ -1,10 +1,4 @@
-"""提醒出口里一条请求的样子与它的状态文件（裁定 64、129、133）。
-
-可取清单里的一行是 ``OpenRequest``；被宿主领走以后，``claims/<request_id>.json`` 是这条请求唯一的状态文件（``ClaimRecord``）：
-现任与历任持有者、转写里实证的\"问到了\"（``asked``）、等着作答的提问调用（``bindings``）、他的回应（``responses``）、最早一条
-关掉它的回应的时刻（``closed_at``）、还没写进流水的审计事件（``pending_events``）、模型判出、等这一轮记录落定再写的回应
-（``staged``）。旧格式的文件缺这些栏时按空值读。
-"""
+"""提醒出口里一条请求的样子与它的状态文件。"""
 
 from __future__ import annotations
 
@@ -17,7 +11,7 @@ from typing import Any
 from habitus.foresight.errors import ForesightError
 from habitus.foundation.ids import canonical_path_identity, canonical_text_identity
 
-#: 关掉一条提醒的回应方向（「中」不关，裁定 133）。
+#: 关掉一条提醒的回应方向（「中」不关）。
 CLOSING_POLARITIES = frozenset({"正", "负", "已做"})
 
 
@@ -173,9 +167,6 @@ def _session_identity(value: str) -> str:
         return canonical_path_identity(value, "session")
     except ValueError:
         return canonical_text_identity(value, "session") if value.strip() else value
-
-
-# ── 编解码 ───────────────────────────────────────────────────────────────
 
 
 def encode_request(row: OpenRequest) -> dict[str, Any]:

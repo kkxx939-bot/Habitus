@@ -61,8 +61,6 @@ def test_redaction_still_hides_secrets_split_across_lines() -> None:
 
 
 def test_redaction_ends_an_unquoted_path_at_the_end_of_its_line() -> None:
-    """路径逐行识别：行尾的路径不吞下一行（下一行常是真正的报错）。"""
-
     redacted = redact_sensitive_text("cannot open /Users/alice/notes.txt\nPermissionError denied")
 
     assert redacted == "cannot open [PATH] PermissionError denied"
@@ -85,8 +83,6 @@ def test_redaction_hides_named_secret_values(name: str) -> None:
     ],
 )
 def test_a_credential_echoed_in_brackets_by_a_cloud_error_is_hidden(echoed: str) -> None:
-    """云服务 401 回包把被拒的凭据夹在方括号里（例如 ``security token[…]``）：日志与启动失败那一行都去掉它。"""
-
     for redact in (redact_secrets, redact_sensitive_text):
         redacted = redact(f"provider request failed: 401 InvalidAccessKey: {echoed}")
         assert "AKLTabc123XYZ" not in redacted
@@ -95,8 +91,6 @@ def test_a_credential_echoed_in_brackets_by_a_cloud_error_is_hidden(echoed: str)
 
 
 def test_redact_secrets_keeps_paths_and_layout() -> None:
-    """只清凭据的那一种给本机终端看：路径与换行原样留着。"""
-
     assert redact_secrets("lock /tmp/a b/http.lock held; api_key=sk-x\nnext") == "lock /tmp/a b/http.lock held; api_key=[REDACTED]\nnext"
 
 

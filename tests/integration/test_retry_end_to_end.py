@@ -1,7 +1,3 @@
-"""每晚重试的整条链（裁定 67、68）：真实会话 lane + 真实归约 + 真实行为树
-+ 真实重试编排。白天放弃 → 落「没读懂」、进堆 → 夜里补回 → 树上那条行为、按天读树不再算空白；重试写到一半失败、原覆盖
-记录早已删掉时，不让一组没被覆盖的凭据钉住之后的封口。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -28,7 +24,7 @@ class Site:
     def __init__(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         self.h = Harness(tmp_path, known_kinds=(NAME,))
         self.backlog = self.h.runner.failed_chains.backlog
-        self.h.now = sf.at(180)  # 轮在 sf.at(0..)，3 小时后：封口视界已过
+        self.h.now = sf.at(180)
         self.recorder = SessionTurnRecorder(
             observations=self.h.observations,
             judgements=self.h.judgements,
@@ -59,7 +55,6 @@ class Site:
         return RetryStage([RetryBranch("session", self.backlog, handlers, reduce)])
 
     def has_gap(self, turn) -> bool:  # type: ignore[no-untyped-def]
-        """这一轮那段里有没有观测空白（被那天的行为作废的「没读懂」已经去掉，``series.model.standing_parts``）。"""
 
         start, end = turn.instructed_at, turn.completed_at
         series = read_series(self.h.tree, cutoff=end.astimezone(sf.ZONE).date() + timedelta(days=1))
@@ -95,15 +90,13 @@ def test_a_given_up_turn_is_recovered_by_the_generation_and_the_gap_stops_counti
 
     assert (report.recovered, report.taken, report.ready) == (1, 1, True)
     assert provider.calls == 1 and site.occurrences() == [NAME]
-    assert not site.has_gap(turn)  # 当晚结算按天读树看到的是那条行为，不是空白
+    assert not site.has_gap(turn)
     assert site.backlog.count() == 0 and site.h.judgements.list() == () and site.h.observations.list() == ()
     after = asyncio.run(site.h.runner.run_once())
     assert (after.published_occurrences, after.published_gaps) == (0, 0)
 
 
 def test_a_failed_retry_does_not_pin_the_seal_once_the_original_coverage_is_gone(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """会话源已到终态、原覆盖记录随观测释放删掉；夜里重试回执写入一直失败——撤回这一次写下的，第二天别的会话
-    照常封口落树。"""
 
     site = Site(tmp_path)
     site.h.runner.coverage.settled = lambda _source: True
@@ -111,7 +104,7 @@ def test_a_failed_retry_does_not_pin_the_seal_once_the_original_coverage_is_gone
     day_lane, _ = site.lane([])
     asyncio.run(day_lane.abandon([turn], reason="quota", sources=("session-source-1",)))
     asyncio.run(site.h.runner.run_once())
-    asyncio.run(site.h.runner.run_once())  # 第二轮过期时观测已释放 → 覆盖记录被删
+    asyncio.run(site.h.runner.run_once())
     assert not site.recorder.is_recorded(turn)
 
     original = site.h.receipts.put
@@ -122,7 +115,6 @@ def test_a_failed_retry_does_not_pin_the_seal_once_the_original_coverage_is_gone
     site.h.receipts.put = broken  # type: ignore[method-assign]
     retry_lane, _ = site.lane([sf.description(NAME)])
     site.h.now = sf.at(600)
-    # 磁盘错误不是"内容不合格"：只拦这一项、记成处理不了（健康面列出，裁定 94 第 8 条）；这一次写下的已经撤回
     report = asyncio.run(site.stage(retry_lane).run_once(through=_day(turn)))
     assert report.deterministic == 1 and report.recovered == 0
     site.h.receipts.put = original  # type: ignore[method-assign]
@@ -136,8 +128,6 @@ def test_a_failed_retry_does_not_pin_the_seal_once_the_original_coverage_is_gone
 
 
 def test_a_turn_whose_evidence_a_concurrent_sweep_released_mid_retry_is_not_counted_as_recovered(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """E10：夜里重试重新落下凭据、还没落判断时，白天的一轮归约正好跑完、把（已被原「没读懂」覆盖的）凭据释放了——那条
-    判断落不了树、只剩原来那段「没读懂」；重试报告不能说它补回了。"""
 
     site = Site(tmp_path)
     turn = _turn("统计一下行数", 0)
@@ -152,7 +142,7 @@ def test_a_turn_whose_evidence_a_concurrent_sweep_released_mid_retry_is_not_coun
     def put_after_a_concurrent_sweep(payload):  # type: ignore[no-untyped-def]
         if not raced:
             raced.append(1)
-            asyncio.run(site.h.runner.run_once())  # 另一个线程里的白天 sweep，在"凭据已落、判断未落"之间跑完
+            asyncio.run(site.h.runner.run_once())
         return original(payload)
 
     site.h.judgements.put_payload = put_after_a_concurrent_sweep  # type: ignore[method-assign]

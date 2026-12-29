@@ -1,6 +1,3 @@
-"""``scene.weights``：Batch Pure-L2 CCD、活跃日衰减、分档、6 桶尾生存曲线、关系卡片与被提醒段开关。类型在 YAML 加载时查，
-取值在配置层查；不写这一组用默认值；``example.yaml`` 列出每一项。"""
-
 from __future__ import annotations
 
 import dataclasses

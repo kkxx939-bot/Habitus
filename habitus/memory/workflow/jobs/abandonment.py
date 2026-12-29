@@ -49,7 +49,7 @@ class MemoryJobAbandonmentFiles:
             raise
 
     def discard(self, record: MemoryJobAbandonment) -> bool:
-        """这一段的原文已经不在、放弃满原文保留期后删掉这份放弃记录（裁定 111）。"""
+        """这一段的原文已经不在、放弃满原文保留期后删掉这份放弃记录。"""
 
         address = ConversationAddress(record.conversation_id, record.started_on)
         key = memory_job_source_key(address, record.segment_id, record.source_segment_digest)

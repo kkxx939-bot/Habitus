@@ -1,10 +1,4 @@
-"""权重表的存储：``<这一支的根>/weights/<lane>/<截止日>.json``，一代一份（``document`` 的规范 JSON）。
-
-- 文件名的日子是表里的 ``through``（训练用到的最后一天，即换代那天的前一天）。
-- 按代往后写：只许写比盘上最晚一代更晚的一代，或重写最晚那一代；更早的拒绝。原子写，写完读回来逐字节比（``SceneStore``）。
-- 留最晚一代加 ``fallback_generations`` 代，更早的删掉。
-- 读：坏了报这一层自己的错，消息里点出哪条 lane、哪一代；读"最晚一张"时坏的跳过、往前退一代。
-"""
+"""权重表的存储：``<这一支的根>/weights/<lane>/<截止日>.json``，一代一份（``document`` 的规范 JSON）。"""
 
 from __future__ import annotations
 
@@ -47,8 +41,6 @@ class WeightStore(SceneStore):
     def path(self, day: date) -> Path:
         return self.directory / f"{day.isoformat()}{_SUFFIX}"
 
-    # ── 写 ──────────────────────────────────────────────────────────────────
-
     def write(self, table: WeightTable) -> Path:
         if table.lane != self.lane:
             raise WeightStoreError(f"a weight table of lane {table.lane!r} cannot be written to lane {self.lane!r}")
@@ -68,8 +60,6 @@ class WeightStore(SceneStore):
         for day in kept[: max(0, len(kept) - 1 - self.fallback_generations)]:
             self._discard(self.path(day))
         return path
-
-    # ── 读 ──────────────────────────────────────────────────────────────────
 
     def days(self) -> tuple[date, ...]:
         """盘上有哪几代（按日子排）。目录里不是 ``<日子>.json`` 的文件报错。"""

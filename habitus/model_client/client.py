@@ -205,7 +205,7 @@ class ChatClient:
 
     async def health_check_async(self) -> dict[str, object]:
         """只调用 Provider 显式提供的异步探针，保证调用方可真正取消。探针不经过熔断；"等一等可能好"的错按路由的次数与退避
-        再探，一次超时不当成整个用不了（裁定 108 第 2 条）。"""
+        再探，一次超时不当成整个用不了。"""
 
         probe = getattr(self.provider, "health_check_async", None)
         if not callable(probe):
@@ -259,8 +259,6 @@ class ChatClient:
             self._release(probe)
 
     def _admit(self, operation: str, started: float, call: tuple[ChatRequest, ChatCallContext] | None = None) -> bool:
-        """问熔断能不能发；熔断开着就记一笔失败观测、原样抛 ``ModelCircuitOpenError``。返回这次是不是半开时的试探。"""
-
         try:
             return self.breaker.before_call()
         except ModelCircuitOpenError as exc:
@@ -268,8 +266,6 @@ class ChatClient:
             raise
 
     def _settle(self, attempt: int, exc: Exception, *, retry: bool = True) -> tuple[ModelClientError, float | None]:
-        """一次尝试失败：归类；"等一等可能好"且还有次数就返回等多久，否则把这次逻辑调用的失败记进熔断、返回 None。"""
-
         failure = classify_failure(exc)
         if retry and failure.rule is ModelErrorRule.WAIT and attempt < self.config.route.max_retries:
             return failure, self._retry_delay(attempt, failure)
@@ -394,8 +390,6 @@ class ChatClient:
 
 
 class _StreamTally:
-    """一次流式尝试里收到的事件：有没有吐出过事件（吐出过就不能再重试）、最后的用量。"""
-
     def __init__(self) -> None:
         self.emitted = False
         self.usage: TokenUsage | None = None
@@ -416,9 +410,6 @@ class _StreamTally:
 def _call_attributes(
     request: ChatRequest, context: ChatCallContext, response: ModelResponse | None
 ) -> dict[str, str | int | float | bool]:
-    """一次调用的读数，给 trace 的 ``model.call`` 用：触点（结构化输出的名字，没有就看提示词版本）、提示词与答复的字符数，以及
-    结构化校验的第几遍（``StructuredChatClient`` 记在调用侧元数据里）。只有长度与名字，不含内容。"""
-
     format_name = request.response_format.name if request.response_format is not None else None
     attributes: dict[str, str | int | float | bool] = {
         "touch": (format_name or context.prompt_version or "chat")[:128],

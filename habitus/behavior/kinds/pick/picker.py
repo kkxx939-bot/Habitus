@@ -1,32 +1,4 @@
-"""选词：一条记录一次模型调用，答复落成 ``kind_token``（裁定 101）。
-
-| 模型答                  | ``kind_token``                         |
-|-------------------------|----------------------------------------|
-| 词的编号（整数）         | 这个词                                  |
-| ``none``                | 「非事件」（只有会话 lane）             |
-| ``continue`` + 记录编号  | 「续话」（只有会话 lane；原来那条不改） |
-| ``missing``             | 「表外」                                |
-| 重问之后仍不合格         | 「待定」                                |
-
-答复还可以带一个新节点（``new``，裁定 101、102）：代码按 ``grow.settle`` 收它，节点在
-这一刻写进这条 lane 的词表状态，记录挂在最终那个节点上（``kind_token`` 仍是一个编号）。每一条按此刻的词表状态拼提示词，后面的
-记录马上能选到新节点。两条 lane 收节点、生命周期是同一套代码、同一组配置；物理 lane 没有 ``none``、``continue`` 与上文。
-
-答复结构不合格（不是 JSON、字段不对、编号不在表里、标题当词、续的记录不在列表里）由结构化客户端带着错误重问，
-次数是 ``pick_retries``；用尽记「待定」，不硬归。这一份内容被拦、输入超长抛 ``KindModelOutputError``（调用方按错误处理），
-模型整个用不了的原样抛出。
-
-会话 lane 的上文（裁定 132 及 2026-12-23 部分修订）：
-
-- 【最近的记录】每一轮现读（``RecentRecords``，组合根从没落树的判断和树上的事件读，按开口时刻与结束时刻消歧对上行为这边按天
-  过期的小文件里"是哪场对话"和去噪摘录，对不上的不列）；这里只按口径挑：开始早于这一轮、是词或「表外」，这一支最近
-  ``recent_records`` 条加这场对话最近 ``recent_same_conversation`` 条，去重、分两段，且 ``continue`` 仅允许续接「这场对话里的」
-  记录。每一轮选词时经 ``TurnNotes`` 写一行（脱敏完整原话经 ``extract_clean_excerpt`` 截到 ``said_stored_chars`` 个字）；
-  清单展示时已清洗的 ``v2`` 行走纯头尾裁剪 ``head_tail_excerpt``，旧 ``v1`` 行走 ``extract_clean_excerpt``。
-- 【这场对话里之前的几轮】进程里记完整渲染材料（不落盘，裁定 33）；当读口实现 ``EarlierTurns`` 时同时从按天过期的小文件
-  冷读同会话脱敏摘录（旧 ``v1`` 行先经 ``extract_clean_excerpt`` 去噪），按实际时刻与结束时刻过滤、同轮热覆盖冷后取最近
-  ``earlier_turns`` 轮。
-"""
+"""选词：一条记录一次模型调用，答复落成 ``kind_token``。"""
 
 from __future__ import annotations
 
@@ -134,8 +106,6 @@ class TurnNotes(Protocol):
 
 
 class _NoRecords:
-    """没接读口、写口时（物理一支、单测）：没有最近的记录，也不写。"""
-
     def recent(self, at: datetime) -> Sequence[PastRecord]:
         return ()
 
@@ -155,8 +125,6 @@ class _NoRecords:
 
 @dataclass(frozen=True)
 class _Seen:
-    """进程里记着的一轮（给【之前的几轮】）：哪个会话、什么时候、给模型看的材料与可选轮次元数据。"""
-
     conversation: str
     at: datetime
     material: str
@@ -173,8 +141,6 @@ _SLOT: dict[str, Any] = {
 
 
 def _schema(fixed: Sequence[str], *, continues: bool) -> dict[str, Any]:
-    """``continues`` 只有会话 lane 有；``new`` 两条 lane 都有。"""
-
     properties: dict[str, Any] = {"pick": {"anyOf": [{"type": "integer"}, {"type": "string", "enum": list(fixed)}]}}
     if continues:
         properties["continues"] = {"type": ["integer", "null"]}
@@ -198,9 +164,6 @@ def _schema(fixed: Sequence[str], *, continues: bool) -> dict[str, Any]:
 
 
 def _proposals(new: object) -> tuple[Proposal, ...]:
-    """答复里的 ``new``：null，或按顺序的 first、second（只填 second 不合格）。名字、定义要是一行非空文字；长度、层数、
-    重名这些数得出来的由 ``grow.settle`` 查（不过就不建，不重问）。"""
-
     if new is None:
         return ()
     if not isinstance(new, Mapping) or set(new) != {"first", "second"}:
@@ -221,8 +184,6 @@ def _proposals(new: object) -> tuple[Proposal, ...]:
 
 
 def _word_token(vocabulary: Vocabulary, pick: object) -> str:
-    """答复里的词编号（整数）换成这条 lane 的编号；不在表里、不是整数都不合格。"""
-
     if isinstance(pick, bool) or not isinstance(pick, int) or pick <= 0:
         raise ValueError(f"pick 必须是词编号整数或固定选项之一，实际 {pick!r}")
     word_id = ClassId(vocabulary.lane, pick)
@@ -232,10 +193,7 @@ def _word_token(vocabulary: Vocabulary, pick: object) -> str:
 
 
 class WordPicker:
-    """一条 lane 的选词器。``vocabulary`` 是这条 lane 的初始词表（定 lane 用）；``state`` 是词表状态的存储（每一条从它读此刻的
-    词表、把新节点写进去；两条 lane 都给）；``records``、``notes`` 是【最近的记录】的读口与写口（只有会话 lane 给）；
-    ``threads`` 是跨会话线程的存储（只有会话 lane 给，``cross_session_mode`` 不是 ``off`` 才判同），判同经 ``verifier_caller``
-    （不给就用 ``caller``）。"""
+    """一条 lane 的选词器。"""
 
     def __init__(
         self,
@@ -362,9 +320,6 @@ class WordPicker:
         *,
         stage_thread: bool = False,
     ) -> tuple[TurnPickResult, str | None]:
-        """第一段的答复落成结果：「续话」推进所续记录的线程；选成词时先过第二段（``active`` 挂上就答「续话」、不收词），
-        再收词、建线程。返回结果与这一轮所在的线程。"""
-
         cross = self.cross
         if isinstance(answer, TurnPickResult):
             thread = None if cross is None else await cross.advance(facts, answer.thread_id, answer.continued_token)
@@ -384,9 +339,6 @@ class WordPicker:
         return TurnPickResult(token), None if cross is None else await cross.create(facts, token)
 
     async def _settle(self, picked: ClassId, proposals: tuple[Proposal, ...], *, at: datetime) -> ClassId:
-        """把选中的词与新节点收进此刻的词表状态（读、改、写回）；返回记录最终挂的节点。选中的是初始词、又没有新节点时不碰盘。
-        写入要等词表状态的跨进程租约（最多一个租约时长），放到线程里做，不占着事件循环。"""
-
         assert self.state is not None
         final: list[ClassId] = []
 
@@ -432,8 +384,6 @@ class WordPicker:
     async def _ask(
         self, *, system: str, user: str, schema: Mapping[str, Any], validator: Callable[[object], T]
     ) -> T | str:
-        """校验器的结果；重问用尽仍不合格是「待定」。"""
-
         try:
             return await self.caller.call(
                 system=system, user=user, schema=schema, name="behavior_word_pick", validator=validator
@@ -444,8 +394,6 @@ class WordPicker:
             raise
 
     async def _earlier(self, conversation: str, at: datetime, turn_id: str | None) -> list[str]:
-        """这场对话里这一轮之前的几轮：进程里的热轮，加读口实现 ``EarlierTurns`` 时从小文件冷读的。"""
-
         limit = self.config.earlier_turns
         cold: Sequence[PastTurn] = ()
         if limit > 0 and isinstance(self.records, EarlierTurns):
@@ -476,8 +424,6 @@ def _remember(by_conversation: dict[str, deque[_Seen]], seen: _Seen, earlier_tur
 
 
 def _same_turn(first: _Seen | PastTurn, second: _Seen | PastTurn) -> bool:
-    """统一身份匹配：两边都有 ``turn_id`` 时比 ``turn_id``，任一边缺时退回比 ``(conversation, at_utc)``。"""
-
     if first.turn_id is not None and second.turn_id is not None:
         return first.turn_id == second.turn_id
     return first.conversation == second.conversation and first.at.astimezone(UTC) == second.at.astimezone(UTC)
@@ -529,8 +475,6 @@ def _merge_earlier_turns(
     limit: int,
     chars: int,
 ) -> list[str]:
-    """这场对话里这一轮之前的几轮（冷热合并，最多 ``limit`` 轮，每轮截 ``chars`` 字；同轮热覆盖冷）。"""
-
     if limit <= 0:
         return []
     cutoff = at.timestamp()
@@ -559,8 +503,6 @@ def _merge_earlier_turns(
 
 
 def _format_earlier_turn(item: _Seen | PastTurn, chars: int) -> str:
-    """热轮走门控去噪/保真摘录；冷轮已清洗的 ``v2`` 摘录纯头尾裁剪，旧 ``v1`` 摘录先去噪再截。"""
-
     if isinstance(item, _Seen):
         return f"（{item.at:%H:%M}）\n{format_hot_earlier_turn(item.material, chars)}"
     said = head_tail_excerpt(item.said, chars) if item.cleaned else smart_clean_excerpt(item.said, chars)
@@ -572,8 +514,6 @@ def _tail(items: list[T], count: int) -> list[T]:
 
 
 def _said(material: str) -> str:
-    """从渲染材料提取"他说："之后的完整多行指令，到行首匹配助手分节头为止（无完整原话透传时的兜底）。"""
-
     if not material:
         return ""
     lines = material.splitlines()

@@ -1,5 +1,3 @@
-"""本地 HTTP 请求身份与观测边界测试。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -129,8 +127,6 @@ def test_service_generates_a_fresh_identity_and_ignores_the_caller_header() -> N
 
 
 def test_a_request_id_header_set_inside_the_app_is_replaced_by_the_single_server_identity() -> None:
-    """应用内部（例如照抄调用方请求头）写出的 X-Request-ID 必须被剥掉，响应只带一个服务端身份。"""
-
     app = _app()
 
     @app.get("/echo")

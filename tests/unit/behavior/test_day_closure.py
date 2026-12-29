@@ -1,5 +1,3 @@
-"""定稿日规划：没有记录的日子也定稿，偏移沿用之前最近一条记录的。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -18,11 +16,11 @@ def _offsets(days_with_records: dict[date, tuple[timedelta, ...]]):
 
 def test_a_silent_saturday_closes_with_fridays_offset() -> None:
     state = DayClosureState(closed={THU: "x"})
-    horizon = datetime(2026, 10, 17, 16, 1, tzinfo=UTC)  # 周六本地 24:01（+08:00）
+    horizon = datetime(2026, 10, 17, 16, 1, tzinfo=UTC)
     plan = plan_closure(state, {FRI}, horizon=horizon, unsealed_days=frozenset(), offsets_of=_offsets({FRI: (EIGHT,)}))
     assert plan.closed_now == (FRI, SAT)
     assert plan.last_offset == EIGHT
-    assert SUN not in plan.still_open  # 周日还没过完、又没有记录：不记账，下一轮再推
+    assert SUN not in plan.still_open
 
 
 def test_persisted_offset_covers_days_after_the_last_record() -> None:
@@ -61,10 +59,8 @@ def test_without_a_horizon_nothing_closes_and_touched_days_wait() -> None:
 
 
 def test_a_day_with_several_offsets_closes_at_its_latest_local_end() -> None:
-    """同一天有 +08:00 与 +09:00 两种记录：+09:00 的日终早一小时，要等到 +08:00 的日终才定稿。"""
-
     state = DayClosureState(closed={THU: "x"})
-    horizon = datetime(2026, 10, 16, 15, 30, tzinfo=UTC)  # +09:00 的周五已过完，+08:00 的还没有
+    horizon = datetime(2026, 10, 16, 15, 30, tzinfo=UTC)
     plan = plan_closure(
         state,
         {FRI},
@@ -77,11 +73,9 @@ def test_a_day_with_several_offsets_closes_at_its_latest_local_end() -> None:
 
 
 def test_the_runner_closes_a_silent_day_after_a_recorded_one(tmp_path) -> None:
-    """真实 runner：16 日有一条链；18 日凌晨再跑一轮时，没有任何记录的 17 日也定稿。"""
-
     harness = Harness(tmp_path)
     seed_wash(harness, harness.deliver(OBS_A, OBS_B, OBS_C))
     asyncio.run(harness.runner.run_once())
-    harness.now = at(30 * 3600)  # 18 日 01:30 CST，封口视界已过 17 日本地结束
+    harness.now = at(30 * 3600)
     asyncio.run(harness.runner.run_once())
     assert harness.runner.closed_days() == (date(2026, 8, 16), date(2026, 8, 17))

@@ -1,12 +1,4 @@
-"""提取侧与召回侧共用的 L2 卡片只读查询原语。
-
-统一收口：
-- 退休卡片过滤（批量与单卡两种入口，冷热库异常时不误删）；
-- 目录 L1 模板概览安全解析；
-- L2 卡片字面关键词搜索（支持目录/类型限定与有界扫描，命中词数优先、最近更新次之）；
-- 一跳双向关联一致性校验；
-- COLD_2 卡片透明展开包装。
-"""
+"""提取侧与召回侧共用的 L2 卡片只读查询原语。"""
 
 from __future__ import annotations
 
@@ -128,10 +120,7 @@ def search_l2_cards(
     document_filter: Callable[[MemoryDocument], bool] | None = None,
     on_recall_error: Callable[[BaseException], None] | None = None,
 ) -> tuple[L2CardHit, ...]:
-    """在 L2 卡片字段文字与正文里做大小写无关的字面查找。
-
-    命中检索词个数多的在前，同数时最近更新的在前；退休卡片不返回；``max_scan`` 限制最多读盘卡片数。
-    """
+    """在 L2 卡片字段文字与正文里做大小写无关的字面查找。"""
 
     folded = tuple(keyword.casefold() for keyword in keywords if keyword)
     if not folded or limit <= 0:
@@ -202,8 +191,6 @@ def _iter_addresses(
     directory: MemoryDirectory | None,
     kinds: frozenset[MemoryKind],
 ) -> tuple[MemoryAddress, ...]:
-    """跨目录轮询交错枚举 L2 卡片地址，避免在 ``max_scan`` 上限下单个大目录饿死其他类别。"""
-
     groups: list[tuple[MemoryAddress, ...]] = []
     if directory is None and (not kinds or MemoryKind.PROFILE in kinds) and tree.exists(MemoryAddress.profile()):
         groups.append((MemoryAddress.profile(),))
@@ -233,8 +220,6 @@ def _root_kind(directory: MemoryDirectory) -> MemoryKind:
 
 
 def _field_text(document: MemoryDocument) -> str:
-    """业务字段逐个摊平成"字段名: 值"，列表与嵌套值按出现顺序连起来。"""
-
     def flatten(value: object) -> str:
         if isinstance(value, dict):
             return " ".join(flatten(item) for item in value.values())

@@ -1,5 +1,3 @@
-"""退避：base × 2^(attempt − 1)，封顶 cap；与 memory 扫描原有的公式一致。"""
-
 import pytest
 
 from habitus.foundation.lifecycle import BackoffPolicy, DeterministicFailure

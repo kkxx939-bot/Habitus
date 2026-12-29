@@ -1,52 +1,4 @@
-"""换代：一天定稿之后，把"截至昨天的历史"算好（语义树、权重表、提醒表、关系卡片、习惯卡片）。
-
-触发（``ready``）：今天的完成标记还没有，且
-
-- 当地今天不早于最晚完成标记的日子：往西改时区、当地日期回到已换代的日子之前时不换代、不算失败、不退避（那一天的表不能早于
-  盘上最晚一代，做了也写不成），报出 ``rewound``，日期追上后自然消掉；
-- 定稿日从最早一天起连续到昨天（只看"最后定稿日 + 1"会越过还没定稿的日子）；不连续正常只持续一轮归约，
-  一直不连续就是有判断封不了口——``ready`` 把卡住的那一天交给换代那一眼去报健康面；
-- 没有开头早于今天、还没归约的空判断（裁定 121）：没在看的空白先写成判断、再由归约落树，读序列才看得到它（必须边
-  "没在看的空白写进树 → 读那天的记录"）。这一条要扫一遍没归约的判断，只在 ``ready`` 里、前几条都过了以后才查。
-
-换代里没有模型调用：出错重试归模型队列
-（``runtime.model_queue``），模型多慢、调不通都不影响这里写出今天这一代。换代不等队列。
-
-先后（各步一个子 span ``generation.<步>``，挂在 ``generation.run`` 下；每步记它读到的输入是哪一代）：
-
-=====  ==================================================  ==========  ==================================================
- #      步                                                  必须成      没做成时
-=====  ==================================================  ==========  ==================================================
- 1      重读放假数据                                        否          照用上一次读到的日历
- 2      重试收尾（through = 昨天；只丢弃、撤回，不试）      否          下一代再收
- 3      读序列                                              是          这一代不成，下一眼从头
- 4      数在用的词（纯计数、落盘，裁定 101）                否          语义树按盘上已有的在用状态
- 5      语义树（整步持语义树写锁）：同步词表（概念落盘）→    否          同步词表没做成 → 按盘上现有的概念集算复现
-        算复现
- 6      算权重表（截至昨天的全部历史从头训练、整张写盘；     否          盘上最晚的一张照旧；语义树没交出概念集也算没成
-        锁外，概念集用语义树一步交出的那一份）
- 7      提醒表（裁定 128；锁外）：漏掉的日子起到昨天，每天   否          下一代从盘上最晚一份的后一天补起；
-        用截止日早于它的最晚一张表、接上一晚的提醒表算、                语义树没交出概念集也算没成
-        一天一份写盘
- 8      关系卡片（只做记录；锁外）                          否          卡片停在上一次；这一代没有表就不对
- 9      习惯卡片（只做记录，裁定 113；锁外）                否          卡片停在上一次，下一代再对
- 10     完成标记 ``generation/<今天>.json``                  是          —
-=====  ==================================================  ==========  ==================================================
-
-只有必须成的那几步失败才算"今天没有这一代"（不写完成标记，下一眼从头再做：各步本来可重做）；其余失败大声报出（step 的结局、
-健康面）、走退路、接着做（这一步的结局是 ``degraded``，带原因）。同一代不重写：完成标记存在就不再做。
-
-``sealed_day`` 是"已封口的日子的活现在可以做了"的那一天：日期没有回退、连续定稿到昨天时是今天（不看今天的完成标记，也不查没
-归约的空判断）。
-模型队列据它认已封口的日子的欠账（早于这一刻读序列，「未观测」的空白可能还没落树）；完成标记有没有不影响欠账。
-
-锁：换代在这一支归约循环的第 ③ 步里做（``runtime.behavior_loop``），同一支的循环一轮一轮串行；"同一个根同一天只换一次"由
-完成标记加 HTTP 服务的实例锁保证（裁定 121）。语义树一步整步持语义树写锁（``runtime.scene_lock``）：模型队列的落盘等它做完，
-读到的语义树是一份停住的样子；等一个租期还拿不到（另一个进程的队列正写着）是还没准备好，这一代到此为止、下一轮再看，不算
-失败、不退避。换代在做时立一个标志（``generating``），同一进程的模型队列在两项之间看到就先不取下一项。
-
-这里只有"做一代"本身；什么时候做、报告、指标与健康面在 ``runtime.generation_runner``。
-"""
+"""换代：一天定稿之后，把"截至昨天的历史"算好（语义树、权重表、提醒表、关系卡片、习惯卡片）。"""
 
 from __future__ import annotations
 
@@ -133,7 +85,7 @@ class Generation:
     ) -> None:
         _require_wired(behavior_tree, scene, series)
         self.behavior_tree = behavior_tree
-        #: 这一代是哪一支的（span、报告、健康面读；两支各一个 ``Generation``，裁定 42）。
+        #: 这一代是哪一支的（span、报告、健康面读；两支各一个 ``Generation``）。
         self.lane = lane
         #: 常驻的序列读者：按天缓存行为树文档，跨代复用。
         self.series = series if series is not None else SeriesReader(behavior_tree, name="generation")
@@ -151,10 +103,10 @@ class Generation:
         #: 某一天什么时候定的稿（归约的定稿日账：量"从昨天定稿到今天这一代写出"）；截止日之前还没归约的空判断条数（触发的
         #: 第四条与报告都读它）。
         self.closed_at, self.unreduced_gaps = closed_at, unreduced_gaps
-        self.habits = habits  # 这一支的习惯卡片（只做记录，裁定 113）；没接是 None
+        self.habits = habits  # 这一支的习惯卡片（只做记录）；没接是 None
         #: 这一支的权重表、关系卡片（只做记录）；没接是 None。
         self.weights, self.relation_cards = weights, relation_cards
-        self.gate = gate  # 这一支的提醒表（裁定 128）；没接是 None
+        self.gate = gate  # 这一支的提醒表；没接是 None
         self.clock: Callable[[], datetime] = clock if clock is not None else lambda: datetime.now(UTC)
 
     def today(self) -> date:
@@ -175,7 +127,7 @@ class Generation:
         if readiness.day is not None and self.unreduced_gaps is not None:
             held = self.unreduced_gaps(today)
             if held:
-                # 昨天及以前还有空判断没落树：读序列会漏掉它（裁定 121）
+                # 昨天及以前还有空判断没落树：读序列会漏掉它
                 return Readiness(None, f"还有 {held} 条开头早于今天的空判断没归约")
         return readiness
 
@@ -185,8 +137,6 @@ class Generation:
         return self._sealed(self.today()).day
 
     def _sealed(self, today: date) -> Readiness:
-        """触发条件里不看今天完成标记、也不扫没归约的判断的那几条：日期没有回退、连续定稿到昨天。"""
-
         try:
             latest = max(self.marks.days(), default=None)
         except GenerationMarkError:
@@ -208,7 +158,7 @@ class Generation:
         return Readiness(today, "")
 
     def clean_leftovers(self) -> int:
-        """进程起来后第一眼调：上一次中途被杀剩下的重试项撤回、删掉（裁定 96 第 4 条）。"""
+        """进程起来后第一眼调：上一次中途被杀剩下的重试项撤回、删掉。"""
 
         return 0 if self.retry is None else self.retry.clean_leftovers()
 
@@ -258,8 +208,6 @@ class Generation:
     async def _step(
         self, result: GenerationResult, name: str, body: Callable[[dict[str, object]], Awaitable[None]]
     ) -> None:
-        """跑一步：一个子 span、记结局；必须成的那一步没成抛 ``MustFailed``，尽力的那一步没成记 ``degraded``、接着做。"""
-
         report: dict[str, object] = {}
         started_at, started = self.clock(), time.monotonic()
         outcome, reason = DONE, None
@@ -294,8 +242,6 @@ class Generation:
 
 
 def _require_wired(behavior_tree: BehaviorTree, scene: SceneStep, series: SeriesReader | None) -> None:
-    """换代的部件读的是同一棵行为树。"""
-
     if scene.behavior_tree is not behavior_tree:
         raise ValueError("the scene run must read the same behaviour tree")
     if series is not None and series.tree is not behavior_tree:

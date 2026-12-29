@@ -1,5 +1,3 @@
-"""doctor 的出站网络诊断（W18）：常规 ``network`` 检查与 deep 探测里证书 / 代理认证失败的人话提示。"""
-
 from __future__ import annotations
 
 import sys
@@ -49,9 +47,6 @@ def _config(tmp_path: Path, network: dict[str, object] | None = None) -> Habitus
 def _network_check(config: HabitusConfig) -> doctor_module.DoctorCheck:
     report = run_doctor(config, check_port=False)
     return next(check for check in report.checks if check.name == "network")
-
-
-# ---- 常规 network 检查（不连网） ---------------------------------------------------------------------
 
 
 def test_network_check_passes_with_the_effective_defaults(tmp_path: Path) -> None:
@@ -130,9 +125,6 @@ def test_network_failure_blocks_startup_preflight(tmp_path: Path) -> None:
     ca.unlink()
     with pytest.raises(doctor_module.StartupPreflightError, match="network"):
         doctor_module.run_startup_preflight(config)
-
-
-# ---- deep 探测：证书 / 代理认证失败给出怎么配 ------------------------------------------------------------
 
 
 def _deep(

@@ -1,11 +1,4 @@
-"""主体所在地：时区与当地日历。
-
-权重表（换代算、白天判读）要用它取当地日历（``conditions.calendar``），行为侧、换代与白天判按它的时区定本地日界；各处必须是同一个地方，
-所以单独成一组 ``locale``，由组合根按字段分发。
-
-本模块不 import ``zoneinfo`` 以外的任何东西，也不读日历文件：时区名只在这里做"IANA 里有没有
-这个名字"的校验，日历文件的格式与解析属于 ``conditions.calendar_data``。
-"""
+"""主体所在地：时区与当地日历。"""
 
 from __future__ import annotations
 
@@ -18,7 +11,7 @@ from zoneinfo import ZoneInfo, available_timezones
 from habitus.config.loader import construct_config
 
 # 地区码只做形状校验（ISO 3166-1 两位国家码，或带 3166-2 的下一级：US-CA），不内置国家表：
-# 当地日历数据自己知道认哪些地区，配置层替它立一张表只会过期。日历跟着这个人在哪，不跟着服务部署在哪（裁定 59）。
+# 当地日历数据自己知道认哪些地区，配置层替它立一张表只会过期。日历跟着这个人在哪，不跟着服务部署在哪。
 _REGION = re.compile(r"[A-Z]{2}(-[A-Z0-9]{1,3})?")
 
 
@@ -29,14 +22,7 @@ def _known_timezones() -> frozenset[str]:
 
 @dataclass(frozen=True)
 class LocaleConfig:
-    """主体的时区、地区码与当地日历数据目录。
-
-    放假安排是外接组件（裁定 59）：``calendar_path`` 指向一个目录，里面每年一份 ``<年>.json``（照当地官方当年公布的安排录入）。
-    不给就读随包附带的这个地区的那一份（目前有 CN 2025、2026，照国务院办公厅通知，裁定 80；SG 2025、2026，照新加坡
-    人力部公布的公共假期）；哪年没有数据，那一年的日型答不出（未知，不当普通工作日）；周几、几号、月末照常答。
-
-    不写这一组时默认新加坡；``habitus-server init`` 新建配置时检测系统时区、请用户确认后写进来。
-    """
+    """主体的时区、地区码与当地日历数据目录。"""
 
     timezone: str = "Asia/Singapore"
     region: str = "SG"

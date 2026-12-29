@@ -1,10 +1,6 @@
-"""没有系统 IANA 时区库时（Windows 的常态），时区配置只靠 ``tzdata`` 包也必须能加载（W2）。"""
-
 import subprocess
 import sys
 
-# 在子进程里清空 zoneinfo 的系统搜索路径，模拟 Windows：此时 ZoneInfo 只能从 tzdata 包里找时区。
-# 用子进程是为了不污染本进程里 zoneinfo 的路径与缓存。
 _SCRIPT = """
 import zoneinfo
 zoneinfo.reset_tzpath(to=[])

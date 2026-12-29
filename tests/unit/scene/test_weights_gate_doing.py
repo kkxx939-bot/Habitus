@@ -1,7 +1,3 @@
-"""白天判的"他正在做的不挂"（裁定 131）：这个词自己、或它的下级（``parents`` 里有它）在 ``events`` 或 ``active`` 里有一条
-此刻已开始（``started_at <= now``）且最后所见距此刻不超过窗口秒（两头都含，覆盖进行中与刚结束在窗口内；未来开始的不算）；
-统一换成 UTC 按真实经过的秒数比。"""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta, timezone
@@ -37,9 +33,9 @@ def test_the_word_itself_started_inside_the_window_is_being_done() -> None:
 def test_a_long_turn_whose_last_seen_is_inside_the_window_is_still_being_done() -> None:
     long = event(X, "9:00", "10:15")
     assert doing_now([long], X, at("10:20"), WINDOW)
-    assert doing_now([long], X, at("10:00"), WINDOW)  # 进行中
-    assert doing_now([long], X, at("11:00"), WINDOW)  # 距结束正好 45 分钟
-    assert not doing_now([long], X, at("11:01"), WINDOW)  # 距结束 46 分钟：窗口外
+    assert doing_now([long], X, at("10:00"), WINDOW)
+    assert doing_now([long], X, at("11:00"), WINDOW)
+    assert not doing_now([long], X, at("11:01"), WINDOW)
 
 
 def test_a_child_started_inside_the_window_counts() -> None:
@@ -56,17 +52,17 @@ def test_the_parent_being_done_does_not_make_the_child_being_done() -> None:
 
 def test_a_window_of_zero_counts_during_the_span_and_at_its_end_but_not_after() -> None:
     ongoing = event(X, "10:19", "10:20")
-    assert doing_now([ongoing], X, at("10:19"), 0)  # 开始瞬间
-    assert doing_now([ongoing], X, at("10:19") + timedelta(seconds=30), 0)  # 区间内
-    assert doing_now([ongoing], X, at("10:20"), 0)  # 结束瞬间
-    assert not doing_now([ongoing], X, at("10:20") + timedelta(seconds=1), 0)  # 结束后一瞬
+    assert doing_now([ongoing], X, at("10:19"), 0)
+    assert doing_now([ongoing], X, at("10:19") + timedelta(seconds=30), 0)
+    assert doing_now([ongoing], X, at("10:20"), 0)
+    assert not doing_now([ongoing], X, at("10:20") + timedelta(seconds=1), 0)
 
 
 def test_the_edge_of_the_window() -> None:
     now = at("10:45")
-    assert not doing_now([event(X, "9:58", "9:59")], X, now, WINDOW)  # 结束于 46 分钟前：窗口外
-    assert doing_now([event(X, "9:59", "10:00")], X, now, WINDOW)  # 结束于正好 45 分钟前：两头都含
-    assert doing_now([event(X, "10:45", "10:46")], X, now, WINDOW)  # 正好此刻开始（进行中）
+    assert not doing_now([event(X, "9:58", "9:59")], X, now, WINDOW)
+    assert doing_now([event(X, "9:59", "10:00")], X, now, WINDOW)
+    assert doing_now([event(X, "10:45", "10:46")], X, now, WINDOW)
 
 
 def test_a_start_after_now_does_not_count() -> None:
@@ -90,10 +86,10 @@ def test_now_in_another_zone_compares_the_same_moment() -> None:
 
 def test_the_hour_repeated_when_daylight_saving_ends_counts_real_seconds() -> None:
     zone = ZoneInfo("America/New_York")
-    started = datetime(2026, 11, 1, 1, 50, tzinfo=zone)  # 第一次 1:50（UTC−4）
-    ended = started + timedelta(minutes=5)  # 第一次 1:55（UTC−4）
-    now_in = datetime(2026, 11, 1, 1, 10, fold=1, tzinfo=zone)  # 回拨后的 1:10（UTC−5），距结束 15 分钟
-    now_out = datetime(2026, 11, 1, 1, 50, fold=1, tzinfo=zone)  # 回拨后的 1:50（UTC−5），距结束 55 分钟
+    started = datetime(2026, 11, 1, 1, 50, tzinfo=zone)
+    ended = started + timedelta(minutes=5)
+    now_in = datetime(2026, 11, 1, 1, 10, fold=1, tzinfo=zone)
+    now_out = datetime(2026, 11, 1, 1, 50, fold=1, tzinfo=zone)
     late = Event(X, "session", started.date(), started, ended)
     assert doing_now([late], X, now_in, WINDOW)
     assert not doing_now([late], X, now_out, WINDOW)
@@ -112,12 +108,12 @@ def test_active_span_matches_self_and_child_to_parent_and_ignores_future_start()
 
 def test_active_span_across_the_daylight_saving_fall_back_is_ordered_by_real_time() -> None:
     zone = ZoneInfo("America/New_York")
-    first = datetime(2026, 11, 1, 1, 50, tzinfo=zone)  # 第一次 1:50（UTC−4）
-    second = datetime(2026, 11, 1, 1, 10, fold=1, tzinfo=zone)  # 回拨后的 1:10（UTC−5），真实时间晚 20 分钟
+    first = datetime(2026, 11, 1, 1, 50, tzinfo=zone)
+    second = datetime(2026, 11, 1, 1, 10, fold=1, tzinfo=zone)
     forward = ActiveSpan(X, first, second)
     assert doing_now((), X, second.astimezone(UTC) + timedelta(minutes=10), WINDOW, active=[forward])
     with pytest.raises(WeightsError, match="last_seen"):
-        ActiveSpan(X, second, first)  # 钟面上往后、真实时间往前：逆序
+        ActiveSpan(X, second, first)
 
 
 def test_active_span_validates_fields() -> None:

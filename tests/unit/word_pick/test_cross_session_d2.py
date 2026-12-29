@@ -1,20 +1,3 @@
-"""阶段 2（D2-v2）：两段解耦跨会话活跃任务线程（``off | shadow | active``，默认 ``shadow``；裁定 132 修订 ④）。
-
-覆盖 5 大类核心契约与 Codex-41 三条重点验收链：
-1. 配置默认值（``shadow`` / ``120``）、合法值与 YAML 裸 ``off`` 拒绝；
-2. 5/6 宿主服务端 ``cwd`` 提取、``canonicalize_workspace``（含 git 根/worktree/``$HOME/.git`` 防护）及
-   **验收链 1**：跨天增量继承遇显式泛目录 ``null`` 立即阻断继承、且 ``Runtime.append_protocol_conversation``
-   通过 ``on_start`` 同步落盘（拒收不落盘）；
-3. ``shadow`` 模式完整隔离（不改 ``kind_token`` / ``continued_token`` / 树，在 ``recorder.record()`` 之后执行，
-   Stage 2 失败或熔断绝不影响判断落盘也不污染生产 ``ChatClient.breaker``）与 ``"off"`` 模式完全跳过；
-4. ``active`` 模式端到端链路（命中跳过 ``_settle()`` 不刷 ``last_picked`` 不误建新节点、触发 ``turn_recorded``
-   ``continued_token``、**验收链 3**：创始轮早于全局最近 8 条 + ``completed_at == turn2.at`` 同秒可见与合法续接、
-   非首轮换任务立新锚、异词 Gate C 零调用与 ``same_ws_other_word_count``、跨日/超窗/泛目录/在途/已删词归并）；
-5. 崩溃/重试/并发/重启一致性（**验收链 2**：首轮 ``active`` 挂载后 ``recorder.record()`` 失败丢弃暂存且后续轮无
-   幽灵绑定；判断落盘后中断再 ``resume()`` 幂等提交；``active`` 消费者同会话串行且 ``SKIP_NO_TURNS`` 不破序；
-   重启恢复线程与绑定、重放不重复加 ``turn_count``、晚到旧轮不倒拨 ``last_completed_at``、未落盘创始轮不进 Gate C）。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -158,9 +141,6 @@ def _occurrences(site: Site, day: date) -> list[dict[str, Any]]:
     ]
 
 
-# ── 1. 配置与 YAML 校验 ────────────────────────────────────────────────────────
-
-
 def test_1_config_defaults_valid_values_and_yaml_bare_off_rejected(tmp_path: Path) -> None:
     defaults = BehaviorKindConfig()
     assert defaults.cross_session_mode == "shadow"
@@ -178,11 +158,9 @@ def test_1_config_defaults_valid_values_and_yaml_bare_off_rejected(tmp_path: Pat
         with pytest.raises(ValueError, match="cross_session_window_minutes"):
             BehaviorKindConfig(cross_session_window_minutes=bad_window)
 
-    # BehaviorConfig 直接构造时布尔 False 也被 require_override_types 拒绝
     with pytest.raises(ValueError, match="kinds_cross_session_mode must be text"):
         BehaviorConfig(primary_subject="家庭成员A", kinds_cross_session_mode=False)  # type: ignore[arg-type]
 
-    # 真实 YAML：裸写 off 被 YAML 1.1 SafeLoader 读成布尔 False，必须在加载边界报类型错；加引号 "off" 合法
     base = example_mapping(tmp_path)
     base["behavior"] = {"primary_subject": "家庭成员A"}
     bare_yaml = tmp_path / "bare_off.yaml"
@@ -204,13 +182,9 @@ def test_1_config_defaults_valid_values_and_yaml_bare_off_rejected(tmp_path: Pat
     assert loaded.behavior.kinds_cross_session_mode == "off"
     assert behavior_domain_configs(loaded.behavior).kinds.cross_session_mode == "off"
 
-    # 非法字符串模式在组合根领域校验报配置键
     bad_cfg = config(tmp_path / "bad", behavior={"kinds_cross_session_mode": "bogus"})
     with pytest.raises(ConfigError, match="config.behavior.kinds_cross_session_mode"):
         behavior_domain_configs(bad_cfg.behavior)
-
-
-# ── 2. 5/6 宿主 cwd 提取 + 规范路径/仓库根 + 泛目录门 + 验收链 1 ────────────────
 
 
 def test_2a_extract_batch_workspaces_for_all_six_hosts() -> None:
@@ -221,7 +195,6 @@ def test_2a_extract_batch_workspaces_for_all_six_hosts() -> None:
         ctx = ConversationAdapterContext(conversation_id=conv, start_sequence=start_sequence, occurred_at=now)
         return registry.adapt(protocol, payload, ctx).batch
 
-    # 1) codex_rollout: session_meta + 无 cwd 的 turn_context（不冲掉已有 cwd）+ 切换 cwd + 忽略宿主上下文
     codex_payload = {
         "records": [
             {"type": "session_meta", "payload": {"cwd": "/work/repo-a"}},
@@ -266,7 +239,6 @@ def test_2a_extract_batch_workspaces_for_all_six_hosts() -> None:
     assert codex_ws.session_explicit is True
     assert codex_ws.prompt_cwds == ((10, "/work/repo-a", True), (12, "/work/repo-b", True))
 
-    # 2) claude_code: record.cwd + 过滤 sidechain/isMeta
     claude_payload = {
         "records": [
             {
@@ -308,7 +280,6 @@ def test_2a_extract_batch_workspaces_for_all_six_hosts() -> None:
     claude_ws = extract_batch_workspaces("claude_code", claude_payload, claude_batch)
     assert claude_ws.prompt_cwds == ((4, "/work/claude-a", True), (6, "/work/claude-b", True))
 
-    # 2b) claude_code 回归：含纯空白 text 块的用户记录不产生 PROMPT，绝不导致多仓逐句工作区错位
     claude_blank_payload = {
         "records": [
             {
@@ -344,7 +315,6 @@ def test_2a_extract_batch_workspaces_for_all_six_hosts() -> None:
     claude_blank_ws = extract_batch_workspaces("claude_code", claude_blank_payload, claude_blank_batch)
     assert claude_blank_ws.prompt_cwds == ((10, "/work/claude-a", True), (12, "/work/claude-b", True))
 
-    # 2c) claude_code 回归（Codex P0-1）：type 带空白（" text "）时与适配器 _clean_text 口径严格一致，绝不把 A 仓消息错归 B 仓
     claude_padded_type_payload = {
         "records": [
             {
@@ -367,7 +337,6 @@ def test_2a_extract_batch_workspaces_for_all_six_hosts() -> None:
     claude_padded_ws = extract_batch_workspaces("claude_code", claude_padded_type_payload, claude_padded_batch)
     assert claude_padded_ws.prompt_cwds == ((10, "/work/claude-a", True), (11, "/work/claude-b", True))
 
-    # 3) opencode: 优先 info.path.root，缺省回退紧邻助手消息的 info.path.cwd
     oc_payload = {
         "records": [
             {
@@ -392,7 +361,6 @@ def test_2a_extract_batch_workspaces_for_all_six_hosts() -> None:
     oc_ws = extract_batch_workspaces("opencode", oc_payload, oc_batch)
     assert oc_ws.prompt_cwds == ((0, "/work/oc-root", True), (2, "/work/oc-second", True))
 
-    # 4) zcode: 剔除 hook additional context 后对齐
     zcode_payload = {
         "records": [
             {
@@ -412,7 +380,6 @@ def test_2a_extract_batch_workspaces_for_all_six_hosts() -> None:
     zcode_ws = extract_batch_workspaces("zcode", zcode_payload, zcode_batch)
     assert zcode_ws.prompt_cwds == ((0, "/work/z-repo", True),)
 
-    # 5) pi: 首批带 type == "session" cwd，后续批无头返回空（由 WorkspaceLog 跨批继承）
     pi_first = {
         "records": [
             {"type": "session", "id": "s-pi", "cwd": "/work/pi-repo"},
@@ -442,7 +409,6 @@ def test_2a_extract_batch_workspaces_for_all_six_hosts() -> None:
     pi_second_batch = adapt("pi", pi_second, start_sequence=2)
     assert extract_batch_workspaces("pi", pi_second, pi_second_batch).empty is True
 
-    # 6) dsh: 默认无 cwd 关 Gate B；若带 session 头则提取
     dsh_no_cwd = {
         "records": [
             {"type": "user/message", "time": 1776042000000, "data": {"source": {"kind": "user"}, "content": "你好"}},
@@ -461,7 +427,6 @@ def test_2b_canonicalize_workspace_generics_git_root_worktree_and_home_git(tmp_p
     home = tmp_path / "home"
     home.mkdir()
 
-    # 拒绝非法、相对路径、泛名与系统/家目录泛路径
     for rejected in (
         None,
         "",
@@ -488,7 +453,6 @@ def test_2b_canonicalize_workspace_generics_git_root_worktree_and_home_git(tmp_p
     ):
         assert canonicalize_workspace(rejected, home=home) is None, f"expected None for {rejected!r}"
 
-    # git 仓库子目录 / 软链 / 未建子目录均归并到仓库根
     repo = home / "projects" / "app"
     (repo / ".git").mkdir(parents=True)
     sub = repo / "src" / "api"
@@ -502,7 +466,6 @@ def test_2b_canonicalize_workspace_generics_git_root_worktree_and_home_git(tmp_p
     assert canonicalize_workspace(str(link), home=home) == expected_repo
     assert canonicalize_workspace(str(repo / "missing" / "deep"), home=home) == expected_repo
 
-    # git worktree（.git 是文件）保留各自 worktree 根，不合并到主仓
     worktree = home / "projects" / "app-wt"
     (worktree / "pkg").mkdir(parents=True)
     (worktree / ".git").write_text(f"gitdir: {repo / '.git' / 'worktrees' / 'app-wt'}\n", encoding="utf-8")
@@ -510,7 +473,6 @@ def test_2b_canonicalize_workspace_generics_git_root_worktree_and_home_git(tmp_p
     assert canonicalize_workspace(str(worktree / "pkg"), home=home) == expected_wt
     assert expected_wt != expected_repo
 
-    # $HOME/.git 存在时绝不把普通项目目录误归并成家目录（也不因停在家目录而返回 None）
     (home / ".git").mkdir()
     plain = home / "notes" / "sub"
     plain.mkdir(parents=True)
@@ -520,14 +482,11 @@ def test_2b_canonicalize_workspace_generics_git_root_worktree_and_home_git(tmp_p
 def test_2c_codex41_chain1_cross_day_inheritance_explicit_generic_blocks_and_runtime_on_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Codex-41 验收链 1：跨天增量继承 + 显式切入泛目录 null 阻断继承 + Runtime on_start 同步落盘（拒收不落盘）。"""
-
     home = tmp_path / "home"
     repo = home / "work" / "habitus"
     (repo / ".git").mkdir(parents=True)
     expected_repo = repo.resolve().as_posix()
 
-    # 1) WorkspaceLog 跨天继承与显式泛目录阻断
     log = WorkspaceLog(tmp_path / "session", zone=CST, recent_days=2, home=home)
     registry = ConversationAdapterRegistry.with_builtins()
 
@@ -554,7 +513,6 @@ def test_2c_codex41_chain1_cross_day_inheritance_explicit_generic_blocks_and_run
         )
         return env, extract_batch_workspaces(proto, payload, batch)
 
-    # Day 1 23:50: Pi 首批带 cwd=repo
     p1 = {
         "records": [
             {"type": "session", "id": "pi-1", "cwd": str(repo)},
@@ -570,10 +528,8 @@ def test_2c_codex41_chain1_cross_day_inheritance_explicit_generic_blocks_and_run
     log.stage(staging_key(env1.conversation_id, env1.batch), ws1)
     log.commit_on_start(env1)
 
-    # Day 2 00:10（跨午夜！）: Pi 续批无 cwd → 继承 Day 1 的 repo
     assert log.resolve_for_turn("pi-long", start_sequence=2, at=at(D13, 0, 10)) == expected_repo
 
-    # Day 2 00:20: 同会话显式切入泛目录 /tmp → explicit=True, workspace=None 阻断后续继承！
     p3 = {
         "records": [
             {"type": "turn_context", "payload": {"cwd": "/tmp"}},
@@ -596,12 +552,9 @@ def test_2c_codex41_chain1_cross_day_inheritance_explicit_generic_blocks_and_run
 
     assert log.resolve_for_turn("pi-long", start_sequence=4, at=at(D13, 0, 20)) is None
     assert log.resolve_for_turn("pi-long", start_sequence=6, at=at(D13, 0, 25)) is None
-    # 回放更早的序号 2 仍看到当时的 repo
     assert log.resolve_for_turn("pi-long", start_sequence=2, at=at(D13, 0, 25)) == expected_repo
-    # 超过保留窗口（8 天后）返回 None（关闭 Gate B）
     assert log.resolve_for_turn("pi-long", start_sequence=2, at=at(date(2026, 4, 21), 9)) is None
 
-    # 2) Runtime.append_protocol_conversation 完整接通 on_start 同步落盘；源写入拒收时不落盘且清理暂存
     router = Router()
     router.picks.extend([Word("s-k0002"), Word("s-k0002")])
     runtime, _ = runtime_of(config(tmp_path / "rt", scene=False), router)
@@ -610,7 +563,6 @@ def test_2c_codex41_chain1_cross_day_inheritance_explicit_generic_blocks_and_run
         assert consumer.workspaces is not None
         consumer.workspaces.home = home
 
-        # 模拟 sources.put 拒收/抛错：绝不落盘、且 staged 表清空
         orig_put = runtime.components.conversation.sources.put
 
         def fail_put(_env: Any) -> Any:
@@ -630,7 +582,6 @@ def test_2c_codex41_chain1_cross_day_inheritance_explicit_generic_blocks_and_run
         assert not consumer.workspaces.path(D12).exists()
         assert len(consumer.workspaces._staged) == 0
 
-        # 恢复 sources.put：Day 1 首批通过 on_start 落盘；Day 2 续批无 cwd 经 WorkspaceLog 继承 repo 并喂给 SessionTurn
         monkeypatch.setattr(runtime.components.conversation.sources, "put", orig_put)
         seen_by_seq: dict[int, str | None] = {}
         orig_consume = runtime.components.behavior.session_lane.consume
@@ -683,8 +634,6 @@ def test_2c_codex41_chain1_cross_day_inheritance_explicit_generic_blocks_and_run
 
 
 def test_2d_workspace_log_revokes_409_sequence_conflict_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """P2 修复验证：HTTP 409 序号冲突被主链拒收的批次撤销其 WorkspaceLog 写入，不污染后续无 cwd 批次的继承。"""
-
     home = tmp_path / "home"
     repo = home / "work" / "habitus"
     (repo / ".git").mkdir(parents=True)
@@ -763,7 +712,6 @@ def test_2d_workspace_log_revokes_409_sequence_conflict_batch(tmp_path: Path, mo
                 occurred_at=at(D13, 9, 0),
                 delivery_id=_sha("409-b1"),
             )
-            # 越号 start_sequence=5 + 新 delivery_id，携带泛目录 /tmp 触发主链序号冲突（409）拒收
             with pytest.raises(ConversationJournalError):
                 await runtime.append_protocol_conversation(
                     ConversationAddress("conv-409", D13),
@@ -780,7 +728,6 @@ def test_2d_workspace_log_revokes_409_sequence_conflict_batch(tmp_path: Path, mo
                 if line.strip()
             ]
             assert any(row["schema"] == WORKSPACE_REVOKE_SCHEMA for row in raw_rows)
-            # 冲突批次已被墓碑撤销：即使在 start_sequence=6（>= 冲突序号 5）处解析，也绝不被 /tmp 阻断继承！
             assert consumer.workspaces.resolve_for_turn("conv-409", start_sequence=6, at=at(D13, 9, 5)) == expected_repo
             await runtime.append_protocol_conversation(
                 ConversationAddress("conv-409", D13),
@@ -796,7 +743,6 @@ def test_2d_workspace_log_revokes_409_sequence_conflict_batch(tmp_path: Path, mo
         assert seen_by_seq[0] == expected_repo
         assert seen_by_seq[2] == expected_repo
 
-        # 同 source_id 被墓碑撤销后，若后续补齐缺口并用同一 source_id 重新成功写入新行，按时间顺序重放应恢复生效
         repo_b = home / "work" / "habitus-b"
         (repo_b / ".git").mkdir(parents=True)
         expected_repo_b = repo_b.resolve().as_posix()
@@ -849,7 +795,6 @@ def test_2d_workspace_log_revokes_409_sequence_conflict_batch(tmp_path: Path, mo
         assert log_direct.resolve_for_turn("conv-rep", start_sequence=0, at=at(D13, 10, 5)) == expected_repo_b
         log_direct.revoke(env_b.source_id, at(D13, 10, 0))
         assert log_direct.resolve_for_turn("conv-rep", start_sequence=0, at=at(D13, 10, 5)) is None
-        # 同一 source_id 再次成功写入：按文件顺序排在墓碑之后，恢复可见！
         log_direct.stage(staging_key(env_b.conversation_id, env_b.batch), ws_b)
         log_direct.commit_on_start(env_b)
         assert log_direct.resolve_for_turn("conv-rep", start_sequence=0, at=at(D13, 10, 5)) == expected_repo_b
@@ -858,8 +803,6 @@ def test_2d_workspace_log_revokes_409_sequence_conflict_batch(tmp_path: Path, mo
 
 
 def test_2e_canonicalize_workspace_normalizes_case_insensitive_aliases(tmp_path: Path) -> None:
-    """P3 修复验证：大小写不敏感卷上（macOS APFS 等）家目录别名被泛目录门拦下、同仓库大小写变体归一成同一键。"""
-
     home = tmp_path / "CaseHome"
     downloads = home / "Downloads"
     repo = home / "Projects" / "HabitusApp"
@@ -868,7 +811,6 @@ def test_2e_canonicalize_workspace_normalizes_case_insensitive_aliases(tmp_path:
     (repo / ".git").mkdir(parents=True)
     sub.mkdir(parents=True)
 
-    # 仅在当前文件系统为大小写不敏感时存在大小写别名（macOS 默认 APFS 为大小写不敏感）
     home_alias = Path(str(home).lower())
     if not home_alias.exists():
         pytest.skip("current filesystem is case-sensitive")
@@ -880,23 +822,17 @@ def test_2e_canonicalize_workspace_normalizes_case_insensitive_aliases(tmp_path:
     assert canonicalize_workspace(str(repo).lower(), home=home) == expected_repo
     assert canonicalize_workspace(str(sub).lower(), home=home) == expected_repo
     assert canonicalize_workspace(str(repo / "MissingSub").lower(), home=home) == expected_repo
-    # 跨平台回退 _walk_real_case 同样把大小写变体归一到真实目录名
     assert _walk_real_case(Path(str(sub).lower()).resolve(strict=False)) == sub.resolve()
 
-    # POSIX 无写端 FIFO：_canonical_existing 携带 O_DIRECTORY | O_NONBLOCK 立即失败回退，绝不阻塞
     if hasattr(os, "mkfifo"):
         fifo = home / "Projects" / "hanging.fifo"
         os.mkfifo(fifo)
         assert canonicalize_workspace(str(fifo), home=home) == fifo.resolve().as_posix()
 
 
-# ── 3. shadow 模式完整隔离 + "off" 模式完全跳过 ────────────────────────────────
-
-
 def test_3a_shadow_mode_runs_after_record_preserves_results_and_isolates_breaker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 默认配置即为 shadow；调低熔断阈值便于触发 Stage 2 熔断验证隔离
     def lower_breaker(raw: dict[str, Any]) -> None:
         raw.setdefault("models", {}).setdefault("call_failures", {})["breaker_failure_threshold"] = 2
 
@@ -912,13 +848,11 @@ def test_3a_shadow_mode_runs_after_record_preserves_results_and_isolates_breaker
         assert verifier_client.config.route.max_retries == 0
 
         ws = str(tmp_path / "repo")
-        # 线程 1：同工作区同词（写周报）；线程 2：同工作区异词（写方案）
         t_a1, _ = _record(
             site, "conv-a", at(D13, 9, 0), "帮我写本周项目周报", Word("s-k0002"), workspace=ws, reduce=True
         )
         _record(site, "conv-other", at(D13, 9, 5), "起草架构改造方案", Word("s-k0004"), workspace=ws, reduce=True)
 
-        # 记录调用顺序：验证 Stage 2 判同发生在 recorder.record() 与 turn_recorded（白天判）之后
         events: list[str] = []
         orig_record = site.session.fusion.recorder.record
 
@@ -952,7 +886,6 @@ def test_3a_shadow_mode_runs_after_record_preserves_results_and_isolates_breaker
             reduce=True,
         )
         assert events == ["recorded", "turn_recorded", "verified"]
-        # shadow 不改 kind_token / continued_token / 树
         assert out_b1.disposition is TurnDisposition.RECORDED
         assert out_b1.kind_token == "s-k0002"
         assert out_b1.continued_token is None
@@ -968,13 +901,11 @@ def test_3a_shadow_mode_runs_after_record_preserves_results_and_isolates_breaker
         assert attached[0]["same_ws_other_word_count"] == 1
         assert attached[0]["reason"] == "同一份本周周报"
 
-        # shadow 不绑定后续轮：conv-b 第 2 轮「这场对话里的」看不到 conv-a 的创始轮
         _record(site, "conv-b", at(D13, 9, 40), "再润色一下周报措辞", Word("s-k0002"), workspace=ws)
         mine = _mine_section(site.router.texts("pick")[-1])
         assert any("接着补完本周周报的风险节" in line for line in mine)
         assert not any("帮我写本周项目周报" in line for line in mine)
 
-        # Stage 2 连续异常并打爆独立熔断器：绝不失败该轮，也不污染生产 ChatClient.breaker
         for idx, minute in enumerate((45, 50, 55), start=1):
             _, out_err = _record(
                 site,
@@ -990,14 +921,12 @@ def test_3a_shadow_mode_runs_after_record_preserves_results_and_isolates_breaker
 
         err_audits = [row for row in _audit_rows(site, D13) if row["conversation"].startswith("conv-err-")]
         assert len(err_audits) == 3 and all(row["outcome"] == "error" and row["applied"] is False for row in err_audits)
-        # 独立熔断器已熔断，但生产 ChatClient.breaker 保持健康且后续正常选词畅通
         assert verifier_client.breaker.snapshot().state.value == "open"
         assert prod_client.breaker.snapshot().state.value == "closed"
         assert prod_client.breaker.snapshot().consecutive_failures == 0
         _, out_ok = _record(site, "conv-healthy", at(D13, 10, 5), "写一篇新总结", Word("s-k0003"), workspace=ws)
         assert out_ok.disposition is TurnDisposition.RECORDED and out_ok.kind_token == "s-k0003"
 
-        # shadow 模式下 stage_mutation 抛 OSError 绝不中断主链路，判断与 turn_recorded 照常完成
         assert picker.cross is not None
         monkeypatch.setattr(
             picker.cross.threads,
@@ -1034,12 +963,7 @@ def test_3b_off_mode_skips_workspaces_threads_and_verifier_completely(tmp_path: 
         site.close()
 
 
-# ── 4. active 模式端到端链路 + 验收链 3 ────────────────────────────────────────
-
-
 def test_4a_active_skips_settle_notifies_daytime_and_codex41_chain3_same_second_beyond_8(tmp_path: Path) -> None:
-    """active 跳过 _settle() + 触发 turn_recorded(continued_token) + Codex-41 验收链 3（早于全局 8 条 + 同秒可见）。"""
-
     site = Site(tmp_path, scene=False, behavior={"kinds_cross_session_mode": "active"})
     try:
         recorded_events: list[tuple[str, str, str | None]] = []
@@ -1063,7 +987,6 @@ def test_4a_active_skips_settle_notifies_daytime_and_codex41_chain3_same_second_
         ws = str(tmp_path / "repo-pay")
         other_ws = str(tmp_path / "repo-other")
 
-        # Part A: 验证命中 attach 时跳过 _settle()（不更新已有自长词 last_picked，也不误建新提案节点）
         grow_first = Raw(
             json.dumps(
                 {
@@ -1081,7 +1004,6 @@ def test_4a_active_skips_settle_notifies_daytime_and_codex41_chain3_same_second_
         before_last_picked = before_vocab.get(grown_id).last_picked
         assert before_last_picked == at(D13, 8, 0)
 
-        # 新会话 Stage 1 选同一个自长词并附带一个新子提案「写细则」；Stage 2 命中挂载 → 跳过 _settle()！
         grow_attach = Raw(
             json.dumps(
                 {
@@ -1105,8 +1027,8 @@ def test_4a_active_skips_settle_notifies_daytime_and_codex41_chain3_same_second_
         assert out_attach.continued_token == str(grown_id)
         assert recorded_events[-1] == ("conv-grow-b", "s-续话", str(grown_id))
         after_vocab = site.session.kind_store.read()
-        assert after_vocab.get(grown_id).last_picked == before_last_picked  # 未刷 last_picked
-        assert all(word.name != "写细则" for word in after_vocab.words)  # 未误建新节点
+        assert after_vocab.get(grown_id).last_picked == before_last_picked
+        assert all(word.name != "写细则" for word in after_vocab.words)
         assert any(
             row["conversation"] == "conv-grow-b"
             and row["outcome"] == "attached"
@@ -1115,11 +1037,9 @@ def test_4a_active_skips_settle_notifies_daytime_and_codex41_chain3_same_second_
             for row in _audit_rows(site, D13)
         )
 
-        # Part B: Codex-41 验收链 3（创始轮 T 早于全局最近 8 条 + 1021.completed_at == 1022.at 同秒可见 + 合法续接）
         t_founder, _ = _record(
             site, "conv-origin", at(D13, 9, 0), "修支付接口超时问题", Word("s-k0004"), workspace=ws, duration_minutes=5
         )
-        # 穿插 9 场别的会话，把创始轮 T 完全挤出全局最近 8 条
         for idx in range(1, 10):
             _record(
                 site,
@@ -1130,7 +1050,6 @@ def test_4a_active_skips_settle_notifies_daytime_and_codex41_chain3_same_second_
                 workspace=other_ws,
             )
 
-        # 新会话 conv-new 首轮（1021）：10:00–10:05，挂载到创始轮 T
         t_1021, out_1021 = _record(
             site,
             "conv-new",
@@ -1145,7 +1064,6 @@ def test_4a_active_skips_settle_notifies_daytime_and_codex41_chain3_same_second_
         assert out_1021.kind_token == "s-续话"
         assert out_1021.continued_token == "s-k0004"
 
-        # 同会话第 2 轮（1022）：at == 10:05（与 1021.completed_at 同秒！）
         _, out_1022 = _record(
             site,
             "conv-new",
@@ -1160,11 +1078,9 @@ def test_4a_active_skips_settle_notifies_daytime_and_codex41_chain3_same_second_
         pick_1022 = site.router.texts("pick")[-1]
         mine_1022 = _mine_section(pick_1022)
         assert len(mine_1022) == 1
-        # 创始轮 T 不但没被全局 8 条挤掉，而且保留不可变 founding_at（09:00）
         assert "04-13 09:00" in mine_1022[0] and "修支付接口超时问题" in mine_1022[0]
-        assert len(record_lines(pick_1022)) == 9  # 1 条绑定创始轮 + 8 条全局最近
+        assert len(record_lines(pick_1022)) == 9
 
-        # 同会话第 3 轮换新任务：非首轮（Gate A 不调判同器），正常立新锚
         verify_before = site.router.count("verify")
         t_1023, out_1023 = _record(
             site, "conv-new", at(D13, 10, 10), "改做别的，帮我写本周周报", Word("s-k0002"), workspace=ws
@@ -1175,7 +1091,6 @@ def test_4a_active_skips_settle_notifies_daytime_and_codex41_chain3_same_second_
             row["kind"] == "create" and row["turn_id"] == t_1023.key and row["word_token"] == "s-k0002"
             for row in _thread_rows(site, D13)
         )
-        # 确认原始线程创始字段未变且 turn_count 已推进到 3（create + attach + advance）
         store = D2ThreadStore(site.session.observations.root, zone=CST, recent_days=2)
         origin_thread = store.threads(at(D13, 10, 20))[thread_id_for(t_founder.key)]
         assert origin_thread.founding_at == at(D13, 9, 0)
@@ -1191,42 +1106,34 @@ def test_4b_active_gates_block_other_word_generic_window_cross_day_in_flight_and
     site = Site(tmp_path, scene=False, behavior={"kinds_cross_session_mode": "active"})
     try:
         ws = str(tmp_path / "repo")
-        # 两个同工作区候选线程：写周报（09:00–09:05）、写方案（09:02–09:06）
         _record(site, "conv-w1", at(D13, 9, 0), "写本周周报", Word("s-k0002"), workspace=ws, duration_minutes=5)
         _record(site, "conv-w2", at(D13, 9, 2), "写新方案", Word("s-k0004"), workspace=ws, duration_minutes=4)
-        # 在途线程：10:00–10:20（写总结）
         _record(site, "conv-inflight", at(D13, 10, 0), "写季度总结", Word("s-k0003"), workspace=ws, duration_minutes=20)
         verify_base = site.router.count("verify")
 
-        # 1) 异词 Gate C 零调用 + same_ws_other_word_count 准确审计（09:30 时只有 w1、w2 已结束）
         _record(site, "conv-other-word", at(D13, 9, 30), "写调研报告", Word("s-k0005"), workspace=ws)
         assert site.router.count("verify") == verify_base
         row_other = [r for r in _audit_rows(site, D13) if r["conversation"] == "conv-other-word"][-1]
         assert row_other["outcome"] == "gate_no_same_word_candidate"
         assert row_other["same_ws_other_word_count"] == 2
 
-        # 2) 泛目录 / 无 workspace：Gate B 零调用
         _record(site, "conv-no-ws", at(D13, 9, 35), "写周报没工作区", Word("s-k0002"), workspace=None)
         assert site.router.count("verify") == verify_base
         row_nows = [r for r in _audit_rows(site, D13) if r["conversation"] == "conv-no-ws"][-1]
         assert row_nows["outcome"] == "gate_no_workspace"
 
-        # 3) 在途未完成（10:15 < 10:20 与 10:20 == 10:20）均被 Gate C 拦截（先测 10:20 同秒，避免 10:15 新建线程干扰）
         _record(site, "conv-same-sec", at(D13, 10, 20), "同秒总结", Word("s-k0003"), workspace=ws)
         _record(site, "conv-during", at(D13, 10, 15), "另一场总结", Word("s-k0003"), workspace=ws)
         assert site.router.count("verify") == verify_base
 
-        # 4) 超 120 分钟窗（09:05 + 121m = 11:06）被 Gate C 拦截
         _record(site, "conv-expired", at(D13, 11, 6), "超时周报", Word("s-k0002"), workspace=ws)
         assert site.router.count("verify") == verify_base
 
-        # 5) 跨日（即使仅隔 35 分钟：04-13 23:35 -> 04-14 00:10）被同日门拦截
         _record(site, "conv-night", at(D13, 23, 30), "深夜写周报", Word("s-k0002"), workspace=ws, duration_minutes=5)
         verify_before_cross_day = site.router.count("verify")
         _record(site, "conv-nextday", at(D14, 0, 10), "凌晨继续写周报", Word("s-k0002"), workspace=ws)
         assert site.router.count("verify") == verify_before_cross_day
 
-        # 6) 判同器拒绝与判同器异常均降级走 _settle()，保住 Stage 1 合法词
         _, out_rej = _record(
             site,
             "conv-rej",
@@ -1253,7 +1160,6 @@ def test_4b_active_gates_block_other_word_generic_window_cross_day_in_flight_and
         row_err = [r for r in _audit_rows(site, D13) if r["conversation"] == "conv-verr"][-1]
         assert row_err["outcome"] == "error" and row_err["applied"] is False
 
-        # 7) 已删自长词经 resolve_token 归并上级后仍能匹配同词候选
         grow_child = Raw(
             json.dumps(
                 {
@@ -1295,15 +1201,12 @@ def test_4b_active_gates_block_other_word_generic_window_cross_day_in_flight_and
 def test_4c_active_excludes_thread_with_in_flight_advance_and_degrades_on_stage_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P2 修复验证：创始轮已结束但有在途推进（09:10–09:30）时，09:20 新会话整条线程被 Gate C 排除；active 暂存失败降级保词。"""
-
     site = Site(tmp_path, scene=False, behavior={"kinds_cross_session_mode": "active"})
     try:
         ws = str(tmp_path / "repo")
         t1, _ = _record(
             site, "conv-a", at(D13, 9, 0), "排查队列积压", Word("s-k0002"), workspace=ws, duration_minutes=5
         )
-        # 同会话第 2 轮推进：09:10–09:30（持续 20 分钟）
         _record(
             site,
             "conv-a",
@@ -1314,13 +1217,11 @@ def test_4c_active_excludes_thread_with_in_flight_advance_and_degrades_on_stage_
             duration_minutes=20,
         )
 
-        # 09:20 处于 09:10–09:30 推进在途区间：整条线程必须从 Gate C 排除，零判同调用
         verify_before = site.router.count("verify")
         _, out_during = _record(site, "conv-mid", at(D13, 9, 20), "另一场排查队列", Word("s-k0002"), workspace=ws)
         assert site.router.count("verify") == verify_before
         assert out_during.kind_token == "s-k0002"
 
-        # 09:35（推进 09:30 已结束）：线程 t1 重新进入 Gate C 候选，conv-after 正常挂载到 t1
         _, out_attached = _record(
             site,
             "conv-after",
@@ -1338,7 +1239,6 @@ def test_4c_active_excludes_thread_with_in_flight_advance_and_degrades_on_stage_
             for r in _audit_rows(site, D13)
         )
 
-        # 09:40：若 active 下 attach 暂存抛 OSError，降级为 Stage 1 合法词且记 error 审计，绝不炸主流程
         assert site.session.picker.cross is not None
         orig_stage = site.session.picker.cross.threads.stage_mutation
 
@@ -1366,14 +1266,9 @@ def test_4c_active_excludes_thread_with_in_flight_advance_and_degrades_on_stage_
         site.close()
 
 
-# ── 5. 崩溃 / 重试 / 并发 / 重启一致性 + 验收链 2 ──────────────────────────────
-
-
 def test_5a_codex41_chain2_record_failure_discards_staged_and_interrupted_resume_commits_idempotently(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Codex-41 验收链 2：首轮 active 挂载后 recorder.record() 失败丢弃暂存无幽灵绑定；判断落盘后中断 resume() 幂等提交。"""
-
     site = Site(tmp_path, scene=False, behavior={"kinds_cross_session_mode": "active"})
     ws = str(tmp_path / "repo")
     try:
@@ -1381,7 +1276,6 @@ def test_5a_codex41_chain2_record_failure_discards_staged_and_interrupted_resume
             site, "conv-a", at(D13, 9, 0), "排查数据库连接泄漏", Word("s-k0004"), workspace=ws, duration_minutes=5
         )
 
-        # Part A: 首轮 active 挂载暂存后 recorder.record() 失败（未写判断）→ 暂存立即丢弃，后一轮无幽灵绑定
         orig_record = site.session.fusion.recorder.record
 
         def fail_before_judgement(*_args: Any, **_kwargs: Any) -> str:
@@ -1395,16 +1289,14 @@ def test_5a_codex41_chain2_record_failure_discards_staged_and_interrupted_resume
             site.consume(t_b1)
         monkeypatch.setattr(site.session.fusion.recorder, "record", orig_record)
 
-        assert _staged_files(site) == []  # 暂存已清理
+        assert _staged_files(site) == []
         assert not any(row["conversation"] == "conv-b" for row in _thread_rows(site, D13))
 
-        # conv-b 后一轮绝不会读到失败首轮的幽灵绑定
         store = D2ThreadStore(site.session.observations.root, zone=CST, recent_days=2)
         assert store.bound_thread_ids("conv-b", at=at(D13, 9, 20)) == frozenset()
         _record(site, "conv-b", at(D13, 9, 20), "写一份新周报", Word("s-k0002"), workspace=ws)
         assert _mine_section(site.router.texts("pick")[-1]) == ["（还没有）"]
 
-        # Part B: 判断落盘后、写回执时崩溃（interrupted）→ 暂存保留 → 进程重启后 resume() 幂等提交生效
         orig_receipt_put = site.session.receipts.put
 
         def fail_on_receipt(*_args: Any, **_kwargs: Any) -> Any:
@@ -1418,14 +1310,12 @@ def test_5a_codex41_chain2_record_failure_discards_staged_and_interrupted_resume
             site.consume(t_c1)
         monkeypatch.setattr(site.session.receipts, "put", orig_receipt_put)
 
-        # 判断已落盘、暂存保留、但尚未提交到 d2_threads/<day>.jsonl
         assert site.session.fusion.recorder.interrupted(t_c1) is not None
         assert len(_staged_files(site)) == 1
         assert store.bound_thread_ids("conv-c", at=at(D13, 9, 35)) == frozenset()
     finally:
         site.close()
 
-    # 模拟进程重启：全新 Site（内存清空）续写 t_c1 → resume() 幂等提交暂存绑定！
     restarted = Site(tmp_path, scene=False, behavior={"kinds_cross_session_mode": "active"})
     try:
         (out_resumed,) = restarted.consume(t_c1)
@@ -1436,7 +1326,6 @@ def test_5a_codex41_chain2_record_failure_discards_staged_and_interrupted_resume
         assert store_after.bound_thread_ids("conv-c", at=at(D13, 9, 35)) == frozenset({expected_tid})
         assert len(store_after.threads(at(D13, 9, 36))[expected_tid].seen_turn_ids) == 2
 
-        # 再次重放 t_c1（ALREADY_RECORDED）：幂等，turn_count 绝不重复加
         (out_again,) = restarted.consume(t_c1)
         assert out_again.disposition is TurnDisposition.ALREADY_RECORDED
         assert len(store_after.threads(at(D13, 9, 36))[expected_tid].seen_turn_ids) == 2
@@ -1447,9 +1336,6 @@ def test_5a_codex41_chain2_record_failure_discards_staged_and_interrupted_resume
 def test_5b_active_consumer_serializes_same_conversation_and_keeps_skip_no_turns_safe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """active 模式下 BehaviorSessionConsumer 按会话串行（shadow/off 不串行），同时保持 SKIP_NO_TURNS 前序不破序。"""
-
-    # 校验各模式标志位
     for mode, expected_serialize in (("off", False), ("shadow", False), ("active", True)):
         rt, _ = runtime_of(config(tmp_path / f"flag-{mode}", scene=False, behavior={"kinds_cross_session_mode": mode}))
         try:
@@ -1459,8 +1345,6 @@ def test_5b_active_consumer_serializes_same_conversation_and_keeps_skip_no_turns
         finally:
             asyncio.run(rt.close())
 
-    # 端到端 active 运行时：1) SKIP_NO_TURNS 前序批不导致后批报 ConversationOrderedPredecessorBrokenError；
-    # 2) 同会话第 1 批（慢速挂载）与第 2 批并发投递时按序执行，第 2 批看到第 1 批刚提交的绑定！
     home = tmp_path / "home"
     repo = home / "work" / "proj"
     (repo / ".git").mkdir(parents=True)
@@ -1474,8 +1358,6 @@ def test_5b_active_consumer_serializes_same_conversation_and_keeps_skip_no_turns
         assert consumer.workspaces is not None
         consumer.workspaces.home = home
 
-        # 1) 真实流式切批：第 1 批含人话+工具调用（未结束），第 2 批仅含后续助手答复（行为侧 SKIP_NO_TURNS），
-        #    第 3 批新开一轮正常人话：前序 SKIP_NO_TURNS 绝不导致后批报 ConversationOrderedPredecessorBrokenError
         router.picks.extend([Word("s-k0002"), Word("s-k0004")])
         b0_payload = {
             "records": [
@@ -1572,8 +1454,6 @@ def test_5b_active_consumer_serializes_same_conversation_and_keeps_skip_no_turns
             for outcome in skip_outcomes
         )
 
-        # 2) 复现 Codex-42 精确反例：seq=0 批在进入 execute 前（fence.acquire 阶段）阻塞，同时投递 seq=2 批：
-        #    seq=2 必须被 SessionSequenceGate 挡在 seq=0 后面，绝不抢先选词，严格按 [0, 2] 顺序执行并看到创始轮！
         b1_fence_entered = asyncio.Event()
         release_b1_fence = asyncio.Event()
         order: list[int] = []
@@ -1653,7 +1533,6 @@ def test_5b_active_consumer_serializes_same_conversation_and_keeps_skip_no_turns
                 occurred_at=at(D13, 9, 12),
                 delivery_id=_sha("d-ser-2"),
             )
-            # seq=2 的 fence.acquire 已立刻完成并进入 execute，但被 SessionSequenceGate 挡在 seq=0 后
             await asyncio.sleep(0.08)
             assert order == []
             release_b1_fence.set()
@@ -1661,7 +1540,6 @@ def test_5b_active_consumer_serializes_same_conversation_and_keeps_skip_no_turns
 
         asyncio.run(run_serialized())
         assert order == [0, 2]
-        # 第 2 批在「这场对话里的」看到了 conv-skip-first 的创始轮，并合法续接成功
         mine_b2 = _mine_section(router.texts("pick")[-1])
         assert any("帮我写本周周报" in line for line in mine_b2)
         judgements = runtime.components.behavior.session.judgements.list()
@@ -1674,7 +1552,6 @@ def test_5b_active_consumer_serializes_same_conversation_and_keeps_skip_no_turns
         ]
         assert serial_tokens.count("s-续话") == 2
 
-        # 3) 防死锁验证：seq=0 在进入 execute 前抛错退出（fence.acquire 失败），seq=2 自动识别前序不再在途并放行！
         @asynccontextmanager
         async def fail_seq0_acquire(source: Any, consumer_id: Any, *, conversation_ordered: bool = False) -> Any:
             if (
@@ -1740,8 +1617,6 @@ def test_5b_active_consumer_serializes_same_conversation_and_keeps_skip_no_turns
         asyncio.run(run_no_deadlock())
         assert len(runtime.components.behavior.session.judgements.list()) == 5
 
-        # 4) 周期恢复批防互等死锁：前台 seq=0 失败退出（on_task_done 已精确注销）后，同一批恢复任务经
-        #    coordinator.dispatch 恢复 seq=0 和 seq=2（此时 seq=0 仍在 pending_deliveries 中），两者均正常完成不互等卡死！
         monkeypatch.setattr(runtime.components.conversation.source_fence, "acquire", orig_acquire)
         assert consumer.sequence_gate is not None
         assert consumer.sequence_gate._inflight == {}
@@ -1756,7 +1631,6 @@ def test_5b_active_consumer_serializes_same_conversation_and_keeps_skip_no_turns
                 and entry.consumer is ConversationSourceConsumer.BEHAVIOR_SESSION
             ]
             assert len(nd_entries) == 1 and nd_entries[0].envelope.batch.start_sequence == 0
-            # 把同一会话的新批 seq=4 与待恢复的 seq=0 一同挂入 coordinator.dispatch 模拟周期恢复批
             nd_b3_batch = (
                 ConversationAdapterRegistry.with_builtins()
                 .adapt(
@@ -1806,7 +1680,6 @@ def test_5b_active_consumer_serializes_same_conversation_and_keeps_skip_no_turns
             )
 
             async def recover_pair() -> None:
-                # 故意先跑 seq=4 再跑 seq=0：seq=0 在 coordinator.pending_deliveries 里但已由 on_task_done 注销，绝不互等死锁
                 await runtime.components.conversation.source_delivery.ensure_outcome(
                     nd_b3_env, ConversationSourceConsumer.BEHAVIOR_SESSION
                 )
@@ -1826,8 +1699,6 @@ def test_5b_active_consumer_serializes_same_conversation_and_keeps_skip_no_turns
 def test_5d_active_commit_thread_failure_blocks_receipt_and_recovers_idempotently(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P2 修复验证：active 下 commit_thread 失败不吞异常、阻止发布 BehaviorSessionOutput 回执，重试走 ALREADY_RECORDED 补提交成功。"""
-
     home = tmp_path / "home"
     repo = home / "work" / "proj"
     (repo / ".git").mkdir(parents=True)
@@ -1841,7 +1712,6 @@ def test_5d_active_commit_thread_failure_blocks_receipt_and_recovers_idempotentl
         assert consumer.workspaces is not None
         consumer.workspaces.home = home
 
-        # Session A 建线程
         router.picks.append(Word("s-k0002"))
         a_payload = {
             "records": [
@@ -1872,7 +1742,6 @@ def test_5d_active_commit_thread_failure_blocks_receipt_and_recovers_idempotentl
 
         asyncio.run(ingest_a())
 
-        # Session B 首轮挂载：在 d2_threads 追加时注入 OSError，确认阻止发布回执且暂存保留
         cross = runtime.components.behavior.session.picker.cross
         assert cross is not None
         store = cross.threads
@@ -1916,7 +1785,6 @@ def test_5d_active_commit_thread_failure_blocks_receipt_and_recovers_idempotentl
 
         asyncio.run(ingest_b_fail())
 
-        # 找到 conv-b 的 source_id：BehaviorSession Outcome 必须尚未提交，暂存文件保留，绑定未生效
         ledger = runtime.components.conversation.source_ledger
         b_markers = [
             m
@@ -1935,7 +1803,6 @@ def test_5d_active_commit_thread_failure_blocks_receipt_and_recovers_idempotentl
         assert list(store.staged_directory.glob("*.json")) != []
         assert store.bound_thread_ids("conv-b", at=at(D13, 9, 15)) == frozenset()
 
-        # 恢复磁盘后重试交付同一源：走 ALREADY_RECORDED → _settle_recorded → commit_thread 幂等补提交并发布回执
         monkeypatch.setattr(store, "_append", orig_append)
         b_env = runtime.components.conversation.sources.read(b_source_id)
         assert b_env is not None
@@ -1954,10 +1821,7 @@ def test_5d_active_commit_thread_failure_blocks_receipt_and_recovers_idempotentl
 def test_5c_restart_idempotent_replay_monotonic_completed_at_and_unrecorded_founder_excluded(
     tmp_path: Path,
 ) -> None:
-    """重启恢复 + 重放不重复加 turn_count + 晚到旧轮不倒拨 last_completed_at + 未落盘创始轮不进 Gate C。"""
-
     ws = str(tmp_path / "repo")
-    # 1) D2ThreadStore 幂等重放与单调 last_completed_at、不可变创始字段
     store = D2ThreadStore(tmp_path / "unit_store", zone=CST, recent_days=2)
     tid = thread_id_for("conv-a#0-1")
     create_mut = ThreadMutation(
@@ -1974,7 +1838,6 @@ def test_5c_restart_idempotent_replay_monotonic_completed_at_and_unrecorded_foun
     )
     store.stage_mutation(create_mut)
     store.commit_mutation("conv-a#0-1")
-    # 模拟重复追加同一轮事件（崩溃在 append 后、unlink 前）
     store.stage_mutation(create_mut)
     store.commit_mutation("conv-a#0-1")
 
@@ -1984,7 +1847,6 @@ def test_5c_restart_idempotent_replay_monotonic_completed_at_and_unrecorded_foun
     older_late = ThreadMutation(
         "conv-a#2-3", "conv-a", at(D13, 9, 10), at(D13, 9, 15), "advance", tid, "s-k0002", ws, "", "晚到旧轮"
     )
-    # 故意先写较新轮、再写晚到旧轮，且把较新轮重复提交一次
     for mut in (newer, newer, older_late):
         store.stage_mutation(mut)
         store.commit_mutation(mut.turn_id)
@@ -1993,11 +1855,10 @@ def test_5c_restart_idempotent_replay_monotonic_completed_at_and_unrecorded_foun
     built = reloaded.threads(at(D13, 9, 40))[tid]
     assert built.founding_at == at(D13, 9, 0)
     assert built.first_excerpt == "原始创始任务"
-    assert built.last_completed_at == at(D13, 9, 30)  # 晚到旧轮绝不倒拨
+    assert built.last_completed_at == at(D13, 9, 30)
     assert built.latest_excerpt == "较新推进"
-    assert len(built.seen_turn_ids) == 3  # 重放绝不重复计数
+    assert len(built.seen_turn_ids) == 3
 
-    # 2) 重启恢复线程与绑定 + 未落盘创始轮不进 Gate C
     site1 = Site(tmp_path / "restart", scene=False, behavior={"kinds_cross_session_mode": "active"})
     try:
         _record(site1, "conv-a", at(D13, 9, 0), "整理接口文档", Word("s-k0001"), workspace=ws, duration_minutes=5)
@@ -2011,7 +1872,6 @@ def test_5c_restart_idempotent_replay_monotonic_completed_at_and_unrecorded_foun
             duration_minutes=5,
             verify=Verify(attach=1, reason="同一接口文档"),
         )
-        # 往 d2_threads 里写一条「创始轮从未落盘（不在 judgements/tree 中）」的孤儿线程
         ghost_store = D2ThreadStore(site1.session.observations.root, zone=CST, recent_days=2)
         ghost_tid = thread_id_for("conv-ghost#0-1")
         ghost_mut = ThreadMutation(
@@ -2031,7 +1891,6 @@ def test_5c_restart_idempotent_replay_monotonic_completed_at_and_unrecorded_foun
     finally:
         site1.close()
 
-    # 全新进程重启：conv-b 第 2 轮仍看到绑定线程；conv-c 查 s-k0006 时绝不把未落盘创始轮送进 Gate C
     site2 = Site(tmp_path / "restart", scene=False, behavior={"kinds_cross_session_mode": "active"})
     try:
         site2._sequences["conv-b"] = 2
@@ -2043,15 +1902,13 @@ def test_5c_restart_idempotent_replay_monotonic_completed_at_and_unrecorded_foun
 
         verify_before = site2.router.count("verify")
         _, out_c = _record(site2, "conv-c", at(D13, 9, 25), "写一篇新论文", Word("s-k0006"), workspace=ws)
-        assert site2.router.count("verify") == verify_before  # 未落盘创始轮被 recorded_starts 拦下，零 LLM 调用
+        assert site2.router.count("verify") == verify_before
         assert out_c.kind_token == "s-k0006"
     finally:
         site2.close()
 
 
 def test_5d_d2_verifier_and_thread_excerpts_preserve_code_error_and_avoid_1600_cliff(tmp_path: Path) -> None:
-    """BUG-09 (A3)：D2-v2 判同当前首轮无 1,600 悬崖、脏壳去噪保报错；线程首/末轮线索写盘保住短代码/报错核心。"""
-
     from habitus.behavior.kinds.pick.cross_session import ThreadCandidate, render_verifier_user
 
     ws = str(tmp_path / "repo")
@@ -2102,28 +1959,21 @@ def test_5d_d2_verifier_and_thread_excerpts_preserve_code_error_and_avoid_1600_c
         site.close()
 
 
-# ── BUG-21③：before_settle 预解析已有活子词号（active 与 shadow） ───────────────
-
-
 def test_bug21_3_resolve_picked_and_before_settle_match_existing_child_word(tmp_path: Path) -> None:
-    """模型选父词并在 new 里写出已存在的同上级活子词（1 层与 2 层）时，before_settle 拿到实际复用子词号命中线程。"""
-
     from habitus.behavior.kinds.ids import Lane
     from habitus.behavior.kinds.pick.cross_session import resolve_picked
     from habitus.behavior.kinds.words import initial_words
 
-    # 1) 纯函数 resolve_picked：1 层/2 层复用、首尾空白、异父同名阻断、超字数/超层数阻断
     vocab0 = initial_words(Lane.SESSION)
-    doc_id = ClassId(Lane.SESSION, 1)  # 写文档（1 层）
-    weekly_id = ClassId(Lane.SESSION, 2)  # 写周报（2 层，父=写文档）
+    doc_id = ClassId(Lane.SESSION, 1)
+    weekly_id = ClassId(Lane.SESSION, 2)
     assert resolve_picked(vocab0, doc_id, (), max_level=3, max_name_chars=6) == doc_id
     assert resolve_picked(vocab0, doc_id, (" 写周报 ",), max_level=3, max_name_chars=6) == weekly_id
-    assert resolve_picked(vocab0, doc_id, ("写周报",), max_level=3, max_name_chars=2) == doc_id  # 超字数不复用
-    assert resolve_picked(vocab0, doc_id, ("写周报",), max_level=1, max_name_chars=6) == doc_id  # 超层数不复用
-    assert resolve_picked(vocab0, doc_id, ("查数据",), max_level=3, max_name_chars=6) == doc_id  # 异父同名不复用
+    assert resolve_picked(vocab0, doc_id, ("写周报",), max_level=3, max_name_chars=2) == doc_id
+    assert resolve_picked(vocab0, doc_id, ("写周报",), max_level=1, max_name_chars=6) == doc_id
+    assert resolve_picked(vocab0, doc_id, ("查数据",), max_level=3, max_name_chars=6) == doc_id
     assert resolve_picked(vocab0, doc_id, ("全新子词",), max_level=3, max_name_chars=6) == doc_id
 
-    # 2) active 模式端到端：1 层与 2 层已有自长子词命中线程并跳过 _settle()
     ws = str(tmp_path / "repo-bug21-3")
     active_site = Site(tmp_path / "active", scene=False, behavior={"kinds_cross_session_mode": "active"})
     try:
@@ -2142,7 +1992,6 @@ def test_bug21_3_resolve_picked_and_before_settle_match_existing_child_word(tmp_
         assert l2_id.number == 280
         l2_last_before = active_site.session.kind_store.read().get(l2_id).last_picked
 
-        # 新会话模型仍选父词 1 + new.first="写规格"（已存在的活子词 280）：必须命中 280 线程、答续话且不碰词表
         _, out_b = _record(
             active_site,
             "conv-b",
@@ -2163,7 +2012,6 @@ def test_bug21_3_resolve_picked_and_before_settle_match_existing_child_word(tmp_
             for r in _audit_rows(active_site, D13)
         )
 
-        # 2 层复用：新建第 3 层 "写接口规格"（281），新会话选父词 1 + first="写规格" + second="写接口规格" 命中 281 线程
         grow_l3 = Raw(
             json.dumps(
                 {
@@ -2200,7 +2048,6 @@ def test_bug21_3_resolve_picked_and_before_settle_match_existing_child_word(tmp_
     finally:
         active_site.close()
 
-    # 3) shadow 模式端到端：预解析出已有子词号，影子审计不漏配
     shadow_site = Site(tmp_path / "shadow", scene=False, behavior={"kinds_cross_session_mode": "shadow"})
     try:
         grow_l2 = Raw(
@@ -2236,15 +2083,9 @@ def test_bug21_3_resolve_picked_and_before_settle_match_existing_child_word(tmp_
         shadow_site.close()
 
 
-# ── BUG-21④：retry(commit=False) -> retried() 不丢影子审计且撤回零泄漏 ─────────
-
-
 def test_bug21_4_retry_stage_retried_commits_thread_and_shadow_audit_and_withdraw_leaks_nothing(
     tmp_path: Path,
 ) -> None:
-    """经 RetryStage（retry(commit=False) -> reduce -> retried()）补回的轮次正确提交线程且落盘 shadow 审计；
-    未落成被 withdraw() 撤回时线程与审计均零泄漏；重复 retried() 幂等不写双条审计。"""
-
     import time
 
     from habitus.behavior.retry import RetryReport
@@ -2258,14 +2099,12 @@ def test_bug21_4_retry_stage_retried_commits_thread_and_shadow_audit_and_withdra
             site, "conv-a", at(D13, 9, 0), "帮我写本周项目周报", Word("s-k0002"), workspace=ws, reduce=True
         )
 
-        # 1) conv-b 正常消费时选词遇鉴权错 -> 落 ERROR 进重试堆
         site.router.picks.append(ModelAuthenticationError("auth down"))
         t_b = _turn(site, "conv-b", at(D13, 9, 20), "接着补完本周项目周报", workspace=ws)
         (err_out,) = site.consume(t_b)
         assert err_out.disposition is TurnDisposition.ERROR
         assert not any(r["conversation"] == "conv-b" for r in _audit_rows(site, D13))
 
-        # 恢复熔断，经真实 RetryStage（retry(commit=False) -> reduce -> retried()）补回
         breaker = site.runtime.components.models.chat.breaker
         breaker._monotonic = lambda: time.monotonic() + 86_400.0
         site.router.picks.append(Word("s-k0002"))
@@ -2284,17 +2123,14 @@ def test_bug21_4_retry_stage_retried_commits_thread_and_shadow_audit_and_withdra
         assert b_audits[0]["target_thread_id"] == thread_id_for(t_a.key)
         assert b_audits[0]["reason"] == "重试补回的同一份周报"
 
-        # 重复同步调 retried() 幂等：审计不重复写
         assert site.session.fusion.retried(t_b) is True
         assert len([r for r in _audit_rows(site, D13) if r["conversation"] == "conv-b"]) == 1
 
-        # 2) retry(commit=False) 后被 withdraw() 撤回：线程变更与影子审计均零泄漏
         t_c = _turn(site, "conv-c", at(D13, 9, 30), "未提交被撤回的周报", workspace=ws)
         asyncio.run(site.session.fusion.abandon((t_c,), reason="temporary"))
         site.router.picks.append(Word("s-k0002"))
         site.router.verifies.append(Verify(attach=1, reason="不应落盘的审计"))
         asyncio.run(site.session.fusion.retry(t_c, commit=False))
-        # commit=False 在 retried() 前既未提交线程、也未写审计到盘
         assert len(_staged_files(site)) == 1
         assert not any(r["conversation"] == "conv-c" for r in _thread_rows(site, D13))
         assert not any(r["conversation"] == "conv-c" for r in _audit_rows(site, D13))

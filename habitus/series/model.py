@@ -1,18 +1,4 @@
-"""事件序列：行为树每代被读成的那一份输入，语义树、``temporal`` 与权重表共用。
-
-读它的几处互不引用（架构测试钉死），可它们读的必须是同一份记录、同一套读法（「待定」「非事件」、撞车重复、
-观测空白、被提醒过的记录），两处各写一遍就会写反，所以读法收在这里一次，读者都只认这里的值。
-
-本模块是纯值、零依赖：读者 import 它不会连带 import 行为树或词表。读行为树的那一半在 ``series.reader``，
-只有组合根用。
-
-截止日是类型的一部分：截止日为第 N 天的序列（``cutoff = N``）只含已封口、早于第 N 天的记录。行为树的日期是每条记录
-自己的本地日期（``occurred_on == started_at`` 的本地日），所以"第 N 天开始"那一刻也按每条记录自己的偏移算
-（``boundary_for``）。跨过这一刻的窗口没看全，消费方记删失；观测空白按本地日切开，只留截止日之前那几天的段。
-
-``until(day)`` 把一份序列截到更早的截止日；它与"直接按那个截止日读一遍"必须逐值相等（CI 钉住）——回放、回测
-因此只读一次行为树，再一天一天往前截。
-"""
+"""事件序列：行为树每代被读成的那一份输入，语义树、``temporal`` 与权重表共用。"""
 
 from __future__ import annotations
 
@@ -29,7 +15,7 @@ class SeriesError(ValueError):
 
 
 class GapKind(str, Enum):
-    """观测空白的三种：没读懂（在看、模型读了给不出结论）、错误（在看、系统出了问题没读成，裁定 94）与未观测（没在看）。"""
+    """观测空白的三种：没读懂（在看、模型读了给不出结论）、错误（在看、系统出了问题没读成）与未观测（没在看）。"""
 
     UNREADABLE = "没读懂"
     ERROR = "错误"
@@ -44,16 +30,7 @@ class GapKind(str, Enum):
 
 
 def standing_parts(gap: SeriesGap, starts_on: Callable[[date], Sequence[datetime]]) -> tuple[SeriesGap, ...]:
-    """一段观测空白读进序列的样子：按本地日切开，「没读懂」的每一天那段被那一天读出的行为起点证伪就作废
-    （规则与理由在 ``foundation.intervals.standing_pieces``）。
-
-    - 在看（「没读懂」）：它断言的正是"这段读不出行为"。那一天那段里若真读出了一条行为的起点（叫不出名的「待定」也算：
-      那一刻确实看懂了在做一件事），这句断言就被证伪了，那一段作废。代价：作废之后那段里可能还有没读出来的行为，会被当成
-      "没有"。
-    - 没在看（「未观测」）：里面不可能读出行为。真出现了，是上游把"没在看"与"看见了"同时写进了树——这里不消解：
-      那段照样算没在看（覆盖扣掉），那条记录照样进序列；目前没有哪一处把这种矛盾单独报出来。
-
-    ``starts_on(某一天)`` 给那一天算数的记录的开始时刻（升序）。"""
+    """一段观测空白读进序列的样子：按本地日切开，「没读懂」的每一天那段被那一天读出的行为起点证伪就作废（规则与理由在 ``foundation.intervals.standing_pieces``）。"""
 
     return tuple(
         SeriesGap(uri=gap.uri, started_at=begin, ended_at=end, kind=gap.kind)
@@ -83,11 +60,7 @@ class SkippedRecord:
 
 @dataclass(frozen=True)
 class SeriesRecord:
-    """行为树上的一条 occurrence，读成序列里的一项。
-
-    ``classified`` 为真 = ``kind_token`` 是词编号；为假 = 「表外」或「待定」（一件没有归类的事：算人在场，没有概念，
-    只在先后顺序里占位）。「非事件」「续话」不进序列，撞车消歧的重复也不进。``reminded`` 原样带着：要不要数进自然率是消费方的事。
-    """
+    """行为树上的一条 occurrence，读成序列里的一项。"""
 
     uri: str
     #: 融合层原话（行为树的 ``name`` 字段），不是类名。
@@ -100,7 +73,7 @@ class SeriesRecord:
     classified: bool
     reminded: bool
     summary: str
-    #: 谁发起的（行为树 ``prompted_by``，裁定 54）：system / host_agent / self；不知道是 None。
+    #: 谁发起的（行为树 ``prompted_by``）：system / host_agent / self；不知道是 None。
     prompted_by: str | None = None
     #: 行为树上未经词表换算的原始 ``kind_token``（换代数词表区分自身直选与已删子词墓碑用；未填时等同 ``kind_token``）。
     raw_kind_token: str | None = None
@@ -146,12 +119,7 @@ class SeriesGap:
 
 @dataclass(frozen=True)
 class EventSeries:
-    """截止到 ``cutoff`` 的事件序列（只含 ``cutoff`` 之前的日子）。
-
-    - ``records`` 按（开始时刻, uri）升序，全部早于截止日；
-    - ``gaps`` 按（开始时刻, uri）升序，每段落在一个本地日里（跨午夜的空白按天切成几段、同一个 uri），只有截止日之前的日子；
-    - ``skipped`` 是没进序列的记录（重复、非事件），只作可观测量，按（日, uri）排好。
-    """
+    """截止到 ``cutoff`` 的事件序列（只含 ``cutoff`` 之前的日子）。"""
 
     cutoff: date
     records: tuple[SeriesRecord, ...] = ()
@@ -194,13 +162,13 @@ class EventSeries:
         return datetime.combine(self.cutoff, time(), tzinfo=moment.tzinfo)
 
     def records_of(self, kind_tokens: Collection[str]) -> tuple[SeriesRecord, ...]:
-        """几类合起来的时间线：编号在 ``kind_tokens`` 里（词的编号）的记录按开始时刻排好。「表外」「待定」不在任何一类里（裁定 101）。"""
+        """几类合起来的时间线：编号在 ``kind_tokens`` 里（词的编号）的记录按开始时刻排好。「表外」「待定」不在任何一类里。"""
 
         return tuple(record for record in self.records if record.classified and record.kind_token in kind_tokens)
 
     def active_days(self) -> frozenset[date]:
         """有记录的日子：进了序列的、没进的（「非事件」、撞车重复）都算。不在里面的日子一整天一条记录都没有，算那天没在看
-        （裁定 89；两条 lane 同一个规矩：上游一点数据都没送来就是没在看，不能猜他做了没做）。"""
+        （两条 lane 同一个规矩：上游一点数据都没送来就是没在看，不能猜他做了没做）。"""
 
         return frozenset(record.day for record in self.records) | frozenset(item.day for item in self.skipped)
 
@@ -222,7 +190,7 @@ def _order(item: SeriesRecord | SeriesGap) -> tuple[datetime, str]:
     return (item.started_at, item.uri)
 
 
-#: 读行为树上 ``kind_token`` 的换算口（裁定 101）：调一次给出"此刻"的一份 编号 → 编号 的函数——删掉的节点的编号换成它
+#: 读行为树上 ``kind_token`` 的换算口：调一次给出"此刻"的一份 编号 → 编号 的函数——删掉的节点的编号换成它
 #: 最近的活着的上级，别的原样。行为树上的记录不改写，读的时候换；口只有一个，由组合根用词表状态装出来，交给每一个读者
 #: （序列读者、白天读还没落树的判断）。读者在一次读开头取一份，整次读用同一份。不给就是"没有删掉的节点"。
 KindResolution = Callable[[], Callable[[str], str]]

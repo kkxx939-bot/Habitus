@@ -1,7 +1,3 @@
-"""丙一删"候选条件"那次模型调用（预期表 D5、D6；共享说明 3.7）。C28、C29（换代与模型队列不问候选条件、旧提议簿被拒）随
-关系检验与先验一起删了（预测重做片 2b）。
-"""
-
 from __future__ import annotations
 
 import re
@@ -19,7 +15,7 @@ def test_d5_the_condition_question_setting_is_refused_by_the_config(tmp_path: Pa
     payload = example_mapping(tmp_path)
     payload["behavior"] = {"primary_subject": SUBJECT}
     payload["scene"] = {"enabled": True, "relations": {"condition_ask_min_antecedents": 40}}
-    with pytest.raises(ConfigError, match="relations"):  # 关系检验的门槛整组删了（预测重做片 2b）
+    with pytest.raises(ConfigError, match="relations"):
         HabitusConfig.from_mapping(payload)
 
 

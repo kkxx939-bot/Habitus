@@ -1,8 +1,4 @@
-"""按地址的源索引：每份源一个只创建的标记文件，有序检查与释放只看本地址的标记，不全量列信封。
-
-标记先于信封创建、最后于信封删除——所以"有标记无信封"只有两种情形：put 还没写完（地址水位没盖住它），
-或者释放删到一半（水位已盖住它）。读侧据此分辨，不需要额外状态。
-"""
+"""按地址的源索引：每份源一个只创建的标记文件，有序检查与释放只看本地址的标记，不全量列信封。"""
 
 from __future__ import annotations
 
@@ -118,8 +114,6 @@ class SourceIndex:
         except FileNotFoundError:
             return None
         return datetime.fromtimestamp(modified, UTC)
-
-    # ── 内部 ──────────────────────────────────────────────────────────────────────────
 
     def _markers_in(self, directory: Path) -> tuple[SourceMarker, ...]:
         try:

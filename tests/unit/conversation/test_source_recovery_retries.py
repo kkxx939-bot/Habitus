@@ -1,11 +1,3 @@
-"""会话源恢复走重试账、周期驱动（26 号清单 L9.2，裁定 60 第 6 条）：
-
-- 更早的坏条目不再占住一批，更新的待恢复项照样被恢复；
-- 失败的按退避推迟、次数用完放弃，人工修复后 ``forgive`` 再试；"等前序"不记账；
-- 超过宽限期的孤儿标记连同索引标记一起清，宽限期内的不动；
-- 周期参与者把一批交给协调器，不等它做完；还在跑的不重复派。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -40,8 +32,6 @@ BEHAVIOR = ConversationSourceConsumer.BEHAVIOR_SESSION
 
 
 class _FailingMemory(FakeMemoryConsumer):
-    """指名的那几份源每次都抛可重试的错（像传输失败），其余照常。"""
-
     def __init__(self, output_store, broken: set[str]) -> None:  # type: ignore[no-untyped-def]
         super().__init__(output_store)
         self.broken = broken
@@ -96,7 +86,6 @@ def test_a_hundred_earlier_failing_sources_do_not_starve_a_newer_one(tmp_path: P
 
         assert _state(service, fresh, MEMORY) is ConversationConsumerDeliveryState.COMMITTED
         assert _state(service, fresh, BEHAVIOR) is ConversationConsumerDeliveryState.COMMITTED
-        # 每份坏的只试了一次：退避期内不再占批
         assert (memory.failed, behavior.failed) == (100, 100)
 
     asyncio.run(scenario())
@@ -113,7 +102,7 @@ def test_failures_back_off_then_give_up_and_repair_forgives_them(tmp_path: Path)
 
         await recovering.recover_pending()
         assert recovering.retries.entry(key).attempts == 1  # type: ignore[union-attr]
-        results = await recovering.recover_pending()  # 还在退避期：不试，但照样出一条"还卡着"
+        results = await recovering.recover_pending()
         assert memory.failed == 1
         deferred = [result for result in results if result.consumer is MEMORY]
         assert isinstance(deferred[0].error, ConversationSourceRecoveryDeferredError)
@@ -124,7 +113,7 @@ def test_failures_back_off_then_give_up_and_repair_forgives_them(tmp_path: Path)
         assert recovering.retries.entry(key).kind.value == "deterministic"  # type: ignore[union-attr]
         now[0] = NOW + timedelta(days=30)
         await recovering.recover_pending()
-        assert memory.failed == 2  # 放弃了：再久也不自己试
+        assert memory.failed == 2
 
         memory.broken.clear()
         assert recovering.forgive(envelope.source_id, MEMORY)
@@ -157,7 +146,7 @@ def test_waiting_for_an_earlier_source_is_not_counted_as_a_failure(tmp_path: Pat
 def test_orphan_markers_are_cleared_only_after_the_grace_period(tmp_path: Path) -> None:
     service, _memory, _behavior = delivery(tmp_path)
     orphan = source(conversation_id="orphan")
-    service.ledger.admit(orphan)  # put 写到一半崩溃：两样标记都在、信封不在
+    service.ledger.admit(orphan)
     now = [datetime.now(UTC)]
     recovering = recovery(service, orphan_grace=timedelta(hours=24), clock=lambda: now[0])
 
@@ -199,25 +188,22 @@ def test_the_participant_hands_the_batch_to_the_coordinator_without_waiting(tmp_
             lambda: (envelope.source_id, MEMORY, "periodic")
             not in {(item.source_id, item.consumer, item.conversation_id) for item in coordinator.pending_deliveries}
         )
-        # MEMORY 已完成立即脱离在途，只有仍在阻塞的 BEHAVIOR 留在 pending_deliveries 并携带 conversation_id
         assert {(item.source_id, item.consumer, item.conversation_id) for item in coordinator.pending_deliveries} == {
             (envelope.source_id, BEHAVIOR, "periodic"),
         }
-        await participant.maintain(_Context())  # 还在跑的不重复派
+        await participant.maintain(_Context())
         release.set()
         assert await coordinator.wait_for_idle(2.0)
 
         assert behavior.calls == 1
         assert _state(service, envelope, BEHAVIOR) is ConversationConsumerDeliveryState.COMMITTED
         assert _state(service, envelope, MEMORY) is ConversationConsumerDeliveryState.COMMITTED
-        assert woken == []  # 替身的 Memory 不出任务：没有任务就不唤醒
+        assert woken == []
 
     asyncio.run(scenario())
 
 
 def test_recovery_tracks_each_consumer_and_unordered_entry_independently(tmp_path: Path) -> None:
-    """BUG-08：周期恢复按 consumer 独立追踪，BEHAVIOR 完成后不受慢 MEMORY 拖累；无序 consumer 各条目亦互不绑死。"""
-
     async def scenario() -> None:
         _sources, _outcomes, memory_outputs, behavior_outputs = stores(tmp_path)
         mem_release = asyncio.Event()
@@ -243,14 +229,12 @@ def test_recovery_tracks_each_consumer_and_unordered_entry_independently(tmp_pat
         await participant.maintain(_Context())
         await _wait_until(lambda: (fast.source_id, BEHAVIOR, "conv-fast") not in _pending())
         pending = _pending()
-        # fast 的 BEHAVIOR 已完成立即退出在途，不再被 slow 或 MEMORY 绑在同一 Task 上
         assert (fast.source_id, BEHAVIOR, "conv-fast") not in pending
         assert (slow.source_id, BEHAVIOR, "conv-slow") in pending
         assert (fast.source_id, MEMORY, "conv-fast") in pending
 
         slow_release.set()
         await _wait_until(lambda: not any(item.consumer is BEHAVIOR for item in coordinator.pending_deliveries))
-        # 所有 BEHAVIOR 均已完成：即使 MEMORY 仍在跑，BEHAVIOR 已全部清零
         assert not any(item.consumer is BEHAVIOR for item in coordinator.pending_deliveries)
         assert any(item.consumer is MEMORY for item in coordinator.pending_deliveries)
 
@@ -267,8 +251,6 @@ class _Context:
 
 
 def test_followers_of_a_held_memory_source_do_not_crowd_out_other_addresses(tmp_path: Path) -> None:
-    """同地址的 Memory 队首在退避：后面的只会报"等前序"，不占这一批；别的地址的新源照样恢复（L10.8）。"""
-
     async def scenario() -> None:
         head = source(conversation_id="ordered", sequence=0, delivery_seed="h", recorded_at=NOW - timedelta(hours=5))
         followers = [
@@ -297,8 +279,6 @@ def test_followers_of_a_held_memory_source_do_not_crowd_out_other_addresses(tmp_
 
 
 def test_an_unreadable_envelope_only_holds_itself_back(tmp_path: Path) -> None:
-    """一份信封读不出来：恢复把它记成损坏、照常处理别的，不让整轮（以及启动）失败（L10.9）。"""
-
     async def scenario() -> None:
         service, _memory, _behavior = delivery(tmp_path)
         bad, good = source(conversation_id="bad"), source(conversation_id="good")
@@ -318,8 +298,6 @@ def test_an_unreadable_envelope_only_holds_itself_back(tmp_path: Path) -> None:
 
 
 def test_an_envelope_over_the_read_bound_only_holds_itself_back(tmp_path: Path) -> None:
-    """读上限调低之后，比它大的那份信封是坏的、只挡它自己：进 ``corrupt``，另一份照常恢复，不冲出这一轮。"""
-
     async def scenario() -> None:
         service, _memory, _behavior = delivery(tmp_path)
         big, small = source(conversation_id="big", content="长" * 3000), source(conversation_id="small")
@@ -354,13 +332,10 @@ def test_an_outcome_over_the_read_bound_is_a_corrupted_delivery_not_a_crash(tmp_
 
 
 def test_an_index_marker_left_without_its_pending_marker_is_cleared_after_the_grace_period(tmp_path: Path) -> None:
-    """put 打完索引标记、还没打"还没终态"标记就失败（容量闸、进程被杀），这份源再没重投：同地址后面那份的 Memory
-    等的就是它。过了宽限期，恢复删掉这个孤儿索引标记，后面那份照常提交；宽限期内不动（可能是正在进行的 put）。"""
-
     async def scenario() -> None:
         service, _memory, _behavior = delivery(tmp_path)
         orphan = source(conversation_id="y", sequence=0, delivery_seed="lost")
-        service.ledger.index.mark(orphan)  # 只有索引标记：没有"还没终态"标记，也没有信封
+        service.ledger.index.mark(orphan)
         later = service.sources.put(source(conversation_id="y", sequence=1, delivery_seed="later"))
         now = [datetime.now(UTC)]
         recovering = recovery(service, orphan_grace=timedelta(hours=24), clock=lambda: now[0])
@@ -375,9 +350,6 @@ def test_an_index_marker_left_without_its_pending_marker_is_cleared_after_the_gr
         assert _state(service, later, MEMORY) is ConversationConsumerDeliveryState.COMMITTED
 
     asyncio.run(scenario())
-
-
-# ── 坏条目只挡它自己（裁定 60 第 6 条，U12 / U16） ─────────────────────────────────────────────────────
 
 
 def _damage_index(service, envelope, how: str) -> None:  # type: ignore[no-untyped-def]
@@ -397,9 +369,6 @@ def _damage_index(service, envelope, how: str) -> None:  # type: ignore[no-untyp
 
 @pytest.mark.parametrize("how", ["truncated", "missing_field", "ds_store", "editor_backup"])
 def test_a_corrupt_index_marker_only_holds_its_own_address(tmp_path: Path, how: str) -> None:
-    """一个地址的索引读不出来（坏标记、目录里的杂文件）：恢复照常处理别的地址，这个地址记进 ``unreadable``，它自己的
-    Memory 交付读不了前序、报错记账；不让每一轮恢复都整轮失败。"""
-
     async def scenario() -> None:
         service, _memory, _behavior = delivery(tmp_path)
         bad = service.sources.put(source(conversation_id="bad", delivery_seed="bad"))
@@ -420,8 +389,6 @@ def test_a_corrupt_index_marker_only_holds_its_own_address(tmp_path: Path, how: 
 
 
 def test_a_corrupt_index_under_a_marker_whose_envelope_is_gone_only_holds_its_address(tmp_path: Path) -> None:
-    """"还没终态"标记在、信封不在（put 写到一半），要看索引判它是不是释放过；索引坏了也只挡这个地址。"""
-
     async def scenario() -> None:
         service, _memory, _behavior = delivery(tmp_path)
         lost = source(conversation_id="bad", delivery_seed="lost")
@@ -466,16 +433,14 @@ def test_a_corrupt_pending_marker_only_holds_its_own_source(tmp_path: Path, how:
         assert plan.corrupt == (bad.source_id,)
         assert _state(service, good, MEMORY) is ConversationConsumerDeliveryState.COMMITTED
         marker = service.ledger.pending.pending_root / f"{bad.source_id}.json"
-        assert marker.exists()  # 坏的那份留着等人工处置
-        with pytest.raises(ConversationSourceError):  # 缺字段也是"坏标记"，不是裸 KeyError
+        assert marker.exists()
+        with pytest.raises(ConversationSourceError):
             service.ledger.pending._address(marker)
 
     asyncio.run(scenario())
 
 
 def test_a_stray_file_among_the_pending_markers_only_holds_itself(tmp_path: Path) -> None:
-    """"还没终态"目录里多一个 ``.DS_Store``：不吞掉（记进 ``unreadable`` 等人处置），也不挡任何一份源。"""
-
     async def scenario() -> None:
         service, _memory, _behavior = delivery(tmp_path)
         first = service.sources.put(source(conversation_id="first", delivery_seed="first"))
@@ -494,15 +459,13 @@ def test_a_stray_file_among_the_pending_markers_only_holds_itself(tmp_path: Path
 
 
 def test_a_corrupt_envelope_s_index_marker_is_not_cleared_as_an_orphan(tmp_path: Path) -> None:
-    """信封在、只是坏了：它不是孤儿。过了宽限期它的索引标记也留着，同地址后面的 Memory 照旧等它（S2R-13）。"""
-
     async def scenario() -> None:
         service, _memory, _behavior = delivery(tmp_path)
         broken = service.sources.put(source(conversation_id="y", sequence=0, delivery_seed="broken"))
         later = service.sources.put(source(conversation_id="y", sequence=1, delivery_seed="later"))
         path = service.sources._path(broken.source_id)
         path.write_bytes(path.read_bytes()[:-5] + b"xxxxx")
-        service.ledger.pending.clear(broken.source_id)  # 只剩索引标记：正是孤儿清理要看的那种
+        service.ledger.pending.clear(broken.source_id)
         now = [datetime.now(UTC) + timedelta(days=30)]
         recovering = recovery(service, orphan_grace=timedelta(hours=24), clock=lambda: now[0])
 
@@ -516,12 +479,7 @@ def test_a_corrupt_envelope_s_index_marker_is_not_cleared_as_an_orphan(tmp_path:
     asyncio.run(scenario())
 
 
-# ── 取消立刻生效（U17） ─────────────────────────────────────────────────────────────────────────────
-
-
 def test_cancelling_a_recovery_batch_stops_it_at_once(tmp_path: Path) -> None:
-    """停机时取消一批恢复：取消照常抛出，后面的有序条目不再跑，并发的那几份也一起停。"""
-
     async def scenario() -> None:
         service, _memory, _behavior = delivery(tmp_path)
         first = service.sources.put(source(conversation_id="ordered", sequence=0, delivery_seed="a"))
@@ -534,7 +492,7 @@ def test_cancelling_a_recovery_batch_stops_it_at_once(tmp_path: Path) -> None:
             started.append((envelope.source_id, consumer))
             entered.set()
             try:
-                await asyncio.sleep(1.0)  # 有界：取消没生效时这一批照跑，测试看到的是正常返回而不是挂住
+                await asyncio.sleep(1.0)
             except asyncio.CancelledError:
                 cancelled.append(consumer)
                 raise
@@ -552,16 +510,14 @@ def test_cancelling_a_recovery_batch_stops_it_at_once(tmp_path: Path) -> None:
         await asyncio.sleep(0)
         assert (second.source_id, MEMORY) not in started
         assert (first.source_id, MEMORY) in started
-        assert cancelled.count(BEHAVIOR) == 2  # 并发的 Behavior 两份没留在后台
-        assert recovering.retries.entry(recovery_key(first.source_id, MEMORY)) is None  # 取消不是失败、不记账
+        assert cancelled.count(BEHAVIOR) == 2
+        assert recovering.retries.entry(recovery_key(first.source_id, MEMORY)) is None
 
     asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("consumer", [MEMORY, BEHAVIOR])
 def test_an_output_over_the_read_bound_is_a_corrupted_delivery_not_a_crash(tmp_path: Path, consumer) -> None:  # type: ignore[no-untyped-def]
-    """两个消费者的输出读超上限都转成源错误（U4 的另两处）：交付判为 CORRUPTED，Memory 进 ``broken`` 等人工、Behavior
-    当场补救，都不冲出这一轮。"""
 
     async def scenario() -> None:
         service, _memory, _behavior = delivery(tmp_path)

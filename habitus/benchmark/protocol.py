@@ -6,41 +6,45 @@ from enum import Enum
 
 from habitus.benchmark.model import BenchmarkDatasetName
 
-# 对齐时实际核对的 OpenViking main。运行清单会记录该值，避免“对齐”变成无版本口号。
-OPENVIKING_REFERENCE_REVISION = "291e9c580ffb71c3a17304fd0ebf175a144118c3"
-OPENVIKING_PUBLIC_RETRIEVAL_LIMIT = 10
-OPENVIKING_PUBLIC_ANSWER_CONTEXT_CHARS = 4_000
+PUBLIC_RETRIEVAL_LIMIT = 10
+PUBLIC_ANSWER_CONTEXT_CHARS = 4_000
 
 
 class BenchmarkJudgePolicy(str, Enum):
-    """公开数据集可复现 OpenViking 默认口径，也可显式采用严格口径。"""
+    """公开数据集支持默认宽松口径，也可显式采用严格口径。"""
 
     DATASET_DEFAULT = "dataset-default"
-    OPENVIKING_DEFAULT = "openviking-default"
+    PUBLIC_LENIENT = "public-lenient"
     STRICT = "strict"
+
+
+PUBLIC_JUDGE_POLICIES: tuple[BenchmarkJudgePolicy, ...] = (
+    BenchmarkJudgePolicy.PUBLIC_LENIENT,
+    BenchmarkJudgePolicy.STRICT,
+)
 
 
 def resolve_judge_policy(
     dataset: str | BenchmarkDatasetName,
     requested: str | BenchmarkJudgePolicy,
 ) -> BenchmarkJudgePolicy:
-    """把自动策略解析为真正写入 Judge 清单的固定策略。"""
+    """把自动策略解析为写入 Judge 清单的固定策略。"""
 
     dataset_name = BenchmarkDatasetName(dataset)
     policy = BenchmarkJudgePolicy(requested)
-    if policy is BenchmarkJudgePolicy.OPENVIKING_DEFAULT and dataset_name is BenchmarkDatasetName.HABITUS:
-        raise ValueError("openviking-default judge policy is only defined for LoCoMo and LongMemEval")
+    if policy is BenchmarkJudgePolicy.PUBLIC_LENIENT and dataset_name is BenchmarkDatasetName.HABITUS:
+        raise ValueError("public-lenient judge policy is only defined for LoCoMo and LongMemEval")
     if policy is not BenchmarkJudgePolicy.DATASET_DEFAULT:
         return policy
     if dataset_name in {BenchmarkDatasetName.LOCOMO, BenchmarkDatasetName.LONGMEMEVAL}:
-        return BenchmarkJudgePolicy.OPENVIKING_DEFAULT
+        return BenchmarkJudgePolicy.PUBLIC_LENIENT
     return BenchmarkJudgePolicy.STRICT
 
 
 __all__ = [
     "BenchmarkJudgePolicy",
-    "OPENVIKING_PUBLIC_ANSWER_CONTEXT_CHARS",
-    "OPENVIKING_PUBLIC_RETRIEVAL_LIMIT",
-    "OPENVIKING_REFERENCE_REVISION",
+    "PUBLIC_ANSWER_CONTEXT_CHARS",
+    "PUBLIC_JUDGE_POLICIES",
+    "PUBLIC_RETRIEVAL_LIMIT",
     "resolve_judge_policy",
 ]

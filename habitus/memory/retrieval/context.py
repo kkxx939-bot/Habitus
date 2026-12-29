@@ -215,8 +215,6 @@ def _context_range_verifier(
     workspace_store: ConversationWorkspaceStore,
     policy: ScopePolicy,
 ) -> Callable[[int, int], RangeScopeVerdict]:
-    """优先读取单份不可变账本快照做 O(1) 盘读一致性核验；无 read 接口的替身回退到带 revision 漂移守卫的 verify_range。"""
-
     read_fn = getattr(workspace_store, "read", None)
     if callable(read_fn):
         try:
@@ -250,8 +248,6 @@ def _truncate(value: str, maximum: int) -> str:
 
 
 def _compact_summary_json(summary: SummarySource, maximum: int) -> str:
-    """超预算时优先保住核心语义字段、按条收缩 chronology，并尽量产出合法 JSON。"""
-
     payload = summary.to_dict()
     metadata: dict[str, Any] = {
         "conversation_id": payload["conversation_id"],

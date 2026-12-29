@@ -1,6 +1,3 @@
-"""组合根接线（阶段 C、D 复核补的测试）：模型队列那份序列读者也过换算口；``kinds_max_level`` 真的进了选词；选词等不到词表状态
-的租约时走哪条路（跨进程写修补）。"""
-
 from __future__ import annotations
 
 import threading
@@ -52,9 +49,6 @@ def test_the_level_limit_comes_from_the_config(tmp_path: Path) -> None:
 
 
 def test_a_turn_that_cannot_get_the_vocabulary_lease_is_not_written_and_is_redone_later(tmp_path: Path) -> None:
-    """选词这一侧等不到词表状态的租约（另一个写者持着、超过等待上限）：``TimeoutError`` 照 ``PathLock`` 抛给会话源（还没准备好，
-    与回执锁等不到同一条路），这一轮什么都不落、也不写成「错误」；放手以后同一轮重做，照常建节点、落判断。"""
-
     def short_lease(raw: dict[str, Any]) -> None:
         raw.setdefault("behavior", {})["write_lock_ttl_seconds"] = 1
 

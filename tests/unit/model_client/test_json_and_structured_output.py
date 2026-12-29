@@ -1,5 +1,3 @@
-"""结构化输出的语法修复、JSON Schema 和有界重试测试。"""
-
 import asyncio
 from dataclasses import dataclass
 

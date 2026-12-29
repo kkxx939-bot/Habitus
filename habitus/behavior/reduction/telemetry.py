@@ -1,9 +1,4 @@
-"""归约各步骤的可观测属性：从各步自己的产物算计数与时效，不读存储、不碰模型。
-
-归约的复杂度在"什么时候能落、为什么没落"：判断要等窗口过去才封口，成稿时还会因为名字或文档上限
-被扣下。这里把这些去向分别计数，并算出行为从发生到
-上树的时效——预测层能多早用上一件事，取决于这几个数。
-"""
+"""归约各步骤的可观测属性：从各步自己的产物算计数与时效，不读存储、不碰模型。"""
 
 from __future__ import annotations
 
@@ -112,11 +107,7 @@ def stage_attributes(
 
 
 def publish_attributes(documents: Sequence[Mapping[str, Any]], *, published_at: datetime) -> Attributes:
-    """落盘：文档数与上树时效。
-
-    ``end_to_publish`` 从行为最后一次被看到算起，``onset_to_publish`` 从系统第一次能知道它开始了
-    算起——后者是"一件正在发生的事要多久才能被下游用上"。
-    """
+    """落盘：文档数与上树时效。"""
 
     kinds = Counter(str(item.get("kind")) for item in documents)
     attributes: Attributes = {

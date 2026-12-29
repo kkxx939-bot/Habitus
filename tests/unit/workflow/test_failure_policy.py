@@ -1,5 +1,3 @@
-"""记忆任务失败的处置分类，以及只看任务状态的一致性观察。"""
-
 from datetime import date
 from pathlib import Path
 
@@ -43,8 +41,6 @@ PERMANENT = MemoryJobFailureKind.PERMANENT
 
 
 def wrapped(outer: BaseException, cause: BaseException) -> BaseException:
-    """照检索、抽取的写法把依赖的失败包一层（``raise outer from cause``）。"""
-
     outer.__cause__ = cause
     return outer
 
@@ -57,27 +53,21 @@ def wrapped(outer: BaseException, cause: BaseException) -> BaseException:
         (MemoryMutationReadConflictError("old memory changed before mutation planning"), RETRY),
         (wrapped(MemoryMutationReadConflictError("changed"), ValueError("old memory changed")), RETRY),
         (MemoryRelationReadConflictError("memory changed before relation planning"), RETRY),
-        # 写到一半停下：已经写成的留着，整条重做（阶段 3）
         (MemoryCommitError("stopped part-way"), RETRY),
-        # 检索、抽取把依赖失败包成自己的 RuntimeError 之后按根因归类
         (wrapped(MemoryRetrievalError("memory read failed"), ModelTransportError("network")), WAITS),
         (wrapped(MemoryExtractionError("memory read failed"), ModelTransportError("network")), WAITS),
         (wrapped(MemoryRetrievalError("memory read failed"), RuntimeError("unknown")), RETRY),
         (wrapped(MemoryRetrievalError("memory read failed"), ValueError("bad hit")), RETRY),
         (wrapped(MemoryExtractionPermanentError("invalid"), ModelTransportError("network")), PERMANENT),
-        # 模型此刻用不了：断网 / 5xx、限流、额度或余额、鉴权、权限、服务端答坏 → 等模型恢复（裁定 80 问题 2）
         (ModelTransportError("network"), WAITS),
         (ModelRateLimitError("rate limit"), WAITS),
         (ModelQuotaError("Insufficient Balance"), WAITS),
         (ModelAuthenticationError("invalid key"), WAITS),
         (ModelPermissionError("denied"), WAITS),
         (ModelResponseError("invalid"), WAITS),
-        # 答复用完结构纠错仍不合格：Job 层有界重试（M14）
         (ModelStructuredOutputError("model failed json_schema validation after 2 attempt(s)"), RETRY),
-        # 同一份输入再试也一样：第一次就 FAILED
         (ModelInputTooLargeError("too large"), PERMANENT),
         (ModelContentSafetyError("blocked"), PERMANENT),
-        # 没配好属于"要人处理"（裁定 108）：等人改好、随熔断试探接上，不当场 FAILED
         (ModelConfigurationError("missing dependency"), WAITS),
         (MemoryExtractionCapacityError("too large"), PERMANENT),
         (MemoryExtractionPermanentError("invalid candidates"), PERMANENT),
@@ -97,8 +87,6 @@ def test_failure_policy_waits_for_the_model_retries_transient_faults_and_stops_o
 def test_consistency_follows_job_status_and_reports_unknown_after_job_is_gone(
     tmp_path: Path,
 ) -> None:
-    """没有回执之后一致性只看任务本身：在跑是 PENDING、做完是 COMMITTED、任务被删后是 UNKNOWN。"""
-
     jobs = MemoryJobStore(
         tmp_path / "workflow",
         PathLock(ProcessLocalLockStore()),

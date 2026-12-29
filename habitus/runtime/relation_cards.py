@@ -1,12 +1,4 @@
-"""关系卡片：``habitus/relations/<支>/<词的编号>.md``，一个词一张，只做记录，生产代码不读它。
-
-每一代在算完权重表之后（``runtime.generation_steps.relation_cards_step``）拿这一代的表把这一支的卡片整份对一遍：表里自己做过
-至少一次的词各写一张（内容挑法在 ``scene.weights.cards``，字段没变不写），不在这个集合里的卡片删掉。文件名用词的编号，名字
-写在卡片里；"今天做过 X"的 X 也写成名字，词表里查不到的写编号。
-
-目录里只认"文件名是这一支的词的编号"的 ``.md`` 文件；别的条目（子目录、别的文件）不读、不删、不报。
-要改写的旧卡片先全部读一遍再动手：有一张读不出（手改过、写坏了）这一步就报错，一张都不改。
-"""
+"""关系卡片：``habitus/relations/<支>/<词的编号>.md``，一个词一张，只做记录，生产代码不读它。"""
 
 from __future__ import annotations
 
@@ -103,8 +95,6 @@ def render_relation(fields: Mapping[str, Any]) -> str:
 
 
 def _render_legacy_relation(fields: Mapping[str, Any]) -> str:
-    """升级前 v1/v2 关系卡片正文（仅用于严格校验未手改的存量旧卡片以便平滑原地升级）。"""
-
     lines = _render_body(fields)
     lines += ["", f"这一代用的步子 α {fields['step']:g}、遍数 K {fields['passes']}"]
     return "\n".join(lines) + "\n"
@@ -146,8 +136,6 @@ class RelationCards:
         return self.files.root / RELATION_CARDS_DIRECTORY / self.lane
 
     def _read_existing(self, path: Path) -> StoredRecord | None:
-        """读盘上旧卡片：当前格式直接读；严格逐字节合法的未手改旧版（step/passes）也允许原地升级；手改或损坏的照旧报原错。"""
-
         try:
             return self.files.read(path)
         except RecordFileError as exc:
@@ -174,8 +162,6 @@ class RelationCards:
         return RelationSync(written, deleted)
 
     def _stored(self, tree: TreeFiles) -> tuple[str, ...]:
-        """目录里的卡片名（去掉 ``.md``）：只认是文件、后缀是 ``.md``、文件名是这一支的词的编号的条目，别的条目不管。"""
-
         return tuple(
             sorted(
                 Path(child.name).stem

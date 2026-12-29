@@ -1,5 +1,3 @@
-"""模型 JSON 提取、纯语法修复和语义保持边界矩阵。"""
-
 from __future__ import annotations
 
 import importlib

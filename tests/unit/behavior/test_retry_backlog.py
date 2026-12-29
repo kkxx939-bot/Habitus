@@ -1,5 +1,3 @@
-"""每晚重试的堆（裁定 67 第 1、8、13 条）：同一项幂等、满了拒新的、只删取出的那一批、读不出的一起列出来。"""
-
 from __future__ import annotations
 
 import json
@@ -36,11 +34,11 @@ def _item(key: str, *, minutes: int = 0) -> RetryItem:
 def test_the_same_item_goes_in_once_and_a_full_backlog_refuses_new_ones(tmp_path) -> None:
     store = RetryBacklogStore(tmp_path, max_items=2)
     assert store.put(_item("a")) is Admission.KEPT
-    assert store.put(_item("a")) is Admission.PRESENT  # 同一项再进：当作已在
+    assert store.put(_item("a")) is Admission.PRESENT
     assert store.put(_item("b", minutes=1)) is Admission.KEPT
-    assert store.put(_item("c", minutes=2)) is Admission.FULL  # 满了：拒新的，不挤旧的
-    assert store.put(_item("a")) is Admission.PRESENT  # 已在里面的照样认
-    assert store.refused() == {"full": 1, "late": 0}  # 拒收要数得到（裁定 68 第 4 条）
+    assert store.put(_item("c", minutes=2)) is Admission.FULL
+    assert store.put(_item("a")) is Admission.PRESENT
+    assert store.refused() == {"full": 1, "late": 0}
     assert [item.payload["key"] for item in store.snapshot().items] == ["a", "b"]
 
 
@@ -49,8 +47,8 @@ def test_only_the_batch_taken_at_the_start_of_the_step_is_discarded(tmp_path) ->
     store.put(_item("b", minutes=1))
     store.put(_item("a"))
     batch = store.snapshot()
-    assert [item.payload["key"] for item in batch.items] == ["a", "b"]  # 按进来的先后
-    store.put(_item("late", minutes=5))  # 跑批中途新进来的
+    assert [item.payload["key"] for item in batch.items] == ["a", "b"]
+    store.put(_item("late", minutes=5))
     assert store.discard(batch.ids) == 2
     assert [item.payload["key"] for item in store.snapshot().items] == ["late"]
 
@@ -60,7 +58,7 @@ def test_an_unreadable_file_is_listed_for_discarding(tmp_path) -> None:
     store.put(_item("a"))
     broken = "f" * 32
     (store.directory / f"{broken}.json").write_text("{not json")
-    (store.directory / "notes.json").write_text("{}")  # 不是本堆格式的名字：不认识、不碰（原来每晚删除都抛错）
+    (store.directory / "notes.json").write_text("{}")
     batch = store.snapshot()
     assert batch.unreadable == (broken,) and len(batch.items) == 1
     store.discard(batch.ids)
@@ -101,9 +99,6 @@ def test_a_session_turn_round_trips_through_its_encoding() -> None:
 
 
 def test_items_are_kept_by_day_and_a_day_whose_generation_ran_takes_no_more(tmp_path) -> None:
-    """裁定 68 第 3 条：当天重试、当天废弃——那一天的夜批跑过之后（``advance``），属于它的再来一律不收；``snapshot`` 只取
-    属于截止日及以前的。"""
-
     store = RetryBacklogStore(tmp_path, max_items=10)
     yesterday = _item("昨天")
     today = RetryItem(retry_id(RetryKind.TURN, "今天"), RetryKind.TURN, RetryCause.GIVEN_UP, date(2026, 10, 22), AT, {})
@@ -111,14 +106,13 @@ def test_items_are_kept_by_day_and_a_day_whose_generation_ran_takes_no_more(tmp_
     store.put(today)
     assert [item.item_id for item in store.snapshot(through=date(2026, 10, 21)).items] == [yesterday.item_id]
     store.advance(date(2026, 10, 21))
-    store.advance(date(2026, 10, 20))  # 只往前推
+    store.advance(date(2026, 10, 20))
     assert store.through() == date(2026, 10, 21)
     assert store.put(_item("昨天又来一轮")) is Admission.LATE
     assert store.refused() == {"full": 0, "late": 1}
 
 
 def test_listing_retries_when_another_writer_changes_the_directory(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    """别处正在写（临时文件来了又走）时列目录撞上"目录在枚举中变了"：重列，不让这一晚整步失败（实测 2 万次里约 224 次撞上）。"""
 
     import habitus.behavior.retry.store as module
     from habitus.infrastructure.store.filesystem import DurablePathIntegrityError
@@ -140,8 +134,6 @@ def test_listing_retries_when_another_writer_changes_the_directory(tmp_path, mon
 
 @pytest.mark.parametrize("payload", [["a"], "a", 1, None])
 def test_a_stored_item_whose_payload_is_not_an_object_is_refused_when_decoded(payload: object) -> None:
-    """重试堆读回：``payload`` 不是 JSON 对象在解码器就被拒（W16：不靠 ``RetryItem`` 构造器兜）。"""
-
     raw = json.loads(_item("a").to_bytes())
     raw["payload"] = payload
     with pytest.raises(RetryError, match="retry payload must be a JSON object"):

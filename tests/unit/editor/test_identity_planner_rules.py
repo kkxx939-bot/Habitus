@@ -1,5 +1,3 @@
-"""确定性身份裁决与 YAML 字段策略的跨类型组合测试。"""
-
 from __future__ import annotations
 
 import pytest
@@ -119,8 +117,6 @@ def test_same_memory_merge_requires_allowed_kind_and_preserves_live_target() -> 
 
 
 def test_same_memory_noop_merge_allows_richer_or_rephrased_surviving_target() -> None:
-    """BUG-16① 回归：存活目标最终形成 NOOP 时，不再要求与被归并来源逐字相等，避免炸毁整批。"""
-
     source_pref = document(
         MemoryKind.PREFERENCE,
         fields={"topic": "旧答复长度", "content": "- 偏好简洁回答"},

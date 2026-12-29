@@ -1,5 +1,3 @@
-"""统一生命周期配置：Worker 调度只此一处（从 conversation.lifecycle 搬来），其余几样都有界。"""
-
 from __future__ import annotations
 
 import pytest
@@ -51,7 +49,7 @@ def test_unknown_lifecycle_field_is_rejected(tmp_path) -> None:
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"heartbeat_interval_seconds": 200.0, "lease_ttl_seconds": 300},  # 心跳超过租期三分之一
+        {"heartbeat_interval_seconds": 200.0, "lease_ttl_seconds": 300},
         {"maintenance_interval_seconds": 30},
         {"lease_ttl_seconds": True},
         {"shutdown_timeout_seconds": 0},

@@ -1,10 +1,3 @@
-"""第二步甲：物理 lane 的选词留在归约那一步（共享说明 3.2；预期表 D1、D2、C20、C21）。
-
-物理的判断在同步的写盘流程里产生、不带选词结果，归约给它选：一条记录一次调用，提示词是会话那份去掉 ``none``、``continue``、
-【最近的记录】、【之前的几轮】，开头说明这是摄像头、手表看到的现实活动。全部经组合根的正门（``runtime.deliver_physical``）
-与这一支的归约走。旧代码上应当失败：归约调的是白天归类（``behavior_kind_classify``），没有【词表】这一段。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -19,8 +12,6 @@ from tests.unit.word_pick.site import CST, NONE, PHYSICAL_WORDS, Pick, Site, Wor
 
 
 def delivery(*behaviors: str, delivery_id: str = "delivery-pick") -> dict[str, object]:
-    """手表三小时前的一份交付：每个行为一段，前后错开；整段都在看。时刻都早于封口视界，送到就能封口。"""
-
     base = (datetime.now(tz=CST) - timedelta(hours=3)).replace(microsecond=0)
 
     def at(seconds: int) -> str:
@@ -62,9 +53,9 @@ def physical_tokens(site: Site) -> dict[str, str]:
 def test_c20_d2_each_physical_record_is_picked_once_in_the_reduction(site: Site) -> None:
     site.router.picks.extend([Word("p-k0005"), Word("p-k0003")])
     asyncio.run(site.runtime.deliver_physical(delivery("换衣服", "起床")))
-    assert site.router.count("pick") == 0  # 物理的判断不带选词结果
+    assert site.router.count("pick") == 0
     site.reduce(site.physical)
-    assert site.router.count("pick") == 2  # 一条记录一次调用
+    assert site.router.count("pick") == 2
     assert site.router.count("classify") == 0
     assert physical_tokens(site) == {"换衣服": "p-k0005", "起床": "p-k0003"}
 
@@ -77,7 +68,7 @@ def test_c20_the_physical_prompt_has_no_none_continue_or_conversation_sections(s
     assert '"none"' not in text and '"continue"' not in text
     assert "【最近的记录】" not in text and "【这场对话里之前的几轮】" not in text
     assert '"missing"' in text
-    assert "摄像头" in text or "手表" in text  # 开头说明这是看到的现实活动
+    assert "摄像头" in text or "手表" in text
 
 
 def test_c21_none_or_continue_are_not_valid_physical_answers_and_are_asked_again(site: Site) -> None:

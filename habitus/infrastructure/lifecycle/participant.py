@@ -1,7 +1,4 @@
-"""生命周期参与者协议：Worker 只管调度、租约、失败隔离，具体放什么由各层的参与者自己做。
-
-协议放在这里而不是 runtime：领域包可以 import infrastructure，不能 import runtime。
-"""
+"""生命周期参与者协议：Worker 只管调度、租约、失败隔离，具体放什么由各层的参与者自己做。"""
 
 from __future__ import annotations
 

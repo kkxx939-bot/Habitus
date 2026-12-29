@@ -1,10 +1,3 @@
-"""落盘记录的字段名单钉死（W16 后续）：解码器按 ``dataclasses.fields(cls)`` 推出读盘接受的键集。
-
-W16 为压文件尺寸把这几处手写的字段集合换成了从 dataclass 推导（与原手写集合逐个相等）。推导写法的风险是：
-给值对象加一个字段，读盘接受范围就跟着悄悄放宽、旧文件里多一个键也照收。这里把每份落盘格式的字段名单写死——
-加字段时这条测试变红，逼着同时确认落盘格式要不要跟着变。
-"""
-
 from __future__ import annotations
 
 from dataclasses import fields
@@ -112,6 +105,4 @@ FIELD_SETS: dict[type, tuple[str, ...]] = {
 
 @pytest.mark.parametrize("model", list(FIELD_SETS), ids=lambda model: model.__name__)
 def test_disk_record_fields_are_pinned_in_order(model: type) -> None:
-    """字段名与顺序都写死：加字段、删字段、调顺序都要先改这里，确认落盘格式随之变化是有意的。"""
-
     assert tuple(field.name for field in fields(model)) == FIELD_SETS[model]

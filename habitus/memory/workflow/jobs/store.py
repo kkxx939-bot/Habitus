@@ -49,8 +49,6 @@ _DIGEST_MESSAGE = "source_segment_digest must be lowercase SHA-256 text"
 
 @dataclass(frozen=True)
 class _MemoryJobSequenceState:
-    """在 Job 清理后仍永久保存的全局序号高水位。"""
-
     last_allocated_memory_sequence: int
 
     def __post_init__(self) -> None:
@@ -241,7 +239,7 @@ class MemoryJobStore:
             return activated
 
     def skipped(self) -> tuple[MemoryJob, ...]:
-        """仍保留的、输入有问题跳过了的 Job（健康检查读，裁定 108）。"""
+        """仍保留的、输入有问题跳过了的 Job（健康检查读）。"""
 
         with self._queue_fence():
             return tuple(job for job in self._read_all() if job.status is MemoryJobStatus.SKIPPED)
@@ -411,11 +409,7 @@ class MemoryJobStore:
         waits_for_model: bool = False,
         wait_seconds: float | None = None,
     ) -> MemoryJob:
-        """在同一租约栅栏内记录失败和退避；重试用完判 FAILED（终态，不再挡后面的序号）。
-
-        ``waits_for_model``：模型此刻用不了，这一次不计入尝试次数，排回队列等它恢复。``wait_seconds`` 是模型那条能力的熔断
-        给的离下一次试探还有多久（裁定 108）：给了就按它排期，人改好配置后随熔断的试探一起接上；没给按 ``model_wait_*`` 的退避。
-        """
+        """在同一租约栅栏内记录失败和退避；重试用完判 FAILED（终态，不再挡后面的序号）。"""
 
         message = " ".join(str(error).split()) or type(error).__name__
         return self._finish(
@@ -462,10 +456,7 @@ class MemoryJobStore:
             return written
 
     def retry_failed(self, job: MemoryJob) -> MemoryJob:
-        """人工重新开放一条 FAILED 任务；它按序号排回队列，由单并发的 Worker 照常执行。
-
-        调用方先确认这一段的原文还在（原文释放后没有东西可重做）。
-        """
+        """人工重新开放一条 FAILED 任务；它按序号排回队列，由单并发的 Worker 照常执行。"""
 
         if job.status is not MemoryJobStatus.FAILED:
             raise ValueError("only a failed memory job can be retried")

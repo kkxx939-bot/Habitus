@@ -1,5 +1,3 @@
-"""精确压实：先压成累计值再接着加，和从头逐笔加，结果逐位相同。"""
-
 import random
 
 import pytest
@@ -29,8 +27,6 @@ def test_fold_decays_old_evidence_before_adding_the_new_one() -> None:
 
 
 def test_fold_matches_rank_weights() -> None:
-    """一笔的分量 = 强度 × decay(它之后来了几次机会)，与按名次求和是同一个量。"""
-
     events = _history(7, 30)
     tally = fold_all(events, half_life=H)
     last = len(events) - 1

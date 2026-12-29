@@ -1,7 +1,4 @@
-"""模型队列各类活的欠账（``runtime.model_queue``）：每一类从盘上现读"还欠不欠"，给出这一轮能做的项，顺带把还欠几项记到
-``ModelQueueState``。``DayWork`` 是不读序列的那一类（出错重试），``SceneWork`` 是语义树的一类（记下同步到的词表版本），
-读序列、概念集从盘上现取。
-"""
+"""模型队列各类活的欠账（``runtime.model_queue``）：每一类从盘上现读"还欠不欠"，给出这一轮能做的项，顺带把还欠几项记到``ModelQueueState``。"""
 
 from __future__ import annotations
 

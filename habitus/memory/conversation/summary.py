@@ -312,8 +312,6 @@ class ConversationSummaryGenerator:
         )
 
     def _local_source(self, segment: ConversationSegment) -> str:
-        """片段的规范 JSON，只把每条消息的时刻换成配置时区的当地时间（带偏移）。"""
-
         payload = segment.to_dict()
         payload["messages"] = [
             {**message.to_dict(), "occurred_at": message.occurred_at.astimezone(self.zone).isoformat()}

@@ -7,7 +7,7 @@ import { renderPiReminderInstruction } from "./reminder-prompt.mjs";
 
 // pi 自己把会话落成 JSONL（`~/.pi/agent/sessions/.../<时刻>_<会话 id>.jsonl`，只追加；迁移、分叉时整份重写，游标按前缀认出来）：
 // 直接读它，与 Codex / Claude Code 同一条路——按游标读增量、进 outbox、送回服务（协议 pi）。
-// 一轮读到最后一条"说完了"的助手消息为止，只切在一轮结束处（裁定 69）：stopReason 是 toolUse（还要跑工具）或 pending 的不算说完；
+// 一轮读到最后一条"说完了"的助手消息为止，只切在一轮结束处：stopReason 是 toolUse（还要跑工具）或 pending 的不算说完；
 // error / length 的答复若之后有一条把它从上下文里拿掉的 context_edit（targetId 指它、replacement 为 null），也不算——
 // pi 要接着做同一轮：可重试的错误等一会儿重试，上下文溢出或截断先自动压缩再 agent.continue()，两条路都先写这条 context_edit
 // （agent-session.ts _omitRecoveryAttempt）；不再重试的 error / length 不写它，那一轮就到此结束。

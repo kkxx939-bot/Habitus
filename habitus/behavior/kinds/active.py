@@ -1,26 +1,4 @@
-"""数在用的词（换代里，纯计数、不调模型；裁定 101）。每一代先退出、后转在用：
-
-1. 退出：一个词到期 = 这一代的日子减去最后一次被直接选中的日子 ≥ 淘汰期（候选、短突发或借日入场词用 ``retire_days``；
-   已在用且退出后自身直选跨度 ≥ ``active_min_span_days`` 天的老词用 ``active_retire_days``）。先数第 3 层、再数第 2 层、
-   再第 1 层：下级这一代删掉以后，上级在同一代里就算没有下级了。
-
-   | 词 | 到了 |
-   |---|---|
-   | 自己长的，下面没有活着的下级 | 删掉（不管在不在用），留"已删"的记号 |
-   | 自己长的，下面还有活着的下级 | 不删；在用的话退出在用，回到候选 |
-   | 初始词，在用 | 退出在用 |
-   | 初始词，不在用 | 没有变化 |
-
-   退出在用的词记下退出那天（``exited`` 重入后清掉，``last_exited`` 持久保留），退出之前的日子作废，以后只数退出那天之后的日子。
-2. 转在用：一个词在 ``min_days`` 个不同的本地日被直接选中（记录的 ``kind_token`` 换算以后就是它；同一天两次不算，
-   不要求相邻），这一代起在用，记"哪一天转的在用"= 这一代的日子。上级不因下级被选中而在用；被删节点的旧记录换算到上级，
-   算上级的。例外一条：记录挂在候选（自己长的、不在用；在用以前的那些日子也算）上时，
-   这一天也算给它最近的不是候选的上级（初始词，或自己长的、在用的；上级也是候选就接着往上找），借日同时按子词与父词的
-   ``last_exited`` 过滤，且只算"转在用"的日子；退出、删除、"最后被选中"仍只看直接记录。上级靠下级的日子转了在用、自己退出后
-   没有自身直选记录的，以转在用那天兜底（不因历史墓碑倒退，根治 BUG-27）。日子够数、但按第 1 条现在就该退出的词，这一代不转在用，
-   也不算等着的；之后再被直接选中一次，攒下的日子照算。每条 lane 在用的词最多 ``cap`` 个：满了够条件的词等着、不挤别人；
-   等着的按"凑够天数的那一天"先后进，同一天按编号。
-"""
+"""数在用的词（换代里，纯计数、不调模型）。"""
 
 from __future__ import annotations
 
@@ -160,8 +138,6 @@ def _overdue(
     today: date,
     horizon: _Horizon,
 ) -> bool:
-    """这一代算不算到期：退出和转在用用同一套口径（老词宽限仅对已在用且跨度达标的词生效）。"""
-
     own_post = _own_post_days(vocabulary, word_id, own_days, horizon.zone)
     last = _last_seen(vocabulary, word_id, days, own_post, horizon.zone)
     if last is None:
@@ -187,8 +163,6 @@ def _own_post_days(
     own_days: Mapping[ClassId, set[date]],
     zone: tzinfo | None,
 ) -> list[date]:
-    """退出后的自身字面直选日：不含 ``created_at``、活子词借日或已删子词墓碑上卷。"""
-
     word = vocabulary.get(word_id)
     own_all = set(own_days.get(word_id, ()))
     if word.last_picked is not None:
@@ -206,14 +180,6 @@ def _last_seen(
     own_post: Sequence[date],
     zone: tzinfo | None,
 ) -> date | None:
-    """四分支最后一次被直接选中的日子（B_CleanBase）：
-
-    1. 退出后有自身直选（``own_post`` 非空）→ ``max(direct_post)``（严守 R3）；
-    2. 无 ``own_post`` 且在用 → ``max([*direct_post, active[word_id]])``（根治 BUG-27，且不混活子词）；
-    3. 无 ``own_post``、不在用、自长词 → ``max(direct_post)`` 为空时回退 ``max(all_direct)``（杜绝退后 L2 永生僵尸）；
-    4. 无 ``own_post``、不在用、初始词 → ``max(direct_post, default=None)``（守住 R10b/R12 且不被旧墓碑卡重入）。
-    """
-
     word = vocabulary.get(word_id)
     floor = vocabulary.last_exited.get(word_id)
     all_direct: set[date] = set(days.get(word_id, ()))
@@ -235,8 +201,6 @@ def _entering_days(
     vocabulary: Vocabulary,
     direct_days: Mapping[ClassId, set[date]],
 ) -> dict[ClassId, set[date]]:
-    """数"转在用"用的日子：直接选中的日子加上候选向最近非候选上级的借日（借日同时按子词与父词 ``last_exited`` 过滤）。"""
-
     days = {word_id: set(seen) for word_id, seen in direct_days.items()}
     last_exited = vocabulary.last_exited
     for word_id, seen in direct_days.items():
@@ -285,8 +249,6 @@ def _own_direct_days(
     vocabulary: Vocabulary,
     parsed: tuple[tuple[ClassId, date], ...],
 ) -> dict[ClassId, set[date]]:
-    """仅活词自身的字面直接命中日期（不含已删子词上卷、活子词借日与 ``created_at``）。"""
-
     days: dict[ClassId, set[date]] = {}
     for word_id, day in parsed:
         if word_id in vocabulary:
@@ -295,8 +257,6 @@ def _own_direct_days(
 
 
 def _days(vocabulary: Vocabulary, parsed: tuple[tuple[ClassId, date], ...]) -> dict[ClassId, set[date]]:
-    """每个活着的词被直接选中的本地日（已删子词的编号先按词表换算到最近的活着的上级）。"""
-
     days: dict[ClassId, set[date]] = {}
     resolved: dict[ClassId, ClassId | None] = {}
     for word_id, day in parsed:

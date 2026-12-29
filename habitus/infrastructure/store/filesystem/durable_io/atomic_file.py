@@ -1,8 +1,4 @@
-"""可信根目录内的原子耐久字节文件操作（POSIX 实现：逐级目录描述符 + ``*at()``）。
-
-Windows 没有 ``dir_fd``、不能打开或 fsync 目录，用同一接口的 ``windows_file`` 实现；
-由 ``durable_io`` 包按平台二选一导入，下面的平台断言让 Windows 上的类型检查跳过本模块。
-"""
+"""可信根目录内的原子耐久字节文件操作（POSIX 实现：逐级目录描述符 + ``*at()``）。"""
 
 from __future__ import annotations
 
@@ -31,8 +27,6 @@ _DIRECTORY_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_
 
 
 def _open_boundary_directory(boundary: Path, *, create: bool) -> int:
-    """Open every absolute path component relative to its pinned parent descriptor."""
-
     normalized = boundary.expanduser().absolute()
     anchor_text = normalized.anchor
     if not anchor_text:
@@ -89,11 +83,7 @@ def _open_control_parent(
     *,
     restrict_existing_directories: bool = True,
 ) -> int:
-    """逐级打开（必要时以 0700 创建）目标父目录。
-
-    ``restrict_existing_directories`` 为真时，根与途经目录无论新旧一律收紧到 0700（存储根都归 Habitus 独占）；
-    为假时只有本次新建的目录是 0700，已有目录的权限原样不动。
-    """
+    """逐级打开（必要时以 0700 创建）目标父目录。"""
 
     candidate = Path(path).expanduser().absolute()
     boundary = Path(artifact_root).expanduser().absolute()
@@ -248,12 +238,7 @@ def atomic_replace_bytes(
     restrict_existing_directories: bool = True,
     short_temporary_name: bool = False,
 ) -> None:
-    """原子创建或替换一个可变普通文件（0600）。
-
-    写进用户自己的目录（如配置所在目录）时传 ``restrict_existing_directories=False``：只有新建的目录是 0700，
-    已有目录的权限不动。目标文件名可能接近文件系统 255 字节上限（如 240B 会话身份 + ``.json``）且调用方不依赖
-    从临时名反推目标名时，可传 ``short_temporary_name=True`` 使用定长短临时名。
-    """
+    """原子创建或替换一个可变普通文件（0600）。"""
 
     parent_descriptor = _open_control_parent(
         path,
@@ -310,11 +295,7 @@ def append_regular_bytes(
     label: str = "durable append file",
     require_empty: bool = False,
 ) -> bool:
-    """向可信根目录内的普通文件原子追加字节（0600，不 fsync）；支持可选字节上限判断。
-
-    ``encoded`` 为空字节串时若目标不存在则建空文件、已存在则不动任何字节。超出 ``max_file_bytes`` 时不写并返回 ``False``。
-    ``require_empty=True`` 时若打开后发现目标已有字节，立即抛 ``FileExistsError`` 且不写入任何字节。
-    """
+    """向可信根目录内的普通文件原子追加字节（0600，不 fsync）；支持可选字节上限判断。"""
 
     candidate = require_safe_artifact_path(artifact_root, path, label=label)
     with _append_path_lock(candidate):

@@ -1,16 +1,3 @@
-"""预测重做片 5c：换代外面只为"给人看"、又和别处重复的东西削掉以后，留下来的行为还在。
-
-- 走了退路还看得见：某一步抛错，这一代照常写成，完成标记里这一步是 ``degraded`` 带原因，健康面 ``generation_fallbacks`` 报出它；
-  结果、完成标记、报告、指标事件里都不再有"退路几次"；
-- 卡住看到就报、好了就消：第一眼看到定稿日不连续就报那一天，下一眼连续了就消；
-- span 照样到 OTel：换代的 ``generation.run`` 与十步、模型队列一项与它下面的 ``model.call`` 都交给 backend；队列一项调了几次模型照样
-  数得对（不给 backend 时也对）；盘上没有 ``traces`` 目录；
-- 清旧文件在一处：这一代写成以后清完成标记、报告、提醒表记录、白天判的文件；一代没写成一样都不清；
-- 完成标记只有该有的栏（``generation_mark_v4``）；配置里再写 ``scene.generation_stuck_ticks`` 是未知字段。
-
-各条用到的新名字在函数里 import：改动之前每条各自失败，看得出是哪一条。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -65,8 +52,6 @@ class Recorder:
 
 
 class Backend:
-    """记下自己收到什么的 OTel 一侧：开过的 span（名字、结束时挂上的属性）与事后补的 span。"""
-
     def __init__(self) -> None:
         self.started: list[tuple[str, dict[str, str | int | float | bool]]] = []
         self.recorded: list[tuple[str, dict[str, str | int | float | bool]]] = []
@@ -104,9 +89,6 @@ def runner(run, tmp_path: Path, **options) -> GenerationRunner:  # type: ignore[
     )
 
 
-# ── 走了退路还看得见 ──────────────────────────────────────────────────────
-
-
 def test_a_step_that_falls_back_is_still_visible_but_nothing_counts_fallbacks_any_more(tmp_path: Path) -> None:
     site, run = wired_with_weights(tmp_path)
     publish_step_day(site)
@@ -124,7 +106,6 @@ def test_a_step_that_falls_back_is_still_visible_but_nothing_counts_fallbacks_an
     assert "权重表出错" in (mark.steps[WEIGHTS]["reason"] or "")
     check = {item.name: item for item in _generation_state_checks(worker)}["generation_fallbacks"]
     assert check.detail.startswith(f"{TODAY} ") and "weights: 权重表出错: OSError" in check.detail
-    # 全仓不再记"退路几次"：结果、口径、完成标记、报告、指标事件里都没有
     assert "fallbacks" not in {item.name for item in fields(GenerationResult)}
     assert not [name for name in dir(generation_result) if name.startswith("FALLBACK")]
     written = json.loads(run.marks.path(TODAY).read_text(encoding="utf-8"))
@@ -133,9 +114,6 @@ def test_a_step_that_falls_back_is_still_visible_but_nothing_counts_fallbacks_an
     assert report is not None and "fallbacks" not in report
     assert all("model_calls" not in step for step in report["steps"].values())  # type: ignore[union-attr]
     assert not [event for event in recorder.events if event.operation == "fallback"]
-
-
-# ── 卡住看到就报、好了就消 ────────────────────────────────────────────────
 
 
 def test_a_stuck_day_is_reported_at_the_first_look_and_cleared_at_the_next_contiguous_one(tmp_path: Path) -> None:
@@ -148,13 +126,10 @@ def test_a_stuck_day_is_reported_at_the_first_look_and_cleared_at_the_next_conti
     assert worker.stuck == gap
     check = {item.name: item for item in _generation_state_checks(worker)}["generation_stuck"]
     assert str(gap) in check.detail
-    closed.append(gap)  # 那一天定稿了：连续到昨天
+    closed.append(gap)
     assert asyncio.run(worker.look()) is not None
     assert worker.stuck is None
     assert "generation_stuck" not in {item.name for item in _generation_state_checks(worker)}
-
-
-# ── span 照样到 OTel、队列的模型调用次数照样对 ──────────────────────────────
 
 
 def test_a_generation_hands_its_run_span_and_the_ten_step_spans_to_the_backend(tmp_path: Path) -> None:
@@ -165,10 +140,9 @@ def test_a_generation_hands_its_run_span_and_the_ten_step_spans_to_the_backend(t
     worker = runner(run, tmp_path, spans=SpanSink(backend))
     result = asyncio.run(worker.look())
     assert result is not None and result.complete
-    steps = [(name, late) for name, late in backend.started if name.startswith("generation.")]  # 语义树一步里另有子 span
+    steps = [(name, late) for name, late in backend.started if name.startswith("generation.")]
     assert [name for name, _late in steps] == ["generation.run", *(f"generation.{step}" for step in STEPS)]
     assert backend.started[0][0] == "generation.run"
-    # 每一步的 span 带着这一步的结局（与结果里的一样）
     assert [late["outcome"] for _name, late in steps[1:]] == [item.outcome for item in result.steps]
     assert result.step(MARK).outcome == DONE  # type: ignore[union-attr]
     assert backend.started[0][1]["complete"] is True
@@ -176,8 +150,6 @@ def test_a_generation_hands_its_run_span_and_the_ten_step_spans_to_the_backend(t
 
 
 class CallingChains(CountingChains):
-    """链处理器的替身：试一次就调两次模型（模型客户端发给观测后端的那两条 ``model`` 事件）。"""
-
     def __init__(self, tracer: ModelCallTracer) -> None:
         super().__init__()
         self.tracer = tracer
@@ -243,12 +215,7 @@ def test_nothing_writes_a_traces_directory_after_a_generation_and_queue_items(tm
     assert not [path for path in tmp_path.rglob("*") if path.name == "traces"]
 
 
-# ── 清旧文件在一处 ────────────────────────────────────────────────────────
-
-
 def _old_files(tmp_path: Path, gate: GateStore, daytime: DaytimeLog, marks: GenerationMarks) -> dict[str, Path]:
-    """四样各放一份早于保留天数的、一份没过期的（内容不要紧：清只看文件名里的日子）。"""
-
     stale, fresh_day = TODAY - timedelta(days=20), TODAY - timedelta(days=2)
     reports = tmp_path / "scene" / "generation" / "reports"
     found = {
@@ -295,8 +262,6 @@ def test_a_written_generation_prunes_all_four_kinds_even_when_the_gate_step_fail
 
 
 def test_a_written_generation_keeps_said_lines_older_than_the_kept_days(tmp_path: Path) -> None:
-    """流水（"说了"）不按天数清（裁定 130）：这一代写成以后，早于保留天数的流水还在，提醒表记录、白天判的文件照清。"""
-
     from habitus.runtime.foresight_said import SaidLog
     from habitus.runtime.generation_gate import LaneGate
 
@@ -331,9 +296,6 @@ def test_a_generation_that_is_not_written_prunes_nothing(tmp_path: Path) -> None
     result = asyncio.run(runner(run, tmp_path, settings=GenerationSettings(kept_days=10)).look())
     assert result is not None and not result.complete and result.failed == "series"
     assert all(path.exists() for path in files.values())
-
-
-# ── 完成标记、配置 ────────────────────────────────────────────────────────
 
 
 def test_a_mark_has_only_its_own_fields_and_an_older_shape_is_refused_naming_the_file(tmp_path: Path) -> None:
@@ -371,8 +333,6 @@ def test_the_stuck_ticks_key_is_an_unknown_scene_field() -> None:
 
 
 def test_a_generation_still_writes_its_report_inputs(tmp_path: Path) -> None:
-    """完成标记删掉的序列截止日、词表版本在每代报告的 ``inputs`` 里还在。"""
-
     run = wired(tmp_path, [])
     worker = runner(run, tmp_path)
     result = asyncio.run(worker.look())

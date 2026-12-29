@@ -1,7 +1,4 @@
-"""读行为记录的时间（裁定 59）：合并、间隔、观测覆盖、密度、日内分布。纯算法、不调模型。
-
-只依赖 ``series.model``（行为记录的纯值）与标准库；语义树与预测层都从这里取，日历等外部条件在 ``habitus.conditions``。
-"""
+"""读行为记录的时间：合并、间隔、观测覆盖、密度、日内分布。"""
 
 from habitus.temporal.coverage import Coverage, blind_days, coverage_of, day_coverage
 from habitus.temporal.density import Density, density_of

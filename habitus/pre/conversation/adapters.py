@@ -497,14 +497,7 @@ def _adapt_codex_response_item(
 
 
 class ClaudeCodeConversationAdapter:
-    """适配 Claude Code 项目会话 JSONL 解码后的记录序列。
-
-    用户记录里的文字是不是他说的话，按宿主自带的标记判（``_claude_code_user_text``）：``origin.kind`` 为 human 的是他说的；
-    别的 ``origin``（后台任务回来的 ``task-notification``）是叫醒助手的通知，照样收成一条，会话 lane 按叫醒认；压缩摘要
-    （``isCompactSummary``）不收；没有 ``origin`` 的只收 ``claude -p`` 的输入（``turnOrigin`` 为 sdk）和 ``!`` 模式他敲的命令
-    （``<bash-input>``），``/model`` 等斜杠命令的两条记录、``[Request interrupted``、命令输出都是宿主写的，不收。
-    助手还没给出答复（上一条收下的不是答复）时来的文字插在宿主的这一轮中间，标 ``mid_turn``（裁定 69）。
-    """
+    """适配 Claude Code 项目会话 JSONL 解码后的记录序列。"""
 
     protocol = "claude_code"
     host = "claude-code"
@@ -563,8 +556,6 @@ class ClaudeCodeConversationAdapter:
 
 
 def _claude_code_user_text(record: Mapping[str, object], content: object) -> bool:
-    """这条 Claude Code 用户记录里的文字收不收（见 ``ClaudeCodeConversationAdapter``）。"""
-
     if record.get("isCompactSummary") is True:
         return False
     origin = record.get("origin")
@@ -936,8 +927,6 @@ def _add_opencode_part(
 
 
 def _kept_text_part(part: Mapping[str, object]) -> bool:
-    """收下的文字段：不是合成、不是忽略、有字。"""
-
     text = part.get("text")
     return (
         part.get("type") == "text"
@@ -949,9 +938,6 @@ def _kept_text_part(part: Mapping[str, object]) -> bool:
 
 
 def _merged_spoken_parts(parts: tuple[Mapping[str, object], ...]) -> tuple[Mapping[str, object], ...]:
-    """一条人的消息里他说的几段文字用换行合成一段、放在第一段的位置（与把多块拼成一条的协议同口径）：拆成几句会各开
-    一轮，整批被拒收。别的段原样。"""
-
     spoken = [index for index, part in enumerate(parts) if _kept_text_part(part)]
     if len(spoken) < 2:
         return parts
@@ -1020,8 +1006,6 @@ def _add_anthropic_content(
     user_text: bool = True,
     mid_turn: bool = False,
 ) -> int:
-    """``user_text`` 为假时文字块不收；空白文字块（如剥离回执留下的 ``""`` / ``"\\n\\n"``）跳过。"""
-
     if isinstance(content, str):
         if not user_text or not (cleaned := content.strip()):
             return 1
@@ -1151,8 +1135,6 @@ _STATUS_BY_NAME = {
 
 
 def _tool_result_status(value: object) -> ConversationToolResultStatus:
-    """只接受协议显式给出的终态；缺失或非终态不能伪装成成功。"""
-
     if value is None:
         return ConversationToolResultStatus.UNKNOWN
     if not isinstance(value, str):

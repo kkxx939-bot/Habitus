@@ -1,8 +1,4 @@
-"""Windows 文件系统原语：长路径、重解析点感知的打开、写穿式改名与"仅本人"DACL。
-
-只在 Windows 上导入（下面的平台断言让 POSIX 上的类型检查整体跳过本模块）。全部用标准库 ``ctypes``
-调 kernel32 / advapi32，不引入 pywin32：气隙或只有内部 PyPI 镜像的机器上也装得上。
-"""
+"""Windows 文件系统原语：长路径、重解析点感知的打开、写穿式改名与"仅本人"DACL。"""
 
 from __future__ import annotations
 
@@ -195,11 +191,7 @@ def _last_error() -> OSError:
 
 
 def extended_path(path: str | os.PathLike[str]) -> str:
-    """把绝对路径换成 ``\\\\?\\`` 扩展长度形式，越过 260 字符的 MAX_PATH。
-
-    ``\\\\?\\`` 会关掉 Win32 的路径规范化：调用方必须先给出绝对、无 ``.``/``..``、各段不以空格或点结尾的
-    路径（耐久写入层在拼路径前已经逐段拒绝），这里只做形式换算，不做任何清洗。
-    """
+    r"""把绝对路径换成 ``\\?\`` 扩展长度形式，越过 260 字符的 MAX_PATH。"""
 
     text = os.fspath(path)
     if text.startswith("\\\\?\\"):
@@ -283,8 +275,6 @@ def open_regular_file_for_read(path: str) -> int:
 
 
 def _reopen_through_filter(path: str, unfollowed: int, attributes: int, tag: int) -> int:
-    """非名字代理重解析点（云占位、去重）按正常方式重开并核对身份；名字代理抛 ``ELOOP``、目录抛 ``EISDIR``。"""
-
     if tag & _REPARSE_TAG_NAME_SURROGATE:
         raise OSError(errno.ELOOP, "path is a symbolic link, junction or mount point", path)
     if attributes & _FILE_ATTRIBUTE_DIRECTORY:
@@ -302,8 +292,6 @@ def _reopen_through_filter(path: str, unfollowed: int, attributes: int, tag: int
 
 
 def _file_identity(handle: int) -> tuple[int, int, int]:
-    """(卷序列号, 文件 ID 高, 文件 ID 低)：两次打开是否落在同一个文件上。"""
-
     info = _ByHandleFileInformation()
     if not _GetFileInformationByHandle(handle, ctypes.byref(info)):
         raise _last_error()
@@ -311,12 +299,7 @@ def _file_identity(handle: int) -> tuple[int, int, int]:
 
 
 def open_regular_file_for_append(path: str) -> int:
-    """以内核原子追加权限打开或新建普通文件（仅本人 DACL），返回无 ``O_APPEND`` 标志的 CRT 文件描述符。
-
-    权限只给 ``FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE``，绝不给 ``FILE_WRITE_DATA`` / ``GENERIC_WRITE``：
-    NTFS 内核在单次 ``WriteFile`` 上强制原子追加到真实 EOF，跨线程与跨进程均不会出现 UCRT ``_lseeki64(FILE_END)``
-    + ``WriteFile`` 的两步覆写丢行。同时拒绝目录与符号链接/联接等名字代理重解析点。
-    """
+    """以内核原子追加权限打开或新建普通文件（仅本人 DACL），返回无 ``O_APPEND`` 标志的 CRT 文件描述符。"""
 
     access = _FILE_APPEND_DATA | _FILE_READ_ATTRIBUTES | _SYNCHRONIZE
     descriptor = _security_descriptor(owner_only_sddl(directory=False))
@@ -371,10 +354,7 @@ def open_regular_file_for_append(path: str) -> int:
 
 
 def create_owner_only_file(path: str) -> int:
-    """排他新建一个文件（已存在抛 ``FileExistsError``），出生时就带仅本人 DACL，返回可写的 CRT 文件描述符。
-
-    安全描述符随 ``CreateFileW`` 一起给出，文件从不以继承来的宽 DACL 存在，别人没有先打开句柄的机会。
-    """
+    """排他新建一个文件（已存在抛 ``FileExistsError``），出生时就带仅本人 DACL，返回可写的 CRT 文件描述符。"""
 
     descriptor = _security_descriptor(owner_only_sddl(directory=False))
     try:
@@ -426,11 +406,7 @@ def _retry_transient(operation: Callable[[], None]) -> None:
 
 
 def move_file_write_through(source: str, destination: str, *, replace: bool) -> None:
-    """``MoveFileExW`` 加 ``MOVEFILE_WRITE_THROUGH``：改名落盘后才返回。
-
-    ``replace`` 为假时目标已存在即抛 ``FileExistsError``（不覆盖的原子创建）。目标正被别的句柄打开时
-    覆盖式改名会被拒（winerror 5），按瞬态错误有界重试。
-    """
+    """``MoveFileExW`` 加 ``MOVEFILE_WRITE_THROUGH``：改名落盘后才返回。"""
 
     flags = _MOVEFILE_WRITE_THROUGH | (_MOVEFILE_REPLACE_EXISTING if replace else 0)
 
@@ -451,8 +427,6 @@ def rmdir_with_retry(path: str) -> None:
 
 @cache
 def _current_user_token() -> ctypes.Array[ctypes.c_char]:
-    """当前进程令牌的 ``TOKEN_USER`` 原始缓冲；缓存住，里面的 SID 指针随它一直有效。"""
-
     token = wintypes.HANDLE()
     if not _OpenProcessToken(_GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
         raise _last_error()
@@ -496,8 +470,6 @@ def owner_only_sddl(*, directory: bool) -> str:
 
 
 def _security_descriptor(sddl: str) -> int:
-    """SDDL 换成自相关安全描述符（``LocalAlloc`` 分配，调用方 ``LocalFree``）。"""
-
     descriptor = wintypes.LPVOID()
     if not _ConvertStringSecurityDescriptorToSecurityDescriptorW(
         sddl, _SDDL_REVISION_1, ctypes.byref(descriptor), None
@@ -528,8 +500,6 @@ def _file_dacl_descriptor(path: str) -> ctypes.Array[ctypes.c_char]:
 
 
 def _ace_sid_address(ace: int, ace_type: int) -> int:
-    """ACE 里 SID 的地址：普通/回调 ACE 紧跟在头（4 字节）和掩码（4 字节）后；对象 ACE 还有标志和可选的两个 GUID。"""
-
     if ace_type not in _OBJECT_ACE_TYPES:
         return ace + 8
     flags = wintypes.DWORD.from_address(ace + 8).value
@@ -537,10 +507,7 @@ def _ace_sid_address(ace: int, ace_type: int) -> int:
 
 
 def dacl_grants_only_current_user(path: str) -> bool:
-    """DACL 是否只把访问权限放给当前用户（逐条读二进制 ACE、按 ``EqualSid`` 比）。
-
-    没有 DACL 或空指针 DACL 等于对所有人敞开，判假；认不出的 ACE 类型也判假。拒绝类 ACE 不放权，跳过。
-    """
+    """DACL 是否只把访问权限放给当前用户（逐条读二进制 ACE、按 ``EqualSid`` 比）。"""
 
     descriptor = _file_dacl_descriptor(path)
     present, defaulted, acl = wintypes.BOOL(), wintypes.BOOL(), wintypes.LPVOID()

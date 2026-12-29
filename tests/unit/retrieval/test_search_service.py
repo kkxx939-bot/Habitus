@@ -1,5 +1,3 @@
-"""助手查记忆：清单 → 挑 → 找 → 判，三处来源、总时间上限、记账退路、模型不可用只给档案。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -57,8 +55,6 @@ class _Response:
 
 @dataclass
 class ScriptedClient:
-    """按顺序回答"挑"与"判"；每次记下提示词。``delay`` 让某一步慢下来，``error`` 让它失败。"""
-
     answers: list[object]
     prompts: list[tuple[str, str]] = field(default_factory=list)
     delays: dict[int, float] = field(default_factory=dict)
@@ -224,9 +220,6 @@ def search(service: SearchService, query: str = "问题", **kwargs: Any):  # typ
 PREFERENCE = {"topic": "方案文档表述与结构", "content": "- 方案措辞偏正式，便于评审\n- 先写核心结论"}
 
 
-# ── 卡片 ─────────────────────────────────────────────────────────────────────
-
-
 def test_a_card_in_the_list_is_picked_read_handed_over_and_counted_once(tmp_path: Path) -> None:
     w = world(tmp_path)
     uri = w.put(MemoryKind.PREFERENCE, PREFERENCE)
@@ -238,7 +231,7 @@ def test_a_card_in_the_list_is_picked_read_handed_over_and_counted_once(tmp_path
     assert "方案措辞偏正式" in result.context
     pick_prompt = client.prompts[0][1]
     assert "preferences/方案文档表述与结构.md — 方案措辞偏正式，便于评审 先写核心结论" in pick_prompt
-    assert "revision" not in pick_prompt and "r1\t" not in pick_prompt  # 冷热用的版本、时间不给模型看
+    assert "revision" not in pick_prompt and "r1\t" not in pick_prompt
     (state,) = w.lifecycle.store.read_many((uri,))
     assert state.useful_recall_count == 1
     assert result.rounds == 1 and len(client.prompts) == 2
@@ -268,9 +261,6 @@ def test_kinds_limit_the_list_and_limit_caps_the_cards_handed_over(tmp_path: Pat
 
     assert "五一拉新方案" not in client.prompts[0][1]
     assert len(result.memories) == 1
-
-
-# ── 每一轮的记录 ───────────────────────────────────────────────────────────────
 
 
 def test_an_answer_only_in_the_turn_records_is_found_by_date_and_keyword_in_its_own_section(tmp_path: Path) -> None:
@@ -318,8 +308,6 @@ def test_a_day_that_fails_to_read_is_skipped_and_the_rest_is_returned(tmp_path: 
 
 
 def test_unwatched_gaps_are_not_records_and_continuations_are_searchable(tmp_path: Path) -> None:
-    """「未观测」「没读懂」是空白（gap），不进列出和搜索；名字照常的 occurrence（含续话这类）都读得到。"""
-
     tree = BehaviorTree(tmp_path / "behavior-tree", lane="session")
     writer = BehaviorDocumentWriter(tree, ProcessLocalLockStore(), clock=lambda: local(23, 0))
     writer.publish(BehaviorKind.OCCURRENCE, occurrence_payload())
@@ -335,9 +323,6 @@ def test_unwatched_gaps_are_not_records_and_continuations_are_searchable(tmp_pat
     result = search(w.service(client, records=source_records))
     assert result.records == ()
     assert "未观测" not in client.prompts[1][1].split("到目前为止找到的材料")[1].split("请判断")[0]
-
-
-# ── 会话摘要 ──────────────────────────────────────────────────────────────────
 
 
 def summary_match() -> ConversationSummaryMatch:
@@ -396,9 +381,6 @@ def test_a_second_round_follows_the_judge_and_the_last_judge_cannot_ask_again(tm
     assert [item.name for item in result.records] == ["核对广告"]
 
 
-# ── 时间上限与记账 ────────────────────────────────────────────────────────────
-
-
 def test_at_the_time_limit_what_was_found_is_handed_over_within_the_limit(tmp_path: Path) -> None:
     w = world(tmp_path)
     w.put(MemoryKind.PREFERENCE, PREFERENCE)
@@ -416,8 +398,6 @@ def test_at_the_time_limit_what_was_found_is_handed_over_within_the_limit(tmp_pa
 
 
 class SlowExpander:
-    """记账一直拿不到锁：等过给它的时间。"""
-
     def __init__(self, *, hang: bool) -> None:
         self.hang = hang
 
@@ -451,9 +431,6 @@ def test_accounting_that_cannot_get_the_lock_is_skipped_observed_and_the_cards_s
     assert any(event.operation == "use_accounting" and event.attributes["skipped"] == 1 for event in observer.events)
 
 
-# ── 清单读不出、模型不可用 ────────────────────────────────────────────────────
-
-
 class FlakyCatalog:
     def __init__(self, inner: MemoryCatalogReader, failures: int) -> None:
         self.inner = inner
@@ -475,8 +452,6 @@ class FlakyCatalog:
 
 
 def test_an_unreadable_catalog_is_not_retried_and_the_other_sources_are_still_searched(tmp_path: Path) -> None:
-    """阶段 3 去掉"提交窗口内拒读"后也去掉了为它加的短暂重试：清单读不出就读一次、照常查另外两处并说明。"""
-
     w = world(tmp_path)
     w.put(MemoryKind.PREFERENCE, PREFERENCE)
     config = MemorySearchServiceConfig()
@@ -492,8 +467,6 @@ def test_an_unreadable_catalog_is_not_retried_and_the_other_sources_are_still_se
 
 
 def test_search_answers_normally_while_a_memory_job_is_writing(tmp_path: Path) -> None:
-    """助手查记忆时正好有记忆任务写到一半（锁还拿着）：照常返回，没有拒读。"""
-
     from threading import Event, Thread
 
     from habitus.infrastructure.store.contracts import PathLock
@@ -525,8 +498,6 @@ def test_search_answers_normally_while_a_memory_job_is_writing(tmp_path: Path) -
 def test_one_hop_expansion_skips_dangling_and_one_sided_relations_with_a_log(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """检索补一跳这条读路径：指向不存在文件的、对方没记另一边的关联跳过并记日志，好的那条照常带出。"""
-
     import logging
 
     from habitus.memory.document import MemoryLinkType, MemoryStoredLink
@@ -583,9 +554,6 @@ def test_with_the_model_breaker_open_only_the_profile_comes_back_with_the_reason
     assert any(item.stage is MemorySearchDegradationStage.PICK for item in result.degradations)
 
 
-# ── 冷热 ─────────────────────────────────────────────────────────────────────
-
-
 def test_the_coldest_cards_are_listed_apart_by_name_one_per_search_and_warm_up_once_used(tmp_path: Path) -> None:
     w = world(tmp_path)
     old = NOW - timedelta(days=400)
@@ -598,15 +566,12 @@ def test_the_coldest_cards_are_listed_apart_by_name_one_per_search_and_warm_up_o
     pick_prompt = client.prompts[0][1]
     cold_section = pick_prompt.split("## 很久没用到的卡片")[1]
     assert "- entities/人/老王.md\n" in cold_section + "\n" and "老王是前同事" not in pick_prompt
-    assert len(result.memories) == 1  # 最冷那一组每次最多一张
+    assert len(result.memories) == 1
     picked = result.memories[0].uri
     client = ScriptedClient([pick(), judge([])])
     search(w.service(client))
     normal = client.prompts[0][1].split("## 很久没用到的卡片")[0]
-    assert str(picked).removeprefix("habitus://") in normal  # 用过一次回暖，回到普通清单
-
-
-# ── 目录超出清单上限 ──────────────────────────────────────────────────────────
+    assert str(picked).removeprefix("habitus://") in normal
 
 
 def test_a_directory_over_the_list_bound_says_how_many_are_missing_and_keywords_find_them(tmp_path: Path) -> None:
@@ -634,7 +599,7 @@ def test_a_card_written_without_refreshing_its_overview_appears_after_the_mainte
         {"topic": "通知措辞", "content": "- 通知要客气"},
         metadata=DocumentMetadata(revision=1, created_at=NOW, updated_at=NOW),
     )
-    w.tree.write(later)  # 写完卡片、刷概览之前进程没了
+    w.tree.write(later)
 
     client = ScriptedClient([pick(), judge([])])
     search(w.service(client))
@@ -649,15 +614,10 @@ def test_a_card_written_without_refreshing_its_overview_appears_after_the_mainte
 def test_search_config_keeps_the_accounting_reserve_inside_the_time_limit() -> None:
     with pytest.raises(ValueError, match="accounting reserve"):
         MemorySearchServiceConfig(time_limit_seconds=1.0, accounting_reserve_seconds=1.0)
-    assert MemorySearchServiceConfig().time_limit_seconds < 15.0  # 插件单个请求 15 秒就断
-
-
-# ── codex 复核后补的几条 ──────────────────────────────────────────────────────
+    assert MemorySearchServiceConfig().time_limit_seconds < 15.0
 
 
 class FailingSecondCall(ScriptedClient):
-    """ "挑"照常答，"判"那一步模型不可用。"""
-
     async def complete_json_async(self, request, *, schema, name, validator, context):  # type: ignore[no-untyped-def]
         if self.prompts:
             self.prompts.append((name, request.messages[-1].content))
@@ -695,7 +655,6 @@ def test_reading_the_profile_after_the_model_failed_stays_within_the_time_limit(
     service.snapshot_reader.read = stuck  # type: ignore[method-assign]
 
     async def timed():  # type: ignore[no-untyped-def]
-        # 在协程里量：asyncio.run 收尾时还会等那个仍在睡的线程，那不是查询本身的耗时
         started = time.monotonic()
         result = await service.search("问题")
         return result, time.monotonic() - started
@@ -721,7 +680,7 @@ def test_keyword_matches_among_unlisted_cards_skip_retired_ones_and_count_cold_o
 
     result = search(w.service(client))
 
-    assert len(result.memories) == 1  # 三张都命中关键词：退休的不读，两张最冷的只读一张
+    assert len(result.memories) == 1
     assert result.memories[0].uri != retired
 
 
@@ -757,8 +716,6 @@ def test_the_coldest_group_stays_within_the_list_character_bound(tmp_path: Path)
 
 
 def test_keyword_ties_in_turn_records_put_the_newer_first_and_keep_the_newer_under_the_limit() -> None:
-    """用户 2026-11-23 定：命中词数相同时近的在前，超过条数上限留下的是近的；命中词更多的仍排最前。"""
-
     from habitus.memory.retrieval.records import search_records
 
     records = tuple(record(f"周报{index}", 9, day=date(2026, 3, 1) + timedelta(days=index)) for index in range(6))
@@ -797,9 +754,6 @@ def test_keyword_ties_in_summaries_put_the_newer_first(tmp_path: Path) -> None:
     assert materials.index(days[0]) < materials.index(days[1]) and days[2] not in materials
 
 
-# ── BUG-05 回归：拼装预算与第 2 轮过期 used ──────────────────────────────────
-
-
 def _recent_messages(count: int, chars_each: int) -> tuple[ConversationMessage, ...]:
     return tuple(
         ConversationMessage(
@@ -816,16 +770,12 @@ def _recent_messages(count: int, chars_each: int) -> tuple[ConversationMessage, 
 def test_full_size_materials_catalog_summary_and_five_recent_messages_stay_within_max_prompt_chars(
     tmp_path: Path,
 ) -> None:
-    """BUG-05① 回归：大材料 + 大清单 + 30k 摘要 + 5 条 4k recent_messages + 5k 问题拼装时，
-    按 max_prompt_chars 动态分配预算，不撞本地 ValueError，也不把已查到的记忆误扔为 profile_only。"""
-
     from dataclasses import replace
 
     w = world(tmp_path)
     w.put(MemoryKind.PROFILE, {"content": "- 用户是产品经理"})
     target_uri = w.put(MemoryKind.PREFERENCE, {"topic": "关键偏好", "content": "- 核心结论优先\n" + ("细" * 5_500)})
     extra_uri = w.put(MemoryKind.PREFERENCE, {"topic": "补充偏好", "content": "- 补充条款\n" + ("补" * 5_500)})
-    # 铺满接近 40k 的目录清单
     for index in range(260):
         w.put(
             MemoryKind.PREFERENCE,
@@ -886,7 +836,6 @@ def test_full_size_materials_catalog_summary_and_five_recent_messages_stay_withi
 
     assert len(client.prompts) == 2
     assert all(len(prompt) <= config.max_prompt_chars for _name, prompt in client.prompts)
-    # 验证 judge 阶段确实触发了动态材料裁切（否则 120k 材料 + 40k 清单 + 55k 对话 + 5k 问题会超 200k）
     assert "（后面的材料超出上限，没有给出）" in client.prompts[1][1]
     assert result.degradations == ()
     assert [memory.uri for memory in result.memories] == [target_uri, extra_uri]
@@ -895,8 +844,6 @@ def test_full_size_materials_catalog_summary_and_five_recent_messages_stay_withi
 
 
 def test_tight_prompt_budget_keeps_valid_conversation_json_in_pick_and_judge() -> None:
-    """即使对话上下文因 JSON 转义膨胀或预算很紧，pick 与 judge 都会严守 max_prompt_chars 且保持合法 JSON。"""
-
     import json
 
     config = MemorySearchServiceConfig(
@@ -938,8 +885,6 @@ def test_tight_prompt_budget_keeps_valid_conversation_json_in_pick_and_judge() -
 
 
 def test_local_judge_exception_does_not_discard_already_gathered_materials_as_profile_only(tmp_path: Path) -> None:
-    """BUG-05① 兜底：已查到有效材料后，若 judge 出现非“模型不可用”的局部异常，不得扔掉材料回退到 profile_only。"""
-
     class LocalJudgeFailure(ScriptedClient):
         async def complete_json_async(self, request, *, schema, name, validator, context):  # type: ignore[no-untyped-def]
             if self.prompts:
@@ -967,9 +912,6 @@ def test_local_judge_exception_does_not_discard_already_gathered_materials_as_pr
 def test_round_two_timeout_after_round_one_enough_false_preserves_selected_and_new_materials(
     tmp_path: Path, round_one_use: list[str]
 ) -> None:
-    """BUG-05② 回归：第 1 轮 judge 判 enough=False 并写下空或残缺 used，第 2 轮补查新卡片/记录/展开记录后
-    第 2 轮 judge 超时，必须合并保留第 1 轮已选与第 2 轮新查/展开材料，不再静默丢弃。"""
-
     w = world(tmp_path)
     noise_uri = w.put(MemoryKind.PREFERENCE, {"topic": "无关卡片", "content": "- 无关内容"})
     kept_uri = w.put(MemoryKind.PREFERENCE, {"topic": "首轮有用", "content": "- 首轮有用线索"})
@@ -1016,8 +958,6 @@ def test_round_two_timeout_after_round_one_enough_false_preserves_selected_and_n
 
 
 def test_round_two_judge_failure_merges_round_one_selected_and_round_two_new_materials(tmp_path: Path) -> None:
-    """BUG-05② 回归：第 2 轮 judge 模型失败时，同样合并保留第 1 轮已选与第 2 轮新查材料，不回退 profile_only。"""
-
     class FailingThirdCall(ScriptedClient):
         async def complete_json_async(self, request, *, schema, name, validator, context):  # type: ignore[no-untyped-def]
             if len(self.prompts) == 2:
@@ -1046,14 +986,9 @@ def test_round_two_judge_failure_merges_round_one_selected_and_round_two_new_mat
     assert not any("只交出了档案" in note for note in result.notes)
 
 
-# ── BUG-12c/d、BUG-13、BUG-23 回归 ───────────────────────────────────────────
-
-
 def test_relation_expander_skips_retired_neighbor_returns_active_and_degrades_on_store_error(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """BUG-12c：一跳邻居已退休时跳过不泄漏；非退休或已更新 revision 正常返回；冷热库异常时记日志安全放行。"""
-
     import logging
 
     from habitus.memory.document import MemoryLinkType, MemoryStoredLink
@@ -1119,7 +1054,6 @@ def test_relation_expander_skips_retired_neighbor_returns_active_and_degrades_on
     assert retired_uri not in related_uris
     assert "绝不应经一跳泄漏" not in result.context
 
-    # 冷热库读取抛异常时记 warning 并安全放行，不拖垮检索
     class BrokenStore:
         def read_many(self, _uris):  # type: ignore[no-untyped-def]
             raise RuntimeError("sqlite busy")
@@ -1138,8 +1072,6 @@ def test_relation_expander_skips_retired_neighbor_returns_active_and_degrades_on
 
 
 def test_hand_over_accounts_only_for_budget_kept_cards_and_summaries(tmp_path: Path) -> None:
-    """BUG-12d：max_context_chars 裁掉部分卡片或摘要时，只对实际交付的材料记账（如 8 份摘要预算容 7 份 -> 严格只记 7 份）。"""
-
     from dataclasses import replace
 
     class SummaryUseSpy:
@@ -1150,7 +1082,6 @@ def test_hand_over_accounts_only_for_budget_kept_cards_and_summaries(tmp_path: P
             self.recorded.append(references)
             return ()
 
-    # 1) 卡片按预算裁掉第 2 张 -> 第 2 张不记 useful_recall_count
     w = world(tmp_path)
     kept_uri = w.put(MemoryKind.PREFERENCE, {"topic": "保留卡片", "content": "- " + ("保" * 700)})
     dropped_uri = w.put(MemoryKind.PREFERENCE, {"topic": "裁掉卡片", "content": "- " + ("裁" * 700)})
@@ -1164,7 +1095,6 @@ def test_hand_over_accounts_only_for_budget_kept_cards_and_summaries(tmp_path: P
     assert [state.useful_recall_count for state in w.lifecycle.store.read_many((kept_uri,))] == [1]
     assert w.lifecycle.store.read_many((dropped_uri,)) == ()
 
-    # 2) 8 份摘要预算只容 7 份 -> summary_use_recorder 严格只记 7 份
     base = segment_summary()
     eight_matches = []
     for index in range(8):
@@ -1181,7 +1111,6 @@ def test_hand_over_accounts_only_for_budget_kept_cards_and_summaries(tmp_path: P
         eight_matches.append(
             ConversationSummaryMatch(summary_reference(address, summary), summary, f"overview: {summary.overview}")
         )
-    # 每条摘要块约 440 字符，头约 100 字符 -> 7 条约 3,180，8 条约 3,620
     summary_config = MemorySearchServiceConfig(max_summary_hits=8, max_context_chars=3_400)
     spy = SummaryUseSpy()
     summary_client = ScriptedClient(
@@ -1205,8 +1134,6 @@ def test_hand_over_accounts_only_for_budget_kept_cards_and_summaries(tmp_path: P
 
 
 def test_hand_over_reassembles_after_card_rejection_and_accounts_final_summaries(tmp_path: Path) -> None:
-    """BUG-12d：若记账阶段有卡片失去版本围栏被拒收，重装后只对最终交付的摘要集合记账。"""
-
     from dataclasses import replace
 
     class RejectCardExpander:
@@ -1248,7 +1175,6 @@ def test_hand_over_reassembles_after_card_rejection_and_accounts_final_summaries
         two_summaries.append(
             ConversationSummaryMatch(summary_reference(address, summary), summary, f"overview: {summary.overview}")
         )
-    # 含卡片时只能放进 1 份摘要；卡片被拒收重装后 2 份摘要都放得进，最终摘要记账必须与交付的 2 份完全一致
     config = MemorySearchServiceConfig(max_context_chars=1_350)
     spy = SummaryUseSpy()
     client = ScriptedClient(
@@ -1275,8 +1201,6 @@ def test_hand_over_reassembles_after_card_rejection_and_accounts_final_summaries
 
 
 def test_long_summary_tail_and_omitted_chronology_keywords_match_and_render_in_search(tmp_path: Path) -> None:
-    """BUG-13：超 16k chronology 摘要末尾的 corrections/ending_state/open_threads 与中间被省略条目均 100% 命中并展示。"""
-
     from dataclasses import replace
 
     from habitus.memory.conversation.summary_reader import render_summary
@@ -1299,7 +1223,6 @@ def test_long_summary_tail_and_omitted_chronology_keywords_match_and_render_in_s
     assert "中段隐秘校验码-XYZ" not in initial_rendered
     match = ConversationSummaryMatch(summary_reference(address, long_summary), long_summary, initial_rendered)
 
-    # 1) 搜索末尾 corrections / ending_state / open_threads 关键词 100% 命中且在最终上下文完整保留
     tail_client = ScriptedClient(
         [pick(summaries=source(None, None, ["令牌-CORR", "令牌-END", "令牌-OPEN"])), judge(["s1"])]
     )
@@ -1309,7 +1232,6 @@ def test_long_summary_tail_and_omitted_chronology_keywords_match_and_render_in_s
     assert "令牌-END" in tail_result.context
     assert "令牌-OPEN" in tail_result.context
 
-    # 2) 搜索在展示版被省略的中间 chronology 关键词：仍命中，并重排展示预算保留命中条目与全部核心尾字段
     mid_client = ScriptedClient([pick(summaries=source(None, None, ["中段隐秘校验码-XYZ"])), judge(["s1"])])
     mid_result = search(w.service(mid_client, summaries=FakeSummaries((match,))))
     assert len(mid_result.summaries) == 1
@@ -1320,8 +1242,6 @@ def test_long_summary_tail_and_omitted_chronology_keywords_match_and_render_in_s
 
 
 def test_conversation_search_context_prunes_long_chronology_to_valid_json_with_core_fields(tmp_path: Path) -> None:
-    """BUG-13：context.py 超预算时优先收缩 chronology（带 chronology_omitted）并保证合法 JSON 与核心字段保留。"""
-
     import json
     from dataclasses import replace
 
@@ -1374,7 +1294,6 @@ def test_conversation_search_context_prunes_long_chronology_to_valid_json_with_c
     )
     segment_store.create(address, sealed, long_summary)
 
-    # 1) 预算 1500：完整保留 overview/corrections/ending_state/open_threads，收缩 chronology 并附 chronology_omitted
     reader = ConversationSearchContextReader(
         journal, compactor, config=MemorySearchServiceConfig(max_summary_context_chars=1_500)
     )
@@ -1388,7 +1307,6 @@ def test_conversation_search_context_prunes_long_chronology_to_valid_json_with_c
     assert decoded["chronology_omitted"] > 0
     assert decoded["conversation_id"] == address.conversation_id
 
-    # 2) 极紧预算（连核心字段都超预算，以及仅能装下最小对象 / "{}"）：只要能装下 JSON 对象就始终合法可解析
     for tight_limit in (320, 80, 20, 2):
         tight_reader = ConversationSearchContextReader(
             journal, compactor, config=MemorySearchServiceConfig(max_summary_context_chars=tight_limit)
@@ -1402,8 +1320,6 @@ def test_conversation_search_context_prunes_long_chronology_to_valid_json_with_c
 
 
 def test_search_service_pushes_date_bounds_to_date_aware_summary_reader(tmp_path: Path) -> None:
-    """BUG-13：SearchService._find_summaries 把 date_from/date_to 下推给支持日期参数的 walk()。"""
-
     w = world(tmp_path)
     match = summary_match()
     received: list[tuple[date | None, date | None]] = []
@@ -1430,8 +1346,6 @@ def test_search_service_pushes_date_bounds_to_date_aware_summary_reader(tmp_path
 def test_match_unlisted_searches_full_body_beyond_overview_line_while_keeping_overview_description(
     tmp_path: Path,
 ) -> None:
-    """BUG-23：match_unlisted 读出概览省略卡片的全文时，关键词匹配正文（不限于前 160 字 overview_line），展示描述不变。"""
-
     w = world(tmp_path, semantic=MemorySemanticConfig(max_direct_entries=1))
     long_body = "- " + ("前导说明" * 60) + "\n- 尾部独家暗语-7788：只出现在 160 字概览之后"
     omitted_uri = w.put(
@@ -1446,7 +1360,7 @@ def test_match_unlisted_searches_full_body_beyond_overview_line_while_keeping_ov
     catalog = catalog_reader.read(kinds=(), now=NOW, on_recall_failure=lambda _e: None)
     matched = catalog_reader.match_unlisted(catalog, ("尾部独家暗语-7788",), limit=5, now=NOW)
     assert [card.uri for card in matched] == [omitted_uri]
-    assert "尾部独家暗语-7788" not in matched[0].description  # description 仍保持简洁 overview_line
+    assert "尾部独家暗语-7788" not in matched[0].description
 
     client = ScriptedClient([pick(card_keywords=["尾部独家暗语-7788"]), judge(["c1"])])
     result = search(w.service(client, config=config))
@@ -1455,9 +1369,6 @@ def test_match_unlisted_searches_full_body_beyond_overview_line_while_keeping_ov
 
 
 def test_picking_multiple_cold2_cards_records_skip_explanation_in_notes(tmp_path: Path) -> None:
-    """BUG-23：同时挑多张 COLD_2 卡片（无论通过 plan.read 还是 match_unlisted），第 2 张被跳过且明确写入 notes。"""
-
-    # 1) 通过 plan.read 挑 2 张最冷卡
     w = world(tmp_path)
     old = NOW - timedelta(days=400)
     w.put(MemoryKind.ENTITY, {"category": "人", "name": "老王", "summary": "老王是前同事。"}, updated=old)
@@ -1468,9 +1379,8 @@ def test_picking_multiple_cold2_cards_records_skip_explanation_in_notes(tmp_path
 
     assert len(result.memories) == 1
     assert any("最冷卡片每次检索最多展开 1 张" in note and "entities/人/老李.md" in note for note in result.notes)
-    assert "entities/人/老李.md" in client.prompts[1][1]  # judge 材料说明里也清晰可见
+    assert "entities/人/老李.md" in client.prompts[1][1]
 
-    # 2) 通过 match_unlisted 命中 2 张未列出的最冷卡
     w2 = world(tmp_path / "unlisted", semantic=MemorySemanticConfig(max_direct_entries=1))
     w2.put(MemoryKind.PREFERENCE, {"topic": "冷习惯甲", "content": "- 远古习惯"}, updated=old)
     w2.put(MemoryKind.PREFERENCE, {"topic": "冷习惯乙", "content": "- 远古习惯"}, updated=old - timedelta(days=1))
@@ -1484,9 +1394,6 @@ def test_picking_multiple_cold2_cards_records_skip_explanation_in_notes(tmp_path
 
 
 def test_mf3_rejected_card_is_scrubbed_from_surviving_memory_related_blocks(tmp_path: Path) -> None:
-    """MF-3 回归：A 与 B 互相关联且同时命中，若 B 在记账阶段失去版本围栏被拒收，
-    重装时必须从 A.related 中剔除 B，绝不能经 <related_memory> 反向泄漏 B 的完整正文。"""
-
     from habitus.memory.document import MemoryLinkType, MemoryStoredLink
 
     class RejectBExpander:
@@ -1535,9 +1442,6 @@ def test_mf3_rejected_card_is_scrubbed_from_surviving_memory_related_blocks(tmp_
 
 
 def test_si3b_second_round_keyword_search_replaces_cached_summary_with_focused_content(tmp_path: Path) -> None:
-    """SI-3b 回归：第 1 轮按纯日期查到超长摘要（中段条目被省略），第 2 轮用关键词再次命中同一摘要时，
-    更新为聚焦重排后的摘要内容供第 2 轮 judge 与最终交付使用。"""
-
     from dataclasses import replace
 
     from habitus.memory.conversation.summary_reader import render_summary

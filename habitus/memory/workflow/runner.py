@@ -98,10 +98,7 @@ class MemoryJobRunner:
         )
 
     async def run_claimed(self, claim: MemoryJobClaim) -> MemoryJobRunResult:
-        """只执行已经由 Worker 认领并持续维持心跳的 Job。
-
-        任务文件里记着"卡片已写完"的，只补刷概览、清冷热状态和标完成，不再调模型提取；没有就整条重做。
-        """
+        """只执行已经由 Worker 认领并持续维持心跳的 Job。"""
 
         lease = claim.lease
         job = self.store.assert_current(lease)

@@ -1,7 +1,3 @@
-"""换代的那一眼（实时化方案第 3、9、10 节；不是常驻 worker，裁定 121 起由各支的归约循环每一轮调）：完成标记在就
-同一天只做一次、进程起来第一眼撤回剩下的重试项、看到定稿日不连续就报卡住的那一天、每代一份报告、各步子 span 按先后挂在
-``generation.run`` 下、指标有每步耗时；走了退路的那一步只记结局 ``degraded``，不再另记"退路几次"（裁定 122）。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -26,8 +22,6 @@ class Recorder:
 
 
 class RecordingSink(SpanSink):
-    """交 span 的那一处，另外记下结束了的每个 span（不落盘，测试自己看父子与先后）。"""
-
     def __init__(self) -> None:
         super().__init__()
         self.finished_spans: list[SpanRecord] = []
@@ -48,25 +42,20 @@ def worker_for(run, tmp_path, *, observer=None):  # type: ignore[no-untyped-def]
 
 
 def test_a_day_done_by_one_look_is_not_done_again_and_leftovers_are_cleaned_once_per_process(tmp_path) -> None:
-    """E10（裁定 121 起没有预测根租约，"同一天只换一次"由完成标记加 HTTP 服务的实例锁保证）：先后两眼（同一个进程、或前一个
-    进程做完以后另一个进程起来）同一天只做一次；每个进程起来第一眼撤回剩下的重试项，只撤一次。"""
-
     order: list[str] = []
     run = wired(tmp_path, order)
     first, second = worker_for(run, tmp_path), worker_for(run, tmp_path)
     assert asyncio.run(first.look()) is not None and order.count("语义树") == 1
-    assert asyncio.run(second.look()) is None and order.count("语义树") == 1  # 完成标记在：不再做
+    assert asyncio.run(second.look()) is None and order.count("语义树") == 1
     assert asyncio.run(first.look()) is None
     retry = run.retry
-    assert isinstance(retry, StubRetry) and retry.cleaned == 2  # 两个进程各撤一次
+    assert isinstance(retry, StubRetry) and retry.cleaned == 2
     asyncio.run(first.look())
     asyncio.run(second.look())
     assert retry.cleaned == 2
 
 
 def test_a_stuck_day_is_reported_at_the_first_look_that_sees_it(tmp_path) -> None:
-    """裁定 122：看到就报（不数连着几眼），一直不连续就一直报。"""
-
     order: list[str] = []
     yesterday = TODAY - timedelta(days=1)
     run = wired(tmp_path, order, closed_days=lambda: (yesterday - timedelta(days=2), yesterday))
@@ -78,16 +67,13 @@ def test_a_stuck_day_is_reported_at_the_first_look_that_sees_it(tmp_path) -> Non
 
 
 def test_each_step_is_a_child_span_in_order_and_a_fallback_is_its_outcome_only(tmp_path) -> None:
-    """E17 / 观测验收：每步一个子 span、按先后挂在 ``generation.run`` 下；每代一份报告；指标有每步耗时。走了退路的那一步在
-    span、报告、指标里都是结局 ``degraded``，没有"退路几次"（裁定 122）。"""
-
     order: list[str] = []
     run = wired(tmp_path, order)
 
     def stale_calendar() -> None:
         raise OSError("holidays")
 
-    run.refresh_calendar = stale_calendar  # 放假数据重读失败：照用上一次的（一个退路）
+    run.refresh_calendar = stale_calendar
     registry = MetricRegistry()
     recorder = Recorder()
 
@@ -98,7 +84,7 @@ def test_each_step_is_a_child_span_in_order_and_a_fallback_is_its_outcome_only(t
 
     worker = worker_for(run, tmp_path, observer=Both())
     result = asyncio.run(worker.look())
-    assert result is not None and result.complete and worker.last_error is not None  # 退路照样报到健康面
+    assert result is not None and result.complete and worker.last_error is not None
     spans = worker.spans.finished_spans  # type: ignore[union-attr]
     (parent,) = [item for item in spans if item.name == GENERATION_SPAN]
     children = [item for item in spans if item.parent_id == parent.span_id]
@@ -118,9 +104,6 @@ def test_each_step_is_a_child_span_in_order_and_a_fallback_is_its_outcome_only(t
 
 
 def test_a_failed_must_step_is_retried_the_same_day_with_a_bounded_backoff_and_a_busy_lock_is_not(tmp_path) -> None:
-    """F3（用户 11-10 失败重试第 2 条）：必须成的那一步没成，同一天按退避一直重试（5 分钟起、逐次加倍、封顶 1 小时、不放弃），
-    不再每一眼从头重做整代；健康面报出下一次重试的时刻。锁被占（还没准备好）不算失败、不退避。写成了清零。"""
-
     from habitus.runtime.health import _generation_state_checks
     from tests.unit.runtime.test_generation import NOW
 
@@ -144,10 +127,10 @@ def test_a_failed_must_step_is_retried_the_same_day_with_a_bounded_backoff_and_a
     (check,) = [item for item in _generation_state_checks(worker) if item.name == "generation"]
     assert "next retry at" in check.detail
     order.clear()
-    assert asyncio.run(worker.look()) is None and order == []  # 还没到点：这一眼不做
+    assert asyncio.run(worker.look()) is None and order == []
     clock[0] = NOW + timedelta(seconds=301)
     assert asyncio.run(worker.look()) is not None
-    assert worker.retry_at == clock[0] + timedelta(seconds=600)  # 逐次加倍
+    assert worker.retry_at == clock[0] + timedelta(seconds=600)
     stale[0] = False
     clock[0] += timedelta(seconds=601)
     done = asyncio.run(worker.look())
@@ -172,4 +155,4 @@ def test_a_held_generation_does_not_back_off(tmp_path) -> None:
     held = asyncio.run(worker.look())
     assert held is not None and held.held == "scene" and worker.retry_at is None and worker.last_error is None
     busy[0] = False
-    assert asyncio.run(worker.look()) is not None and run.marks.finished(TODAY) is True  # 下一眼从头做、写成
+    assert asyncio.run(worker.look()) is not None and run.marks.finished(TODAY) is True

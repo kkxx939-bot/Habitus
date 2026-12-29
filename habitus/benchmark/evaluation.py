@@ -6,12 +6,12 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Mapping
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
 
 from habitus.benchmark.judge import BenchmarkJudge
 from habitus.benchmark.model import BenchmarkAnswerRecord, BenchmarkDataset, BenchmarkJudgeRecord
+from habitus.benchmark.persistence import append_jsonl, file_sha256, prepare_resume_manifest, write_manifest
 from habitus.benchmark.protocol import BenchmarkJudgePolicy, resolve_judge_policy
 from habitus.benchmark.runner import BenchmarkRunError, load_answer_records
 from habitus.config import HabitusConfig
@@ -34,6 +34,7 @@ async def judge_answers(
 
     if not 1 <= concurrency <= 256:
         raise ValueError("judge concurrency must be between one and 256")
+    effective_policy = resolve_judge_policy(dataset.name, judge_policy)
     answers = load_answer_records(answers_path)
     questions = {
         (sample.sample_id, question.question_id): question
@@ -44,14 +45,10 @@ async def judge_answers(
         raise BenchmarkRunError("answers contain questions outside the selected dataset")
     destination = Path(output_path).expanduser().resolve()
     manifest_path = destination.with_suffix(f"{destination.suffix}.manifest.json")
-    existing = _existing_judgements(destination) if resume else {}
-    if destination.exists() and not resume:
-        raise BenchmarkRunError("judge output exists; use --resume or a new output path")
 
     route = judge_config.models.chat.route
-    effective_policy = resolve_judge_policy(dataset.name, judge_policy)
     identity: dict[str, object] = {
-        "answers_sha256": _file_sha256(Path(answers_path)),
+        "answers_sha256": file_sha256(Path(answers_path)),
         "selected_sample_digests": [sample.digest for sample in dataset.samples],
         "include_evidence": include_evidence,
         "judge_policy": effective_policy.value,
@@ -63,26 +60,19 @@ async def judge_answers(
         },
         "config_fingerprint": hashlib.sha256(repr(judge_config).encode()).hexdigest(),
     }
-    started_at = datetime.now(UTC).isoformat()
-    if manifest_path.exists():
-        previous = _read_object(manifest_path)
-        if not resume or previous.get("identity") != identity:
-            raise BenchmarkRunError("judge resume settings differ from the existing run")
-        if isinstance(previous.get("started_at"), str):
-            started_at = str(previous["started_at"])
-    _write_json(
-        manifest_path,
-        {
-            "schema_version": "habitus_benchmark_judge_run_v2",
-            "status": "running",
-            "started_at": started_at,
-            "updated_at": datetime.now(UTC).isoformat(),
-            "identity": identity,
-        },
+    started_at = prepare_resume_manifest(
+        manifest_path=manifest_path,
+        existing_outputs=(destination,),
+        identity=identity,
+        resume=resume,
+        label="judge",
+        error_type=BenchmarkRunError,
     )
-
+    existing = _existing_judgements(destination) if resume else {}
     judge = BenchmarkJudge(_judge_client(judge_config), policy=effective_policy)
     semaphore = asyncio.Semaphore(concurrency)
+    schema = "habitus_benchmark_judge_run_v2"
+    write_manifest(manifest_path, schema, "running", started_at, identity)
 
     async def grade(answer: BenchmarkAnswerRecord) -> BenchmarkJudgeRecord:
         key = (answer.sample_id, answer.question_id)
@@ -98,24 +88,31 @@ async def judge_answers(
         async with semaphore:
             return await judge.grade(answer, evidence_texts=evidence)
 
-    records = tuple(await asyncio.gather(*(grade(answer) for answer in answers)))
-    for record in records:
-        key = (record.answer.sample_id, record.answer.question_id)
-        if key not in existing:
-            _append_jsonl(destination, record.to_dict())
-    _write_json(
+    try:
+        records = tuple(await asyncio.gather(*(grade(answer) for answer in answers)))
+        for record in records:
+            if (record.answer.sample_id, record.answer.question_id) not in existing:
+                append_jsonl(destination, record.to_dict())
+    except BaseException as exc:
+        write_manifest(manifest_path, schema, "failed", started_at, identity, error=f"{type(exc).__name__}: {exc}")
+        raise
+    write_manifest(
         manifest_path,
-        {
-            "schema_version": "habitus_benchmark_judge_run_v2",
-            "status": "completed",
-            "started_at": started_at,
-            "updated_at": datetime.now(UTC).isoformat(),
-            "identity": identity,
-            "record_count": len(records),
-            "judge_error_count": sum(record.verdict == "judge_error" for record in records),
-        },
+        schema,
+        "completed",
+        started_at,
+        identity,
+        record_count=len(records),
+        judge_error_count=sum(record.verdict == "judge_error" for record in records),
     )
     return records
+
+
+async def validate_judge_config(judge_config: HabitusConfig) -> None:
+    """在执行耗时的回答阶段前校验 Judge 适配器、凭据与出站网络配置。"""
+
+    structured = _judge_client(judge_config)
+    await structured.client.aclose()
 
 
 def load_judge_records(path: str | Path) -> tuple[Mapping[str, object], ...]:
@@ -135,8 +132,6 @@ def load_judge_records(path: str | Path) -> tuple[Mapping[str, object], ...]:
 
 
 def _judge_client(judge_config: HabitusConfig) -> StructuredChatClient:
-    """按 Judge 配置的具名凭据构造独立结构化客户端。"""
-
     factory = ProviderFactory()
     register_builtin_adapters(factory)
     route = judge_config.models.chat.route
@@ -184,41 +179,6 @@ def _answer_from_judge(value: Mapping[str, object]) -> BenchmarkAnswerRecord:
     return answer_record_from_mapping(value)
 
 
-def _append_jsonl(path: Path, value: Mapping[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n")
-        stream.flush()
-
-
-def _read_object(path: Path) -> Mapping[str, object]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise BenchmarkRunError(f"invalid judge manifest: {path}") from exc
-    if not isinstance(value, Mapping):
-        raise BenchmarkRunError(f"judge manifest must be an object: {path}")
-    return value
-
-
-def _write_json(path: Path, value: Mapping[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(
-        json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    temporary.replace(path)
-
-
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.expanduser().resolve(strict=True).open("rb") as stream:
-        while block := stream.read(1024 * 1024):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _int_value(value: object, label: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise BenchmarkRunError(f"judge record {label} must be an integer")
@@ -231,4 +191,4 @@ def _float_value(value: object, label: str) -> float:
     return float(value)
 
 
-__all__ = ["judge_answers", "load_judge_records"]
+__all__ = ["judge_answers", "load_judge_records", "validate_judge_config"]

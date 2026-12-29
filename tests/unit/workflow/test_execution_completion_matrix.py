@@ -1,5 +1,3 @@
-"""MemoryJob 规划、执行（写卡片、记下"卡片已写完"）与完成三阶段的编排和错误边界矩阵。"""
-
 from __future__ import annotations
 
 import asyncio

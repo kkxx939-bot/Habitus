@@ -1,5 +1,3 @@
-"""外部 Conversation 协议转换的角色、工具配对和拒绝场景。"""
-
 import json
 from datetime import UTC, datetime
 
@@ -312,9 +310,6 @@ def test_agent_harness_records_preserve_completed_text_turns(protocol: str, reco
 
 
 def test_opencode_messages_keep_typed_text_finished_tools_and_question_answers() -> None:
-    """OpenCode：合成段（我们注入的上下文、它自己读文件的回执）不是他说的话；没结束的工具不收；提问工具的作答按
-    ``"<题目>"="<作答>"`` 写成结果，与 Claude Code 同形。"""
-
     question = {
         "questions": [
             {
@@ -400,12 +395,10 @@ def test_opencode_messages_keep_typed_text_finished_tools_and_question_answers()
     assert messages[4].tool_status is ConversationToolResultStatus.ERROR
     assert messages[0].occurred_at == datetime.fromtimestamp(1792000000, tz=UTC)
     assert messages[5].occurred_at == datetime.fromtimestamp(1792000060, tz=UTC)
-    assert result.after_turn and result.ignored_items == 4  # 合成段、步骤、思考、没结束的工具
+    assert result.after_turn and result.ignored_items == 4
 
 
 def test_opencode_compaction_summaries_are_not_agent_replies() -> None:
-    """压缩写的摘要（summary 为真）不是 agent 对他说的话。"""
-
     records = [
         {
             "info": {"id": "u", "role": "user", "time": {"created": 1792000000000}},
@@ -431,8 +424,6 @@ def test_opencode_compaction_summaries_are_not_agent_replies() -> None:
 
 
 def test_opencode_timestamps_out_of_range_are_protocol_errors() -> None:
-    """坏时间戳按协议错误拒收（400），不当成服务内部错误（500）。"""
-
     records = [
         {"info": {"id": "m", "role": "user", "time": {"created": 10**20}}, "parts": [{"type": "text", "text": "x"}]}
     ]
@@ -441,8 +432,6 @@ def test_opencode_timestamps_out_of_range_are_protocol_errors() -> None:
 
 
 def test_each_harness_protocol_declares_its_host_and_question_tools() -> None:
-    """提问工具与宿主名由各协议的适配器声明：通用 SDK 协议两样都没有，接新宿主只加一个适配器。"""
-
     from habitus.pre.conversation import QuestionTool
 
     registry = ConversationAdapterRegistry.with_builtins()
@@ -467,9 +456,6 @@ def test_each_harness_protocol_declares_its_host_and_question_tools() -> None:
 
 
 def test_pi_session_entries_keep_spoken_text_tools_and_the_ask_user_answer() -> None:
-    """pi 的会话 JSONL：只收 message 记录；人说的话、答复、toolCall 块与 toolResult；插件注入的 custom、思考、会话头、
-    模型变更与压缩都不收；ask_user 的结果已是 ``"<题目>"="<作答>"``。"""
-
     records = [
         {"type": "session", "version": 3, "id": "s1", "timestamp": "2026-10-22T07:00:00Z", "cwd": "/w"},
         {
@@ -571,14 +557,12 @@ def test_pi_session_entries_keep_spoken_text_tools_and_the_ask_user_answer() -> 
     assert (messages[1].tool_name, messages[1].tool_call_id) == ("ask_user", "call_q")
     assert messages[2].content == '"周报还没写。"="这次不用"'
     assert messages[0].occurred_at == datetime.fromtimestamp(1792998001, tz=UTC)
-    assert result.after_turn and result.ignored_items == 5  # 会话头、模型变更、注入的 custom、思考、压缩
+    assert result.after_turn and result.ignored_items == 5
     registry = ConversationAdapterRegistry.with_builtins()
     assert registry.host("pi") == "pi" and [tool.tool for tool in registry.question_tools("pi")] == ["ask_user"]
 
 
 def test_zcode_messages_read_like_opencode_with_ask_user_question_and_no_hook_context_line() -> None:
-    """ZCode 的消息与 OpenCode 同形；AskUserQuestion 的作答在结果文字里；ZCode 给注入加的那行 hook 上下文前缀不是他说的话。"""
-
     records = [
         {
             "info": {"id": "m1", "role": "user", "time": {"created": 1792000000000}},
@@ -616,9 +600,6 @@ def test_zcode_messages_read_like_opencode_with_ask_user_question_and_no_hook_co
 
 
 def test_deepseek_harness_events_keep_human_text_tools_and_structured_question_answers() -> None:
-    """DeepSeek Harness 的日志事件：只有人亲手输入（source.kind user）算他说的话，hook 桥注入的上下文不算；tool-call 块是调用、
-    tool/call 事件重复不收；ask_user_question 的结构化作答原样保留 JSON（保留 id 与显式 custom），与跨批口径一致。"""
-
     question_args = json.dumps(
         {"questions": [{"id": "q1", "question": "周报还没写。", "options": [{"label": "现在就做"}]}]},
         ensure_ascii=False,
@@ -737,15 +718,13 @@ def test_deepseek_harness_events_keep_human_text_tools_and_structured_question_a
     assert messages[0].occurred_at == datetime.fromtimestamp(1792998001, tz=UTC)
     assert (
         result.after_turn and result.ignored_items == 6
-    )  # 会话头、turn/start、注入的上下文、思考、tool/call、turn/end
+    )
     assert registry.host("dsh") == "dsh" and [tool.tool for tool in registry.question_tools("dsh")] == [
         "ask_user_question"
     ]
 
 
-# ── 宿主时刻倒退（U1）：先后以转写顺序为准，时刻夹成不降 ────────────────────────────────────────────
-
-_T = 1_790_000_000_000  # 毫秒
+_T = 1_790_000_000_000
 
 
 def _opencode_user(text: str = "查一下") -> dict:
@@ -771,9 +750,6 @@ def _opencode_tool(call_id: str, start: int, end: int) -> dict:
 
 @pytest.mark.parametrize("protocol", ["opencode", "zcode"])
 def test_parallel_opencode_tools_and_a_text_part_that_ends_earlier_keep_transcript_order(protocol: str) -> None:
-    """并行的两个工具（调用 1 [100, 5000]、调用 2 [200, 4000]）与"工具结束晚于其后文字段"的真实形状：宿主给的时刻倒退，
-    不再整批拒收；时刻夹成不降，序号与调用—结果的配对按转写顺序不变。"""
-
     parallel = {
         "info": {"role": "assistant", "time": {"created": _T + 50}},
         "parts": [
@@ -809,7 +785,6 @@ def test_parallel_opencode_tools_and_a_text_part_that_ends_earlier_keep_transcri
     assert [item.sequence for item in messages] == list(range(10, 19))
     assert all(left.occurred_at <= right.occurred_at for left, right in zip(messages, messages[1:], strict=False))
     at = lambda offset: datetime.fromtimestamp((_T + offset) / 1000, tz=UTC)  # noqa: E731
-    # 早于上一条的夹到上一条，不早的照原样
     assert [item.occurred_at for item in messages] == [
         at(0),
         at(100),
@@ -875,9 +850,6 @@ def test_claude_code_parallel_tool_results_written_a_few_ms_out_of_order_are_acc
     assert all(left.occurred_at <= right.occurred_at for left, right in zip(messages, messages[1:], strict=False))
 
 
-# ── 消息身份（U6、S2-16b）：不依赖记录在这次请求里的位置，同一会话不同序号不撞 ────────────────────────────
-
-
 def test_message_identity_does_not_depend_on_ignored_records_in_the_payload() -> None:
     meta = {
         "type": "user",
@@ -916,9 +888,6 @@ def test_the_same_words_at_two_sequences_of_one_conversation_have_two_identities
     )
 
     assert first.batch.messages[0].message_id != later.batch.messages[0].message_id
-
-
-# ── 宿主"不是人话"的过滤与状态映射（U9 见证输入） ─────────────────────────────────────────────────
 
 
 def _spoken(protocol: str, records: list) -> list[tuple[str, str]]:
@@ -1023,9 +992,6 @@ def test_a_cancelled_tool_result_keeps_its_terminal_status(status: str) -> None:
     assert messages[-1].tool_status is ConversationToolResultStatus.CANCELLED
 
 
-# ── 宿主报错结束的一轮（U2，裁定 76 第 2 条） ─────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("protocol", ["opencode", "zcode"])
 def test_an_assistant_message_that_ended_in_a_host_error_becomes_the_turn_s_reply(protocol: str) -> None:
     error = {
@@ -1051,7 +1017,7 @@ def test_an_assistant_message_that_ended_in_a_host_error_becomes_the_turn_s_repl
     ]
     assert adapted.batch.messages[1].occurred_at == datetime(
         2026, 10, 8, 14, 33, 18, 283000, tzinfo=UTC
-    )  # 取 info.time.completed
+    )
     assert adapted.after_turn
 
 
@@ -1091,13 +1057,7 @@ def test_a_host_error_after_tools_closes_the_turn_after_the_last_result() -> Non
     assert messages[-1].content == "[host error] StartPlanBusyAutoRetryExhaustedError"
 
 
-# ── Claude Code 宿主注入、不是人话的消息（U3，裁定 76 第 3 条） ─────────────────────────────────────────
-
-
 def claude_code_host_messages() -> list[dict[str, object]]:
-    """本机真实转写里的形状：压缩摘要、/model 的两条记录、[Request interrupted、轮中间的后台任务通知、
-    <artifact-content…> 压缩摘要、``!`` 模式的 <bash-input> 与它的输出、``claude -p`` 的输入。"""
-
     def user(text: str, **marks: object) -> dict[str, object]:
         return {"type": "user", **marks, "message": {"role": "user", "content": text}}
 
@@ -1142,9 +1102,9 @@ def test_claude_code_keeps_only_his_words_by_the_host_s_own_marks() -> None:
     assert [(item.role.value, str(item.content)[:20], item.mid_turn) for item in messages] == [
         ("prompt", "跑一下全量回归", False),
         ("tool_call", "{'command': 'pytest'", False),
-        ("prompt", "<task-notification><", True),  # 助手还在干活时到的通知：插在这一轮中间
+        ("prompt", "<task-notification><", True),
         ("tool_result", "ok", False),
-        ("prompt", "先别跑了", True),  # 叫停之后他补的一句：还在这一轮里（裁定 69）
+        ("prompt", "先别跑了", True),
         ("completion", "已停。", False),
         ("prompt", "<bash-input>npm logi", False),
         ("prompt", "[system] Return exac", False),
@@ -1152,14 +1112,10 @@ def test_claude_code_keeps_only_his_words_by_the_host_s_own_marks() -> None:
     ]
 
 
-# ── 一条人话里有几个文字块：十个适配器同一个口径，合成一句（U14） ────────────────────────────────────────
-
 _FIRST, _SECOND = "<ide_opened_file>src/app.py</ide_opened_file>", "帮我看下这个报错"
 
 
 def _two_text_blocks(protocol: str) -> object:
-    """同一条人的消息带两个文字块、后面一条答复，按各协议自己的形状写。"""
-
     anthropic = [{"type": "text", "text": _FIRST}, {"type": "text", "text": _SECOND}]
     opencode = [
         {
@@ -1267,15 +1223,11 @@ _ALL_PROTOCOLS = (
 
 
 def test_the_multi_text_block_matrix_covers_every_registered_adapter() -> None:
-    """新加的适配器必须进下面这张矩阵：同一条人话的几个文字块怎么收，各协议不能各说各的。"""
-
     assert set(ConversationAdapterRegistry.with_builtins().protocols()) == set(_ALL_PROTOCOLS)
 
 
 @pytest.mark.parametrize("protocol", _ALL_PROTOCOLS)
 def test_several_text_blocks_of_one_human_message_are_one_prompt(protocol: str) -> None:
-    """一条人话的几个文字块用换行合成一句：拆成几句会各开一轮，afterTurn 时整批被保留规则拒收、会话卡住。"""
-
     from habitus.memory.conversation.retention import ConversationRetentionPlanner
 
     result = ConversationAdapterRegistry.with_builtins().adapt(protocol, _two_text_blocks(protocol), context())
@@ -1288,8 +1240,6 @@ def test_several_text_blocks_of_one_human_message_are_one_prompt(protocol: str) 
 
 
 def test_a_claude_code_compact_summary_is_not_his_words_even_when_marked_sdk() -> None:
-    """压缩写的摘要不收，``turnOrigin`` 为 sdk 也一样（S2R-43）：先看是不是压缩摘要，再看来源标记。"""
-
     assert _spoken(
         "claude_code",
         [
@@ -1303,9 +1253,6 @@ def test_a_claude_code_compact_summary_is_not_his_words_even_when_marked_sdk() -
             {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "好"}]}},
         ],
     ) == [("prompt", "[system]\n跑一下"), ("completion", "好")]
-
-
-# ── BUG-03：4 宿主 mid_turn、Pi/DSH [host error]、Codex 打断、Claude Code 空白块 ──
 
 
 def test_pi_mid_turn_and_host_error_termination_respecting_context_edit_retries() -> None:
@@ -1513,10 +1460,8 @@ def test_codex_turn_aborted_resets_human_in_turn_and_passes_retention_after_turn
         ("prompt", "改做新任务", False),
         ("completion", "好的，已完成。", False),
     ]
-    # retention 必须接受双首句 [PROMPT, PROMPT, COMPLETION]，不再抛 400 永久卡死
     plan = ConversationRetentionPlanner().plan(adapted.batch, after_turn=True, flush=True)
     assert plan.through_sequence == adapted.batch.messages[-1].sequence
-    # SessionLane 拆成一轮 UNANSWERED + 一轮 ANSWERED，不把被打断的旧任务粘到新轮上
     lane_msgs = tuple(
         SessionMessage(m.sequence, m.occurred_at, SessionMessageRole(m.role.value), str(m.content), mid_turn=m.mid_turn)
         for m in adapted.batch.messages
@@ -1577,9 +1522,6 @@ def test_claude_code_skips_blank_text_blocks_and_does_not_glue_pre_tool_interrup
     assert plan.through_sequence == adapted.batch.messages[-1].sequence
 
 
-# ── BUG-15①：Codex # AGENTS.md instructions 过滤收紧 ─────────────────────────
-
-
 def test_codex_agents_md_filter_skips_only_exact_host_injected_wrapper() -> None:
     host_injected = "# AGENTS.md instructions for /repo/app\n\n<INSTRUCTIONS>\nUse ruff.\n</INSTRUCTIONS>\n"
     copied_with_task = (
@@ -1634,9 +1576,6 @@ def test_codex_agents_md_filter_skips_only_exact_host_injected_wrapper() -> None
         ("prompt", plain_mention),
         ("completion", "已补齐。"),
     ]
-
-
-# ── BUG-18：Pi / DSH 纯媒体工具结果保留占位元数据 ───────────────────────────
 
 
 @pytest.mark.parametrize("protocol", ["pi", "dsh"])
@@ -1732,9 +1671,6 @@ def test_pi_and_dsh_pure_media_tool_results_preserve_metadata_and_identity(proto
     reduced = ConversationToolResultReducer().reduce(raw_msg)
     assert reduced.content_mode is ConversationToolResultContentMode.OMITTED
     assert "image/png" in str(reduced.content)
-
-
-# ── BUG-07 端到端：通用 OpenAI / Anthropic >=3 轮批次穿过 split_turns 全保留 ───
 
 
 @pytest.mark.parametrize(

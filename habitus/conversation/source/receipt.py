@@ -42,11 +42,7 @@ class ConversationConsumerOutcomeState(str, Enum):
 
 
 class ConversationConsumerRunDisposition(str, Enum):
-    """一次 Consumer 执行的处置；复用既有 Output 不经过这里。
-
-    既有 Output 的复用发生在执行之前——Inspector 判定为 OUTPUT_READY 后，交付层
-    直接采用并建立 Outcome，根本不会调用 Consumer，因此不存在"复用"这种运行处置。
-    """
+    """一次 Consumer 执行的处置；复用既有 Output 不经过这里。"""
 
     OUTPUT_WRITTEN = "output_written"
     SKIPPED = "skipped"

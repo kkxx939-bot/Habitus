@@ -1,11 +1,4 @@
-"""行为树唯一的公开写入策略：纯 add-only 发布。
-
-树的每个字都从一个门进（观测 → 融合 → 归约 → 此处落盘）；本模块只承担落盘一环：
-锁内检查、原子创建、完整读回。封口窗口使晚到引用在机械上不可能，所以没有追加通道。
-
-调用方只有归约：``reduction.runner`` 发布新文档；已落树的文档不改（词表没有迁移，裁定 101）。
-语义树只读 ``behavior.tree``，不许触达本模块（架构测试钉死）。
-"""
+"""行为树唯一的公开写入策略：纯 add-only 发布。"""
 
 from __future__ import annotations
 
@@ -28,11 +21,7 @@ from habitus.infrastructure.tree.metadata import DocumentMetadata
 
 
 class BehaviorPublishConflictError(RuntimeError):
-    """add-only 地址已绑定到不同内容。
-
-    逐字节相同内容的重放是幂等成功，不抛本错误：归约 stage 之后只有确定性落盘，崩溃重试时
-    同地址同字节必须能通过。
-    """
+    """add-only 地址已绑定到不同内容。"""
 
 
 class BehaviorReadBackError(RuntimeError):

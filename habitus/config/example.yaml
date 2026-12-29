@@ -92,7 +92,7 @@ models:
     allow_json_repair: true
     validation_retries: 1
 
-  # 模型调用失败的处理（裁定 108）。失败先归成固定的几类，每类处理定死：
+  # 模型调用失败的处理。失败先归成固定的几类，每类处理定死：
   # - 等一等可能好（服务故障、网络故障、限流、认不出的）：按各路由的 max_retries / retry_*_delay_seconds 重试，限流用下面
   #   的限流间隔；仍失败交回调用方，由各条链"下一次还会再来"接着做。
   # - 要人处理（密钥错、没权限、额度用完、模型或地址不存在、不支持、网络设置）：不重试，熔断直接打开，降到试探的节奏，
@@ -163,8 +163,8 @@ conversation:
 
   lifecycle:
     max_conversations_per_cycle: 100
-    # 闲置封存（数照 OpenViking）：会话有没封存的内容、最后一条消息之后过了 idle_commit_seconds（300–604800），
-    # 后台替它封存完整的轮（没闭合的那一轮留着）。每 idle_scan_interval_seconds 扫一遍（不大于 lifecycle.worker 的周期），
+    # 闲置封存：会话有未封存内容且距最后一条消息超过 idle_commit_seconds（300–604800），
+    # 后台会替它触发 flush（若末尾轮次未完成，会先补齐中断记录再封存）。每 idle_scan_interval_seconds 扫一遍（不大于 lifecycle.worker 的周期），
     # 每遍最多看 idle_scan_batch_conversations 个会话、按游标轮转
     idle_commit_seconds: 86400
     idle_scan_interval_seconds: 600
@@ -356,7 +356,7 @@ workflow:
 #   physical_max_device_chars: 120     # 设备名最多多少字
 #   physical_max_segment_id_chars: 200  # 段编号最多多少字
 #   physical_max_future_seconds: 300   # 段的结束最多比交付的送出时刻晚多少秒（留给时钟不齐）
-#   # 基础词表（裁定 6：门槛全部是配置；裁定 101）；留空取 behavior/kinds/config.py 的默认值
+#   # 基础词表（全部门槛可配置）；留空取 behavior/kinds/config.py 的默认值
 #   kinds_pick_retries: 2              # 选词答复结构不合格时带着错误重问几次，用尽记「待定」
 #   kinds_max_encoded_bytes: 16777216  # 在用状态文件与清单视图（kinds.state.json、kinds.md）的字节上限
 #   kinds_active_min_days: 2           # 一个词在几个不同的本地日被直接选中，下一次换代起在用
@@ -372,8 +372,10 @@ workflow:
 #   kinds_max_name_chars: 6            # 会话 lane 选词时模型写的新节点名字最多几个字，超过不建
 #   kinds_candidate_slots: 5           # 每个上级下面最多几个候选（自己长的、不在用的节点）；满了挤掉最久没被选中的
 #   kinds_retire_days: 20              # 一个词几天没被直接选中就退出在用；自己长的、下面没有活着的下级的删掉
+#   kinds_active_retire_days: 35       # 已在用且自身直选跨度达到 kinds_active_min_span_days 的成熟词，退场宽限天数
+#   kinds_active_min_span_days: 5      # 成熟词判定的最小自身直选跨度（天）
 #   kinds_max_level: 3                 # 词表最多几层：建了以后超过这一层的新节点不建
-#   kinds_cross_session_mode: shadow   # 跨会话同任务线程判同（D2-v2）："off" 关 / shadow 只写影子日志不改结果 / active 正式挂载接管（YAML 中关闭请加引号写 "off"）
+#   kinds_cross_session_mode: shadow   # 跨会话同任务线程判同："off" 关 / shadow 只写影子日志不改结果 / active 正式挂载接管（YAML 中关闭请加引号写 "off"）
 #   kinds_cross_session_window_minutes: 120  # 跨会话同工作区活跃线程时间窗（分钟，同日内）
 #   observation_max_files: 100000      # 观测存储最多多少份交付（保护闸；观测在发布后即释放，常态远低于它）
 #   fusion_max_receipt_files: 100000   # 回执最多多少份（保护闸；按覆盖窗口过期）
@@ -408,23 +410,23 @@ workflow:
 #     card_signals: 5                    # 关系卡片上"更可能 / 更不可能发生"各列几样
 #     card_min_segments: 10              # 一样信息出现过的段数少于它就不列在关系卡片上
 #     learn_reminded: true               # 被提醒才做的那一段照常当"做了"学；false = 那一段"不知道"、不学（自然生存曲线与门禁"做了"不受它影响）
-#   gate:                                # 极简门禁：校准基准门槛 + 逐词软阈值偏移 + P7a「负」独立冷却（白天从日子早于那一天的最晚一份取状态判能不能说）
+#   gate:                                # 极简门禁：校准基准门槛 + 逐词软阈值偏移 + 显式「负」独立冷却（白天从日子早于那一天的最晚一份取状态判能不能说）
 #     min_occurrences: 5                 # 这个词今天以前自然做过几次才过第 1 关（不小于 0 的整数，0 = 不设门槛）
 #     target: 0.2                        # 目标误报率档位（0.15 / 0.2 / 0.25），对应校准基准门槛 0.90 - target（0.75 / 0.70 / 0.65）
 #     ceiling: 0.95                      # 词级生效门槛上限（base_threshold ≤ ceiling < 1）
 #     offset_step: 0.08                  # 逐词行为软偏移步长：说错加一步、事前预测对减一步回落（0 ≤ offset_step < 1）
 #     offset_cap: 0.3                    # 逐词行为软偏移上限（0 ≤ offset_cap < 1）
-#     reject_cooldown_days: 7            # 收到显式 P7a「负」反馈后的独立冷却天数（0–365，0 = 不冷却；自然完成不缩短冷却）
+#     reject_cooldown_days: 7            # 收到显式「负」反馈后的独立冷却天数（0–365，0 = 不冷却；自然完成不缩短冷却）
 #     daily_limit: 1                     # 一件事一天最多说几次；null = 不限
 
-# 读行为记录时间用的尺子（裁定 59），全系统只此一处：合并窗口给权重表、提醒表与复现用；槽宽、邻域、收缩与 recent_days 只进复现（习惯卡片上的数）。
+# 读行为记录时间用的尺子，全系统只此一处：合并窗口给权重表、提醒表与复现用；槽宽、邻域、收缩与 recent_days 只进复现（习惯卡片上的数）。
 # temporal:
 #   slot_minutes: 15                 # 复现读日内时段用的槽宽，须整除一天
 #   merge_window_minutes: 45         # 同一类相邻两条开始时刻相隔不超过这么多分钟算同一次（按秒判断）；须是槽宽的整数倍
 #   pool_half_width: 3               # 日内分布收缩的邻域：本槽 ← 前后各这么多槽 ← 全天
 #   shrink_slot_to_pool: 5           # 本槽向邻域收缩的先验分量
 #   shrink_pool_to_all_day: 5        # 邻域向全天收缩的先验分量
-#   recent_days: 35                  # 复现的时段读数与密度只看最近这么多个自然发生日（裁定 57；沿用原来算出的 35）
+#   recent_days: 35                  # 复现的时段读数与密度只看最近这么多个自然发生日
 
 # 主体所在地。时区与当地日历**各处共用**：行为侧、换代、白天判按它的时区定本地日界；权重表（换代算、白天判读）
 # 用它的日历取每一天的周几与日型。分别配几份迟早对不上，所以单独一组，由组合根分发。
@@ -441,7 +443,7 @@ workflow:
 
 # 预测层。缺省未启用；置 enabled: true 即启用（语义树必须已启用）。
 # 开着时会话一支每记下一轮就用门禁判一次，能说的提醒（话是"该<词>了"，挂到当天结束）写进提醒出口，宿主在他敲话时来取；
-# 取走算"说了"，晚上算提醒表时读进来。关着时没有这个口、不建出口，宿主来取是空的。
+# 领取仅持租约，转写里实证 agent 真正问出才记成"说了"，晚上算提醒表时读进来。关着时不建出口且不公布 reminders_v1，宿主来取恒为空清单。
 # foresight:
 #   enabled: true
 #   outlet_lease_minutes: 30         # 提醒出口：取走后的活跃租约（分钟，不超过最晚时限）；租约内锁定原会话，过期未问出则释放给当前活跃宿主
@@ -452,7 +454,7 @@ workflow:
 #     unreadable_max_paths: 1000         # 两次取走之间最多记多少条坏文件路径
 #     outlet_max_entries: 10000          # 出口一个目录（取走记录）最多列多少条
 
-# 统一生命周期（裁定 15、60）。缺省即可运行；这几个数是运维边界，不是统计量。
+# 统一生命周期。缺省即可运行；这几个数是运维边界，不是统计量。
 # lifecycle:
 #   worker:                          # LifecycleWorker：各参与者（memory 会话链与 L2、会话源、行为侧、重试账回收）共用一个
 #     maintenance_interval_seconds: 3600   # 每隔多久一轮（首轮也要等满一个周期）

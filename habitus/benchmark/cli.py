@@ -16,16 +16,17 @@ from habitus.benchmark.boundary import (
 )
 from habitus.benchmark.coverage import audit_dataset_coverage
 from habitus.benchmark.datasets import load_dataset
-from habitus.benchmark.evaluation import judge_answers
+from habitus.benchmark.evaluation import judge_answers, validate_judge_config
 from habitus.benchmark.http_boundary import HTTPBoundaryBenchmark
 from habitus.benchmark.lifecycle import LifecycleBenchmark
 from habitus.benchmark.lifecycle_boundary import LifecycleBoundaryBenchmark
 from habitus.benchmark.load import RuntimeLoadBenchmark
 from habitus.benchmark.model import BenchmarkDataset, BenchmarkDatasetName, BenchmarkJudgeRecord
 from habitus.benchmark.protocol import (
-    OPENVIKING_PUBLIC_ANSWER_CONTEXT_CHARS,
-    OPENVIKING_PUBLIC_RETRIEVAL_LIMIT,
+    PUBLIC_ANSWER_CONTEXT_CHARS,
+    PUBLIC_RETRIEVAL_LIMIT,
     BenchmarkJudgePolicy,
+    resolve_judge_policy,
 )
 from habitus.benchmark.report import build_report
 from habitus.benchmark.runner import BenchmarkRunner
@@ -48,27 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     coverage.add_argument("--strict", action="store_true", help="存在未覆盖 native 场景时返回非零")
 
     run = commands.add_parser("run", help="导入完整会话并执行真实记忆检索和回答")
-    _dataset_arguments(run)
-    run.add_argument("--config", type=Path, required=True, help="Habitus 完整运行配置")
-    run.add_argument("--output", type=Path, required=True, help="结果目录")
-    run.add_argument("--work", type=Path, required=True, help="隔离的样本存储目录")
-    run.add_argument("--top-k", type=int, default=OPENVIKING_PUBLIC_RETRIEVAL_LIMIT)
-    run.add_argument(
-        "--max-answer-context-chars",
-        type=int,
-        default=OPENVIKING_PUBLIC_ANSWER_CONTEXT_CHARS,
-        help="回答模型可见的 Memory/关系/Summary 内容预算；默认与 OpenViking 公开基准一致",
-    )
-    run.add_argument("--question-concurrency", type=int, default=8)
-    run.add_argument("--resume", action="store_true")
-    run.add_argument("--judge-config", type=Path, help="可选的独立 Judge 完整模型配置")
-    run.add_argument("--judge-concurrency", type=int, default=16)
-    run.add_argument("--judge-with-evidence", action="store_true")
-    run.add_argument(
-        "--judge-policy",
-        choices=tuple(item.value for item in BenchmarkJudgePolicy),
-        default=BenchmarkJudgePolicy.DATASET_DEFAULT.value,
-    )
+    _add_run_arguments(run)
 
     judge = commands.add_parser("judge", help="使用独立模型评判已有 answers.jsonl")
     _dataset_arguments(judge)
@@ -155,6 +136,35 @@ def build_parser() -> argparse.ArgumentParser:
     lifecycle.add_argument("--stage-source-count", type=int, default=2)
 
     return parser
+
+
+def _add_run_arguments(run: argparse.ArgumentParser) -> None:
+    _dataset_arguments(run)
+    run.add_argument("--config", type=Path, required=True, help="Habitus 完整运行配置")
+    run.add_argument("--output", type=Path, required=True, help="结果目录")
+    run.add_argument("--work", type=Path, required=True, help="隔离的样本存储目录")
+    run.add_argument("--top-k", type=int, default=PUBLIC_RETRIEVAL_LIMIT)
+    run.add_argument(
+        "--max-answer-context-chars",
+        type=int,
+        default=PUBLIC_ANSWER_CONTEXT_CHARS,
+        help="回答模型可见的 Memory/关系/Summary 内容预算",
+    )
+    run.add_argument("--question-concurrency", type=int, default=8)
+    run.add_argument("--resume", action="store_true")
+    run.add_argument("--judge-config", type=Path, help="可选的独立 Judge 完整模型配置")
+    run.add_argument(
+        "--judge-concurrency", type=int, default=None, help="独立 Judge 并发数（默认 16，需配合 --judge-config）"
+    )
+    run.add_argument(
+        "--judge-with-evidence", action="store_true", help="将来源证据提供给 Judge（需配合 --judge-config）"
+    )
+    run.add_argument(
+        "--judge-policy",
+        choices=tuple(item.value for item in BenchmarkJudgePolicy),
+        default=None,
+        help="独立 Judge 评测口径（默认 dataset-default，需配合 --judge-config）",
+    )
 
 
 def _dataset_arguments(parser: argparse.ArgumentParser) -> None:
@@ -349,6 +359,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 async def _run(args: argparse.Namespace, dataset: BenchmarkDataset) -> int:
+    judge_plan = await _prepare_run_judge_plan(args, dataset)
     output = args.output.expanduser().resolve()
     runner = BenchmarkRunner(
         HabitusConfig.from_file(args.config),
@@ -362,16 +373,17 @@ async def _run(args: argparse.Namespace, dataset: BenchmarkDataset) -> int:
     )
     answers = await runner.run()
     judge_path: Path | None = None
-    if args.judge_config is not None:
+    if judge_plan is not None:
+        judge_config, judge_concurrency, judge_policy = judge_plan
         selected_judge_path = output / "judge.jsonl"
         await judge_answers(
             answers_path=runner.answers_path,
             output_path=selected_judge_path,
             dataset=dataset,
-            judge_config=HabitusConfig.from_file(args.judge_config),
-            concurrency=args.judge_concurrency,
+            judge_config=judge_config,
+            concurrency=judge_concurrency,
             include_evidence=args.judge_with_evidence,
-            judge_policy=BenchmarkJudgePolicy(args.judge_policy),
+            judge_policy=judge_policy,
             resume=args.resume,
         )
         judge_path = selected_judge_path
@@ -394,6 +406,24 @@ async def _run(args: argparse.Namespace, dataset: BenchmarkDataset) -> int:
         )
     )
     return 0
+
+
+async def _prepare_run_judge_plan(
+    args: argparse.Namespace,
+    dataset: BenchmarkDataset,
+) -> tuple[HabitusConfig, int, BenchmarkJudgePolicy] | None:
+    if args.judge_config is None:
+        if args.judge_policy is not None or args.judge_concurrency is not None or args.judge_with_evidence:
+            raise ValueError("judge options require --judge-config")
+        return None
+    concurrency = 16 if args.judge_concurrency is None else args.judge_concurrency
+    if not 1 <= concurrency <= 256:
+        raise ValueError("judge concurrency must be between one and 256")
+    requested_policy = BenchmarkJudgePolicy(args.judge_policy or BenchmarkJudgePolicy.DATASET_DEFAULT.value)
+    effective_policy = resolve_judge_policy(dataset.name, requested_policy)
+    judge_config = HabitusConfig.from_file(args.judge_config)
+    await validate_judge_config(judge_config)
+    return judge_config, concurrency, effective_policy
 
 
 def _load_selected_dataset(args: argparse.Namespace) -> BenchmarkDataset:

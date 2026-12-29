@@ -1,7 +1,4 @@
-"""换代各步原有报告的落盘摘要：只有数、日期与固定文案，进完成标记（``runtime.generation_marks``）、每代报告文件与 span 属性。
-
-各段的报告对象（``RetryReport``、``SceneStepReport``）原样摊成 JSON 能存的字典，不另算什么；语义树的材料（复现）不进摘要。
-"""
+"""换代各步原有报告的落盘摘要：只有数、日期与固定文案，进完成标记（``runtime.generation_marks``）、每代报告文件与 span 属性。"""
 
 from __future__ import annotations
 
@@ -59,7 +56,7 @@ def scene_summary(report: SceneStepReport) -> dict[str, object]:
 
 
 def kept_errors(retried: object) -> str | None:
-    """重试收尾之后仍保持「错误·看不到」、要人看的（裁定 96 第 4 条）：我们自己处理不了的是 bug，内容安全拦下的单独列，格式不合
+    """重试收尾之后仍保持「错误·看不到」、要人看的：我们自己处理不了的是 bug，内容安全拦下的单独列，格式不合
     再试仍不合的也列出来；都没有是 None。读的是这一代重试收尾那一步报告的重试计数（含模型队列就近试出的）。"""
 
     if not isinstance(retried, dict):

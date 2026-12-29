@@ -1,5 +1,3 @@
-"""重试账、重试的堆的统一回收（语义树的参与者随关系表删了，预测重做片 2b）。"""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
@@ -17,8 +15,6 @@ class _Context:
 
 
 def test_housekeeping_expires_what_was_given_up_long_ago_and_reports_the_backlogs(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """重试账原先只进不出（L10.10）：放弃超过统一寿命的回收，还在重试的不动；每晚重试的堆只报容量（它自己试完就删，
-    裁定 67）。"""
 
     from habitus.behavior.retry import RetryBacklogStore
     from habitus.foundation.lifecycle import BackoffPolicy, DeterministicFailure

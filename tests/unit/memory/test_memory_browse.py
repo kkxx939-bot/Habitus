@@ -1,5 +1,3 @@
-"""记忆树的公开浏览（``habitus memory``）：只给 ``habitus://`` 地址，列目录、读文档与语义层。"""
-
 from __future__ import annotations
 
 from pathlib import Path

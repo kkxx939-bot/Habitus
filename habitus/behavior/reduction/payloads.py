@@ -1,12 +1,4 @@
-"""把封口的判断物化成行为树 payload：一条可读判断一条 occurrence，一条空判断一段空白。
-
-纯函数、零发明：语义逐字来自判断；时间在这里做唯一一次换算（本地+偏移进树，树内与读侧零换算）。
-产出为 JSON 可序列化的字典（时间全部是 ISO 字符串）：同一份 payload 既直接过 schema 校验，也
-能逐字节写进 staged 检查点，这是崩溃重试逐字节重放的前提。
-
-取数规则：goal 与 basis 的空非空互不约束；basis 每步的时间从观测物化：起止取覆盖观测 ``occurred_at`` 的最小/最大（按各自的本地偏移
-还原），``available_at`` 取覆盖观测的最大值、用末观测的偏移表达；判断存储会释放，这些时间必须在此自足。
-"""
+"""把封口的判断物化成行为树 payload：一条可读判断一条 occurrence，一条空判断一段空白。"""
 
 from __future__ import annotations
 
@@ -27,7 +19,7 @@ UNOBSERVED_GAP_KIND = "未观测"
 ERROR_GAP_KIND = ERROR_GAP
 # 空判断上写着这个依据的，是上游说"这段时间没在看"（物理 lane 的覆盖时段），不是看了没读懂。
 _UNOBSERVED_BASIS = "unobserved"
-# 空判断上写着这个依据的，是系统出了问题没读成（裁定 94），不是模型读了给不出结论。
+# 空判断上写着这个依据的，是系统出了问题没读成，不是模型读了给不出结论。
 ERROR_BASIS = "error"
 
 
@@ -61,8 +53,7 @@ def occurrence_payload(
     prompted_by: str | None = None,
 ) -> dict[str, Any]:
     """一条可读判断的 occurrence payload。``name`` 已含可能的消歧后缀；``reminded`` 是调用方在 stage 之前
-    查好的"开始前有没有被提醒过"（本层只收一个布尔）。``prompted_by`` 是谁发起的
-    （裁定 54）；不知道是 None、不写这个字段。系统提醒过的就是 system。"""
+    查好的"开始前有没有被提醒过"（本层只收一个布尔）。``prompted_by`` 是谁发起的；不知道是 None、不写这个字段。系统提醒过的就是 system。"""
 
     if record.behavior is None or record.status is None or record.status_basis is None or record.summary is None:
         raise BehaviorReductionError("an occurrence chain must be built from readable judgements")
@@ -97,10 +88,7 @@ def occurrence_payload(
 
 
 def gap_payload(record: ReducibleJudgement, *, chain_digest: str) -> dict[str, Any]:
-    """一段观测空白（没读懂或未观测）；字段逐字来自那条空判断，起止同刻是合法的单观测段。
-
-    ``chain_digest`` 是消费账本里这段空白的条目身份（同刻合并时由合并后的判断集合派生）。
-    """
+    """一段观测空白（没读懂或未观测）；字段逐字来自那条空判断，起止同刻是合法的单观测段。"""
 
     if record.is_readable:
         raise BehaviorReductionError("a gap payload must be built from an unreadable judgement")

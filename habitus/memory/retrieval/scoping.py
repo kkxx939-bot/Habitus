@@ -1,4 +1,4 @@
-"""检索阶段的严格工作区过滤、L2 权威二次复验、摘要序号核验与安全裁决（M1）。"""
+"""检索阶段的严格工作区过滤、L2 权威二次复验、摘要序号核验与安全裁决。"""
 
 from __future__ import annotations
 
@@ -95,10 +95,7 @@ def verify_summary_match_scoped(
     workspace_store: ConversationWorkspaceStore | None,
     policy: ScopePolicy,
 ) -> tuple[bool, bool]:
-    """用会话工作区账本校验摘要精确物理序号区间 ``[start_sequence, end_sequence]``。
-
-    返回 ``(allowed, degraded)``：正常按作用域排除返 ``(False, False)``；账本缺失或损坏在严格模式下标降级。
-    """
+    """用会话工作区账本校验摘要精确物理序号区间 ``[start_sequence, end_sequence]``。"""
 
     if not policy.is_scoped:
         return True, False

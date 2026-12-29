@@ -1,9 +1,4 @@
-"""行为管线各阶段共用的观测口径。
-
-每个阶段从自己的产物算属性的函数放在各自包的 ``telemetry`` 模块里；这里只放共用的类别名、
-时长换算和把降级/丢弃说明折成计数的规则。属性一律是计数、时长与布尔，不带行为名、主体称呼
-或任何观测语义——那些是用户内容，不进可观测后端。
-"""
+"""行为管线各阶段共用的观测口径。"""
 
 from __future__ import annotations
 
@@ -25,11 +20,7 @@ def seconds_between(later: datetime, earlier: datetime) -> float:
 
 
 def count_notes_by_leading_token(notes: Iterable[str], *, prefix: str) -> Attributes:
-    """把降级/丢弃说明按首词归类计数。
-
-    这些说明的首词是代码里固定的类别（``subject_absent``、``continues`` 之类），后面才是带身份的
-    细节；只取首词既能分出原因，又不会把身份或语义带进属性。超过上限的类别并入 ``other``。
-    """
+    """把降级/丢弃说明按首词归类计数。"""
 
     counts: dict[str, int] = {}
     for note in notes:

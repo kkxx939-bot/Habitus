@@ -1,15 +1,3 @@
-"""语义树里旧的关系检验那一套删掉以后（预测重做片 2b）经组合根装出来的样子。
-
-预测层开着装一份全开的运行时，会话一支的行为树里写几天记录，跑一代换代：
-
-- 换代正好 ``calendar → retry → series → active → scene → weights → gate → relation_cards → habits → mark`` 十步、第一代"提醒表"跳过、别的都做成，必须成的只有 ``series`` 与 ``mark``；
-- 完成标记是 ``generation_mark_v4``、没有 ``stamped_days``；盘上 v2 的标记读的时候报错、点名文件；
-- 语义树那一步只同步词表、算复现：这一支的根下没有关系表、命中记录、先验缓存，``concepts/`` 下只有行为概念，
-  概念文件里没有 ``situation`` 键；带这个键的旧概念文件读的时候报错、说出多了哪个字段；
-- 模型队列只剩重试、同步词表两类（未封口的选词裁定 120 删了）；
-- 配置里写了被删掉的键（``scene.relations``、``foresight.half_life_opportunities``）按未知字段拒掉。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -34,7 +22,6 @@ from tests.unit.scene.fixtures import CST, publish
 
 START = date(2026, 4, 1)
 TEN = ["calendar", "retry", "series", "active", "scene", "weights", "gate", "relation_cards", "habits", "mark"]
-#: 第一代盘上还没有截止日早于昨天的权重表："提醒表"跳过，别的都做成。
 FIRST = {"gate": "skipped"}
 
 
@@ -57,7 +44,6 @@ def _runtime(tmp_path: Path):  # type: ignore[no-untyped-def]
 
 
 def _generate(runtime, days: int) -> tuple[date, Any]:  # type: ignore[no-untyped-def]
-    """会话一支写 ``days`` 天（每天 09:00 看邮件、09:30 回邮件、10:00 写周报），再做第 ``days`` 天那一代。"""
 
     tree = runtime.components.behavior.session.tree
     for offset in range(days):
@@ -81,7 +67,7 @@ def test_a_generation_runs_ten_steps_and_writes_a_v3_mark_without_stamped_days(t
         mark = json.loads((runtime.config.scene_root / "session" / "generation" / f"{today}.json").read_text("utf-8"))
         assert mark["schema"] == "generation_mark_v4"
         assert "stamped_days" not in mark
-        assert sorted(mark["steps"]) == sorted(TEN[:-1])  # 标记里记的是它之前的九步
+        assert sorted(mark["steps"]) == sorted(TEN[:-1])
     finally:
         asyncio.run(runtime.close())
 
@@ -120,7 +106,6 @@ def test_the_scene_step_only_syncs_the_vocabulary_and_leaves_no_relation_or_cale
         result = _generate(runtime, 5)[1]
         assert result.step("scene").outcome == "done"
         branch = runtime.config.scene_root / "session"
-        # 不封口、不写关系表、不问先验
         assert not {"relations", "occurrences", "advice"} & {path.name for path in branch.iterdir()}
         concepts = sorted((branch / "concepts").glob("*.md"))
         assert [path.stem for path in concepts] == ["s-k0002", "s-k0043", "s-k0046"]
@@ -149,7 +134,7 @@ def test_an_old_concept_file_with_a_situation_key_is_refused_and_names_the_field
             + "\n-->" + tail,
             encoding="utf-8",
             newline="\n",
-        )  # fmt: skip
+        )
         with pytest.raises(ConceptStoreError) as raised:
             scene.concepts.read_all()
         assert "situation" in str(raised.value)

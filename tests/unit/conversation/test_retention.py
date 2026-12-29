@@ -1,5 +1,3 @@
-"""Conversation 完整轮次提交、语义切段与大工具结果降载测试。"""
-
 import hashlib
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -281,9 +279,6 @@ def _codex_message(role: str, text: str) -> dict[str, object]:
 
 
 def test_a_real_shaped_codex_rollout_passes_the_after_turn_check() -> None:
-    """Codex（CLI 与 Desktop）在会话开头和中途以用户消息写进上下文；它们不是人说的话、不开一轮，
-    否则整批转写在提交边界被拒（2026-10-22 实测：每个会话的第一批都 400、后面的永远排在它后面）。"""
-
     records = [
         {"type": "session_meta", "payload": {}},
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}},
@@ -318,11 +313,10 @@ def test_a_real_shaped_codex_rollout_passes_the_after_turn_check() -> None:
         ConversationMessageRole.PROMPT,
         ConversationMessageRole.COMPLETION,
     )
-    # Desktop 的作答仍是一条人说的话（提醒出口与会话 lane 都读它）
     assert adapted.batch.messages[4].content.startswith("<send_user_message_question_reply>")
     assert adapted.after_turn
     planner = ConversationRetentionPlanner(config(commit_token_threshold=1), token_estimator=lambda _: 1)
-    planner.plan(adapted.batch, after_turn=True)  # 以前在这里抛 "afterTurn requires every turn to end with a final completion"
+    planner.plan(adapted.batch, after_turn=True)
 
 
 def _task_started() -> dict[str, object]:
@@ -337,9 +331,6 @@ def _call(call_id: str, name: str) -> list[dict[str, object]]:
 
 
 def test_what_he_says_while_the_agent_is_still_working_stays_in_that_turn() -> None:
-    """照他 10-12 一场真实 Desktop 会话的形状：一轮里他作答两次、又补一句、最后叫停，agent 才给最终回复。
-    插在中间的四句是同一轮的，不开新一轮；整批过提交边界，切段也不从这几句前面切开。"""
-
     records = [
         _task_started(),
         _codex_message("user", "<environment_context>…</environment_context>"),
@@ -364,8 +355,7 @@ def test_what_he_says_while_the_agent_is_still_working_stays_in_that_turn() -> N
     assert [item.mid_turn for item in prompts] == [False, True, True, True, False]
     assert [item.starts_turn for item in prompts] == [True, False, False, False, True]
     planner = ConversationRetentionPlanner(config(commit_token_threshold=1), token_estimator=lambda _: 1)
-    planner.plan(adapted.batch, after_turn=True)  # 以前在作答那一句处切出一轮没有回复的，整批被拒
-    # 插话前面不是"一轮结束"：最终回复之前的任何位置都不算轮次边界
+    planner.plan(adapted.batch, after_turn=True)
     final = next(i for i, item in enumerate(adapted.batch.messages) if item.content == "已暂停。")
     for index, item in enumerate(adapted.batch.messages[:final]):
         assert ConversationRetentionPlanner._boundary_kind(adapted.batch.messages, index) != "turn", item.content
@@ -374,7 +364,6 @@ def test_what_he_says_while_the_agent_is_still_working_stays_in_that_turn() -> N
 def test_a_mid_turn_mark_survives_the_round_trip_and_only_prompts_carry_it() -> None:
     marked = replace(message(0, ConversationMessageRole.PROMPT, "还是暂停吧"), mid_turn=True)
     assert ConversationMessage.from_dict(marked.to_dict()) == marked
-    # 没标的消息序列化不变（已有的身份摘要不受影响）
     plain = message(0, ConversationMessageRole.PROMPT, "x")
     assert "mid_turn" not in plain.to_dict()
     with pytest.raises(ConversationMessageSchemaError, match="only a prompt"):
@@ -382,8 +371,6 @@ def test_a_mid_turn_mark_survives_the_round_trip_and_only_prompts_carry_it() -> 
 
 
 def test_a_batch_cut_in_the_middle_of_a_codex_turn_still_knows_his_words_are_mid_turn() -> None:
-    """插件会在一轮中途的答复处、压缩前送一批：下一批里没有 task_started，他的插话照样是插在中间的。"""
-
     second_batch = [
         *_call("call_js1", "js"),
         _codex_message("user", "你可以先看一下我是账号"),
@@ -396,12 +383,10 @@ def test_a_batch_cut_in_the_middle_of_a_codex_turn_still_knows_his_words_are_mid
     (spoken,) = [item for item in adapted.batch.messages if item.role is ConversationMessageRole.PROMPT]
     assert spoken.mid_turn and not spoken.starts_turn
     planner = ConversationRetentionPlanner(config(commit_token_threshold=1), token_estimator=lambda _: 1)
-    planner.plan(adapted.batch, after_turn=True, leading_continuation=True)  # 以前这里又是那个 400
+    planner.plan(adapted.batch, after_turn=True, leading_continuation=True)
 
 
 def test_a_mid_turn_interjection_right_after_a_progress_reply_is_not_a_turn_boundary() -> None:
-    """他 10-12 的真实形状：助手中途说一句、他紧接着作答。那句中途答复不是这一轮的结尾，切段不在它后面切。"""
-
     messages = (
         message(0, ConversationMessageRole.PROMPT, "看一下能不能写个脚本"),
         message(1, ConversationMessageRole.COMPLETION, "我先检查客户端。"),
@@ -414,8 +399,6 @@ def test_a_mid_turn_interjection_right_after_a_progress_reply_is_not_a_turn_boun
 
 
 def test_a_long_turn_with_his_interjection_is_sealed_in_pieces_that_know_they_are_mid_turn(tmp_path) -> None:
-    """一轮长到要切成几段、中间有他的插话：整批收下；以插话开头的那一段知道自己是从一轮中间开始的。"""
-
     from datetime import date
 
     from habitus.infrastructure.store.contracts import PathLock
@@ -492,8 +475,6 @@ def _result(sequence: int, call_id: str, content: str) -> ConversationMessage:
 
 
 def test_two_parallel_reads_that_only_together_exceed_a_segment_are_fitted_not_stuck(tmp_path) -> None:
-    """真实形状（05c8b451 第 0 批）：两个并行 Read，单条都不超一段，合起来超；整组抽到放得下，会话照常封存。"""
-
     enqueuer, journal, address = _exchange_enqueuer(tmp_path)
     small = "".join(f"import module_{index}\n" for index in range(180))
     large = "".join(f"line {index} ok\n" for index in range(420))
@@ -523,8 +504,6 @@ def test_two_parallel_reads_that_only_together_exceed_a_segment_are_fitted_not_s
 
 
 def test_one_write_whose_arguments_exceed_a_segment_keeps_the_path_and_seals(tmp_path) -> None:
-    """段 3 C1 形状：一次 Write 写入约 9,200 字，参数单独就超一段；路径原样留、内容抽取，记原参数大小与 sha256。"""
-
     enqueuer, journal, address = _exchange_enqueuer(tmp_path, max_segment_tokens=12_000, max_tool_result_summary_chars=4_000)
     document = "这是一段很长的中文设计文档内容，用来写入文件。" * 400
     arguments = {"file_path": "docs/plan.md", "content": document}
@@ -571,12 +550,7 @@ def test_a_summarized_tool_call_must_carry_its_original_size_and_digest() -> Non
         replace(summarized, content_mode=ConversationToolResultContentMode.OMITTED)
 
 
-# ── 切不开的工具交换抽到放得下：对半缩、只换更小的、从原文重抽、下限（N1 的防线，U22） ──────────────────────
-
-
 def _parallel_exchange(count: int, result: str, *, tool: str = "Read") -> list[ConversationMessage]:
-    """一句人话、``count`` 个并行调用、各自的结果、一句答复：调用与结果合起来是一组切不开的工具交换。"""
-
     turn = [message(0, ConversationMessageRole.PROMPT, "把这些都看一下")]
     turn += [
         message(1 + index, ConversationMessageRole.TOOL_CALL, {"file_path": f"/repo/pkg/module_{index}.py"},
@@ -596,9 +570,6 @@ def _stored(journal, address) -> list[ConversationMessage]:  # type: ignore[no-u
 
 
 def test_twelve_parallel_reads_are_fitted_by_halving_the_excerpts_and_keep_small_calls_verbatim(tmp_path) -> None:
-    """12 个并行 Read、每个约 2,800 token（段上限 12,000、摘录 4,000 字）：每份都抽成 4,000 字一轮还放不下，摘录对半缩到
-    2,000 字再抽，放下了就停，会话照常封存；小调用参数抽了反而更大，原样留着。"""
-
     enqueuer, journal, address = _exchange_enqueuer(tmp_path, max_segment_tokens=12_000, max_tool_result_summary_chars=4_000)
     body = "".join(f"line {line} of module {{k}}: value = compute({line})\n" for line in range(250))
     turn = _parallel_exchange(12, body)
@@ -609,7 +580,7 @@ def test_twelve_parallel_reads_are_fitted_by_halving_the_excerpts_and_keep_small
     stored = _stored(journal, address)
     results = [item for item in stored if item.role is ConversationMessageRole.TOOL_RESULT]
     assert {item.content_mode for item in results} == {ConversationToolResultContentMode.SUMMARIZED}
-    assert min(len(item.content) for item in results) <= 2_000  # 缩过一轮
+    assert min(len(item.content) for item in results) <= 2_000
     calls = [item for item in stored if item.role is ConversationMessageRole.TOOL_CALL]
     assert [(item.content, item.content_mode) for item in calls] == [
         ({"file_path": f"/repo/pkg/module_{index}.py"}, None) for index in range(12)
@@ -617,8 +588,6 @@ def test_twelve_parallel_reads_are_fitted_by_halving_the_excerpts_and_keep_small
 
 
 def test_a_result_asked_to_be_omitted_stays_omitted_while_its_group_is_fitted(tmp_path) -> None:
-    """同一组里有一份被要求省略的结果（不可长期保存）：整组抽到放得下时它仍只有说明文字，原文不以摘录落库。"""
-
     enqueuer, journal, address = _exchange_enqueuer(tmp_path, max_segment_tokens=12_000, max_tool_result_summary_chars=4_000)
     body = "".join(f"line {line} of module {{k}}: value = compute({line})\n" for line in range(250))
     turn = _parallel_exchange(12, body)
@@ -635,9 +604,6 @@ def test_a_result_asked_to_be_omitted_stays_omitted_while_its_group_is_fitted(tm
 
 
 def test_results_over_the_inline_bound_are_re_extracted_from_the_original_to_fit(tmp_path) -> None:
-    """14 份约 80 KB 的结果：进来时先各降成 4,000 字摘录；整组放不下时从原文重抽成 2,000 字的摘录，放得进一段。
-    从已降载的摘录再抽只能抽回原样（约 4,000 字），整组永远放不下。"""
-
     enqueuer, journal, address = _exchange_enqueuer(
         tmp_path, max_segment_tokens=12_000, max_tool_result_summary_chars=4_000, max_inline_tool_result_bytes=64 * 1024
     )
@@ -653,8 +619,6 @@ def test_results_over_the_inline_bound_are_re_extracted_from_the_original_to_fit
 
 
 def test_halving_stops_at_the_excerpt_floor_when_the_group_still_cannot_fit(tmp_path) -> None:
-    """48 份结果连 128 字的摘录都放不进一段：对半缩到 128 字的下限就停（不无限缩下去），留给规划器报错。"""
-
     enqueuer, journal, address = _exchange_enqueuer(tmp_path, max_segment_tokens=2_000, max_tool_result_summary_chars=4_000)
     body = "".join(f"line {line} of module {{k}}: value = compute({line})\n" for line in range(200))
     turn = _parallel_exchange(48, body)
@@ -674,17 +638,11 @@ def test_halving_stops_at_the_excerpt_floor_when_the_group_still_cannot_fit(tmp_
         enqueuer.enqueue_ready_segments(address, after_turn=True, flush=True)
 
 
-# ── 超长单行的拆块：每块只估算 O(log 单元数) 次（U21） ───────────────────────────────────────────────────
-
-
 def _prompt(text: str) -> ConversationBatch:
     return ConversationBatch("conversation-1", (message(0, ConversationMessageRole.PROMPT, text),))
 
 
 def test_a_long_single_line_is_chunked_without_re_estimating_the_block_per_unit() -> None:
-    """80 KB 没有换行、空格分隔的单行（32,000 个小单元）：原样拼回、两块；估算器调用次数有界（以前每加一个单元重估
-    整块，这一条要跑一百多秒）。"""
-
     from habitus.memory.conversation.retention import estimate_conversation_message_tokens
 
     calls = [0]
@@ -713,8 +671,6 @@ def test_a_long_single_line_is_chunked_without_re_estimating_the_block_per_unit(
     ],
 )
 def test_chunk_boundaries_are_the_greedy_ones(text: str, limit: int) -> None:
-    """块的切法与逐单元贪心并块（每块并到再多一个就放不下）一致：同样的输入、同样的块。"""
-
     estimate = lambda item: len(item.content) if isinstance(item.content, str) else 1  # noqa: E731
 
     class _Greedy(ConversationMessageChunker):
@@ -738,20 +694,20 @@ def test_chunk_boundaries_are_the_greedy_ones(text: str, limit: int) -> None:
 @pytest.mark.parametrize(
     ("character", "cost"),
     [
-        ("汉", 1.5),  # 中日韩统一表意文字
-        ("𠀀", 1.5),  # 扩展 B 区表意文字（基本多文种平面以外，东亚宽字符）
-        ("か", 1.5),  # 平假名
-        ("カ", 1.5),  # 片假名
-        ("한", 1.5),  # 韩文音节
-        ("Ａ", 1.5),  # 全角拉丁字母
-        ("，", 1.5),  # 全角逗号
-        ("。", 1.5),  # 中文句号
-        ("😀", 1.5),  # emoji（东亚宽字符）
-        ("𝐀", 2.0),  # 基本多文种平面以外、不是东亚宽字符
+        ("汉", 1.5),
+        ("𠀀", 1.5),
+        ("か", 1.5),
+        ("カ", 1.5),
+        ("한", 1.5),
+        ("Ａ", 1.5),
+        ("，", 1.5),
+        ("。", 1.5),
+        ("😀", 1.5),
+        ("𝐀", 2.0),
         ("a", 0.25),
         ("7", 0.25),
         (" ", 0.25),
-        ("—", 0.25),  # 东亚宽度不定（A）的破折号按窄字符算
+        ("—", 0.25),
     ],
 )
 def test_token_estimate_charges_each_character_by_east_asian_width(character: str, cost: float) -> None:
@@ -763,9 +719,6 @@ def test_token_estimate_charges_each_character_by_east_asian_width(character: st
         return estimate_conversation_message_tokens(message(0, ConversationMessageRole.PROMPT, text))
 
     assert estimate("x" + character * repeat) - estimate("x") == cost * repeat
-
-
-# ── BUG-03：打断双首句 [PROMPT, PROMPT, COMPLETION] 不撞 400 且守住切段不变量 ──
 
 
 def test_double_opener_after_aborted_turn_seals_cleanly_and_preserves_segment_invariants(tmp_path) -> None:
@@ -788,7 +741,6 @@ def test_double_opener_after_aborted_turn_seals_cleanly_and_preserves_segment_in
     plan = planner.plan(double_opener, after_turn=True, flush=True)
     assert plan.should_seal and plan.through_sequence == 2 and not plan.retained_messages
 
-    # 紧缩预算触发轮内切段时，绝不在第二句 starts_turn=True 之前切开，保证 ends_mid_turn == starts_mid_turn 与 read_editor_turn 一致
     with_tool = ConversationBatch(
         "conversation-1",
         (
@@ -812,7 +764,7 @@ def test_double_opener_after_aborted_turn_seals_cleanly_and_preserves_segment_in
         token_estimator=lambda _: 1,
     )
     first_plan = tight.plan(with_tool, after_turn=True, flush=True)
-    assert first_plan.through_sequence == 1  # 跳过了 0→1 之间的非法切点
+    assert first_plan.through_sequence == 1
     seg1 = ConversationSegment("conversation-1", "seg-1", first_plan.archive_messages)
     seg2 = ConversationSegment("conversation-1", "seg-2", first_plan.retained_messages)
     assert seg1.ends_mid_turn is True and seg2.starts_mid_turn is True
@@ -824,7 +776,6 @@ def test_double_opener_after_aborted_turn_seals_cleanly_and_preserves_segment_in
     editor_turn = journal.read_editor_turn(address, sealed.segment)
     assert sum(len(s.messages) for s in editor_turn.segments) + len(editor_turn.unsealed) == 5
 
-    # 末尾真正未答复的 PROMPT 仍必须拒收
     trailing_unanswered = ConversationBatch(
         "conversation-1",
         (*closed_turn(start_sequence=0), message(2, ConversationMessageRole.PROMPT, "还没回答")),

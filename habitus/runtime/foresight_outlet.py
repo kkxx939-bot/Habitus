@@ -1,20 +1,4 @@
-"""提醒出口（裁定 64、129、133）：话怎么到宿主面前的那一段传输，以及从转写实证展示与作答的闭环。
-
-- 可取清单（``publish`` / ``publish_opportunities``）：一支每次重写这一支此刻可取的请求（按最晚时限升序，另一支的不碰），
-  顺手清扫并记首次发布。白天判走 ``publish_opportunities``，由出口按段锚定稳定身份并给新机会按当日名额把关。
-- 清扫（``sweep``）：先补完未落齐的流水投影；租约过期或过了最晚时限的持有者挪进历任；过了最晚时限加 24 小时补证窗口的
-  记录补完过期事件后删掉；读不出来的取走记录删掉、计入观测。
-- 取（``claim``）：宿主在 UserPromptSubmit 时来取此刻可取的请求，带租约。**领取不写"说了"的流水**：只有转写里实证
-  agent 用宿主提问工具把提醒摆到他面前（``observe_envelope``），才按 ``request_id`` 幂等补写 ``SaidLine``（``claimed_at``
-  ``claimed_at`` 落真实提问时刻 ``asked_at``）。按 3 档优先级填满 ``limit``：先发尚无人领的新请求，其次发租约已过期未问出的
-  待重发请求（两者均受 ``daily_limit`` 含活跃租约名额约束，签发新的 ``claimed_at`` 并保留历任记录），不足 ``limit`` 时再用
-  本会话仍在活跃租约内未问出的请求补足（不饿死新单；活跃租约内重取保持原 ``claimed_at``）。
-- 反馈口（``open_reminders`` / ``answered_questions`` / ``record_response`` / ``stage_responses`` / ``commit_staged_responses`` /
-  ``discard_staged_responses``）：给组合根上的会话 lane 桥用，纯普通值进出，不认识行为侧类型。
-
-传输状态在 ``runtime/foresight_outlet_store.py``，单事实源与审计流水在 ``runtime/foresight_claims.py`` 与
-``runtime/foresight_feedback.py``，机会分配在 ``runtime/foresight_opportunities.py``，转写举证在 ``runtime/foresight_observe.py``。
-"""
+"""提醒出口：话怎么到宿主面前的那一段传输，以及从转写实证展示与作答的闭环。"""
 
 from __future__ import annotations
 
@@ -57,7 +41,7 @@ from habitus.runtime.foresight_outlet_ledgers import OutletStores
 from habitus.runtime.foresight_outlet_store import OutletStore
 from habitus.runtime.foresight_said import SaidLine, SaidLog
 
-#: 四个固定选项（所有宿主一样；第三个不叫"稍后再说"——不再问第二次，裁定 64）。
+#: 四个固定选项（所有宿主一样；第三个不叫"稍后再说"——不再问第二次）。
 OPTIONS = ("现在就做", "这次不用", "知道了", "已经做过了")
 
 
@@ -104,8 +88,6 @@ class ReminderOutlet:
         self._book = ClaimBook(self.store, self.said, observe=self._observe)
         self._lock = threading.RLock()
 
-    # ── 可取清单与清扫 ──────────────────────────────────────────────────────
-
     def publish(self, lane: str, rows: Sequence[OpenRequest], *, now: datetime) -> int:
         """重写一支此刻可取的请求（按时限与首次到线冻结把握排序；另一支的不碰），同步推进序号水位，顺手清扫并记首次发布。"""
 
@@ -149,8 +131,6 @@ class ReminderOutlet:
             if open_rows:
                 self._book.record_published(open_rows, now)
             return swept
-
-    # ── 取 ──────────────────────────────────────────────────────────────────
 
     def claim(self, host: str, session: str, at: datetime, limit: int) -> tuple[ClaimedReminder, ...]:
         """宿主来取：3 档优先级（全新未领请求 → 租约已过期未问出的请求 → 不足时回填本会话活跃租约），只写取走状态、不写"说了"的流水。"""
@@ -210,8 +190,6 @@ class ReminderOutlet:
             handed.append((existing, existing.holder))
         return handed, taken
 
-    # ── 转写实证与会话 lane 反馈口 ──────────────────────────────────────────
-
     def observe_envelope(self, envelope: Any, *, registry: ConversationAdapterRegistry | None = None) -> int:
         """从一份会话源信封里提取提问与固定选项证据，推进取走记录并补写\"说了\"与审计流水。"""
 
@@ -268,7 +246,7 @@ class ReminderOutlet:
     def accepted_questions(
         self, calls: frozenset[str], at: datetime, *, conversation_id: str = ""
     ) -> frozenset[tuple[str, int, str, str | None, datetime | None]]:
-        """``calls`` 里已按固定选项答「正」（现在就做）的那几题（含真实提问时刻 ``asked_at``，裁定 69 修订）。"""
+        """``calls`` 里已按固定选项答「正」（现在就做）的那几题（含真实提问时刻 ``asked_at``）。"""
 
         if not calls:
             return frozenset()
@@ -329,9 +307,6 @@ def _stable_day_tiebreak(day: date, request_id: str) -> str:
 
 
 def _request_sort_key(row: OpenRequest) -> tuple[datetime, int, float, datetime, str]:
-    """排队键（L4 Score_Init）：有冻结把握时按时限升序、把握降序、首次到线升序、日哈希破平；
-    无把握（兼容旧直接 ``publish`` 路径）时按时限与 ``request_id`` 退化保序。"""
-
     if row.confidence is not None:
         return (
             row.deadline.astimezone(UTC),

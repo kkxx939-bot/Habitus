@@ -1,16 +1,4 @@
-"""词表的文件存储（插件交付：全是文件，不建表）。这一支在树外的根 ``behavior/<lane>/`` 下两个文件（不是 habitus 树上的节点，裁定 112）：
-
-- ``kinds.state.json``  词表状态——真相：这个用户自己长的、还活着的节点，"已删"的记号，在用的词与从哪一天起，退出过在用的词
-  哪天退出的，在用状态的修订号（在用集合每变一次加一，下游记的"词表版本"），和一个每次写都加一的写入序号；
-- ``kinds.md``          给人看的清单：由词表渲染出来，是视图不是真相。
-
-初始词随代码发布、只读（``words.py``），不在这里。写的人有两类：选词时（长节点、记被选中的时刻；会话 lane 在融合里，物理 lane 在归约与模型队列里），换代里数在用的词，
-可能在不同的线程、不同的进程里。所以写入是"读、改、写回"整段放在一个跨进程的租约里（``PathLock`` + 行为根共用的锁库，与回执、
-行为树写入同一套），租约有界地等；写回前再比一次写入序号，是第二道防线（租约中途过期、被别人接手时不盖掉别人的修改）。
-原子替换只保证读不到半个文件。持着这个租约时不拿别的锁、不调模型：``update`` 的修改函数是纯计算（长节点、数词表）。
-
-状态文件只认 ``behavior_kinds_state_v3`` 这一种形状，别的读到就明确报错并点出文件。
-"""
+"""词表的文件存储（插件交付：全是文件，不建表）。"""
 
 from __future__ import annotations
 
@@ -152,9 +140,6 @@ class BehaviorKindStore:
         return json.dumps(record, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
 
     def _decode(self, text: str, initial: Vocabulary) -> tuple[Vocabulary, int]:
-        """严格读：截断、未知字段、别的版本、错的 lane、坏编号、重复、上级不在、层数对不上、和活着的节点重名、编号和初始词撞、
-        在用的词已删都明确报错（调用方点出文件）。"""
-
         try:
             raw = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -196,12 +181,6 @@ class BehaviorKindStore:
     def _grown(
         self, entries: list[Mapping[str, object]], initial: Vocabulary, active: Mapping[ClassId, date]
     ) -> list[Word]:
-        """自己长的节点（按编号：上级总比下级先写出来）；领域跟上级。
-
-        读盘仅校验结构基本合法性（``level >= 2``、非空名、上级活着、状态一致）；``max_level`` / ``max_name_chars``
-        属于建新节点入口约束（``grow.settle``），调小配置不拒读既有已落盘词表（BUG-25①）。
-        """
-
         grown: list[Word] = []
         domains = {word.id: word.domain for word in initial.words}
         for item in sorted(entries, key=lambda item: ClassId.parse(item["id"])):
@@ -230,8 +209,6 @@ class BehaviorKindStore:
             domains[word_id] = word.domain
             grown.append(word)
         return grown
-
-    # ── 文件 ─────────────────────────────────────────────────────────────────────
 
     def _read_text(self, path: Path) -> str | None:
         try:

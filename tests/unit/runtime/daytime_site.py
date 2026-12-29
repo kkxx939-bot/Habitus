@@ -1,9 +1,3 @@
-"""白天判的现场（裁定 128、129）：真实组合根（预测层、语义树都开着）、手工造的权重表和提醒表记录、按脚本选词的模型替身，轮经
-正常的路记下；出口就是组合根造的那一个，取的时候给它拨服务端的钟。
-
-例子里的钟点都是那一天的本地时刻（东八区）；w、A、B、C、V 是词。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -44,9 +38,6 @@ HOST = "claude-code"
 
 
 class DaytimeSite:
-    """一份装好的运行时；``record`` 让一轮经会话 lane 正常记下（选词按 ``pick`` 答）。``gate`` 是 ``scene.gate`` 的覆盖项，
-    ``weights`` 是 ``scene.weights`` 的覆盖项；``foresight`` 是预测层开不开（默认开）。"""
-
     def __init__(
         self,
         tmp_path: Path,
@@ -84,8 +75,6 @@ class DaytimeSite:
         return table
 
     def gate(self, day: date, line: float, words: dict[str, WordGate] | None = None) -> GateDay:
-        """手工放一份第 ``day`` 天的提醒表记录（空账），当晚算完的基准线是 ``line``、每件事的状态是 ``words``。"""
-
         target = round(0.90 - line, 10)
         record = GateDay("session", day, day - timedelta(days=1), None, 0.70, (), GateTable(target, line, words or {}))
         GateStore(scene_branch_root(self.config, "session"), lane="session").write(record)
@@ -115,13 +104,9 @@ class DaytimeSite:
         seen_at: datetime | None = None,
         said: str = "帮我办一件事",
     ) -> Any:
-        """一轮经正常的路记下；``pick`` 是词的编号，或替身的一种答法（不给是「表外」，``NONE`` 是「非事件」）。``seen_at`` 是口的
-        钟（不给是这一轮结束后 30 秒）。"""
-
         self.script(MISSING if pick is None else pick)
         turn = self.turn(conversation, start, end, said=said)
         if hasattr(self.hook, "clock"):
-            # 真实的轮结束以后才到：白天"看到的时刻"取这一轮结束后 30 秒（运行时默认是墙上的钟）
             seen = seen_at if seen_at is not None else end + timedelta(seconds=30)
             self.hook.clock = lambda: seen
         (outcome,) = asyncio.run(self.lane.consume((turn,)))
@@ -142,7 +127,6 @@ class DaytimeSite:
     def of(self, word: str, day: date = DAY) -> list[dict[str, Any]]:
         return [line for line in self.lines(day) if line["word"] == word]
 
-    # ── 出口、流水 ──
 
     @property
     def outlet(self) -> Any:
@@ -152,13 +136,9 @@ class DaytimeSite:
         return Path(self.config.foresight_root) / "session" / "outlet" / "open.json"
 
     def rows(self) -> list[dict[str, Any]]:
-        """会话一支此刻的可取清单（``open.json`` 的行）。"""
-
         return list(self.outlet.store.of("session").read_open())
 
     def claim(self, session: str, at: datetime, *, server: datetime | None = None) -> Any:
-        """宿主在 ``at``（宿主的钟）来取；服务端的钟拨到 ``server``（不给是同一刻）。"""
-
         moment = server if server is not None else at
         self.outlet.clock = lambda: moment
         return self.outlet.claim(HOST, session, at, 3)
@@ -173,8 +153,6 @@ class DaytimeSite:
         call_id: str | None = None,
         server: datetime | None = None,
     ) -> int:
-        """按真实 ``claude_code`` 转写走一遍 ``observe_envelope``，实证 agent 用提问工具摆出提醒（裁定 133）。"""
-
         call = call_id or f"ask-{int(asked_at.timestamp())}"
         answered_at = asked_at + timedelta(seconds=1)
         records = [

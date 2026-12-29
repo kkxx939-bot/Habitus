@@ -67,10 +67,7 @@ class MemoryTree:
         return resolved
 
     def initialize(self) -> Path:
-        """先检查树根只含一棵 habitus 树该有的条目，再创建卡片的静态目录；没有真实内容时不创建空的 profile.md。
-
-        树根下有别的条目，启动时在这里就明确报错，不等到第一条记忆任务刷新目录概览时才失败。
-        """
+        """先检查树根只含一棵 habitus 树该有的条目，再创建卡片的静态目录；没有真实内容时不创建空的 profile.md。"""
 
         self._ensure_directory(self.root)
         self._require_known_root_entries()

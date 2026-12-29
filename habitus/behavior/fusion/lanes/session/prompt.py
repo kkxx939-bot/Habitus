@@ -1,12 +1,4 @@
-"""会话 lane 融合的提示词、输出形状与输出校验。
-
-融合只描述这一轮在做什么（裁定 34）：不判它和别的轮是不是同一件事，不判它属于哪一类——那些只由词表判。
-提示词只写规则，不放具体场景的例子（每个用户的场景不同）。
-
-材料里带着"还开着的提醒"时（预测层接上了，裁定 61、62），模型另答一件事：这一轮他的话
-是不是在回应其中某一条、正 / 中 / 负 / 已做。这一节写成对每条提醒依次回答的两问（他在说哪件事 → 这一次做不做），
-不写"什么情况判什么"的清单。
-"""
+"""会话 lane 融合的提示词、输出形状与输出校验。"""
 
 from __future__ import annotations
 
@@ -184,8 +176,6 @@ def assemble_description(
 
 
 def _responses(raw: object, numbers: Sequence[int]) -> tuple[tuple[int, str], ...]:
-    """回应只认带进去的编号；一条提醒最多一项；没有提醒时必须是空。"""
-
     if raw is None:
         raw = []
     if not isinstance(raw, list):
@@ -210,8 +200,6 @@ _BREAKS = "。；;！？!?，,、 "
 
 
 def _clip(text: str, limit: int) -> str:
-    """超出上限时截在最近的一处停顿上并标出省略，不从一个词中间硬切。"""
-
     if len(text) <= limit:
         return text
     head = text[: limit - 1]

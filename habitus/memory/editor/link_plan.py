@@ -172,12 +172,7 @@ class MemoryRelationPlanner:
         operations: tuple[MemoryResolvedRelation, ...],
         read_set: MemoryRelationReadSet,
     ) -> MemoryRelationPlan:
-        """从旧图生成全部受影响节点的最终关系状态。
-
-        关联两边分开写、不保证一致（裁定 111）：旧图里指向不存在文件的、只有一边的关联不再报错。
-        这一批要写到的节点顺手修掉：指向不存在文件的丢掉；正向有、对方缺反向的给对方补上；
-        反向有、对方没有正向的丢掉（以正向为准）。
-        """
+        """从旧图生成全部受影响节点的最终关系状态。"""
 
         links_by_uri: dict[str, set[MemoryStoredLink]] = {}
         backlinks_by_uri: dict[str, set[MemoryStoredLink]] = {}
@@ -295,8 +290,6 @@ class MemoryRelationPlanner:
         links_by_uri: dict[str, set[MemoryStoredLink]],
         backlinks_by_uri: dict[str, set[MemoryStoredLink]],
     ) -> None:
-        """这一批要写到的节点（字段有变化的、关系已经有变化的）逐个修掉悬空与单边关联。"""
-
         written = {
             str(entry.final_uri)
             for entry in identities.entries
@@ -321,8 +314,6 @@ class MemoryRelationPlanner:
         links_by_uri: dict[str, set[MemoryStoredLink]],
         backlinks_by_uri: dict[str, set[MemoryStoredLink]],
     ) -> None:
-        """修掉一个要写节点上的悬空与单边关联：正向为准。另一端不在读集里的（没读到，判不了）原样留着。"""
-
         for link in sorted(links_by_uri.get(identity, set()), key=lambda item: item.identity):
             target = str(link.to_uri)
             if target not in known:
@@ -349,8 +340,6 @@ class MemoryRelationPlanner:
         links_by_uri: dict[str, set[MemoryStoredLink]],
         backlinks_by_uri: dict[str, set[MemoryStoredLink]],
     ) -> None:
-        """显式 REMOVE 的关联至少要在一边真实存在（两边不必一致）。"""
-
         if relation not in links_by_uri.get(str(relation.from_uri), set()) and relation not in backlinks_by_uri.get(
             str(relation.to_uri), set()
         ):
@@ -380,8 +369,6 @@ class MemoryRelationPlanner:
 
 
 def _structural_sources(identities: MemoryFinalIdentityMap) -> set[str]:
-    """这一批合并掉或删掉的旧节点。"""
-
     return {
         str(entry.source_uri)
         for entry in identities.entries

@@ -1,7 +1,3 @@
-"""健康面比较系统时区与配置时区（裁定 96 第 11 条）：此刻两边的 UTC 偏移不一致时
-报出两边的名字与偏移（non-critical）；名字不同、偏移相同不报。换代一项（``_generation_checks``）用换代的时区（即
-``locale.timezone``）与此刻按系统本地时区的读法调它。"""
-
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -14,7 +10,7 @@ NOW = datetime(2026, 4, 28, 2, 0, tzinfo=PLUS_EIGHT)
 
 
 def test_a_system_offset_other_than_the_configured_one_is_reported() -> None:
-    [check] = timezone_checks(ZoneInfo("Europe/London"), NOW)  # 系统 +08，配置 Europe/London（夏令时 +01）
+    [check] = timezone_checks(ZoneInfo("Europe/London"), NOW)
     assert check.name == "timezone" and check.status is RuntimeHealthStatus.DEGRADED and check.critical is False
     assert "+0800" in check.detail and "Europe/London +0100" in check.detail
 
@@ -25,11 +21,6 @@ def test_the_same_offset_under_another_name_is_not_reported() -> None:
 
 
 def test_the_service_compares_the_configured_zone_even_without_a_generation(monkeypatch) -> None:
-    """用户 11-10「都比」：配置时区由 runtime 直接交给健康服务，没接换代时偏移不一致照样报出；没给时区不比。
-
-    不改系统时区（``time.tzset`` 只有 POSIX 有，用户 11-11）：按本机此刻的 UTC 偏移，从 ``Etc/GMT+12``（-12）与
-    ``Etc/GMT-14``（+14）里挑偏移不同的那个当配置时区，三个平台跑同一条断言。"""
-
     import asyncio
     from types import SimpleNamespace
 

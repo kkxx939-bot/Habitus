@@ -1,11 +1,3 @@
-"""换代（实时化方案第 3 节，阶段 1）：取代夜线的五段 Job。原来夜线仍须成立的不变式
-（先后、只读一次序列、本地日、同一棵树），加上换代自己的：触发要连续定稿到
-昨天与没有开头早于今天的未归约空判断（裁定 121，取代原来"预测拍水位过了余量"）、必须成 / 尽力而为（尽力的那一步没成记 ``degraded``）、完成标记的三值。
-
-实时化阶段 2（A1）起换代里没有模型调用：探模型、词表的每晚新增与定期拆改、语义树里调模型的那几段归模型队列
-（``test_model_queue.py``），重试收尾只丢弃不试。这里原来守着"换代里调模型"的那几条按新行为改了（各条的文档串里写了改了
-什么）。预测重做片 2b 起语义树一步只同步词表、算复现；片 3 在它之后加了算权重表、关系卡片两步，片 4a 在两步之间加了一步（裁定 128 起是提醒表），换代十步。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -46,14 +38,11 @@ TODAY = NOW.astimezone(SHANGHAI).date()
 
 
 def sealed_through(last):  # type: ignore[no-untyped-def]
-    """归约说"到 ``last`` 为止都封口了"（往前连续 30 天）。"""
 
     return lambda: tuple(last - timedelta(days=offset) for offset in range(30))
 
 
 class StubVocabulary:
-    """ "数在用的词"那一步的替身：在用的词就是语义树那份假词表口给的（这里不数，数法在 ``test_kinds_vocabulary``）。"""
-
     def __init__(self, catalog: ClassCatalog) -> None:
         self.catalog = catalog
         self.counts = 0
@@ -82,7 +71,6 @@ def assembled(tmp_path, *, clock=lambda: NOW, closed_days=None, vocabulary=None,
 
 
 def assembled_with(tmp_path, site, scene, **options) -> Generation:  # type: ignore[no-untyped-def]
-    """拿已经建好的那棵树与语义树装一个换代。"""
 
     values = dict(
         closed_days=sealed_through(TODAY - timedelta(days=1)),
@@ -99,9 +87,6 @@ def generate(run: Generation, day: date | None = None) -> GenerationResult:
 
 
 class StubRetry:
-    """重试收尾的替身：按顺序交出 ``reports``（最后一份之后重复它）；``order`` 记每次调到的 ``through``。A1 起换代调的是
-    不试的 ``close``（同步、不调模型），不再是 ``run_once``。"""
-
     branches = ()
 
     def __init__(self, *reports, order=None, label="重试") -> None:  # type: ignore[no-untyped-def]
@@ -123,7 +108,6 @@ class StubRetry:
 
 
 def wired(tmp_path, order: list[str], *, retried=None, **options):  # type: ignore[no-untyped-def]
-    """真实语义树，其余各步换成只记先后的替身（挂在构造之后，绕开类型检查）。"""
 
     site, run = assembled(tmp_path, **options)
     publish_step_day(site)
@@ -138,7 +122,6 @@ def wired(tmp_path, order: list[str], *, retried=None, **options):  # type: igno
     return run
 
 
-#: 探模型、词表两步不在换代里了；续做迁移那一步也没有了（裁定 101）。
 ALL = ["重试", "语义树"]
 
 
@@ -165,7 +148,6 @@ def test_a_generation_runs_its_steps_in_the_ruled_order_and_writes_its_mark(tmp_
     ]
     assert result.complete and run.marks.finished(TODAY) is True
     mark = run.marks.read(TODAY)
-    # 序列截止日与词表版本不在完成标记里（裁定 122），在结果里（进每代报告的 ``inputs``）
     assert mark is not None and result.series_cutoff == TODAY and result.vocabulary_version == 1
 
 
@@ -216,27 +198,22 @@ def test_the_scene_run_must_read_the_same_tree(tmp_path) -> None:
 
 
 def test_a_generation_waits_for_contiguous_closed_days_through_yesterday(tmp_path) -> None:
-    """缺陷 4 / E6：只有定稿日从最早一天起连续到昨天才换代；较早一天还没定稿、较晚一天已定稿是不连续，报出卡住的那一天。"""
-
     closed: list[date] = []
     _site, run = assembled(tmp_path, closed_days=lambda: tuple(closed))
     yesterday = TODAY - timedelta(days=1)
-    assert run.ready().day is None  # 一天都还没定稿
+    assert run.ready().day is None
     closed.extend([yesterday - timedelta(days=3), yesterday - timedelta(days=1)])
     ready = run.ready()
-    assert ready.day is None and ready.stuck == yesterday - timedelta(days=2)  # 中间那天没定稿
+    assert ready.day is None and ready.stuck == yesterday - timedelta(days=2)
     closed.append(yesterday)
-    assert run.ready().stuck == yesterday - timedelta(days=2)  # 昨天定稿了也不越过它
+    assert run.ready().stuck == yesterday - timedelta(days=2)
     closed.append(yesterday - timedelta(days=2))
     assert run.ready().day == TODAY
     generate(run)
-    assert run.ready().day is None  # 完成标记在：同一代不再做
+    assert run.ready().day is None
 
 
 def test_a_generation_waits_while_a_gap_starting_before_today_is_unreduced(tmp_path) -> None:
-    """裁定 121：换代读序列时「未观测」必须已经在树上——还有开头早于今天、没归约的空判断就不换；这一条只在 ``ready`` 里、前几条
-    都过了以后才查，``sealed_day`` 不查它（模型队列据它认欠账，不等空白落树）。"""
-
     held = [1]
     asked: list[date] = []
 
@@ -246,14 +223,14 @@ def test_a_generation_waits_while_a_gap_starting_before_today_is_unreduced(tmp_p
 
     _site, run = assembled(tmp_path, unreduced_gaps=unreduced)
     ready = run.ready()
-    assert ready.day is None and "空判断没归约" in ready.reason  # 数的是所有种类的空判断（裁定 122 第 8 条）
-    assert asked == [TODAY]  # 截止日就是今天：开头早于今天的
+    assert ready.day is None and "空判断没归约" in ready.reason
+    assert asked == [TODAY]
     assert run.sealed_day() == TODAY
     held[0] = 0
     assert run.ready().day == TODAY
     asked.clear()
     _site, early = assembled(tmp_path / "b", unreduced_gaps=unreduced, closed_days=lambda: ())
-    assert early.ready().day is None and asked == []  # 前几条没过：不扫没归约的判断
+    assert early.ready().day is None and asked == []
 
 
 def test_the_calendar_is_refreshed_first_and_a_failing_refresh_is_a_fallback(tmp_path) -> None:
@@ -275,9 +252,6 @@ def test_the_calendar_is_refreshed_first_and_a_failing_refresh_is_a_fallback(tmp
 
 
 def test_a_generation_records_what_the_model_queue_owes_and_completes(tmp_path) -> None:
-    """A1（实时化方案第 4 节"换代里没有模型调用"）：语义树一步不接模型，这一代照样写成；换代那一刻模型队列各类还欠着几项
-    记进结果。"""
-
     order: list[str] = []
     site = Site(tmp_path, now=NOW)
     scene = scene_step(tmp_path, site)
@@ -292,8 +266,6 @@ def test_a_generation_records_what_the_model_queue_owes_and_completes(tmp_path) 
 
 
 def test_a_scene_step_failing_falls_back_and_the_generation_goes_on(tmp_path) -> None:
-    """E3 / E4：语义树那一步里抛了（同步词表）——走退路（按盘上的概念集算复现），后面的步照做、这一代照样写成。"""
-
     order: list[str] = []
     run = wired(tmp_path, order)
 
@@ -309,25 +281,20 @@ def test_a_scene_step_failing_falls_back_and_the_generation_goes_on(tmp_path) ->
 def test_completion_marks_answer_finished_in_three_values_and_refuse_a_corrupt_mark(tmp_path) -> None:
     marks = GenerationMarks(tmp_path / "generation", artifact_root=tmp_path)
     day = date(2026, 8, 18)
-    assert marks.finished(day) is None  # 一个标记都没有：认不出
+    assert marks.finished(day) is None
     marks.write(GenerationMark(day=day, finished_at=NOW))
     assert marks.finished(day) is True
-    assert marks.finished(day - timedelta(days=1)) is None  # 早于第一个标记
-    assert marks.finished(day + timedelta(days=1)) is False  # 晚于第一个标记而没有标记
-    (tmp_path / "generation" / "reports").mkdir()  # 子目录不是标记
+    assert marks.finished(day - timedelta(days=1)) is None
+    assert marks.finished(day + timedelta(days=1)) is False
+    (tmp_path / "generation" / "reports").mkdir()
     assert marks.days() == (day,)
     marks.path(day + timedelta(days=2)).write_text('{"schema": "x"}', encoding="utf-8")
-    with pytest.raises(GenerationMarkError):  # 问到的那一天的标记坏了：明确报错，不当"做过"（F6）
+    with pytest.raises(GenerationMarkError):
         marks.finished(day + timedelta(days=2))
     assert marks.prune(day + timedelta(days=400), 366) == 2
 
 
-# ── 第一轮修复（04-修复清单 F1、F2、F4）──────────────────────────────────
-
-
 def test_a_closed_today_without_yesterday_does_not_trigger(tmp_path) -> None:
-    """F4（codex R3）：定稿日里只有今天、没有昨天时不换代——昨天必须已定稿，并且从最早定稿日连续到昨天。"""
-
     _site, run = assembled(tmp_path, closed_days=lambda: (TODAY,))
     assert run.ready().day is None
     _site, run = assembled(tmp_path / "b", closed_days=lambda: (TODAY - timedelta(days=2), TODAY))
@@ -335,8 +302,6 @@ def test_a_closed_today_without_yesterday_does_not_trigger(tmp_path) -> None:
 
 
 def test_a_corrupt_mark_is_reported_not_taken_for_done(tmp_path) -> None:
-    """F6、F7：完成标记坏了（截断、重复键）——``exists`` / ``finished`` 读出校验、明确报错，不吞成"做过"；换代不把它当已做。"""
-
     marks = GenerationMarks(tmp_path / "generation", artifact_root=tmp_path)
     day = TODAY
     marks.write(GenerationMark(day=day - timedelta(days=1), finished_at=NOW))
@@ -352,14 +317,10 @@ def test_a_corrupt_mark_is_reported_not_taken_for_done(tmp_path) -> None:
     _site, run = assembled(tmp_path / "run")
     run.marks.path(TODAY).parent.mkdir(parents=True, exist_ok=True)
     run.marks.path(TODAY).write_text("{", encoding="utf-8")
-    assert run.ready().day == TODAY  # 坏的标记不当"今天做过"
+    assert run.ready().day == TODAY
 
 
 def test_the_mark_is_version_four_without_stamped_days_and_an_old_one_is_refused_naming_its_file(tmp_path) -> None:
-    """完成标记去掉了 ``stamped_days``（预测重做片 2b；片 2a 去掉了 ``relation_nights``），片 5c 又去掉了三栏、升到
-    ``generation_mark_v4``（裁定 122）。盘上旧版本的
-    标记不迁移：读的时候明确报错、点名是哪个文件，``exists`` / ``finished`` 也不把它当成做过或没做过。"""
-
     import json
 
     marks = GenerationMarks(tmp_path / "generation", artifact_root=tmp_path)

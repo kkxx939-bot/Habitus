@@ -15,11 +15,7 @@ class MemoryPageIdError(ValueError):
 
 
 class MemoryPageIdMap:
-    """保存临时 ``page_id`` 到最终 L2 URI 的解析映射。
-
-    映射只服务一次结构化解析，不属于记忆文档，也不得跨批次复用。旧节点
-    只有一个系统编号；节点合并完成后，可以有多个新编号指向同一最终 URI。
-    """
+    """保存临时 ``page_id`` 到最终 L2 URI 的解析映射。"""
 
     def __init__(self) -> None:
         self._page_to_uri: dict[int, str] = {}

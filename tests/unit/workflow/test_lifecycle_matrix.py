@@ -1,5 +1,3 @@
-"""Conversation、Job 联合生命周期的状态组合与安全门矩阵。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -72,8 +70,6 @@ def test_maintenance_result_rejects_invalid_fields(
 
 
 def test_history_released_means_sealed_and_file_gone(tmp_path: Path) -> None:
-    """任务清理认"原文已释放"：这一段已经封存过、原文文件不在了；没封存的段（STAGED 失败没发布）不算释放。"""
-
     manager = lifecycle_manager(tmp_path, compaction_enabled=False)
     address = ConversationAddress("conversation-1", date(2026, 7, 1))
     retention = manager.retention

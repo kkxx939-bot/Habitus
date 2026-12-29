@@ -1,9 +1,4 @@
-"""Windows 上 PowerShell 执行策略的 doctor 检查。
-
-npm 全局安装会生成 ``habitus.ps1`` 和 ``habitus.cmd`` 两个启动脚本。Windows 客户端版默认的执行策略
-``Restricted``（以及 ``AllSigned``）会拦下没签名的 ``habitus.ps1``，用户在 PowerShell 里敲 ``habitus`` 只看到
-"禁止运行脚本"。doctor 读出当前用户的有效策略，被拦时给出不需要管理员的两条路。其他平台没有这回事，不出检查项。
-"""
+"""Windows 上 PowerShell 执行策略的 doctor 检查。"""
 
 from __future__ import annotations
 

@@ -1,16 +1,3 @@
-"""换代那一眼的口、换代的标志与语义树写锁（实时化阶段 2 第二小步；``立项-A2.md`` 第 4 节里单测守得住的那几行）。
-
-- A2-6：换代的语义树一步持着语义树写锁时，模型队列的落盘等它做完；
-- A2-7：换代在做时队列不取下一项，做完后继续；
-- A2-8（队列一项调模型时放开语义树写锁）随先验补问删了（预测重做片 2b）：写语义树的那一类不调模型；
-- A2-9：换代必须成的那一步失败、或那一眼抛了：那一眼的口（``GenerationRunner.attempt``，归约循环第 ③ 步调）不往外抛，按退避
-  在之后的轮再试，健康面报出。
-
-裁定 121 删了那一拍与预测根租约：原来的 A2-4（换代那一槽的预测拍晚了多少）、"换代用时不写成「未观测」"、"只开语义树时同一个
-worker 持预测根租约只看换代"随之删掉；"一轮跑得久不写成「未观测」"改在 ``tests/unit/physical_downstream/test_unwatched_rounds.py``
-经归约循环测。A2-11 在配置测试；A2-12 在 ``tests/integration/test_runtime_assembly.py``。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -40,13 +27,7 @@ def generation(tmp_path, order: list[str], **options):  # type: ignore[no-untype
     return wired(tmp_path / "gen", order, **options)
 
 
-# ── A2-9：换代没成不往外抛 ──────────────────────────────────────────────
-
-
 def test_a2_9_a_failed_must_step_is_retried_in_a_later_round(tmp_path) -> None:
-    """完成标记那一步（必须成）失败：今天没有这一代，那一眼的口不往外抛；退避期内的轮不重做，退避到点的那一轮再试、做成；期间
-    健康面报出没写成与下一次重试的时刻。"""
-
     order: list[str] = []
     run = generation(tmp_path, order)
     write = run.marks.write
@@ -68,17 +49,15 @@ def test_a2_9_a_failed_must_step_is_retried_in_a_later_round(tmp_path) -> None:
     assert checks["generation"].status.value == "degraded" and "next retry at" in checks["generation"].detail
 
     broken[0] = False
-    asyncio.run(runner.attempt())  # 还在退避里：不重做
+    asyncio.run(runner.attempt())
     assert order.count("语义树") == 1 and run.marks.finished(run.today()) is not True
     wall[0] = NOW + timedelta(hours=2)
-    asyncio.run(runner.attempt())  # 退避到点的那一轮
+    asyncio.run(runner.attempt())
     assert order.count("语义树") == 2 and run.marks.finished(run.today()) is True
     assert "generation" not in {item.name for item in _generation_state_checks(runner)}
 
 
 def test_a_look_that_raises_is_kept_and_reported_until_a_look_succeeds(tmp_path) -> None:
-    """看要不要换代的那一眼自己抛了（读盘出错）：口不往外抛；健康面报 ``generation_look``，下一轮那一眼顺利就消掉。"""
-
     run = generation(tmp_path, [])
     ready = run.ready
     broken = [True]
@@ -101,9 +80,6 @@ def test_a_look_that_raises_is_kept_and_reported_until_a_look_succeeds(tmp_path)
     assert runner.look_error is None and runner.last_error is None
     assert runner.last_result is not None and runner.last_result.complete
     assert "generation_look" not in {item.name for item in _generation_state_checks(runner)}
-
-
-# ── A2-7：换代在做时队列不取下一项 ──────────────────────────────────────
 
 
 def test_the_generation_raises_the_flag_while_it_runs_and_lowers_it_even_when_it_fails(tmp_path) -> None:
@@ -130,9 +106,6 @@ def test_the_generation_raises_the_flag_while_it_runs_and_lowers_it_even_when_it
 
 
 def test_a2_7_the_queue_takes_no_item_while_a_generation_runs_and_goes_on_afterwards(tmp_path) -> None:
-    """同一进程的换代在做（标志立着）：队列认了欠账也不取第一项，盘上一个字节都不动；标志撤掉后接着做完。队列不看标志时
-    这里会变红。"""
-
     site, scene = site_and_scene(tmp_path)
     queue = queue_for(tmp_path, scene, site)
     queue.state.set_generating(True)
@@ -165,11 +138,7 @@ def test_a_queue_told_to_stop_while_waiting_for_the_generation_returns(tmp_path)
     assert report.done == () and not report.clear
 
 
-# ── A2-6：语义树写锁 ──────────────────────────────────────────────
-
-
 def locked_queue(tmp_path):  # type: ignore[no-untyped-def]
-    """带语义树写锁的队列；``wrote`` 记每次写同步到的版本那一刻是不是持着锁。"""
 
     lock = scene_lock()
     wrote: list[bool] = []
@@ -185,14 +154,11 @@ def locked_queue(tmp_path):  # type: ignore[no-untyped-def]
 
 
 def test_a2_6_the_queue_writes_only_after_the_generations_scene_step_and_inside_the_lock(tmp_path) -> None:
-    """换代的语义树一步持着语义树写锁：队列要落盘的那一项等着，盘上一个字节都不动；这一步做完后队列接着做，每一次落盘都在
-    锁内。队列的落盘不拿写锁，这里会变红。"""
-
     queue, lock, wrote = locked_queue(tmp_path)
     before = scene_files(tmp_path)
 
     async def main():  # type: ignore[no-untyped-def]
-        async with lock.held():  # 换代的语义树一步
+        async with lock.held():
             draining = asyncio.create_task(queue.drain())
             await asyncio.sleep(0.6)
             assert not draining.done() and scene_files(tmp_path) == before
@@ -200,5 +166,5 @@ def test_a2_6_the_queue_writes_only_after_the_generations_scene_step_and_inside_
 
     report = asyncio.run(main())
     assert report.clear and scene_files(tmp_path) != before
-    assert wrote and all(wrote)  # 落盘的那一刻都持着锁
+    assert wrote and all(wrote)
     assert lock.writing_now is False

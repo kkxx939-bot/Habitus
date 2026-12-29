@@ -1,5 +1,3 @@
-"""就绪拆成写入侧与召回侧：记忆 Job 停住不挡召回；等模型恢复与真失败在健康面上分得开（裁定 80 问题 2）。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -28,7 +26,6 @@ def _service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, recall_side: Ru
     def lifecycle_storage_check(_self: object, _runtime_state: str) -> RuntimeHealthCheck:
         return RuntimeHealthCheck("lifecycle_storage", recall_side, "stub")
 
-    # 召回侧用生命周期存储这一项做替身；这里只看就绪怎么由各项合成
     monkeypatch.setattr(RuntimeHealthService, "_lifecycle_storage_check", lifecycle_storage_check)
     return runtime, RuntimeHealthService(runtime.components)
 
@@ -58,7 +55,6 @@ def test_a_job_waiting_for_the_model_blocks_writes_but_not_recall(
 def test_a_failed_job_no_longer_blocks_the_queue_and_is_reported_on_its_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 裁定 111：判了失败的任务是终态，不挡后面；健康面单独报失败条数与最早一条，不影响就绪
     runtime, service = _service(tmp_path, monkeypatch, recall_side=RuntimeHealthStatus.HEALTHY)
     jobs, job = _job(runtime)
     jobs.fail(jobs.claim(job, "worker"), ValueError("bad data"), retryable=False)

@@ -65,7 +65,7 @@ export async function main(
     lifecycle = executePluginLifecycle, reviewHooks = inspectHookReview, featureGaps = harnessFeatureGaps,
   } = {},
 ) {
-  // --verbose 是全局开关：出错时多印调用栈（W5）；从参数里摘掉，子命令看不到它
+  // --verbose 是全局开关：出错时多印调用栈；从参数里摘掉，子命令看不到它
   const verbose = argv.includes("--verbose");
   const args = argv.filter((value) => value !== "--verbose");
   const command = args.shift();
@@ -104,7 +104,7 @@ export async function main(
   }
 }
 
-// 报错写清卡在哪（W5）：哪个宿主、哪一步（安装器记在 error.habitusStep），底层原因链，回滚没恢复成的宿主；
+// 报错写清卡在哪：哪个宿主、哪一步（安装器记在 error.habitusStep），底层原因链，回滚没恢复成的宿主；
 // --verbose 时再附调用栈
 export function formatError(command, error, verbose = false) {
   const step = error?.habitusStep;

@@ -1,5 +1,3 @@
-"""ChatClient 的重试、并发、流式边界与请求规范化场景矩阵。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -163,8 +161,6 @@ def stream_events() -> tuple[ModelStreamEvent, ...]:
 
 
 class ScriptedProvider:
-    """为同步和异步接口分别消费显式结果脚本。"""
-
     provider_name = "scripted"
     model = "scripted-model"
     is_remote = True
@@ -303,7 +299,6 @@ def test_sync_completion_retries_transport_error_and_records_delay() -> None:
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
-        # 只有"等一等可能好"的重试（裁定 108）：要人处理、这一条输入有问题的一次就交回
         (ModelAuthenticationError("bad key"), ModelAuthenticationError),
         (ModelQuotaError("no credit"), ModelQuotaError),
         (ModelContentSafetyError("blocked"), ModelContentSafetyError),
@@ -325,8 +320,6 @@ def test_sync_completion_does_not_retry_nonretryable_failure(
 
 
 def test_sync_completion_retries_a_malformed_provider_response_as_a_service_failure() -> None:
-    """服务答回来的东西不合协议算服务故障（等一等可能好）：按路由重试，用尽交回。"""
-
     provider = ScriptedProvider(completions=[object(), ValueError("unrecognised"), object()])
     client = ChatClient(config(retries=2), provider, sleep=lambda _delay: None)
 
