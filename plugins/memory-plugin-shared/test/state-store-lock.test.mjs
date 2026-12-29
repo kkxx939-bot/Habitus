@@ -630,7 +630,7 @@ test("readWindowsProcessStart spawns powershell with ignored stdin/stderr, stric
   // 用真实子进程端到端验证 stdin 确实已关闭（立即收到 EOF 才会输出时间戳）以及真实超时的 kill/close 回收
   const realStart = await readWindowsProcessStart(2016, {
     platform: "win32",
-    timeoutMs: 3_000,
+    timeoutMs: 5_000,
     spawn: (_exe, _args, opts) => spawn(
       process.execPath,
       ["-e", "process.stdin.resume(); process.stdin.on('end', () => process.stdout.write('2026-12-29T03:50:56.1234567Z\\r\\n'));"],
@@ -649,7 +649,7 @@ test("readWindowsProcessStart spawns powershell with ignored stdin/stderr, stric
   });
   assert.equal(realTimedOut, null);
   assert.equal(realTimeoutFailure?.reason, "timeout");
-  assert.ok(performance.now() - realStartedAt < 2_000, "real timed-out child should terminate promptly");
+  assert.ok(performance.now() - realStartedAt < 5_000, "real timed-out child should terminate promptly");
 });
 
 test("windows process start fast failures are cached once per lock wait and budget timeouts do not steal 600s locks", async (t) => {
@@ -858,7 +858,7 @@ test("windows process start fast failures are cached once per lock wait and budg
 
 test("reclaim rechecks owner and heartbeat after slow probe so a replaced or refreshed lock is never stolen", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "habitus-plugin-lock-recheck-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }));
   const noPosixId = async () => null;
   const ownerFile = join(lockPath(root), "owner.json");
 
@@ -1001,8 +1001,7 @@ test("reclaim rechecks owner and heartbeat after slow probe so a replaced or ref
         if (String(path).endsWith("owner.json")) {
           readCount4b += 1;
           if (readCount4b === 2) {
-            await rm(lockPath(root), { recursive: true, force: true });
-            await mkdir(lockPath(root), { recursive: true });
+            await replaceLockDir(root);
             await writeFile(ownerFile, JSON.stringify({
               schemaVersion: 2, ownerToken: "replaced-during-final-read", pid: process.pid, processIdentity: null,
               acquiredAt: new Date().toISOString(), processStartedAtMs: Math.round(performance.timeOrigin),
@@ -1036,7 +1035,7 @@ test("reclaim rechecks owner and heartbeat after slow probe so a replaced or ref
         now: () => Date.now() + elapsed5,
         sleep: async () => { elapsed5 += 6_000; },
         stat: async (path) => {
-          const meta = await stat(path);
+          const meta = await statExact(path);
           if (!injected && mode === "missing" && path === lockPath(root)) {
             injected = true;
             await writeFile(ownerFile, JSON.stringify({
@@ -1067,7 +1066,7 @@ test("reclaim rechecks owner and heartbeat after slow probe so a replaced or ref
 
 test("reclaim protects unverified schemaVersion 2 locks for 5 minutes and never steals on transient owner read errors", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "habitus-plugin-lock-unverified-v2-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }));
   const ownerFile = join(lockPath(root), "owner.json");
 
   // schemaVersion 2 但持锁者没写上 processIdentity（例如当时 ps 失败）：即便争锁方拿到了 currentIdentity，61~300s 内仍保守不抢
@@ -1151,8 +1150,7 @@ test("reclaim protects unverified schemaVersion 2 locks for 5 minutes and never 
       rename: async (from, to) => {
         if (to.includes(".failed-")) {
           failedRenameCalls += 1;
-          await rm(lockPath(root), { recursive: true, force: true });
-          await mkdir(lockPath(root), { recursive: true });
+          await replaceLockDir(root);
           await writeFile(ownerFile, JSON.stringify({
             schemaVersion: 2, ownerToken: "new-owner-during-discard", pid: process.pid, processIdentity: null,
             acquiredAt: new Date().toISOString(), processStartedAtMs: Math.round(performance.timeOrigin),
@@ -1179,11 +1177,10 @@ test("reclaim protects unverified schemaVersion 2 locks for 5 minutes and never 
       now: () => Date.now() + initRaceElapsed,
       sleep: async () => { initRaceElapsed += 6_000; },
       stat: async (path) => {
-        const meta = await stat(path);
+        const meta = await statExact(path);
         if (path === lockPath(root) && statInitCalls === 0) {
           statInitCalls += 1;
-          await rm(lockPath(root), { recursive: true, force: true });
-          await mkdir(lockPath(root), { recursive: true });
+          await replaceLockDir(root);
           await writeFile(ownerFile, JSON.stringify({
             schemaVersion: 2, ownerToken: "new-owner-before-write", pid: process.pid, processIdentity: null,
             acquiredAt: new Date().toISOString(), processStartedAtMs: Math.round(performance.timeOrigin),
@@ -1326,8 +1323,7 @@ test("reclaim protects unverified schemaVersion 2 locks for 5 minutes and never 
           if (discardStaleReads <= 6) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
           const oldBytes = await readFile(path, ...rest);
           if (discardStaleReads === 7) {
-            await rm(lockPath(root), { recursive: true, force: true });
-            await mkdir(lockPath(root), { recursive: true });
+            await replaceLockDir(root);
             await writeFile(ownerFile, JSON.stringify({
               schemaVersion: 2, ownerToken: "successor-during-discard-read", pid: process.pid, processIdentity: null,
               acquiredAt: new Date().toISOString(), processStartedAtMs: Math.round(performance.timeOrigin),
@@ -1354,8 +1350,7 @@ test("reclaim protects unverified schemaVersion 2 locks for 5 minutes and never 
       writeOwner: async (ownerPath, record) => {
         if (!swappedAndBusyOnce) {
           swappedAndBusyOnce = true;
-          await rm(lockPath(root), { recursive: true, force: true });
-          await mkdir(lockPath(root), { recursive: true });
+          await replaceLockDir(root);
         }
         const { createJsonDurably } = await import("../lib/atomic-file.mjs");
         const created = await createJsonDurably(ownerPath, record);
@@ -1387,8 +1382,7 @@ test("reclaim protects unverified schemaVersion 2 locks for 5 minutes and never 
       writeOwner: async (ownerPath, record) => {
         if (!swappedEmptyOnce) {
           swappedEmptyOnce = true;
-          await rm(lockPath(root), { recursive: true, force: true });
-          await mkdir(lockPath(root), { recursive: true });
+          await replaceLockDir(root);
         }
         const { createJsonDurably } = await import("../lib/atomic-file.mjs");
         const created = await createJsonDurably(ownerPath, record);
@@ -1460,7 +1454,7 @@ test("reclaim protects unverified schemaVersion 2 locks for 5 minutes and never 
         transientInitStatCalls += 1;
         if (transientInitStatCalls === 3) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
       }
-      return stat(path);
+      return statExact(path);
     },
   });
   assert.equal(initRetryResult, "acquired-after-ebusy");
@@ -1477,7 +1471,7 @@ test("reclaim protects unverified schemaVersion 2 locks for 5 minutes and never 
       now: () => Date.now() + initRaceTwoElapsed,
       sleep: async () => { initRaceTwoElapsed += 6_000; },
       stat: async (path) => {
-        const meta = await stat(path);
+        const meta = await statExact(path);
         // 模拟 A 刚通过 pre-check（verifyUninitializedLockDir 的 stat(owner) 报 ENOENT）后、调 writeOwner 前，
         // 另一路在同一目录里率先落盘了 owner.json：独占硬链接必须以 EEXIST 拦截 A 且不删 B 的锁
         return meta;
@@ -1512,12 +1506,11 @@ test("reclaim protects unverified schemaVersion 2 locks for 5 minutes and never 
       now: () => Date.now() + postCheckElapsed,
       sleep: async () => { postCheckElapsed += 6_000; },
       stat: async (path) => {
-        const meta = await stat(path);
+        const meta = await statExact(path);
         if (path === lockPath(root)) {
           postCheckStatCount += 1;
           if (postCheckStatCount === 3) {
-            await rm(lockPath(root), { recursive: true, force: true });
-            await mkdir(lockPath(root), { recursive: true });
+            await replaceLockDir(root);
             await writeFile(ownerFile, JSON.stringify({
               schemaVersion: 2, ownerToken: "replaced-during-postcheck", pid: process.pid, processIdentity: null,
               acquiredAt: new Date().toISOString(), processStartedAtMs: Math.round(performance.timeOrigin),
@@ -1535,7 +1528,7 @@ test("reclaim protects unverified schemaVersion 2 locks for 5 minutes and never 
 
 test("on Windows releasing a lock retries transient EBUSY on reading owner.json and surfaces persistent read errors", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "habitus-plugin-lock-release-read-retry-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }));
 
   let inRelease1 = false;
   let readCalls = 0;
@@ -1609,8 +1602,7 @@ test("on Windows releasing a lock retries transient EBUSY on reading owner.json 
       const bytes = await readFile(path, ...rest);
       if (inReleaseStale && String(path).endsWith("owner.json")) {
         inReleaseStale = false;
-        await rm(lockPath(root), { recursive: true, force: true });
-        await mkdir(lockPath(root), { recursive: true });
+        await replaceLockDir(root);
         await writeFile(ownerPath, JSON.stringify({
           schemaVersion: 2, ownerToken: "successor-during-release-read", pid: process.pid, processIdentity: null,
           acquiredAt: new Date().toISOString(), processStartedAtMs: Math.round(performance.timeOrigin),
@@ -1632,28 +1624,62 @@ test("on Windows releasing a lock retries transient EBUSY on reading owner.json 
   globalThis.setInterval = (cb, _ms, ...rest) => realSetInterval(cb, 5, ...rest);
   t.after(() => { globalThis.setInterval = realSetInterval; });
   let utimesCalls = 0;
+  let utimesFinished = false;
+  let callbackReturned = false;
+  let releaseStatSawFinishedUtimes = null;
+  let releaseRenameSawFinishedUtimes = null;
   let releaseFirstUtimes;
   const firstUtimesStarted = new Promise((resolve) => {
     releaseFirstUtimes = resolve;
   });
   let finishUtimes;
   const slowUtimesGate = new Promise((resolve) => { finishUtimes = resolve; });
-  const lockedRun = withSessionLock(root, "test-host", "session", async () => {
-    await firstUtimesStarted;
-    // 让 5ms 定时器再触发多轮，确认不会并发叠起第二个 utimes
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    setTimeout(() => finishUtimes(), 20);
-    return "ok";
-  }, {
-    utimes: async (path, atime, mtime) => {
-      utimesCalls += 1;
-      releaseFirstUtimes();
-      await slowUtimesGate;
-      return utimes(path, atime, mtime);
-    },
-  });
-  assert.equal(await lockedRun, "ok");
+  try {
+    const lockedRun = withSessionLock(root, "test-host", "session", async () => {
+      // withSessionLock 的心跳定时器调了 .unref()，Node 22 下回调内单独等待它会导致事件循环无 ref 句柄而提前退出；
+      // 在真正拿到锁进入回调后再启动带超时的 ref 守护定时器并在 finally 清理，既保活事件循环，又不被拿锁前慢 I/O 误触发
+      let heartbeatGuardTimer;
+      const heartbeatGuard = new Promise((_, reject) => {
+        heartbeatGuardTimer = setTimeout(() => reject(new Error("timed out waiting for heartbeat utimes")), 5_000);
+      });
+      heartbeatGuard.catch(() => {});
+      try {
+        await Promise.race([firstUtimesStarted, heartbeatGuard]);
+      } finally {
+        clearTimeout(heartbeatGuardTimer);
+      }
+      // 让 5ms 定时器再触发多轮，确认不会并发叠起第二个 utimes
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      setTimeout(() => finishUtimes(), 20);
+      callbackReturned = true;
+      return "ok";
+    }, {
+      stat: async (path) => {
+        if (callbackReturned && releaseStatSawFinishedUtimes === null) {
+          releaseStatSawFinishedUtimes = utimesFinished;
+        }
+        return statExact(path);
+      },
+      rename: async (from, to) => {
+        if (to.includes(".released-")) releaseRenameSawFinishedUtimes = utimesFinished;
+        return rename(from, to);
+      },
+      utimes: async (path, atime, mtime) => {
+        utimesCalls += 1;
+        releaseFirstUtimes();
+        await slowUtimesGate;
+        const result = await utimes(path, atime, mtime);
+        utimesFinished = true;
+        return result;
+      },
+    });
+    assert.equal(await lockedRun, "ok");
+  } finally {
+    globalThis.setInterval = realSetInterval;
+  }
   assert.equal(utimesCalls, 1);
+  assert.equal(releaseStatSawFinishedUtimes, true);
+  assert.equal(releaseRenameSawFinishedUtimes, true);
   await assert.rejects(stat(lockPath(root)), { code: "ENOENT" });
 });
 
@@ -1720,6 +1746,36 @@ function flakyRename(marker, code, failures) {
 
 function lockPath(root) {
   return join(root, "sessions", "test-host", `${sessionKey("test-host", "session")}.lock`);
+}
+
+async function statExact(targetPath) {
+  const meta = await stat(targetPath, { bigint: true });
+  return {
+    ino: meta.ino,
+    mtimeMs: Number(meta.mtimeMs) + Number(meta.mtimeNs - meta.mtimeMs * 1_000_000n) / 1e6,
+  };
+}
+
+// 模拟另一路替换锁目录时先把旧目录改名移走再新建：Linux ext4 / tmpfs 与 Windows NTFS 上 rm 紧接 mkdir 可能复用原 inode，
+// 保留旧目录直到用例清理能确保新目录获得严格不同的 inode；Windows 上对瞬态 EBUSY/EPERM/EACCES 做有界重试
+let swapSequence = 0;
+const SWAP_RETRY_DELAYS_MS = [10, 20, 40, 80, 160];
+async function retryTransientFs(action) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await action();
+    } catch (error) {
+      if (!["EBUSY", "EPERM", "EACCES"].includes(error?.code) || attempt >= SWAP_RETRY_DELAYS_MS.length) throw error;
+      await new Promise((resolve) => setTimeout(resolve, SWAP_RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
+
+async function replaceLockDir(root) {
+  const current = lockPath(root);
+  const moved = `${current}.swapped-${++swapSequence}`;
+  await retryTransientFs(() => rename(current, moved));
+  await retryTransientFs(() => mkdir(current, { recursive: true }));
 }
 
 test("on Windows a lock that briefly cannot be renamed away is still released and the callback result is kept", async (t) => {

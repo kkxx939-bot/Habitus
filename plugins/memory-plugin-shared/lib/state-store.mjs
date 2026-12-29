@@ -158,7 +158,7 @@ export async function withSessionLock(root, host, nativeSessionId, callback, io 
     rename: io.rename ?? rename,
     rm: io.rm ?? rm,
     readFile: io.readFile ?? readFile,
-    stat: io.stat ?? stat,
+    stat: io.stat ?? statLockEntry,
     utimes: io.utimes ?? utimes,
     writeOwner: io.writeOwner ?? createOwnerExclusively,
     platform: io.platform ?? process.platform,
@@ -302,6 +302,14 @@ function isWindowsTransientRename(error, platform) {
 async function createOwnerExclusively(target, value) {
   const created = await createJsonDurably(target, value);
   if (!created) throw Object.assign(new Error("plugin session lock owner already exists"), { code: "EEXIST" });
+}
+
+async function statLockEntry(targetPath) {
+  const meta = await stat(targetPath, { bigint: true });
+  return {
+    ino: meta.ino,
+    mtimeMs: Number(meta.mtimeMs) + Number(meta.mtimeNs - meta.mtimeMs * 1_000_000n) / 1e6,
+  };
 }
 
 async function statWithWindowsRetry(targetPath, lockIo) {
