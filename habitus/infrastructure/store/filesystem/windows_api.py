@@ -10,6 +10,7 @@ import ctypes
 import errno
 import msvcrt
 import os
+import stat
 import sys
 import time
 from collections.abc import Callable
@@ -26,7 +27,7 @@ _GENERIC_READ = 0x80000000
 _FILE_SHARE_READ_WRITE_DELETE = 0x00000001 | 0x00000002 | 0x00000004
 _OPEN_EXISTING = 3
 _FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
-_FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+_ERROR_ACCESS_DENIED = 5
 _MOVEFILE_REPLACE_EXISTING = 0x00000001
 _MOVEFILE_WRITE_THROUGH = 0x00000008
 _TOKEN_QUERY = 0x0008
@@ -226,10 +227,27 @@ def _descriptor_from_handle(handle: int, flags: int) -> int:
 
 
 def _open_read_handle(path: str, *, follow: bool) -> int:
-    flags = _FILE_FLAG_BACKUP_SEMANTICS | (0 if follow else _FILE_FLAG_OPEN_REPARSE_POINT)
+    flags = _FILE_ATTRIBUTE_NORMAL | (0 if follow else _FILE_FLAG_OPEN_REPARSE_POINT)
     return _require_handle(
         _CreateFileW(path, _GENERIC_READ, _FILE_SHARE_READ_WRITE_DELETE, None, _OPEN_EXISTING, flags, None)
     )
+
+
+def _classify_denied_read(path: str, error: PermissionError) -> None:
+    """首次打开普通文件遇 WinError 5 时仅按末级元数据区分别名与目录；其余保留原权限错误。"""
+
+    try:
+        metadata = os.lstat(path)
+    except OSError:
+        return
+    attrs = getattr(metadata, "st_file_attributes", 0)
+    is_alias = stat.S_ISLNK(metadata.st_mode) or bool(
+        attrs & _FILE_ATTRIBUTE_REPARSE_POINT and getattr(metadata, "st_reparse_tag", 0) & _REPARSE_TAG_NAME_SURROGATE
+    )
+    if is_alias:
+        raise OSError(errno.ELOOP, "path is a symbolic link, junction or mount point", path) from error
+    if stat.S_ISDIR(metadata.st_mode):
+        raise IsADirectoryError(errno.EISDIR, "path is a directory", path) from error
 
 
 def _attribute_tag(handle: int) -> tuple[int, int]:
@@ -242,31 +260,35 @@ def _attribute_tag(handle: int) -> tuple[int, int]:
 
 
 def open_regular_file_for_read(path: str) -> int:
-    """打开一个文件读，返回 CRT 文件描述符；拒绝符号链接与目录联接。
+    """打开一个普通文件读（不带备份特权绕过 DACL），返回 CRT 文件描述符；拒绝符号链接、联接与目录。"""
 
-    先以不跟随重解析点的句柄打开，向内核要真实标签：名字代理（符号链接、联接、挂载点）抛 ``ELOOP``；
-    云文件占位、去重这类非名字代理重解析点按正常方式重开让过滤器给出真实内容，重开后核对卷序列号与文件 ID 仍是同一个文件。
-    共享模式含 ``FILE_SHARE_DELETE``：读者开着句柄时写者仍能删除它；但覆盖式改名仍会被挡住，由写者有界重试。
-    """
-
-    handle = _open_read_handle(path, follow=False)
+    try:
+        handle = _open_read_handle(path, follow=False)
+    except PermissionError as exc:
+        if getattr(exc, "winerror", None) == _ERROR_ACCESS_DENIED:
+            _classify_denied_read(path, exc)
+        raise
     try:
         attributes, tag = _attribute_tag(handle)
         if attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
-            followed = _reopen_through_filter(path, handle, tag)
+            followed = _reopen_through_filter(path, handle, attributes, tag)
             _CloseHandle(handle)
             handle = followed
+        elif attributes & _FILE_ATTRIBUTE_DIRECTORY:
+            raise IsADirectoryError(errno.EISDIR, "path is a directory", path)
     except BaseException:
         _CloseHandle(handle)
         raise
     return _descriptor_from_handle(handle, os.O_RDONLY)
 
 
-def _reopen_through_filter(path: str, unfollowed: int, tag: int) -> int:
-    """非名字代理重解析点（云占位、去重）按正常方式重开，并确认重开落在同一个文件上；名字代理抛 ``ELOOP``。"""
+def _reopen_through_filter(path: str, unfollowed: int, attributes: int, tag: int) -> int:
+    """非名字代理重解析点（云占位、去重）按正常方式重开并核对身份；名字代理抛 ``ELOOP``、目录抛 ``EISDIR``。"""
 
     if tag & _REPARSE_TAG_NAME_SURROGATE:
         raise OSError(errno.ELOOP, "path is a symbolic link, junction or mount point", path)
+    if attributes & _FILE_ATTRIBUTE_DIRECTORY:
+        raise IsADirectoryError(errno.EISDIR, "path is a directory", path)
     followed = _open_read_handle(path, follow=True)
     try:
         same = _file_identity(followed) == _file_identity(unfollowed)
@@ -562,17 +584,8 @@ def dacl_sddl(path: str) -> str:
 
 
 __all__ = [
-    "create_owner_only_directory",
-    "create_owner_only_file",
-    "current_user_sid",
-    "dacl_grants_only_current_user",
-    "dacl_sddl",
-    "extended_path",
-    "move_file_write_through",
-    "open_regular_file_for_append",
-    "open_regular_file_for_read",
-    "owner_only_sddl",
-    "rmdir_with_retry",
-    "set_dacl_from_sddl",
-    "unlink_with_retry",
-]
+    "create_owner_only_directory", "create_owner_only_file", "current_user_sid",
+    "dacl_grants_only_current_user", "dacl_sddl", "extended_path", "move_file_write_through",
+    "open_regular_file_for_append", "open_regular_file_for_read", "owner_only_sddl",
+    "rmdir_with_retry", "set_dacl_from_sddl", "unlink_with_retry",
+]  # fmt: skip

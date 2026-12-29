@@ -1218,3 +1218,82 @@ def test_round5_regressions_all_read_enoent_guard_and_win32_extended_volume_moun
         )
         assert module.read_regular_text(e2e_root, e2e_target, label="said lines") is None
         assert len(e2e_queries) == 2 and all(q.startswith("\\\\?\\") and q.endswith("\\") for q in e2e_queries)
+
+
+def test_read_and_tail_exception_contracts_for_permission_dir_and_junction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """回归 Windows 移除 BACKUP_SEMANTICS 后的异常契约：
+    1. _open_regular_read 抛 PermissionError / IsADirectoryError / DurablePathIntegrityError 时，
+       read_regular_text 与 _needs_leading_newline（must_exist=False/True）分别维持精确异常契约；
+    2. 真实叶目录联接（make_directory_alias）与无权限文件（deny_all_access）在双平台均按契约拒收。"""
+
+    import errno
+    import os
+    import sys
+
+    import habitus.runtime.foresight_said as module
+    from habitus.infrastructure.store.filesystem import DurablePathIntegrityError, restrict_file_to_owner
+    from tests.platform_helpers import deny_all_access, make_directory_alias
+
+    log = log_of(tmp_path)
+    target = log.path(DAY)
+
+    # 1. 参数化异常契约核对
+    perm = PermissionError(errno.EACCES, "denied", str(target))
+    with monkeypatch.context() as mp:
+        mp.setattr(module, "_open_regular_read", lambda *_a, **_kw: (_ for _ in ()).throw(perm))
+        with pytest.raises(PermissionError) as r_err:
+            module.read_regular_text(log.root, target, label="said lines")
+        assert r_err.value is perm
+        for must_exist in (False, True):
+            with pytest.raises(PermissionError) as t_err:
+                module._needs_leading_newline(log.root, target, label="said lines", must_exist=must_exist)
+            assert t_err.value is perm
+
+    is_dir = IsADirectoryError(errno.EISDIR, "is dir", str(target))
+    with monkeypatch.context() as mp:
+        mp.setattr(module, "_open_regular_read", lambda *_a, **_kw: (_ for _ in ()).throw(is_dir))
+        with pytest.raises(IsADirectoryError) as r_dir:
+            module.read_regular_text(log.root, target, label="said lines")
+        assert r_dir.value is is_dir
+        for must_exist in (False, True):
+            with pytest.raises(DurablePathIntegrityError):
+                module._needs_leading_newline(log.root, target, label="said lines", must_exist=must_exist)
+
+    integrity = DurablePathIntegrityError("alias rejected")
+    with monkeypatch.context() as mp:
+        mp.setattr(module, "_open_regular_read", lambda *_a, **_kw: (_ for _ in ()).throw(integrity))
+        with pytest.raises(OSError) as r_int:
+            module.read_regular_text(log.root, target, label="said lines")
+        assert r_int.value.errno == errno.ELOOP
+        for must_exist in (False, True):
+            with pytest.raises(DurablePathIntegrityError) as t_int:
+                module._needs_leading_newline(log.root, target, label="said lines", must_exist=must_exist)
+            assert t_int.value is integrity
+
+    # 2. 真实目录联接作为叶目标：read_regular_text -> ELOOP，_needs_leading_newline -> DurablePathIntegrityError
+    junc_log = SaidLog(tmp_path / "leaf_junc_case", lane="session")
+    junc_log.directory.mkdir(parents=True)
+    ext_dir = tmp_path / "ext_junc_target"
+    ext_dir.mkdir()
+    make_directory_alias(junc_log.path(DAY), ext_dir)
+    with pytest.raises(OSError) as j_read:
+        junc_log.read(DAY)
+    assert j_read.value.errno == errno.ELOOP
+    with pytest.raises(DurablePathIntegrityError):
+        module._needs_leading_newline(junc_log.root, junc_log.path(DAY), label="said lines")
+
+    # 3. 真实无权限普通文件（POSIX 非 root 与 Windows 全账号含管理员）：read 与 tail 均抛 PermissionError
+    if sys.platform == "win32" or os.geteuid() != 0:
+        locked_log = SaidLog(tmp_path / "locked_case", lane="session")
+        locked_log.append(a_line(1))
+        locked = locked_log.path(DAY)
+        deny_all_access(locked)
+        try:
+            with pytest.raises(PermissionError):
+                locked_log.read(DAY)
+            with pytest.raises(PermissionError):
+                module._needs_leading_newline(locked_log.root, locked, label="said lines")
+        finally:
+            restrict_file_to_owner(locked)

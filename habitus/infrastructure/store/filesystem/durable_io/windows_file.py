@@ -237,6 +237,8 @@ def _read_all(descriptor: int, maximum: int | None) -> bytes:
 def _read_collision(destination: Path) -> bytes:
     try:
         descriptor = windows_api.open_regular_file_for_read(_long(destination))
+    except IsADirectoryError as exc:
+        raise ImmutableArtifactConflictError("immutable artifact collision is not a regular file") from exc
     except OSError as exc:
         raise ImmutableArtifactConflictError(
             "immutable artifact collision is unreadable or not a regular file"
@@ -516,6 +518,8 @@ def read_regular_bytes(
         descriptor = windows_api.open_regular_file_for_read(_long(target))
     except FileNotFoundError:
         raise
+    except IsADirectoryError as exc:
+        raise DurablePathIntegrityError("durable byte path is not a regular file") from exc
     except OSError as exc:
         raise DurablePathIntegrityError("durable byte file cannot be opened safely") from exc
     try:

@@ -349,3 +349,245 @@ def test_alias_check_fails_closed_when_the_parent_cannot_be_read(tmp_path: Path)
         restrict_directory_to_owner(locked)
         restrict_directory_to_owner(child)
     assert not is_path_alias(tmp_path / "missing" / "child")
+
+
+def test_open_regular_file_for_read_never_uses_backup_semantics_and_classifies_winerror5(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """跨平台核验 windows_api._open_read_handle / open_regular_file_for_read 契约：
+    1. 首次打开与非代理重解析点重开均绝不传 FILE_FLAG_BACKUP_SEMANTICS（0x02000000），杜绝 SeBackupPrivilege 绕过空 DACL；
+    2. 仅首次打开报 WinError 5 时按 lstat 分类（别名优先于目录，lstat 失败/普通文件/云占位一律保留原 PermissionError 对象）；
+    3. WinError 32/33、_attribute_tag 及过滤器重开的 PermissionError 均不触发二次 lstat。"""
+
+    import ctypes
+    import errno
+    import importlib.util
+    from types import ModuleType
+
+    import habitus.infrastructure.store.filesystem as fs_pkg
+
+    assert fs_pkg.__file__ is not None
+    api_path = Path(fs_pkg.__file__).resolve().parent / "windows_api.py"
+    with monkeypatch.context() as mp:
+        if sys.platform == "win32":
+            import habitus.infrastructure.store.filesystem.windows_api as api_mod
+        else:
+            mp.setattr(sys, "platform", "win32")
+            mp.setitem(sys.modules, "msvcrt", ModuleType("msvcrt"))
+            fake_dll = SimpleNamespace(
+                CreateFileW=SimpleNamespace(),
+                CloseHandle=SimpleNamespace(),
+                MoveFileExW=SimpleNamespace(),
+                GetCurrentProcess=SimpleNamespace(),
+                LocalFree=SimpleNamespace(),
+                GetFileInformationByHandleEx=SimpleNamespace(),
+                CreateDirectoryW=SimpleNamespace(),
+                GetFileInformationByHandle=SimpleNamespace(),
+                OpenProcessToken=SimpleNamespace(),
+                GetTokenInformation=SimpleNamespace(),
+                ConvertSidToStringSidW=SimpleNamespace(),
+                ConvertStringSecurityDescriptorToSecurityDescriptorW=SimpleNamespace(),
+                ConvertSecurityDescriptorToStringSecurityDescriptorW=SimpleNamespace(),
+                SetFileSecurityW=SimpleNamespace(),
+                GetFileSecurityW=SimpleNamespace(),
+                GetSecurityDescriptorDacl=SimpleNamespace(),
+                GetAclInformation=SimpleNamespace(),
+                GetAce=SimpleNamespace(),
+                EqualSid=SimpleNamespace(),
+            )
+            mp.setattr(ctypes, "WinDLL", lambda *_a, **_kw: fake_dll, raising=False)
+            spec = importlib.util.spec_from_file_location("_test_windows_api_read_contract", api_path)
+            assert spec is not None and spec.loader is not None
+            api_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(api_mod)
+
+        assert not hasattr(api_mod, "_FILE_FLAG_BACKUP_SEMANTICS")
+
+        # 1. 首次打开与非名字代理云占位二次重开：记录 CreateFileW flags，绝不携带 0x02000000
+        seen_flags: list[int] = []
+        closed: list[int] = []
+        next_handle = [100]
+
+        def fake_create_file(_p: str, access: int, share: int, _sa: object, disp: int, flags: int, _tpl: object) -> int:
+            assert access == api_mod._GENERIC_READ
+            assert share == api_mod._FILE_SHARE_READ_WRITE_DELETE
+            assert disp == api_mod._OPEN_EXISTING
+            seen_flags.append(flags)
+            next_handle[0] += 1
+            return next_handle[0]
+
+        mp.setattr(api_mod, "_CreateFileW", fake_create_file)
+        mp.setattr(api_mod, "_CloseHandle", lambda h: (closed.append(h), 1)[1])
+        mp.setattr(api_mod, "_attribute_tag", lambda _h: (api_mod._FILE_ATTRIBUTE_REPARSE_POINT, 0x9000001A))
+        mp.setattr(api_mod, "_file_identity", lambda _h: (1, 2, 3))
+        mp.setattr(api_mod, "_descriptor_from_handle", lambda h, f: (assert_rdonly(f), h)[1])
+
+        def assert_rdonly(flags: int) -> None:
+            assert flags == os.O_RDONLY
+
+        fd = api_mod.open_regular_file_for_read("\\\\?\\C:\\cloud\\file.txt")
+        assert fd == 102 and closed == [101]
+        assert seen_flags == [
+            api_mod._FILE_ATTRIBUTE_NORMAL | api_mod._FILE_FLAG_OPEN_REPARSE_POINT,
+            api_mod._FILE_ATTRIBUTE_NORMAL,
+        ]
+        assert all((f & 0x02000000) == 0 for f in seen_flags)
+
+        # 2. 首次打开 WinError 5 的 os.lstat 分类矩阵
+        def _win_perm(winerror: int) -> PermissionError:
+            err = PermissionError(errno.EACCES, f"winerror {winerror}", "\\\\?\\C:\\target")
+            err.winerror = winerror  # type: ignore[attr-defined]
+            return err
+
+        reg_meta = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_file_attributes=0, st_reparse_tag=0)
+        cloud_meta = SimpleNamespace(
+            st_mode=stat.S_IFREG | 0o600,
+            st_file_attributes=api_mod._FILE_ATTRIBUTE_REPARSE_POINT,
+            st_reparse_tag=0x9000001A,
+        )
+        dir_meta = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_file_attributes=0, st_reparse_tag=0)
+        junc_meta = SimpleNamespace(
+            st_mode=stat.S_IFDIR | 0o700,
+            st_file_attributes=api_mod._FILE_ATTRIBUTE_REPARSE_POINT,
+            st_reparse_tag=0xA0000003,
+        )
+        dir_link_meta = SimpleNamespace(
+            st_mode=stat.S_IFDIR | 0o700,
+            st_file_attributes=api_mod._FILE_ATTRIBUTE_REPARSE_POINT,
+            st_reparse_tag=0xA000000C,
+        )
+
+        # 2a. 普通文件、云占位、或 lstat 自身抛错：一律原样保留原 PermissionError 对象
+        for lstat_behavior in (
+            lambda _p: reg_meta,
+            lambda _p: cloud_meta,
+            lambda _p: (_ for _ in ()).throw(PermissionError("lstat denied")),
+            lambda _p: (_ for _ in ()).throw(FileNotFoundError("lstat missing")),
+            lambda _p: (_ for _ in ()).throw(OSError(errno.EIO, "lstat io")),
+        ):
+            original = _win_perm(5)
+            mp.setattr(api_mod, "_open_read_handle", lambda _p, *, follow, _e=original: (_ for _ in ()).throw(_e))
+            mp.setattr(api_mod.os, "lstat", lstat_behavior)
+            with pytest.raises(PermissionError) as caught:
+                api_mod.open_regular_file_for_read("\\\\?\\C:\\target")
+            assert caught.value is original
+
+        # 2b. 目录 -> IsADirectoryError(EISDIR)；联接/目录软链 -> OSError(ELOOP)（别名优先于目录）
+        orig_dir = _win_perm(5)
+        mp.setattr(api_mod, "_open_read_handle", lambda _p, *, follow: (_ for _ in ()).throw(orig_dir))
+        mp.setattr(api_mod.os, "lstat", lambda _p: dir_meta)
+        with pytest.raises(IsADirectoryError) as dir_err:
+            api_mod.open_regular_file_for_read("\\\\?\\C:\\dir")
+        assert dir_err.value.errno == errno.EISDIR and dir_err.value.__cause__ is orig_dir
+
+        for alias_meta in (junc_meta, dir_link_meta):
+            orig_alias = _win_perm(5)
+            mp.setattr(api_mod, "_open_read_handle", lambda _p, *, follow, _e=orig_alias: (_ for _ in ()).throw(_e))
+            mp.setattr(api_mod.os, "lstat", lambda _p, _m=alias_meta: _m)
+            with pytest.raises(OSError) as alias_err:
+                api_mod.open_regular_file_for_read("\\\\?\\C:\\alias")
+            assert alias_err.value.errno == errno.ELOOP and alias_err.value.__cause__ is orig_alias
+
+        # 3. WinError 32/33、_attribute_tag 或过滤器二次重开的 PermissionError 均绝不调用 lstat
+        lstat_calls: list[str] = []
+        mp.setattr(api_mod.os, "lstat", lambda p: (lstat_calls.append(str(p)), dir_meta)[1])
+        for share_err_code in (32, 33):
+            orig_share = _win_perm(share_err_code)
+            mp.setattr(api_mod, "_open_read_handle", lambda _p, *, follow, _e=orig_share: (_ for _ in ()).throw(_e))
+            with pytest.raises(PermissionError) as caught_share:
+                api_mod.open_regular_file_for_read("\\\\?\\C:\\busy")
+            assert caught_share.value is orig_share
+        assert lstat_calls == []
+
+        orig_attr = _win_perm(5)
+        closed.clear()
+        mp.setattr(api_mod, "_open_read_handle", lambda _p, *, follow: 201)
+        mp.setattr(api_mod, "_attribute_tag", lambda _h: (_ for _ in ()).throw(orig_attr))
+        with pytest.raises(PermissionError) as caught_attr:
+            api_mod.open_regular_file_for_read("\\\\?\\C:\\attr")
+        assert caught_attr.value is orig_attr and closed == [201] and lstat_calls == []
+
+        orig_reopen = _win_perm(5)
+        closed.clear()
+        mp.setattr(
+            api_mod,
+            "_open_read_handle",
+            lambda _p, *, follow: (_ for _ in ()).throw(orig_reopen) if follow else 202,
+        )
+        mp.setattr(api_mod, "_attribute_tag", lambda _h: (api_mod._FILE_ATTRIBUTE_REPARSE_POINT, 0x9000001A))
+        with pytest.raises(PermissionError) as caught_reopen:
+            api_mod.open_regular_file_for_read("\\\\?\\C:\\cloud")
+        assert caught_reopen.value is orig_reopen and closed == [202] and lstat_calls == []
+
+
+@windows_only
+def test_windows_open_regular_file_for_read_enforces_empty_dacl_and_rejects_dir_or_aliases(tmp_path: Path) -> None:
+    """真 Windows 回归：移除 FILE_FLAG_BACKUP_SEMANTICS 后，即便在管理员（SeBackupPrivilege）下：
+    1. 空 DACL（D:P）普通文件必须抛 PermissionError(winerror=5)，不再被备份特权绕过；
+    2. 普通目录抛 IsADirectoryError(EISDIR)，目录联接与存活/悬空文件软链抛 OSError(ELOOP)；
+    3. 只读属性普通文件仍可正常读取。"""
+
+    assert sys.platform == "win32"
+    import errno
+
+    from habitus.infrastructure.store.filesystem import append_regular_bytes, restrict_file_to_owner, windows_api
+
+    root = tmp_path / "acl_root"
+    locked = root / "said" / "locked.jsonl"
+    append_regular_bytes(locked, b'{"ok":1}\n', artifact_root=root, label="acl test")
+    deny_all_access(locked)
+    try:
+        sddl = windows_api.dacl_sddl(windows_api.extended_path(locked))
+        assert sddl.startswith("D:P") and "(" not in sddl and "NO_ACCESS_CONTROL" not in sddl
+        with pytest.raises(PermissionError):
+            locked.read_bytes()
+        with pytest.raises(PermissionError) as err:
+            windows_api.open_regular_file_for_read(windows_api.extended_path(locked))
+        assert getattr(err.value, "winerror", None) == 5
+        with pytest.raises(DurablePathIntegrityError):
+            read_regular_bytes(locked, artifact_root=root, max_bytes=64)
+    finally:
+        restrict_file_to_owner(locked)
+
+    # 目录 -> IsADirectoryError(EISDIR) & read_regular_bytes 报 not a regular file
+    leaf_dir = root / "as_dir"
+    leaf_dir.mkdir()
+    with pytest.raises(IsADirectoryError) as dir_err:
+        windows_api.open_regular_file_for_read(windows_api.extended_path(leaf_dir))
+    assert dir_err.value.errno == errno.EISDIR
+    with pytest.raises(DurablePathIntegrityError, match="not a regular file"):
+        read_regular_bytes(leaf_dir, artifact_root=root, max_bytes=64)
+
+    # 目录联接 -> OSError(ELOOP)
+    ext_dir = tmp_path / "ext_target"
+    ext_dir.mkdir()
+    junc = root / "as_junction"
+    make_directory_alias(junc, ext_dir)
+    with pytest.raises(OSError) as junc_err:
+        windows_api.open_regular_file_for_read(windows_api.extended_path(junc))
+    assert junc_err.value.errno == errno.ELOOP
+
+    # 存活与悬空文件符号链接 -> OSError(ELOOP)
+    ext_file = tmp_path / "ext.txt"
+    ext_file.write_bytes(b"outside")
+    alive_link = root / "alive_link.txt"
+    dangling_link = root / "dangling_link.txt"
+    alive_link.symlink_to(ext_file)
+    dangling_link.symlink_to(tmp_path / "no_such_file.txt")
+    for link in (alive_link, dangling_link):
+        with pytest.raises(OSError) as link_err:
+            windows_api.open_regular_file_for_read(windows_api.extended_path(link))
+        assert link_err.value.errno == errno.ELOOP
+
+    # 只读属性文件仍可正常读取
+    readonly = root / "readonly.txt"
+    readonly.write_bytes(b"readonly-ok")
+    os.chmod(readonly, stat.S_IREAD)
+    try:
+        fd = windows_api.open_regular_file_for_read(windows_api.extended_path(readonly))
+        try:
+            assert os.read(fd, 32) == b"readonly-ok"
+        finally:
+            os.close(fd)
+    finally:
+        os.chmod(readonly, stat.S_IREAD | stat.S_IWRITE)

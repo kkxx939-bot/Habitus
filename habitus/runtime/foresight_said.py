@@ -298,6 +298,8 @@ def _inspect_tail(root: Path, path: Path, *, label: str, must_exist: bool = Fals
 
     try:
         fd = _open_regular_read(root, path, label=label)
+    except IsADirectoryError as exc:
+        raise DurablePathIntegrityError(f"{label} target is not a regular file") from exc
     except FileNotFoundError as exc:
         if must_exist:
             raise
