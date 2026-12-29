@@ -50,6 +50,13 @@ function formatFailureDetails(stdout, stderr) {
   return details.join("\n");
 }
 
+function windowsConcurrencyArgs() {
+  if (process.platform !== "win32") return [];
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  const supported = major >= 21 || (major === 20 && minor >= 10) || (major === 18 && minor >= 19);
+  return supported ? ["--test-concurrency=2"] : [];
+}
+
 test("no plugin test reaches a host command or the home directory it inherits", { timeout: 300_000 }, async (t) => {
   const isolated = await isolatedEnv(t);
   const env = { ...isolated.env };
@@ -60,7 +67,7 @@ test("no plugin test reaches a host command or the home directory it inherits", 
     .sort()
     .map((name) => join("memory-plugin-shared", "test", name));
   const result = await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["--test", "--test-reporter=tap", ...files], {
+    const child = spawn(process.execPath, ["--test", "--test-reporter=tap", ...windowsConcurrencyArgs(), ...files], {
       cwd: PLUGINS, env, stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
