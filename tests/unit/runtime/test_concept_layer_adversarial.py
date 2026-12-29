@@ -54,7 +54,7 @@ def edit_footer(path: Path, marker: str, edit: Callable[[dict[str, Any]], None])
     index = text.rfind(marker)
     payload = json.loads(text[index + len(marker) : -len(FOOTER)])
     edit(payload)
-    path.write_text(text[: index + len(marker)] + canonical_json(payload) + FOOTER, encoding="utf-8")
+    path.write_text(text[: index + len(marker)] + canonical_json(payload) + FOOTER, encoding="utf-8", newline="\n")
 
 
 # ── 概念目录 ──────────────────────────────────────────────────────────────────

@@ -35,6 +35,7 @@ from habitus.infrastructure.store.filesystem.owner_access import (
 from habitus.infrastructure.store.filesystem.path_safety import (
     DurablePathIntegrityError,
     is_path_alias,
+    is_windows_volume_mount,
     metadata_is_alias,
     require_safe_artifact_path,
 )
@@ -97,7 +98,8 @@ def _walk_boundary(boundary: Path, *, create: bool) -> None:
         raise DurablePathIntegrityError("artifact root anchor is not a safe directory") from exc
     if not anchor_is_directory:
         raise DurablePathIntegrityError("artifact root anchor is not a safe directory")
-    for part in relative.parts:
+    parts = relative.parts
+    for idx, part in enumerate(parts):
         if not _safe_segment(part):
             raise DurablePathIntegrityError("artifact root contains an unsafe directory segment")
         current = current / part
@@ -107,8 +109,8 @@ def _walk_boundary(boundary: Path, *, create: bool) -> None:
             except OSError as exc:
                 raise DurablePathIntegrityError("artifact root cannot be created through an unsafe ancestor") from exc
         try:
-            # 卷挂载到文件夹（企业 VDI 常见）与目录联接同一个标签；可信根的上级若是卷根就放行。
-            is_directory = _is_real_directory(current) or os.path.ismount(current)
+            # 卷挂载到文件夹（企业 VDI 常见）与目录联接同一个标签；可信根的严格上级若是卷根就放行。
+            is_directory = _is_real_directory(current) or (idx < len(parts) - 1 and is_windows_volume_mount(current))
         except FileNotFoundError:
             raise
         except OSError as exc:
@@ -324,11 +326,12 @@ def append_regular_bytes(
     max_file_bytes: int | None = None,
     retry_short_writes: bool = True,
     label: str = "durable append file",
+    require_empty: bool = False,
 ) -> bool:
     """向可信根目录内的普通文件原子追加字节（仅本人 DACL，不 fsync）；支持可选字节上限判断。
 
     底层通过 ``FILE_APPEND_DATA`` 句柄（不含 ``FILE_WRITE_DATA``）与进程内按路径互斥锁，消除 Windows UCRT
-    ``O_APPEND`` 多线程两步寻址覆写丢行。
+    ``O_APPEND`` 多线程两步寻址覆写丢行。``require_empty=True`` 时若打开后发现目标已有字节，立即抛 ``FileExistsError`` 且不写入。
     """
 
     candidate = require_safe_artifact_path(artifact_root, path, label=label)
@@ -348,6 +351,8 @@ def append_regular_bytes(
             metadata = os.fstat(descriptor)
             if metadata_is_alias(metadata) or not stat.S_ISREG(metadata.st_mode):
                 raise DurablePathIntegrityError(f"{label} destination is not a regular file")
+            if require_empty and metadata.st_size > 0:
+                raise FileExistsError(errno.EEXIST, f"{label} unexpectedly exists and is non-empty", str(candidate))
             if max_file_bytes is not None and metadata.st_size + len(encoded) > max_file_bytes:
                 return False
             if encoded:

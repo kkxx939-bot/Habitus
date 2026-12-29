@@ -6,6 +6,7 @@ Windows 没有 ``dir_fd``、不能打开或 fsync 目录，用同一接口的 ``
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import sys
@@ -307,10 +308,12 @@ def append_regular_bytes(
     max_file_bytes: int | None = None,
     retry_short_writes: bool = True,
     label: str = "durable append file",
+    require_empty: bool = False,
 ) -> bool:
     """向可信根目录内的普通文件原子追加字节（0600，不 fsync）；支持可选字节上限判断。
 
     ``encoded`` 为空字节串时若目标不存在则建空文件、已存在则不动任何字节。超出 ``max_file_bytes`` 时不写并返回 ``False``。
+    ``require_empty=True`` 时若打开后发现目标已有字节，立即抛 ``FileExistsError`` 且不写入任何字节。
     """
 
     candidate = require_safe_artifact_path(artifact_root, path, label=label)
@@ -330,6 +333,8 @@ def append_regular_bytes(
                 metadata = os.fstat(descriptor)
                 if not stat.S_ISREG(metadata.st_mode):
                     raise DurablePathIntegrityError(f"{label} destination is not a regular file")
+                if require_empty and metadata.st_size > 0:
+                    raise FileExistsError(errno.EEXIST, f"{label} unexpectedly exists and is non-empty", str(candidate))
                 if max_file_bytes is not None and metadata.st_size + len(encoded) > max_file_bytes:
                     return False
                 if encoded:

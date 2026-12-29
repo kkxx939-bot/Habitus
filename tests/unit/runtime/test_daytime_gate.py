@@ -923,8 +923,16 @@ def test_a_table_file_that_cannot_be_stat_is_read_again_on_every_turn(
 
     broken = hook.weights.path(YESTERDAY)
 
+    def _strip_ext(value: Any) -> str:
+        text = os.fspath(value)
+        if text.startswith("\\\\?\\UNC\\"):
+            return "\\\\" + text[len("\\\\?\\UNC\\") :]
+        return text.removeprefix("\\\\?\\")
+
+    broken_norm = os.path.normcase(_strip_ext(broken))
+
     def lstat(path: Any) -> Any:
-        if Path(path) == broken:
+        if os.path.normcase(_strip_ext(path)) == broken_norm:
             raise OSError("stat failed")
         return os.lstat(path)
 
@@ -1807,3 +1815,78 @@ def test_naive_clock_long_skewed_span_and_dst_fallback_bucket_monotonicity(site:
         seen_at=datetime(2026, 11, 1, 1, 15, tzinfo=ny, fold=1),
     )
     assert site.rows() == [] and site.lines(fall_day) == []
+
+
+def test_win32_fingerprints_use_extended_path_without_touching_monkeypatched_os_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """回归 Windows CI #6953、_concepts_fingerprint 长路径与 st_ino=0 漏检：
+    在非 Windows 机器上也直接验证 win32 分支经 extended_path 调 lstat/scandir、概念条目改走 os.lstat 取真实 inode，
+    且绝不访问模块级 os.path/os.fspath。"""
+
+    import sys
+
+    import habitus.infrastructure.store.filesystem as fs_pkg
+
+    target_file = tmp_path / "2026-03-01.json"
+    target_file.write_text("{}", encoding="utf-8")
+    concepts_dir = tmp_path / "concepts"
+    concepts_dir.mkdir()
+    concept_file = concepts_dir / "s-k0005.md"
+    concept_file.write_text("x", encoding="utf-8")
+
+    seen_lstat: list[str] = []
+    seen_scandir: list[str] = []
+    real_lstat, real_scandir = os.lstat, os.scandir
+    fake_ino: list[int | None] = [None]
+
+    def _fake_ext(p: Any) -> str:
+        text = str(p)
+        if text.startswith("\\\\?\\"):
+            return text
+        if text.startswith("\\\\"):
+            return "\\\\?\\UNC\\" + text[2:]
+        return "\\\\?\\" + text
+
+    def _real_path(text: str) -> str:
+        if os.name == "nt":
+            return text
+        if text.startswith("\\\\?\\UNC\\"):
+            return "\\\\" + text[len("\\\\?\\UNC\\") :]
+        return text.removeprefix("\\\\?\\")
+
+    def fake_lstat(p: Any) -> Any:
+        text = str(p)
+        seen_lstat.append(text)
+        if fake_ino[0] is not None:
+            return SimpleNamespace(st_mtime_ns=12345, st_size=438, st_ino=fake_ino[0])
+        return real_lstat(_real_path(text))
+
+    def fake_scandir(p: Any) -> Any:
+        text = str(p)
+        seen_scandir.append(text)
+        return real_scandir(_real_path(text))
+
+    fake_win = SimpleNamespace(extended_path=_fake_ext)
+    monkeypatch.setattr(daytime_gate, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(fs_pkg, "windows_api", fake_win, raising=False)
+    monkeypatch.setitem(sys.modules, "habitus.infrastructure.store.filesystem.windows_api", fake_win)
+    # 故意只放 lstat/scandir（不含 path/fspath），复现 #6953 的 monkeypatch 形态
+    monkeypatch.setattr(daytime_gate, "os", SimpleNamespace(lstat=fake_lstat, scandir=fake_scandir))
+
+    fp = daytime_gate._file_fingerprint(target_file)
+    cp = daytime_gate._concepts_fingerprint(concepts_dir)
+    assert fp[0] == "2026-03-01.json" and fp[1] >= 0
+    assert cp is not None and len(cp) == 1 and cp[0][0] == "s-k0005.md"
+    expected_entry = _fake_ext(concept_file) if os.name == "nt" else str(concept_file)
+    assert seen_lstat == [_fake_ext(target_file), expected_entry]
+    assert seen_scandir == [_fake_ext(concepts_dir)]
+
+    # 同名、同字节数、同 mtime 的原子替换（仅 st_ino 变化）：走 os.lstat 必须捕获，绝不被 DirEntry.stat() 的 st_ino=0 漏掉
+    fake_ino[0] = 1001
+    before_replace = daytime_gate._concepts_fingerprint(concepts_dir)
+    fake_ino[0] = 1002
+    after_replace = daytime_gate._concepts_fingerprint(concepts_dir)
+    assert before_replace == (("s-k0005.md", 12345, 438, 1001),)
+    assert after_replace == (("s-k0005.md", 12345, 438, 1002),)
+    assert before_replace != after_replace

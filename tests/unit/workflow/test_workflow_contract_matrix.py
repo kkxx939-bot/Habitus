@@ -25,6 +25,7 @@ from habitus.memory.workflow.jobs import (
 )
 from habitus.memory.workflow.jobs.model import MEMORY_JOB_ERROR_MAX_CHARS
 from tests.helpers import BASE_TIME
+from tests.platform_helpers import long_path
 from tests.unit.conversation.source_v2_helpers import NOW, ingest_result
 from tests.unit.conversation.source_v2_helpers import source as conversation_source
 
@@ -337,8 +338,8 @@ def test_memory_output_store_rejects_wrong_types_read_back_from_disk(
 
     store = MemoryConversationOutputStore(tmp_path, max_files_per_source=8, max_file_bytes=1 << 20)
     envelope, output = _memory_output()
-    target = store._path(envelope.source_id, output.output_id)
+    target = long_path(store._path(envelope.source_id, output.output_id))
     target.parent.mkdir(parents=True)
-    target.write_text(canonical_json(_bad_output_record(path, bad)) + "\n", encoding="utf-8")
+    target.write_text(canonical_json(_bad_output_record(path, bad)) + "\n", encoding="utf-8", newline="\n")
     with pytest.raises(error, match=message):
         store.read(envelope, output.output_id)

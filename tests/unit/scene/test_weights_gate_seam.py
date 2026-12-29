@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta, timezone
 from functools import cache
@@ -196,9 +197,26 @@ def _fact_mismatches(prefix: str, day: date) -> tuple[int, int, list[str]]:
     return len(ref), ref_unlisted, wrong
 
 
+FULL_SEAM = os.environ.get("HABITUS_FULL_SEAM") == "1"
+MAIN_CHAIN_DAYS = 31  # 含 FIRST_DAY 共 31 个夹具日（前 30 个训练日，2026-03-02..2026-04-06，覆盖已观测到的全部 v3 预测 + v2 门禁状态转移组合）
+
+
+def _seam_chain_days(prefix: str) -> list[date]:
+    days = _fixture_days(prefix)
+    return days[:MAIN_CHAIN_DAYS] if prefix == "" and not FULL_SEAM else days
+
+
+def _seam_fact_days(prefix: str) -> list[date]:
+    days = _fixture_days(prefix)
+    if prefix != "" or FULL_SEAM:
+        return days
+    # 默认覆盖率矩阵：前 30 个训练日（与逐晚链共用缓存）+ 末日成熟历史（全 72 天 88 词满量表）；HABITUS_FULL_SEAM=1 跑全 72 晚
+    return [*days[:MAIN_CHAIN_DAYS], days[-1]]
+
+
 @pytest.mark.parametrize("prefix", ["", "mixed_"])
 def test_the_facts_match_the_reference_segment_by_segment(prefix: str) -> None:
-    days = _fixture_days(prefix)
+    days = _seam_fact_days(prefix)
     compared = unlisted = 0
     wrong: list[str] = []
     for day in days:
@@ -211,7 +229,7 @@ def test_the_facts_match_the_reference_segment_by_segment(prefix: str) -> None:
         wrong += day_wrong
     assert wrong == []
     if prefix == "":
-        assert (compared, unlisted) == (7694, 74)
+        assert (compared, unlisted) == ((7694, 74) if FULL_SEAM else (3040, 69))
     else:
         assert compared == 643
 
@@ -258,7 +276,7 @@ def _night_mismatches(day: date, settled: Any, ref_last: GateTable, ref_tonight:
     return wrong
 
 
-CHAIN_SIZES = {"": (72, 7694), "mixed_": (27, 643)}
+CHAIN_SIZES = {"": (72, 7694) if FULL_SEAM else (30, 2922), "mixed_": (27, 643)}
 SEAM_CONFIGS = (
     ("off", GateRules(target=0.20, daily_limit=1), False),
     ("default", GateRules(target=0.20, daily_limit=1), True),
@@ -272,7 +290,7 @@ def test_the_chain_matches_the_reference_night_by_night(prefix: str) -> None:
         last, ref_last, previous = starting_table(rules), starting_table(rules), None
         nights = segments = said_total = 0
         wrong: list[str] = []
-        for day in _fixture_days(prefix):
+        for day in _seam_chain_days(prefix):
             table = _table(prefix, day)
             if table is None:
                 assert day == FIRST_DAY
@@ -361,7 +379,9 @@ def _series(prefix: str) -> tuple[EventSeries, DayTypeCalendar]:
 
 
 def test_the_lane_step_with_real_stores_writes_the_same_records_night_by_night(tmp_path: Path) -> None:
-    """真实落盘验证覆盖冷启动、连日推进、超出 ``fallback_generations=2`` 的淘汰与逐日读回一致（窗口取连续 15 天，全 72 天已在上方内存链路全量比对）。"""
+    """真实落盘验证覆盖冷启动、连日推进、超出 ``fallback_generations=2`` 的淘汰与逐日读回一致（窗口取连续 15 个日历日；
+    上方内存链路在默认覆盖率矩阵中覆盖前 30 个夹具训练日逐晚接缝 + 末日满历史事实对照与全量 27 日 mixed_，全 72 晚逐日接缝由
+    ``HABITUS_FULL_SEAM=1`` 独立 CI 任务在每次推送/PR 全量守护）。"""
 
     prefix = ""
     window = _every_day(prefix)[:15]

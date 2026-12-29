@@ -30,7 +30,7 @@ from habitus.runtime.foresight_claims import (
     same_session,
 )
 from habitus.runtime.foresight_outlet_ledgers import OutletStores
-from habitus.runtime.foresight_said import SaidLine, SaidLog, append_line
+from habitus.runtime.foresight_said import SaidLine, SaidLog, append_line, read_regular_text
 
 _IO_ERRORS = (OSError, DurablePathIntegrityError)
 
@@ -93,11 +93,10 @@ class FeedbackLog:
 
         return self._field_values(day, "request_id")
 
-    def _field_values(self, day: date, field: str) -> set[str]:
-        try:
-            text = self.path(day).read_text(encoding="utf-8", errors="replace")
-        except FileNotFoundError:
-            return set()
+    def _read_field_values(self, day: date, field: str) -> tuple[set[str], bool]:
+        text = read_regular_text(self.root, self.path(day), label="reminder events")
+        if text is None:
+            return set(), False
         found: set[str] = set()
         for raw in text.splitlines():
             try:
@@ -106,22 +105,31 @@ class FeedbackLog:
                 continue
             if isinstance(payload, dict) and isinstance(payload.get(field), str) and payload[field]:
                 found.add(payload[field])
-        return found
+        return found, True
+
+    def _field_values(self, day: date, field: str) -> set[str]:
+        return self._read_field_values(day, field)[0]
 
     def append_missing(self, events: Iterable[Mapping[str, Any]]) -> int:
         """按 ``event_id`` 只记一次：每一天先读出已有的身份，没有的才加。"""
 
         added = 0
-        known: dict[date, set[str]] = {}
+        known: dict[date, tuple[set[str], bool]] = {}
         for event in events:
             day = date.fromisoformat(str(event["day"]))
-            seen = known.setdefault(day, self.event_ids(day))
+            if day not in known:
+                known[day] = self._read_field_values(day, "event_id")
+            seen, found = known[day]
             event_id = str(event["event_id"])
             if event_id in seen:
                 continue
             data = (json.dumps(dict(event), ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-            append_line(self.root, self.path(day), data, label="reminder events", heal_tail=True)
+            append_line(
+                self.root, self.path(day), data, label="reminder events",
+                heal_tail=found, must_exist=found, require_empty=not found,
+            )  # fmt: skip
             seen.add(event_id)
+            known[day] = (seen, True)
             added += 1
         return added
 
@@ -267,14 +275,17 @@ class ClaimBook:
         assert claim.asked is not None
         request = claim.request
         log = self.said[request.lane]
-        if request.request_id not in {line.request_id for line in log.read(request.day).lines}:
+        existing = log.read(request.day)
+        if request.request_id not in {line.request_id for line in existing.lines}:
             asked_at = (
                 claim.asked.asked_at.astimezone(request.formed_at.tzinfo)
                 if request.formed_at.tzinfo is not None
                 else claim.asked.asked_at
             )
-            log.heal_tail(request.day)
-            log.append(SaidLine(request.request_id, request.kind_token, request.day, request.formed_at, asked_at))
+            log.append_checked(
+                SaidLine(request.request_id, request.kind_token, request.day, request.formed_at, asked_at),
+                existed=existing.found,
+            )
         claim.asked.said_projected = True
 
     def sweep(self, now: datetime) -> int:
@@ -484,10 +495,10 @@ def _scan_audit_rows(
     for log in feedback.values():
         for path in _audit_day_files(log, upper_day):
             try:
-                text = path.read_text(encoding="utf-8", errors="replace")
+                text = read_regular_text(log.root, path, label="reminder events")
             except OSError:
                 continue
-            if not any(needle in text for needle in needles):
+            if not text or not any(needle in text for needle in needles):
                 continue
             for raw in text.splitlines():
                 try:

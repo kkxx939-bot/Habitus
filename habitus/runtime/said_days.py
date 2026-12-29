@@ -8,14 +8,13 @@
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
 
 from habitus.runtime.foresight_feedback import FEEDBACK_SCHEMA, FeedbackLog
-from habitus.runtime.foresight_said import SaidLog
+from habitus.runtime.foresight_said import SaidLog, read_regular_text
 from habitus.scene.weights.gate_model import SaidFeedback, SaidMoment
 from habitus.series import EventSeries
 
@@ -99,16 +98,12 @@ def _decode_feedback_line(raw: str, *, lane: str, day_text: str) -> tuple[str | 
 
 
 def _read_feedback_day(log: FeedbackLog, day: date) -> tuple[dict[str, list[SaidFeedback]], OSError | None]:
-    path = log.path(day)
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError as exc:
-        directory = getattr(log, "directory", None)
-        if os.path.lexists(path) or (directory is not None and os.path.lexists(directory) and not directory.is_dir()):
-            return {}, exc
-        return {}, None
+        text = read_regular_text(log.root, log.path(day), label="reminder events")
     except OSError as exc:
         return {}, exc
+    if text is None:
+        return {}, None
     day_text = day.isoformat()
     seen: set[str] = set()
     seen_anonymous: set[tuple[str, str, str, datetime]] = set()

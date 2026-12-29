@@ -2033,9 +2033,32 @@ def test_tool_name_guard_desktop_wrong_tool_consistency_and_unhashable_dsh_id(tm
 
 
 def test_symlinked_said_directory_is_isolated_without_blocking_healthy_branch(tmp_path: Path) -> None:
-    """错数据 #4：``said/`` 为指向可读目录的符号链接时，``DurablePathIntegrityError`` 被隔离在坏桶内、
-    保留 ``said_projected=False`` 并记观测，同出口另一支健康桶照常发放与落账。"""
+    """错数据 #4：``said/`` 为指向可读目录的符号链接/目录联接时，先在取件阶段隔离坏桶（绝不顺着别名读去重/计数）且不挡健康桶；
+    若取件后才被替换成目录别名，落账阶段同样把错误隔离在坏桶内、保留 ``said_projected=False`` 并记观测，同出口另一支健康桶照常落账。"""
 
+    from tests.platform_helpers import make_directory_alias
+
+    # 1) 取件前 said/ 已是可读目录别名：坏桶在 claim 阶段即被隔离，健康桶照常发放
+    pre_s, pre_p, pre_target = tmp_path / "pre_s", tmp_path / "pre_p", tmp_path / "pre_ext"
+    pre_target.mkdir(parents=True)
+    pre_s.mkdir(parents=True)
+    make_directory_alias(pre_s / "said", pre_target)
+    pre_multi = ReminderOutlet(
+        {"session": OutletStore(pre_s / "outlet"), "physical": OutletStore(pre_p / "outlet")},
+        lease=timedelta(minutes=30),
+        claim_limit=3,
+        said={"session": SaidLog(pre_s, lane="session"), "physical": SaidLog(pre_p, lane="physical")},
+        clock=_Clock(at("9:00")),
+    )
+    pre_multi.publish(
+        "session", [OpenRequest("s-pre", "s-k0005", "该写周报了", DEADLINE, at("9:00"), 1, DAY, "session")], now=at("9:00")
+    )
+    pre_multi.publish(
+        "physical", [OpenRequest("p-pre", "p-k0001", "该喝水了", DEADLINE + timedelta(minutes=1), at("9:00"), 1, DAY, "physical")], now=at("9:00")
+    )
+    assert [c.request_id for c in pre_multi.claim("claude-code", "s-sym-pre", at("9:00:30"), 2)] == ["p-pre"]
+
+    # 2) 合法取件后、落账前 said/ 被换成目录别名：落账错误隔离在坏桶内，健康桶照常落账
     events: list[ObservationEvent] = []
     observer = type("Obs", (), {"record": staticmethod(events.append)})()
     clock = _Clock(at("9:00"))
@@ -2044,7 +2067,6 @@ def test_symlinked_said_directory_is_isolated_without_blocking_healthy_branch(tm
     real_target = tmp_path / "external_said_dir"
     real_target.mkdir(parents=True)
     s_root.mkdir(parents=True)
-    (s_root / "said").symlink_to(real_target)
 
     multi = ReminderOutlet(
         {"session": OutletStore(s_root / "outlet"), "physical": OutletStore(p_root / "outlet")},
@@ -2062,6 +2084,7 @@ def test_symlinked_said_directory_is_isolated_without_blocking_healthy_branch(tm
     )
     claimed = multi.claim("claude-code", "s-sym", at("9:01"), 2)
     assert [c.request_id for c in claimed] == ["s-bad", "p-good"]
+    make_directory_alias(s_root / "said", real_target)
 
     ask_both = _batch(
         "s-sym",

@@ -23,6 +23,7 @@ import threading
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from os.path import abspath as _abspath
 from pathlib import Path
 from typing import Protocol
 
@@ -510,15 +511,19 @@ def _opportunities(
     return rows
 
 
+def _os_target(path: Path) -> str | Path:
+    if sys.platform != "win32":
+        return path
+    from habitus.infrastructure.store.filesystem import windows_api
+
+    raw = str(path)
+    return raw if raw.startswith("\\\\?\\") else windows_api.extended_path(_abspath(raw))
+
+
 def _file_fingerprint(path: Path) -> _FileFingerprint:
     """盘上文件的轻量指纹：``(文件名, st_mtime_ns, st_size, st_ino)``，兼容 Windows 长路径并捕获同日替换与改写。"""
-    target: str | Path = path
-    if sys.platform == "win32" and os.path.isabs(path):
-        from habitus.infrastructure.store.filesystem import windows_api
-
-        target = windows_api.extended_path(os.path.abspath(path))
     try:
-        stat = os.lstat(target)
+        stat = os.lstat(_os_target(path))
     except OSError:
         return (path.name, -1, -1, -1)
     return (path.name, stat.st_mtime_ns, stat.st_size, stat.st_ino)
@@ -527,7 +532,8 @@ def _file_fingerprint(path: Path) -> _FileFingerprint:
 def _concepts_fingerprint(directory: Path) -> tuple[_FileFingerprint, ...] | None:
     """概念目录下全部概念文件与 ``.vocabulary-version`` 的轻量指纹；目录不存在返回空元组，读异常返回 ``None`` 触发重读。"""
     try:
-        entries = list(os.scandir(directory))
+        with os.scandir(_os_target(directory)) as it:
+            entries = list(it)
     except FileNotFoundError:
         return ()
     except OSError:
@@ -537,7 +543,7 @@ def _concepts_fingerprint(directory: Path) -> tuple[_FileFingerprint, ...] | Non
         if entry.name != SYNCED_FILENAME and not entry.name.endswith(".md"):
             continue
         try:
-            stat = entry.stat(follow_symlinks=False)
+            stat = os.lstat(entry.path) if sys.platform == "win32" else entry.stat(follow_symlinks=False)
         except OSError:
             return None
         found.append((entry.name, stat.st_mtime_ns, stat.st_size, stat.st_ino))

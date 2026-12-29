@@ -152,7 +152,9 @@ def test_a_hand_edited_card_is_refused_not_silently_rewritten(tmp_path) -> None:
     store = cards(tmp_path)
     store.sync(vocabulary({DRINK: DAY}), {"s-k0001": numbers()}, now=NOW)
     path = store.directory / "s-k0001.md"
-    path.write_text(path.read_text(encoding="utf-8").replace("一共做过 5 天", "一共做过 50 天"), encoding="utf-8")
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("一共做过 5 天", "一共做过 50 天"), encoding="utf-8", newline="\n"
+    )
     with pytest.raises(RecordFileError):
         store.read("s-k0001")
 

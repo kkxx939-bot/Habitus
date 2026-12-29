@@ -179,6 +179,7 @@ def test_the_table_trained_on_the_whole_history_matches_the_reference(prefix: st
     assert worst_kkt < 1e-4, worst_kkt
 
 
+@cache
 def _cut_days(prefix: str) -> tuple[dict[str, Any], dict[date, tuple[WeightTable, OracleTable]]]:
     history, config = _input(prefix)
     expected = _load(f"{prefix}moments.json.gz")

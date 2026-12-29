@@ -31,6 +31,57 @@ def metadata_is_alias(metadata: os.stat_result) -> bool:
     return bool(getattr(metadata, "st_reparse_tag", 0) & _REPARSE_TAG_NAME_SURROGATE)
 
 
+def _strip_win_ext(text: str) -> str:
+    normalized = text.replace("/", "\\")
+    if normalized.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + normalized[8:]
+    if normalized.startswith("\\\\?\\"):
+        return normalized[4:]
+    return normalized
+
+
+def is_windows_volume_mount(path: str | os.PathLike[str]) -> bool:
+    """判断 Windows 路径是否为卷挂载点（统一支持短路径、超长路径及 ``\\\\?\\`` 扩展路径）。
+
+    先对未带 ``\\\\?\\`` 的短路径尝试 ``os.path.ismount``（兼容已有调用与测试替身），再以带尾反斜杠的
+    扩展路径直调 ``ntpath._getvolumepathname``（绕开 CPython 3.12–3.14 ``ntpath.ismount`` 对 ``\\\\?\\``
+    提前返回 False、超长 ``ENAMETOOLONG`` 以及 ``Py_MAX(len(path), MAX_PATH)`` 缓冲区少 2 字节失败的缺陷）；
+    UNC 路径（含正斜杠形态）一律返回 ``False``。
+    """
+
+    if sys.platform != "win32":
+        return False
+    import ntpath
+
+    raw = os.fspath(path)
+    normalized = raw.replace("/", "\\")
+    if normalized.upper().startswith("\\\\?\\UNC\\") or (
+        normalized.startswith("\\\\") and not normalized.startswith("\\\\?\\")
+    ):
+        return False
+    if os.path is ntpath and not normalized.startswith("\\\\?\\") and len(normalized) < 248:
+        try:
+            return bool(os.path.ismount(path))
+        except OSError:
+            pass
+    from habitus.infrastructure.store.filesystem import windows_api
+
+    abs_raw = ntpath.abspath(normalized) if len(normalized) >= 3 and normalized[1] == ":" else os.path.abspath(raw)
+    ext = normalized if normalized.startswith("\\\\?\\") else windows_api.extended_path(abs_raw)
+    if ext.upper().startswith("\\\\?\\UNC\\"):
+        return False
+    query = ext.rstrip("\\") + "\\"
+    get_volume = getattr(ntpath, "_getvolumepathname", None)
+    if callable(get_volume):
+        try:
+            volume = get_volume(query)
+        except OSError:
+            return False
+        if isinstance(volume, str):
+            return _strip_win_ext(ext).rstrip("\\").casefold() == _strip_win_ext(volume).rstrip("\\").casefold()
+    return False
+
+
 def is_path_alias(path: str | os.PathLike[str]) -> bool:
     """路径本身是否为别名（不跟随末级）；与 3.12/3.13 的 ``Path.is_symlink()`` 一样，路径不存在时返回假、其他错误
     照常上抛（3.14 起 pathlib 吞掉全部 OSError，这里有意不跟：看不了的路径不能当成"不是别名"放行）。
@@ -116,6 +167,7 @@ def validate_authoritative_tree(root: str | Path, *, label: str) -> int:
 __all__ = [
     "DurablePathIntegrityError",
     "is_path_alias",
+    "is_windows_volume_mount",
     "metadata_is_alias",
     "require_safe_artifact_path",
     "validate_authoritative_tree",

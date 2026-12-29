@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   verify:
-    timeout-minutes: 45
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -125,4 +125,23 @@ jobs:
           doctor_status=$?
           set -e
           test "$doctor_status" -eq 1
-          python -c 'import json,sys; payload=json.load(open(sys.argv[1])); checks={item["name"]:item for item in payload["checks"]}; assert checks["bundle"]["status"] == "pass"; assert checks["manifests"]["status"] == "pass"; assert checks["shared_bundle"]["status"] == "pass"' "$doctor_output"
+          python -c 'import json,sys; from pathlib import Path; payload=json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")); checks={item["name"]:item for item in payload["checks"]}; assert checks["bundle"]["status"] == "pass"; assert checks["manifests"]["status"] == "pass"; assert checks["shared_bundle"]["status"] == "pass"' "$doctor_output"
+
+  full-seam:
+    # 独立无分支覆盖插桩的全 72 晚端到端接缝验证：与 9 路矩阵并行运行，不拖慢整体耗时且不丢失任何滚动历史覆盖
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install dependencies and tooling
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install -e . --no-deps
+      - name: Run full 72-night prediction + gate seam verification
+        env:
+          HABITUS_FULL_SEAM: "1"
+        run: python -m pytest -q tests/unit/scene/test_weights_gate_seam.py

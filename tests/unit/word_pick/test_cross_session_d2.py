@@ -493,8 +493,10 @@ def test_2b_canonicalize_workspace_generics_git_root_worktree_and_home_git(tmp_p
     (repo / ".git").mkdir(parents=True)
     sub = repo / "src" / "api"
     sub.mkdir(parents=True)
+    from tests.platform_helpers import make_directory_alias
+
     link = tmp_path / "app-link"
-    link.symlink_to(sub)
+    make_directory_alias(link, sub)
     expected_repo = repo.resolve().as_posix()
     assert canonicalize_workspace(str(sub), home=home) == expected_repo
     assert canonicalize_workspace(str(link), home=home) == expected_repo

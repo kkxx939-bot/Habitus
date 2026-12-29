@@ -131,11 +131,15 @@ def test_legacy_v2_relation_card_upgrades_cleanly_while_spoiled_card_still_abort
     spoiled_cards = relation_cards(spoiled_cfg, "session")
     bad_file = spoiled_cards.directory / f"{WORD}.md"
     spoiled_cards._legacy_files.write(bad_file, legacy_fields, old=None, now=created_at)
-    bad_file.write_text(bad_file.read_text(encoding="utf-8").replace("自己做过", "做过了"), encoding="utf-8")
-    with pytest.raises(RecordFileError):
+    bad_file.write_text(
+        bad_file.read_text(encoding="utf-8").replace("自己做过", "做过了"), encoding="utf-8", newline="\n"
+    )
+    with pytest.raises(RecordFileError, match="rendered from its own fields"):
         spoiled_cards.sync(table, vocabulary, now=datetime(2026, 3, 20, tzinfo=UTC))
 
     # 手改的 v3 卡片必须保留原 v3 RecordFileError 信息（不被旧版读口的 KeyError 'step' 掩盖）
-    card_path.write_text(card_path.read_text(encoding="utf-8").replace("自己做过", "做过了"), encoding="utf-8")
+    card_path.write_text(
+        card_path.read_text(encoding="utf-8").replace("自己做过", "做过了"), encoding="utf-8", newline="\n"
+    )
     with pytest.raises(RecordFileError, match="rendered from its own fields"):
         cards.sync(table, vocabulary, now=datetime(2026, 3, 21, tzinfo=UTC))

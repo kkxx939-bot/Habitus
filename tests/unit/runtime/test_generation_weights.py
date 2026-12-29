@@ -174,7 +174,7 @@ def test_a_spoiled_card_stops_the_card_step_before_any_card_is_rewritten(tmp_pat
     assert len(cards) >= 2
     before = {path.name: path.read_text(encoding="utf-8") for path in cards}
     spoiled = cards[-1]
-    spoiled.write_text(before[spoiled.name].replace("自己做过", "做过了"), encoding="utf-8")
+    spoiled.write_text(before[spoiled.name].replace("自己做过", "做过了"), encoding="utf-8", newline="\n")
     # 第二天再做一代：这一代的数和上一代不同，卡片本该都改写
     publish_step_day(site, STEP_DAY + timedelta(days=1))
     later = NOW + timedelta(days=1)
