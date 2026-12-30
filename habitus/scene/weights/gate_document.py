@@ -62,26 +62,10 @@ def encode_day(record: GateDay) -> str:
     return _encode_body(record, include_previous_digest=True)
 
 
-def decode_day(text: str, *, lane: str, day: date) -> GateDay:
-    """``lane``、``day`` 是文件名说的那一条 lane、那一天；文件里写的必须和它们一致。"""
-
-    try:
-        payload = json.loads(text)
-    except (ValueError, RecursionError) as exc:
-        raise GateDocumentError(f"gate record is not JSON: {exc}") from exc
-    if not isinstance(payload, dict):
-        raise GateDocumentError("gate record must be a JSON object")
-    schema = payload.get("schema")
-    if schema != GATE_SCHEMA:
-        raise GateDocumentError(f"gate record has an unsupported schema: {schema!r}")
-    raw_segments = payload.get("segments")
-    if not isinstance(raw_segments, list):
-        raise GateDocumentError("gate record segments must be a list")
+def _decode_day_record(payload: dict[str, Any], raw_segments: list[Any]) -> tuple[GateDay, bool]:
     has_previous_digest = "previous_digest" in payload
     has_carried = "carried_input" in payload
     has_bypassed = "bypassed_digest" in payload
-    has_evidence_counts = "evidence_counts" in payload
-    has_prev_evidence_counts = "previous_evidence_counts" in payload
     if has_carried != has_bypassed:
         raise GateDocumentError("gate record must include carried_input and bypassed_digest together")
     try:
@@ -95,10 +79,12 @@ def decode_day(text: str, *, lane: str, day: date) -> GateDay:
         bypassed_digest = payload["bypassed_digest"] if has_bypassed else None
         if has_bypassed and not isinstance(bypassed_digest, str):
             raise TypeError("bypassed_digest must be a string")
-        evidence_counts = _counts_from(payload["evidence_counts"], "evidence_counts") if has_evidence_counts else None
+        evidence_counts = (
+            _counts_from(payload["evidence_counts"], "evidence_counts") if "evidence_counts" in payload else None
+        )
         previous_evidence_counts = (
             _counts_from(payload["previous_evidence_counts"], "previous_evidence_counts")
-            if has_prev_evidence_counts
+            if "previous_evidence_counts" in payload
             else None
         )
         said_digest = payload["said_digest"]
@@ -121,6 +107,25 @@ def decode_day(text: str, *, lane: str, day: date) -> GateDay:
         )
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as exc:
         raise GateDocumentError(f"gate record is not valid: {exc}") from exc
+    return record, has_previous_digest
+
+
+def decode_day(text: str, *, lane: str, day: date) -> GateDay:
+    """``lane``、``day`` 是文件名说的那一条 lane、那一天；文件里写的必须和它们一致。"""
+
+    try:
+        payload = json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise GateDocumentError(f"gate record is not JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise GateDocumentError("gate record must be a JSON object")
+    schema = payload.get("schema")
+    if schema != GATE_SCHEMA:
+        raise GateDocumentError(f"gate record has an unsupported schema: {schema!r}")
+    raw_segments = payload.get("segments")
+    if not isinstance(raw_segments, list):
+        raise GateDocumentError("gate record segments must be a list")
+    record, has_previous_digest = _decode_day_record(payload, raw_segments)
     if record.lane != lane or record.day != day:
         raise GateDocumentError(
             f"gate record is for lane {record.lane!r} on {record.day}, not the file's {lane!r} {day}"

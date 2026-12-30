@@ -131,11 +131,7 @@ class GateDay:
             if self.bypassed_digest == self.previous_digest:
                 raise WeightsError("bypassed_digest must differ from previous_digest")
         if self.evidence_counts is not None:
-            if (
-                not isinstance(self.evidence_counts, tuple)
-                or len(self.evidence_counts) != 2
-                or any(isinstance(item, bool) or not isinstance(item, int) for item in self.evidence_counts)
-            ):
+            if len(self.evidence_counts) != 2:
                 raise WeightsError("evidence_counts must be a pair of integers")
             said_count, closing_count = self.evidence_counts
             if said_count < 1 or closing_count < 0:
@@ -145,11 +141,7 @@ class GateDay:
         if self.previous_evidence_counts is not None:
             if self.previous is None:
                 raise WeightsError("previous_evidence_counts requires a previous gate day")
-            if (
-                not isinstance(self.previous_evidence_counts, tuple)
-                or len(self.previous_evidence_counts) != 2
-                or any(isinstance(item, bool) or not isinstance(item, int) for item in self.previous_evidence_counts)
-            ):
+            if len(self.previous_evidence_counts) != 2:
                 raise WeightsError("previous_evidence_counts must be a pair of integers")
             prev_said, prev_closing = self.previous_evidence_counts
             if prev_said < 1 or prev_closing < 0:
