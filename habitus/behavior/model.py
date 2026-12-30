@@ -196,7 +196,6 @@ def is_ascii_digits(value: object) -> bool:
 
 
 # TODO(BHV-TREE-REBUILD-001): 物理 lane 交付的 HTTP 端点未做；上游契约缺 place 字段、交互模态与覆盖信号。
-# TODO(BHV-FEEDBACK-001): 预测要被结果推着调整，提醒上线前须把"被提醒后发生"与自然发生分开。
 # TODO(BHV-EPISODE-002): episode（走完预测闭环的成熟行为的历程）未设计，代码不留占位。
 
 

@@ -199,7 +199,6 @@ def test_turning_the_behavior_side_off_keeps_its_directories_untouched_and_unrea
 
     payload = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     payload["storage"]["root"] = str(on.storage_root)
-    payload["observability"]["tracing"]["enabled"] = False
     payload["models"]["chat"]["route"].update(provider="fake", adapter="fake_chat", credential_ref="")
     off = HabitusConfig.from_mapping(payload)
     restarted = build_runtime(off, providers=runtime_dependencies(), path_lock=PathLock(ProcessLocalLockStore()))

@@ -1,4 +1,5 @@
 import ast
+import re
 import subprocess
 import sys
 from functools import cache
@@ -42,6 +43,8 @@ RETIRED_NAMES = (
     "memory://",
     "behavior://",
 )
+ALLOWED_URI_SCHEMES = frozenset({"habitus", "http", "https", "git+https", "all", "file", "scheme"})
+_URI_SCHEME_RE = re.compile(r"(?:(?<=\\b)|(?<![A-Za-z0-9+.-\\]))([A-Za-z][A-Za-z0-9+.-]*)://")
 
 
 def production_files() -> tuple[Path, ...]:
@@ -109,9 +112,19 @@ def test_retired_memory_contracts_and_uri_schemes_do_not_reappear() -> None:
     violations = []
     for path in production_files():
         source = path.read_text(encoding="utf-8")
+        rel = path.relative_to(REPOSITORY_ROOT).as_posix()
         for retired in RETIRED_NAMES:
             if retired in source:
-                violations.append(f"{path.relative_to(REPOSITORY_ROOT).as_posix()}: {retired}")
+                violations.append(f"{rel}: {retired}")
+    for path in sorted(p for p in SRC.rglob("*.py") if "__pycache__" not in p.parts):
+        source = path.read_text(encoding="utf-8")
+        rel = path.relative_to(REPOSITORY_ROOT).as_posix()
+        for node in ast.walk(ast.parse(source, filename=str(path))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                for match in _URI_SCHEME_RE.finditer(node.value):
+                    scheme = match.group(1).lower()
+                    if scheme not in ALLOWED_URI_SCHEMES:
+                        violations.append(f"{rel}:{node.lineno}: unexpected URI scheme {scheme}://")
     assert violations == []
 
 

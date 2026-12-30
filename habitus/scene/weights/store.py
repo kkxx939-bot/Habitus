@@ -41,7 +41,7 @@ class WeightStore(SceneStore):
     def path(self, day: date) -> Path:
         return self.directory / f"{day.isoformat()}{_SUFFIX}"
 
-    def write(self, table: WeightTable) -> Path:
+    def write(self, table: WeightTable, *, preserve_from: date | None = None) -> Path:
         if table.lane != self.lane:
             raise WeightStoreError(f"a weight table of lane {table.lane!r} cannot be written to lane {self.lane!r}")
         days = self.days()
@@ -58,6 +58,8 @@ class WeightStore(SceneStore):
         self._atomic_write(path, payload, maximum=MAX_TABLE_BYTES)
         kept = sorted({*days, table.through})
         for day in kept[: max(0, len(kept) - 1 - self.fallback_generations)]:
+            if preserve_from is not None and day >= preserve_from:
+                continue
             self._discard(self.path(day))
         return path
 

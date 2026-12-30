@@ -30,7 +30,6 @@ NAMES = {MAIL: "看邮件", REPLY: "回邮件", WEEKLY: "写周报", PLAN: "写�
 def _runtime(tmp_path: Path):  # type: ignore[no-untyped-def]
     payload = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     payload["storage"]["root"] = str(tmp_path / "data")
-    payload["observability"]["tracing"]["enabled"] = False
     payload["models"]["chat"]["route"].update(provider="fake", adapter="fake_chat", credential_ref="")
     payload["behavior"] = {"primary_subject": "家庭成员A"}
     payload["scene"] = {"enabled": True, "weights": {"card_min_segments": MIN_SEGMENTS}}

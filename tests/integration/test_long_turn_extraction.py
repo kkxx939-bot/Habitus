@@ -77,7 +77,6 @@ def runtime_and_chat(tmp_path: Path, *, max_segment_tokens: int | None = None):
 
     payload = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     payload["storage"]["root"] = str(tmp_path / "data")
-    payload["observability"]["tracing"]["enabled"] = False
     payload["models"]["chat"]["route"]["credential_ref"] = ""
     if max_segment_tokens is not None:
         payload["conversation"]["segmentation"].update(

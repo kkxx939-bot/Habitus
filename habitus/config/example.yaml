@@ -42,14 +42,6 @@ observability:
   logging:
     enabled: true
     level: INFO
-  tracing:
-    enabled: true
-    endpoint: http://127.0.0.1:4318
-    protocol: http
-    service_name: habitus
-    insecure: true
-    credential_ref: ""
-    export_interval_seconds: 10.0
   audit:
     enabled: true
     retention_days: 14

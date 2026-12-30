@@ -31,7 +31,6 @@ CST = timezone(timedelta(hours=8))
 def behavior_enabled_config(tmp_path: Path, **behavior: object):
     raw = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     raw["storage"]["root"] = str(tmp_path / "data")
-    raw["observability"]["tracing"]["enabled"] = False
     raw["models"]["chat"]["route"].update(provider="fake", adapter="fake_chat", credential_ref="")
     raw["behavior"] = {"primary_subject": SUBJECT, **behavior}
     from habitus.config import HabitusConfig

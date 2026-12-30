@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="docs/architecture.zh-CN.md"><b>架构</b></a> ·
+  <a href="docs/prediction-algorithm.zh-CN.md"><b>预测算法</b></a> ·
   <a href="docs/plugins-and-cli.zh-CN.md"><b>插件与命令行</b></a> ·
   <a href="docs/http-api.zh-CN.md"><b>HTTP API</b></a> ·
   <a href="README.md"><b>English</b></a>
@@ -167,7 +168,7 @@ habitus doctor
 
 Habitus 把三层职责拆得很清楚：**对话模型负责理解每一轮做了什么，本机统计模型负责学习个人行为规律，确定性规则负责决定何时开口。**
 
-每天换代时，`habitus.scene.weights/v3` 在本机重训逐词正则化逻辑回归（活跃日指数衰减 + 循环坐标下降）并结合 6 桶经验贝叶斯尾生存曲线（区分当天首次与重复发生），综合今天已做的其他事、近期历史、间隔天数、星期、当地日历日型与日内时段。`habitus.scene.gate/v2` 在评分之外独立维护逐词生效门槛与显式拒绝冷却。
+每天换代时，`habitus.scene.weights/v3` 在本机重训逐词正则化逻辑回归（活跃日指数衰减 + 循环坐标下降）并结合 6 桶经验贝叶斯尾生存曲线（区分当天首次与重复发生），综合今天已做的其他事、近期历史、间隔天数、星期、当地日历日型与日内时段。`habitus.scene.gate/v2` 在评分之外独立维护逐词生效门槛与显式拒绝冷却。完整数学公式、因果切段规则与反馈归因详见[预测与提醒算法详解](docs/prediction-algorithm.zh-CN.md)。
 
 ## 数据与隐私
 
@@ -189,6 +190,7 @@ Habitus 处在**早期阶段（`0.1`）**：
 | 文档 | 内容 |
 |---|---|
 | [架构](docs/architecture.zh-CN.md) | 记忆、行为、v3 权重表、v2 提醒门禁与出口闭环的完整设计 |
+| [预测与提醒算法详解](docs/prediction-algorithm.zh-CN.md) | Pure-L2 CCD、6 桶经验贝叶斯尾生存、严格因果切段、v2 门禁与防自激归因的完整推导 |
 | [插件与命令行](docs/plugins-and-cli.zh-CN.md) | 各宿主 hook、注入格式、outbox 重送、MCP、环境变量与命令参考 |
 | [HTTP API](docs/http-api.zh-CN.md) | 本机接口、协商特性与错误码 |
 | [`example.yaml`](habitus/config/example.yaml) | 配置示例与参数说明 |

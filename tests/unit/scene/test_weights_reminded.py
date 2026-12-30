@@ -4,7 +4,7 @@ import random
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
@@ -24,7 +24,7 @@ from habitus.scene.weights import (
 )
 from habitus.scene.weights.gate_facts import gate_facts_of_day
 from habitus.scene.weights.gate_model import SaidFeedback, SaidMoment
-from habitus.scene.weights.moments import day_occurrences, finish_moments, merge_events
+from habitus.scene.weights.moments import day_occurrences, merge_events
 from habitus.scene.weights.reminded import already_done_segments, mark_reminded, word_segments
 from habitus.series.model import EventSeries, SeriesRecord
 
@@ -152,7 +152,10 @@ def situations(events: Sequence[Event], said: Sequence[tuple[str, SaidMoment]]) 
         found.add("下级")
     if any(len(item.members) > 1 for item in ordered):
         found.add("并成一次")
-    if any(finish < item.last_seen for item, finish in zip(ordered, finish_moments(ordered), strict=True)):
+    if any(
+        earlier.last_seen.astimezone(UTC) > later.started_at.astimezone(UTC)
+        for earlier, later in zip(ordered, ordered[1:], strict=False)
+    ):
         found.add("一条没完下一条就开始")
     if any(item.day < DAY for item in events):
         found.add("前一天的事")

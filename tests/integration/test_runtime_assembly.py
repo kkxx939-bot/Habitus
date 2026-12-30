@@ -86,7 +86,6 @@ def runtime_dependencies() -> ProviderFactory:
 def runtime_config(tmp_path: Path, *, with_credentials: bool = False) -> HabitusConfig:
     payload = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     payload["storage"]["root"] = str(tmp_path / "data")
-    payload["observability"]["tracing"]["enabled"] = False
     payload["models"]["chat"]["route"].update(
         provider="fake",
         adapter="fake_chat",
@@ -459,7 +458,6 @@ def _fully_enabled_runtime(  # type: ignore[no-untyped-def]
     if lifecycle:
         payload["lifecycle"] = {**payload.get("lifecycle", {}), **lifecycle}
     payload["storage"]["root"] = str(tmp_path / "data")
-    payload["observability"]["tracing"]["enabled"] = False
     for route, adapter in ((payload["models"]["chat"]["route"], "fake_chat"),):
         route.update(provider="fake", adapter=adapter, credential_ref="")
     payload["behavior"] = {"primary_subject": "家庭成员A", **(behavior or {})}
@@ -919,7 +917,6 @@ def _extreme_base(tmp_path: Path, shape: str) -> Path:
 def _real_storage_config(base: Path) -> HabitusConfig:
     payload = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     payload["storage"]["root"] = str(base / "data")
-    payload["observability"]["tracing"]["enabled"] = False
     payload["models"]["chat"]["route"].update(provider="fake", adapter="fake_chat", credential_ref="")
     return HabitusConfig.from_mapping(payload)
 

@@ -35,7 +35,6 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 def runtime_config(tmp_path: Path, *, max_attempts: int = 3) -> HabitusConfig:
     payload = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     payload["storage"]["root"] = str(tmp_path / "data")
-    payload["observability"]["tracing"]["enabled"] = False
     payload["models"]["chat"]["route"].update(
         provider="fake",
         adapter="fake_chat",

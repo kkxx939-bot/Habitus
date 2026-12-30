@@ -15,8 +15,12 @@ from habitus.runtime.said_days import lane_days, read_said
 from habitus.scene.concepts.model import ConceptSet
 from habitus.scene.weights import WeightsConfig, WeightTable, lane_history, train_table
 from habitus.scene.weights.gate_model import GateRules
+from habitus.scene.weights.gate_store import GateStore, GateStoreError
 from habitus.scene.weights.store import WeightStore
 from habitus.series import EventSeries
+
+#: 存在未完成补证回放检查点时，权重表裁剪最多额外保留这么多天对应的历史权重快照（防止永久损坏目录无限占盘）。
+_MAX_PENDING_WEIGHT_HOLD_DAYS = 30
 
 
 def scene_branch_root(config: HabitusConfig, lane: str) -> Path:
@@ -104,10 +108,34 @@ class LaneWeights:
         config: WeightsConfig,
         said: SaidLog | None = None,
         feedback: FeedbackLog | None = None,
+        gate: GateStore | None = None,
     ) -> None:
         self.store, self.config = store, config
         self.said = said
         self.feedback = feedback
+        self.gate = gate
+
+    def _replay_weight_floor(self, through: date) -> date | None:
+        if self.gate is None:
+            return None
+        min_allowed = through - timedelta(days=_MAX_PENDING_WEIGHT_HOLD_DAYS)
+        try:
+            pending, has_corrupt, has_io_error = self.gate.read_replay_details()
+        except (GateStoreError, OSError):
+            return min_allowed
+        if has_corrupt or has_io_error:
+            # 任意检查点文件损坏或遇读盘 EIO 时保守按上限保盘，防止误裁待回放所需的历史权重快照
+            return min_allowed
+        if pending is None:
+            return None
+        needed = pending.from_day - timedelta(days=1)
+        try:
+            existing = self.gate.read(pending.from_day)
+        except (GateStoreError, OSError):
+            return min_allowed
+        if existing is not None:
+            needed = min(needed, existing.table_through)
+        return max(needed, min_allowed)
 
     def refresh(
         self, series: EventSeries, concepts: ConceptSet, calendar: DayTypeCalendar, *, through: date
@@ -130,7 +158,7 @@ class LaneWeights:
             feedback=said.feedback,
         )
         table = train_table(history, self.config, through=through)
-        self.store.write(table)
+        self.store.write(table, preserve_from=self._replay_weight_floor(through))
         reminded = sum(1 for event in history.events if event.reminded)
         failed_days = len(set(said.failed) | set(said.feedback_failed))
         return WeightsRun(table, reminded, sum(said.unreadable.values()), failed_days, self.said is not None)

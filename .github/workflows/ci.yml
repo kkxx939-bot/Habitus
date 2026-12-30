@@ -4,131 +4,40 @@ on:
   push:
   pull_request:
 
-# 同一分支/PR 新提交自动取消旧跑，避免 push 与 pull_request 双触发同时抢占 macOS runner 队列
+# 按仓库 + 分支分组取消旧跑，避免 push 与 pull_request 双触发挤占队列，同时防止 fork 同名分支撞车
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
   verify:
-    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         # windows-latest 是普通 Windows 基线（有管理员、有网、英文用户名、短路径）；极限环境由定向测试在其上模拟。
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         # requires-python 是 >=3.12、不设上限：从下限 3.12 测到当前最新的 3.14，每个都要绿。
         python-version: ["3.12", "3.13", "3.14"]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        # Windows runner 默认 shell 是 pwsh；各步脚本统一用 Git Bash 跑，与 scripts/ci.sh 同一套语法。
-        shell: bash
-    steps:
-      # Windows runner 默认 core.autocrlf=true：签出后 scripts/ci.sh 变 CRLF，bash 读到 "set -euo pipefail\r" 就失败。
-      - name: Keep LF line endings on Windows checkout
-        if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
-      # 极限环境是"不能改注册表的公司机器"：关掉系统长路径支持，让 >260 字符的用例只能靠 Habitus 自己的 \\?\ 通过，
-      # 不被 runner 预先打开的 LongPathsEnabled 假绿。对之后新起的进程生效。
-      - name: Disable Windows long path support (simulate a locked-down machine)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 0 -Type DWord
-          Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "22"
-      - name: Install dependencies and tooling
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-          python -m pip install -e . --no-deps
-      # 插件测试纯跑 Node 22、与 Python 版本无关：每个操作系统只跑一遍（3.12 这一路），避免 9 路各跑两遍拖慢 CI
-      - name: Verify Agent plugins
-        if: matrix.python-version == '3.12'
-        working-directory: plugins
-        run: |
-          npm run sync
-          git diff --exit-code -- '*/scripts/shared/*'
-          npm test
-      # 前面某步失败也接着跑后面互不依赖的各步（取消时不跑）：一轮 CI 就能看到每一段在三平台上的真实结果，
-      # 不会因为插件测试先红而把 Python 那半整段跳过；任何一步红，整个 job 照样红。
-      - name: Compile, lint, type check and full test suite (scripts/ci.sh)
-        if: ${{ !cancelled() }}
-        env:
-          HABITUS_CI_SKIP_PLUGINS: "1"
-        run: bash scripts/ci.sh
-      - name: Verify unified bootstrap and secure non-interactive init
-        if: ${{ !cancelled() }}
-        run: |
-          init_root="$RUNNER_TEMP/habitus-init"
-          habitus-server --help
-          habitus-server init --help
-          habitus-server init --config "$init_root/config.yaml" --from-config habitus/config/example.yaml --non-interactive --skip-doctor --no-start
-          test -f "$init_root/config.yaml"
-          # "仅本人可访问"用 Habitus 自己的权限工具判：POSIX 是 0600 权限位，Windows 是只含当前用户 SID 的 DACL。
-          python -c 'import sys; from habitus.infrastructure.store.filesystem import describe_access, grants_group_or_other_access as loose; p = sys.argv[1]; sys.exit(f"{p}: {describe_access(p)}, expected owner-only access" if loose(p) else 0)' "$init_root/config.yaml"
-          if [ "$RUNNER_OS" != "Windows" ]; then
-            python -c 'import os, stat, sys; mode = stat.S_IMODE(os.stat(sys.argv[1]).st_mode); sys.exit(0 if mode == 0o600 else f"{sys.argv[1]}: mode {mode:#o}, expected 0o600")' "$init_root/config.yaml"
-          fi
-          HABITUS_CI_CONFIG_PATH="$init_root/config.yaml" python -c 'import os; from habitus.config import HabitusConfig; c=HabitusConfig.from_file(os.environ["HABITUS_CI_CONFIG_PATH"]); assert c.models.chat.route.credential_ref == "chat"; assert c.models.chat.route.adapter == "openai_compatible_chat"; assert not hasattr(c.models, "embedding") and not hasattr(c.models, "rerank") and not hasattr(c.memory, "vector_store")'
-      - name: Build wheel and verify its contents against pyproject
-        if: ${{ !cancelled() }}
-        run: |
-          python -m build --wheel
-          python scripts/check_wheel.py
-      - name: Install the wheel offline from a binary-only wheelhouse (air-gapped / internal-mirror install)
-        if: ${{ !cancelled() }}
-        run: |
-          # 只有内部 PyPI 镜像、不能联网编译的机器：所有运行时依赖都必须有现成 wheel，装时不碰网络、不需要编译器和管理员。
-          wheelhouse="$RUNNER_TEMP/habitus-wheelhouse"
-          offline_venv="$RUNNER_TEMP/habitus-offline"
-          wheel="$(ls dist/*.whl)"
-          # 正式安装口径是 habitus[server]：服务依赖（FastAPI、uvicorn、json-repair、jsonschema）也必须有现成 wheel。
-          python -m pip download --only-binary=:all: --dest "$wheelhouse" "${wheel}[server]"
-          python -m venv "$offline_venv"
-          if [ "$RUNNER_OS" = "Windows" ]; then offline_bin="$offline_venv/Scripts"; else offline_bin="$offline_venv/bin"; fi
-          "$offline_bin/python" -m pip install --no-index --find-links "$wheelhouse" "${wheel}[server]"
-          "$offline_bin/habitus-server" --help
-          "$offline_bin/python" -c 'import fastapi, uvicorn, json_repair, jsonschema; from habitus.integrations.http_api.app import create_http_app; print("server stack importable offline")'
-          offline_root="$RUNNER_TEMP/离线 用户/存储 根"
-          "$offline_bin/python" -c 'import sys; from pathlib import Path; from habitus.infrastructure.store.filesystem import atomic_replace_bytes, grants_group_or_other_access, read_regular_bytes; root = Path(sys.argv[1]); target = root / "记忆" / "偏好.md"; atomic_replace_bytes(target, "仅本人".encode(), artifact_root=root); assert read_regular_bytes(target, artifact_root=root, max_bytes=64) == "仅本人".encode(); assert not grants_group_or_other_access(target)' "$offline_root"
-      - name: Install wheel and the npm CLI, execute the packaged plugin lifecycle
-        if: ${{ !cancelled() }}
-        run: |
-          smoke_venv="$RUNNER_TEMP/habitus-wheel-smoke"
-          npm_prefix="$RUNNER_TEMP/habitus-npm"
-          marketplace_root="$RUNNER_TEMP/habitus-marketplace"
-          doctor_output="$RUNNER_TEMP/habitus-plugin-doctor.json"
-          python -m venv "$smoke_venv"
-          # Windows 的 venv 把可执行文件放在 Scripts/，npm 全局安装把 habitus.cmd 放在 prefix 根上（不是 bin/）。
-          if [ "$RUNNER_OS" = "Windows" ]; then smoke_bin="$smoke_venv/Scripts"; else smoke_bin="$smoke_venv/bin"; fi
-          "$smoke_bin/python" -m pip install --no-deps dist/*.whl
-          "$smoke_bin/habitus-server" --help
-          "$smoke_bin/habitus-server" init --help
-          (cd plugins && npm pack --pack-destination "$RUNNER_TEMP")
-          npm install -g --prefix "$npm_prefix" "$RUNNER_TEMP"/habitus-*.tgz
-          if [ "$RUNNER_OS" = "Windows" ]; then habitus="$npm_prefix/habitus.cmd"; else habitus="$npm_prefix/bin/habitus"; fi
-          "$habitus" --version
-          "$habitus" harnesses --json
-          "$habitus" plugin install --prepare-only --root "$marketplace_root" --json
-          "$habitus" plugin update --prepare-only --root "$marketplace_root" --json
-          "$habitus" plugin status --root "$marketplace_root" --json
-          set +e
-          HABITUS_URL=http://127.0.0.1:1 HABITUS_PLUGIN_TIMEOUT_MS=250 "$habitus" doctor --json > "$doctor_output"
-          doctor_status=$?
-          set -e
-          test "$doctor_status" -eq 1
-          python -c 'import json,sys; from pathlib import Path; payload=json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")); checks={item["name"]:item for item in payload["checks"]}; assert checks["bundle"]["status"] == "pass"; assert checks["manifests"]["status"] == "pass"; assert checks["shared_bundle"]["status"] == "pass"' "$doctor_output"
+    uses: ./.github/workflows/_verify.yml
+    with:
+      os: ${{ matrix.os }}
+      python-version: ${{ matrix.python-version }}
+
+  verify-macos:
+    # GitHub 托管 macOS arm64 runner 容量紧张，三路并行申请易长时间排队并在拥堵时被取消；
+    # 拆出独立矩阵并限制 max-parallel: 1，逐版本串行申请，保持 3.12/3.13/3.14 完整覆盖。
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+    uses: ./.github/workflows/_verify.yml
+    with:
+      os: macos-latest
+      python-version: ${{ matrix.python-version }}
 
   full-seam:
-    # 独立无分支覆盖插桩的全 72 晚端到端接缝验证：与 9 路矩阵并行运行，不拖慢整体耗时且不丢失任何滚动历史覆盖
+    # 独立无分支覆盖插桩的全 72 晚端到端接缝验证：与矩阵并行运行，不拖慢整体耗时且不丢失任何滚动历史覆盖
     timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:

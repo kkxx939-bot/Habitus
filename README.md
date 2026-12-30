@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="docs/architecture.md"><b>Architecture</b></a> ·
+  <a href="docs/prediction-algorithm.md"><b>Prediction Algorithm</b></a> ·
   <a href="docs/plugins-and-cli.md"><b>Plugins & CLI</b></a> ·
   <a href="docs/http-api.md"><b>HTTP API</b></a> ·
   <a href="README.zh-CN.md"><b>中文</b></a>
@@ -167,7 +168,7 @@ Memory writing runs per sealed conversation segment: the model proposes card cha
 
 Habitus splits responsibility cleanly: **an LLM interprets what happened in each turn, a local statistical model learns your behavior patterns, and deterministic rules decide when to speak.**
 
-Every night, `habitus.scene.weights/v3` retrains per-word regularized logistic regression (active-day exponential decay + cyclic coordinate descent) paired with 6-bucket Empirical Bayes tail-survival curves (separate for first and repeat occurrences within a day), combining today's completed behaviors, recent history, elapsed days, weekday, local calendar day type, and time of day. `habitus.scene.gate/v2` then maintains per-word thresholds and explicit-rejection cooldowns separately from the score model.
+Every night, `habitus.scene.weights/v3` retrains per-word regularized logistic regression (active-day exponential decay + cyclic coordinate descent) paired with 6-bucket Empirical Bayes tail-survival curves (separate for first and repeat occurrences within a day), combining today's completed behaviors, recent history, elapsed days, weekday, local calendar day type, and time of day. `habitus.scene.gate/v2` then maintains per-word thresholds and explicit-rejection cooldowns separately from the score model. See [Prediction and Reminder Algorithm](docs/prediction-algorithm.md) for the full mathematical formulation, causal segmentation rules, and attribution mechanics.
 
 ## Privacy & data
 
@@ -189,6 +190,7 @@ Habitus is **early-stage (`0.1`)**:
 | Doc | What is in it |
 |---|---|
 | [Architecture](docs/architecture.md) | Full design of memory, behavior, weights v3, gate v2, and reminder outlet |
+| [Prediction and Reminder Algorithm](docs/prediction-algorithm.md) | Mathematical specification of Pure-L2 CCD, 6-bucket EB tail survival, causal segmentation, gate v2, and attribution |
 | [Plugins and command line](docs/plugins-and-cli.md) | Host hooks, injection format, outbox/resending, MCP, env vars, CLI reference |
 | [HTTP API](docs/http-api.md) | Loopback endpoints, negotiated features, error codes |
 | [`example.yaml`](habitus/config/example.yaml) | Configuration template and parameter notes (in Chinese) |

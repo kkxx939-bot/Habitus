@@ -357,7 +357,7 @@ def test_claimed_without_ask_writes_no_said_and_never_pollutes_night_gate(world:
     assert any(ev["event"] == "expired" and ev["request_id"] == request_id(d0) for ev in events)
 
 
-def test_full_runtime_p7a_reject_cooldown_already_done_and_live_survival(tmp_path: Path) -> None:
+def test_full_runtime_reject_cooldown_already_done_and_live_survival(tmp_path: Path) -> None:
     world = World(tmp_path)
     try:
         def write_surv_table(through: date) -> None:

@@ -163,6 +163,115 @@ def test_record_invariants_and_codes() -> None:
     with pytest.raises(WeightsError):
         GateDay(LANE, D1, D1, None, 0.7, (), GateTable(target=0.2, line=0.7))
     with pytest.raises(WeightsError):
+        GateDay(LANE, D1, D1 - timedelta(days=1), None, 0.7, (), GateTable(target=0.2, line=0.7), previous_digest="a" * 64)
+    with pytest.raises(WeightsError):
+        GateDay(
+            LANE,
+            D1,
+            D1 - timedelta(days=1),
+            D1 - timedelta(days=1),
+            0.7,
+            (),
+            GateTable(target=0.2, line=0.7),
+            previous_digest="bad",
+        )
+    with pytest.raises(WeightsError):
+        GateDay(
+            LANE,
+            D1,
+            D1 - timedelta(days=1),
+            D1 - timedelta(days=1),
+            0.7,
+            (),
+            GateTable(target=0.2, line=0.7),
+            previous_digest="a" * 64,
+            carried_input=GateTable(target=0.2, line=0.7),
+        )
+    with pytest.raises(WeightsError):
+        GateDay(
+            LANE,
+            D1,
+            D1 - timedelta(days=1),
+            D1 - timedelta(days=1),
+            0.7,
+            (),
+            GateTable(target=0.2, line=0.7),
+            previous_digest="a" * 64,
+            carried_input=GateTable(target=0.2, line=0.7),
+            bypassed_digest="a" * 64,
+        )
+    with pytest.raises(WeightsError):
+        GateDay(
+            LANE,
+            D1,
+            D1 - timedelta(days=1),
+            D1 - timedelta(days=1),
+            0.7,
+            (),
+            GateTable(target=0.2, line=0.7),
+            previous_digest="a" * 64,
+            carried_input=GateTable(target=0.2, line=0.7),
+            bypassed_digest="bad",
+        )
+    with pytest.raises(WeightsError):
+        GateDay(
+            LANE,
+            D1,
+            D1 - timedelta(days=1),
+            None,
+            0.7,
+            (),
+            GateTable(target=0.2, line=0.7),
+            evidence_counts=(1, 0),
+        )
+    with pytest.raises(WeightsError):
+        GateDay(
+            LANE,
+            D1,
+            D1 - timedelta(days=1),
+            None,
+            0.7,
+            (),
+            GateTable(target=0.2, line=0.7),
+            said_digest="a" * 64,
+            evidence_counts=(0, 0),
+        )
+    with pytest.raises(WeightsError):
+        GateDay(
+            LANE,
+            D1,
+            D1 - timedelta(days=1),
+            None,
+            0.7,
+            (),
+            GateTable(target=0.2, line=0.7),
+            said_digest="a" * 64,
+            evidence_counts=(1, -1),
+        )
+    with pytest.raises(WeightsError):
+        GateDay(
+            LANE,
+            D1,
+            D1 - timedelta(days=1),
+            None,
+            0.7,
+            (),
+            GateTable(target=0.2, line=0.7),
+            previous_evidence_counts=(1, 0),
+        )
+    with pytest.raises(WeightsError):
+        GateDay(
+            LANE,
+            D1,
+            D1 - timedelta(days=1),
+            D1 - timedelta(days=1),
+            0.7,
+            (),
+            GateTable(target=0.2, line=0.7),
+            previous_digest="a" * 64,
+            previous_evidence_counts=(0, 1),
+        )
+    with pytest.raises(WeightsError):
         _day([_item("w", 2), _item("w", 1)])
     assert set(BUCKET_CODES) == set(Bucket) and set(RESULT_CODES) == set(Result)
     assert set(BUCKET_CODES.values()) == {

@@ -12,6 +12,7 @@ from habitus.behavior.kinds.ids import ClassId
 from habitus.config import HabitusConfig
 from habitus.infrastructure.store.contracts import PathLock
 from habitus.runtime import build_runtime
+from habitus.runtime.generation_gate import compute_table_digest
 from habitus.runtime.generation_result import STEPS
 from habitus.runtime.generation_summary import flatten
 from habitus.runtime.generation_weights import gate_rules, parents_of, weights_config
@@ -47,7 +48,6 @@ TEN = [
 def _runtime(tmp_path: Path, scene: dict[str, Any] | None = None):  # type: ignore[no-untyped-def]
     payload = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     payload["storage"]["root"] = str(tmp_path / "data")
-    payload["observability"]["tracing"]["enabled"] = False
     payload["models"]["chat"]["route"].update(provider="fake", adapter="fake_chat", credential_ref="")
     payload["behavior"] = {"primary_subject": "家庭成员A"}
     payload["scene"] = scene if scene is not None else {"enabled": True, "gate": {"min_occurrences": 4}}
@@ -109,6 +109,7 @@ def _direct(runtime: Any, day: date, previous: date | None) -> SettledDay:
         last,
         previous,
         {},
+        previous_digest=None if previous is None else compute_table_digest(last),
     )
 
 

@@ -86,7 +86,9 @@ class GateEntry:
 @dataclass(frozen=True)
 class GateDay:
     """一条 lane 一天的提醒表记录。``line`` 是这一天白天判用的基准线；``previous`` 是接的那份表的日子（起步表是 ``None``）；
-    ``table`` 是当晚算出的表（明天白天用）。段按 (词, 段号) 排、不重。"""
+    ``table`` 是当晚算出的表（明天白天用）；``previous_digest`` 是结算时所用前序表的规范 SHA-256 指纹；
+    当本日前序日因读盘失败或缺少权重快照被跳过、由合并表跨接结算时，``carried_input`` 与 ``bypassed_digest``
+    成对记录实际输入表与被跨接盘上前序表的指纹。段按 (词, 段号) 排、不重。"""
 
     lane: str
     day: date
@@ -96,6 +98,11 @@ class GateDay:
     segments: tuple[GateEntry, ...]
     table: GateTable
     said_digest: str = EMPTY_SAID_DIGEST
+    previous_digest: str | None = None
+    carried_input: GateTable | None = None
+    bypassed_digest: str | None = None
+    evidence_counts: tuple[int, int] | None = None
+    previous_evidence_counts: tuple[int, int] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "segments", tuple(self.segments))
@@ -109,9 +116,67 @@ class GateDay:
             raise WeightsError("previous gate day must precede the settled day")
         if len(self.said_digest) != 64 or any(ch not in _HEX_CHARS for ch in self.said_digest):
             raise WeightsError("said_digest must be a 64-character lowercase hex digest")
+        if self.previous_digest is not None:
+            if self.previous is None:
+                raise WeightsError("previous_digest requires a previous gate day")
+            if len(self.previous_digest) != 64 or any(ch not in _HEX_CHARS for ch in self.previous_digest):
+                raise WeightsError("previous_digest must be a 64-character lowercase hex digest")
+        if (self.carried_input is None) != (self.bypassed_digest is None):
+            raise WeightsError("carried_input and bypassed_digest must be provided together")
+        if self.bypassed_digest is not None:
+            if self.previous is None or self.previous_digest is None:
+                raise WeightsError("carried_input requires previous and previous_digest")
+            if len(self.bypassed_digest) != 64 or any(ch not in _HEX_CHARS for ch in self.bypassed_digest):
+                raise WeightsError("bypassed_digest must be a 64-character lowercase hex digest")
+            if self.bypassed_digest == self.previous_digest:
+                raise WeightsError("bypassed_digest must differ from previous_digest")
+        if self.evidence_counts is not None:
+            if (
+                not isinstance(self.evidence_counts, tuple)
+                or len(self.evidence_counts) != 2
+                or any(isinstance(item, bool) or not isinstance(item, int) for item in self.evidence_counts)
+            ):
+                raise WeightsError("evidence_counts must be a pair of integers")
+            said_count, closing_count = self.evidence_counts
+            if said_count < 1 or closing_count < 0:
+                raise WeightsError("evidence_counts requires positive said_count and non-negative closing_count")
+            if self.said_digest == EMPTY_SAID_DIGEST:
+                raise WeightsError("evidence_counts is omitted when said_digest is empty")
+        if self.previous_evidence_counts is not None:
+            if self.previous is None:
+                raise WeightsError("previous_evidence_counts requires a previous gate day")
+            if (
+                not isinstance(self.previous_evidence_counts, tuple)
+                or len(self.previous_evidence_counts) != 2
+                or any(isinstance(item, bool) or not isinstance(item, int) for item in self.previous_evidence_counts)
+            ):
+                raise WeightsError("previous_evidence_counts must be a pair of integers")
+            prev_said, prev_closing = self.previous_evidence_counts
+            if prev_said < 1 or prev_closing < 0:
+                raise WeightsError(
+                    "previous_evidence_counts requires positive said_count and non-negative closing_count"
+                )
         keys = [(item.word, item.number) for item in self.segments]
         if any(later <= earlier for earlier, later in zip(keys, keys[1:], strict=False)):
             raise WeightsError("a record holds each (word, segment number) once, in order")
+
+
+@dataclass(frozen=True)
+class GateReplayState:
+    """未完成补证回放的持久化检查点：记录断点日 ``from_day``、前序基线表以及覆盖前快照。"""
+
+    lane: str
+    from_day: date
+    base_day: date | None
+    base_table: GateTable
+    old_base_table: GateTable | None = None
+    old_from_table: GateTable | None = None
+
+    def __post_init__(self) -> None:
+        if not self.lane:
+            raise WeightsError("lane must be non-empty text")
+        if self.base_day is not None and self.base_day >= self.from_day:
+            raise WeightsError("replay base_day must precede from_day")
 
 
 @dataclass(frozen=True)
@@ -172,6 +237,11 @@ def settle_day(
     *,
     feedback: Mapping[str, Sequence[Sequence[SaidFeedback]]] | None = None,
     said_digest: str = EMPTY_SAID_DIGEST,
+    previous_digest: str | None = None,
+    carried_input: GateTable | None = None,
+    bypassed_digest: str | None = None,
+    evidence_counts: tuple[int, int] | None = None,
+    previous_evidence_counts: tuple[int, int] | None = None,
 ) -> SettledDay:
     """``events`` 是这条 lane 前一天、这一天、后一天的事；``table`` 是这一天用的权重表（截止日早于这一天）；
     ``last_night`` 是上一晚的表，``previous`` 是它的日子（起步表是 ``None``）；``said`` 是这一天每件事"说了"的
@@ -193,6 +263,11 @@ def settle_day(
         ),
         table=night.table,
         said_digest=said_digest,
+        previous_digest=previous_digest,
+        carried_input=carried_input,
+        bypassed_digest=bypassed_digest,
+        evidence_counts=evidence_counts,
+        previous_evidence_counts=previous_evidence_counts,
     )
     mismatched = _mismatched(rules, last_night, facts.segments)
     shifted = sum(
@@ -265,6 +340,7 @@ __all__ = [
     "RESULT_CODES",
     "GateDay",
     "GateEntry",
+    "GateReplayState",
     "SettledDay",
     "settle_day",
     "tally",

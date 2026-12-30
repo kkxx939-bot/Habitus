@@ -117,16 +117,6 @@ def word_day(word: str, ordered: Sequence[Occurrence]) -> tuple[Occurrence, ...]
     return day_order(own + others)
 
 
-def finish_moments(ordered: Sequence[Occurrence]) -> tuple[datetime, ...]:
-    """保留兼容的旧辅助函数（生产切段已改用真实 ``last_seen``，不再回退到 ``started_at``）。"""
-
-    found = []
-    for index, item in enumerate(ordered):
-        overlapped = index + 1 < len(ordered) and _utc(item.last_seen) > _utc(ordered[index + 1].started_at)
-        found.append(item.started_at if overlapped else item.last_seen)
-    return tuple(found)
-
-
 def usual_count(counts: Sequence[int]) -> float:
     """平时一天几次：做过的日子里一天几次的中位数；还没有这样的日子时是 1。"""
 
@@ -436,7 +426,6 @@ __all__ = [
     "day_occurrences",
     "day_order",
     "ends_segment",
-    "finish_moments",
     "merge_events",
     "opening_signals",
     "usual_count",

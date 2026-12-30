@@ -1,14 +1,22 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from habitus.scene.weights.gate_day import GateDay, GateEntry, SettledDay
-from habitus.scene.weights.gate_document import GATE_SCHEMA, decode_day, encode_day
+from habitus.scene.weights.gate_day import GateDay, GateEntry, GateReplayState, SettledDay
+from habitus.scene.weights.gate_document import (
+    GATE_SCHEMA,
+    REPLAY_SCHEMA,
+    decode_day,
+    decode_replay,
+    encode_day,
+    encode_replay,
+)
 from habitus.scene.weights.gate_model import Bucket, GateTable, Result, WordGate
 from habitus.scene.weights.gate_store import GateStore, GateStoreError
 from habitus.scene.weights.model import Answer
@@ -28,7 +36,7 @@ def settled() -> SettledDay:
 
 
 def record() -> GateDay:
-    return settled().record
+    return replace(settled().record, previous_digest="b" * 64)
 
 
 def store(tmp_path: Path, lane: str = LANE) -> GateStore:
@@ -58,7 +66,18 @@ def test_a_written_day_reads_back_the_same_after_reopening(tmp_path: Path) -> No
     text = path.read_text(encoding="utf-8")
     body = json.loads(text)
     assert body["schema"] == GATE_SCHEMA == "habitus.scene.gate/v2"
-    assert set(body) == {"schema", "lane", "day", "table_through", "previous", "line", "said_digest", "segments", "table"}
+    assert set(body) == {
+        "schema",
+        "lane",
+        "day",
+        "table_through",
+        "previous",
+        "previous_digest",
+        "line",
+        "said_digest",
+        "segments",
+        "table",
+    }
     assert set(body["table"]) == {"target", "line", "words"}
     assert body["table"]["words"]["v"] == {"offset": 0.16, "muted_until": (D1 + timedelta(days=5)).isoformat()}
     assert body["table"]["words"]["x"] == {"offset": 0.08, "muted_until": None}
@@ -117,6 +136,42 @@ SPOILED = [
     ("lane 对不上", D1, _edited(lambda body: body.update(lane="physical"))),
     ("重新编码和原文不同", D1, json.dumps(json.loads(encode_day(record())), ensure_ascii=False, indent=1)),
     ("少了顶层一栏", D1, _edited(lambda body: body.pop("previous"))),
+    ("非起步记录前序表指纹为空", D1, _edited(lambda body: body.update(previous_digest=None))),
+    ("前序表指纹非十六进制", D1, _edited(lambda body: body.update(previous_digest="z" * 64))),
+    ("前序表指纹不是字符串", D1, _edited(lambda body: body.update(previous_digest=123))),
+    ("起步记录带前序表指纹", D1, _edited(lambda body: body.update(previous=None, previous_digest="a" * 64))),
+    ("单边带跨接输入表", D1, _edited(lambda body: body.update(carried_input={"target": 0.2, "line": 0.7, "words": {}}))),
+    ("单边带跨接指纹", D1, _edited(lambda body: body.update(bypassed_digest="c" * 64))),
+    (
+        "跨接指纹与前序指纹相同",
+        D1,
+        _edited(
+            lambda body: body.update(
+                carried_input={"target": 0.2, "line": 0.7, "words": {}}, bypassed_digest="b" * 64
+            )
+        ),
+    ),
+    (
+        "跨接输入表与前序指纹不匹配",
+        D1,
+        _edited(
+            lambda body: body.update(
+                carried_input={"target": 0.2, "line": 0.7, "words": {"v": {"offset": 0.09, "muted_until": None}}},
+                bypassed_digest="c" * 64,
+            )
+        ),
+    ),
+    (
+        "跨接字段为空值",
+        D1,
+        _edited(lambda body: body.update(carried_input=None, bypassed_digest=None)),
+    ),
+    ("证据计数为空值", D1, _edited(lambda body: body.update(evidence_counts=None))),
+    ("证据计数非两项整数", D1, _edited(lambda body: body.update(said_digest="a" * 64, evidence_counts=[1]))),
+    ("证据计数含布尔", D1, _edited(lambda body: body.update(said_digest="a" * 64, evidence_counts=[True, 0]))),
+    ("空指纹却带证据计数", D1, _edited(lambda body: body.update(evidence_counts=[1, 0]))),
+    ("前序证据计数为空值", D1, _edited(lambda body: body.update(previous_evidence_counts=None))),
+    ("起步记录带前序证据计数", D1, _edited(lambda body: body.update(previous=None, previous_digest=None, previous_evidence_counts=[1, 0]))),
     ("少了证据指纹", D1, _edited(lambda body: body.pop("said_digest"))),
     ("证据指纹非十六进制", D1, _edited(lambda body: body.update(said_digest="z" * 64))),
     ("证据指纹不是字符串", D1, _edited(lambda body: body.update(said_digest=123))),
@@ -209,3 +264,107 @@ def test_explicit_said_after_start_round_trips_exactly(tmp_path: Path) -> None:
     reloaded = lanes.read(D1)
     assert reloaded == both and decode_day(encode_day(both), lane=LANE, day=D1) == both
     assert [item.said_after_start for item in reloaded.segments] == [False, True]
+
+
+def test_legacy_v2_record_without_previous_digest_decodes_and_non_root_null_encode_refused(tmp_path: Path) -> None:
+    legacy_text = _edited(lambda body: body.pop("previous_digest"))
+    _plant(tmp_path, D1, legacy_text)
+    loaded = store(tmp_path).read(D1)
+    assert loaded == replace(record(), previous_digest=None)
+    assert store(tmp_path).latest() == loaded
+    with pytest.raises(GateStoreError, match="previous_digest"):
+        store(tmp_path).write(loaded)
+
+
+def test_carried_input_and_bypassed_digest_round_trip_canonical(tmp_path: Path) -> None:
+    from habitus.runtime.generation_gate import compute_table_digest
+
+    carried_table = GateTable(0.2, 0.7, {"v": WordGate(0.08, D1 + timedelta(days=6))})
+    carried = replace(
+        record(),
+        previous_digest=compute_table_digest(carried_table),
+        carried_input=carried_table,
+        bypassed_digest="c" * 64,
+    )
+    lanes = store(tmp_path)
+    path = lanes.write(carried)
+    assert lanes.read(D1) == carried
+    body = json.loads(path.read_text(encoding="utf-8"))
+    assert body["bypassed_digest"] == "c" * 64
+    assert body["carried_input"]["words"]["v"] == {"offset": 0.08, "muted_until": (D1 + timedelta(days=6)).isoformat()}
+
+    tampered = replace(carried, previous_digest="b" * 64)
+    with pytest.raises(GateStoreError, match="carried_input"):
+        lanes.write(tampered)
+
+    counted = replace(record(), said_digest="d" * 64, evidence_counts=(2, 3), previous_evidence_counts=(1, 2))
+    lanes.write(counted)
+    assert lanes.read(D1) == counted
+    body_c = json.loads(lanes.path(D1).read_text(encoding="utf-8"))
+    assert body_c["evidence_counts"] == [2, 3] and body_c["previous_evidence_counts"] == [1, 2]
+
+
+def test_replay_checkpoint_round_trips_is_ignored_by_days_and_rejects_corruption(tmp_path: Path) -> None:
+    lanes = store(tmp_path)
+    lanes.write(empty(D0))
+    state = GateReplayState(
+        lane=LANE,
+        from_day=D1,
+        base_day=D0,
+        base_table=GateTable(0.2, 0.7, {"v": WordGate(0.08, D1 + timedelta(days=7))}),
+        old_base_table=GateTable(0.2, 0.7),
+    )
+    assert lanes.read_replay() is None
+    path = lanes.write_replay(state)
+    assert path == lanes.replay_path() and lanes.days() == (D0,)
+    assert json.loads(path.read_text(encoding="utf-8"))["schema"] == REPLAY_SCHEMA
+    assert lanes.read_replay() == state and decode_replay(encode_replay(state), lane=LANE) == state
+    path.write_text("{corrupt", encoding="utf-8")
+    with pytest.raises(GateStoreError, match="corrupt"):
+        lanes.read_replay()
+    lanes.clear_replay()
+    assert lanes.read_replay() is None
+
+    # 按日独立旁路检查点与主检查点共存时取更早断点日；主检查点字节损坏时仍可读出完好旁路检查点，clear_replay 一并清理
+    later = GateReplayState(lane=LANE, from_day=D2, base_day=D1, base_table=GateTable(0.2, 0.7))
+    lanes.write_replay(later)
+    lanes.add_replay_checkpoint(state)
+    assert lanes.days() == (D0,)
+    assert lanes.read_replay() == state
+    lanes.replay_path().write_text("{corrupt", encoding="utf-8")
+    assert lanes.read_replay() == state
+    assert lanes.read_replay_details() == (state, True, False)
+    lanes.clear_replay()
+    assert lanes.read_replay() is None and not lanes.replay_day_path(D1).exists()
+
+    # clear_readable_replays 按 [not_before, not_after] 定界清理，绝不误删未回放的更早或更晚检查点
+    d3 = D2 + timedelta(days=1)
+    s1 = GateReplayState(lane=LANE, from_day=D1, base_day=D0, base_table=GateTable(0.2, 0.7))
+    s2 = GateReplayState(lane=LANE, from_day=D2, base_day=D1, base_table=GateTable(0.2, 0.7))
+    s3 = GateReplayState(lane=LANE, from_day=d3, base_day=D2, base_table=GateTable(0.2, 0.7))
+    lanes.write_replay(s2)
+    lanes.add_replay_checkpoint(s1)
+    lanes.add_replay_checkpoint(s3)
+    lanes.clear_readable_replays(not_before=D2, not_after=D2)
+    assert not lanes.replay_path().exists()
+    assert lanes.replay_day_path(D1).exists()
+    assert lanes.replay_day_path(d3).exists()
+    assert lanes.read_replay() == s1
+    lanes.clear_readable_replays(not_before=D1, not_after=d3)
+    assert lanes.read_replay() is None
+
+    # read_replay_states 返回全部可读检查点；write_replay(not_after=...) 与 update_replay_checkpoint 保留未来检查点
+    lanes.write_replay(s1)
+    lanes.add_replay_checkpoint(s3)
+    assert lanes.read_replay_states() == ((s1, s3), False, False)
+    lanes.write_replay(s2, not_after=D2)
+    assert lanes.read_replay_states() == ((s2, s3), False, False)
+    s3_updated = GateReplayState(
+        lane=LANE,
+        from_day=d3,
+        base_day=D2,
+        base_table=GateTable(0.2, 0.7, {"v": WordGate(0.08, d3 + timedelta(days=7))}),
+    )
+    lanes.update_replay_checkpoint(s3_updated)
+    assert lanes.read_replay_states() == ((s2, s3_updated), False, False)
+    lanes.clear_replay()

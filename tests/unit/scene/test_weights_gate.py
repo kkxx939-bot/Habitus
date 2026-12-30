@@ -429,15 +429,21 @@ def test_two_pass_same_day_penalty_isolation_for_unplaced_reject_and_order_symme
     assert tonight.gate_of("a") == gate(0.24)
 
 
-def test_same_day_said_right_and_reject_are_order_symmetric_and_direct_never_open_reject_applies() -> None:
+def test_same_day_said_right_and_reject_boundaries_and_direct_never_open_reject_apply() -> None:
     s1_right = seg(D, "a", 1, DONE, [0.85], said=True)
     s2_neg = replace(seg(D, "a", 2, DONE, [0.85], said=True), feedback=(SaidFeedback("负", "option", at(200.5)),))
     s1_neg = replace(seg(D, "a", 1, DONE, [0.85], said=True), feedback=(SaidFeedback("负", "option", at(100.5)),))
     s2_right = seg(D, "a", 2, DONE, [0.85], said=True)
     until = D + timedelta(days=7)
 
+    # 中间偏移（0.08）下未触碰上下界：正负抵消且冷却一致
     assert _night(EACH, table(0.70, a=gate(0.08)), [s1_neg, s2_right], day=D)[1].gate_of("a") == gate(0.08, until)
     assert _night(EACH, table(0.70, a=gate(0.08)), [s1_right, s2_neg], day=D)[1].gate_of("a") == gate(0.08, until)
+    # 边界截断（0.00 / 0.30）下：冷却截止日与段序无关，而 offset 受 [0, offset_cap] 夹紧存在顺序差异
+    assert _night(EACH, table(0.70, a=gate(0.0)), [s1_neg, s2_right], day=D)[1].gate_of("a") == gate(0.0, until)
+    assert _night(EACH, table(0.70, a=gate(0.0)), [s1_right, s2_neg], day=D)[1].gate_of("a") == gate(0.08, until)
+    assert _night(EACH, table(0.70, a=gate(0.30)), [s1_neg, s2_right], day=D)[1].gate_of("a") == gate(0.22, until)
+    assert _night(EACH, table(0.70, a=gate(0.30)), [s1_right, s2_neg], day=D)[1].gate_of("a") == gate(0.30, until)
 
     z2 = seg(D, "a", 2, NOT_DONE, [0.85], zero=True, said=False)
     unplaced = [("a", (SaidFeedback("负", "option", at(200.5)),))]

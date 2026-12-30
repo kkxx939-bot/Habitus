@@ -358,7 +358,8 @@ def settle_gate_day(
     ordered = _ordered(segments, day=day)
     settle_day = day if day is not None else (ordered[0].day if ordered else None)
     night = _Night(rules, last_night)
-    # 先预扫全天惩罚（含挂段与未挂段），再逐段记账，最后落地未挂段显式「负」：确保同日未说不抵消惩罚且同日「说对+负」顺序对称
+    # 先预扫全天惩罚（含挂段与未挂段），再逐段记账，最后落地未挂段显式「负」：
+    # 确保同日未说自然完成绝不抵消当日惩罚，且同日拒绝冷却与段序无关（若配置允许同日多提醒，offset 受 [0, offset_cap] 上下界截断）
     night.prescan_penalties(ordered, unplaced_feedback)
     accounts = tuple(night.account(segment) for segment in ordered)
     night.apply_unplaced_feedback(unplaced_feedback, settle_day)

@@ -24,7 +24,7 @@ from habitus.scene.weights import (
     train_table,
     unseen_of,
 )
-from habitus.scene.weights.moments import finish_moments, merge_events
+from habitus.scene.weights.moments import merge_events
 from habitus.series.model import SeriesGap, SeriesRecord
 from tests.unit.temporal.fixtures import LANE, at, gap, record, series
 
@@ -646,7 +646,7 @@ def test_overlapping_targets_close_a_zero_width_monotonic_segment() -> None:
     ]
 
 
-def test_v3_feature_set_drops_day_of_month_and_keeps_finish_moments_export() -> None:
+def test_v3_feature_set_drops_legacy_time_features() -> None:
     history = lane(did_before(E("A", "8:00", "8:05"), E("w", "9:00", "9:05"), E("B", "10:00", "10:05")))
     table = train_table(history, CONFIG, through=D1)
     kinds = {signal[0] for signal in table.words["w"].presence}
@@ -659,5 +659,3 @@ def test_v3_feature_set_drops_day_of_month_and_keeps_finish_moments_export() -> 
         "自己今天做过",
     }
     assert "几号" not in kinds and "今天过了" not in kinds
-    ordered = merge_events(history.events, window_seconds=CONFIG.merge_window_seconds)
-    assert len(finish_moments(ordered)) == len(ordered)

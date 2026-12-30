@@ -263,9 +263,10 @@ def test_cloud_setup_adds_required_fields_without_deleting_optional_credentials(
     payload = load_initialization_mapping()
     payload["credentials"]["chat"]["session_token"] = "temporary-token"  # type: ignore[index]
     payload["credentials"]["tracing"] = {"authorization": ""}  # type: ignore[index]
-    payload["observability"]["tracing"].update(  # type: ignore[index]
-        {"enabled": True, "credential_ref": "tracing"}
-    )
+    payload["observability"]["tracing"] = {  # type: ignore[index]
+        "enabled": True,
+        "credential_ref": "tracing",
+    }
 
     configured = apply_cloud_selection(payload, default_cloud_selection())
 

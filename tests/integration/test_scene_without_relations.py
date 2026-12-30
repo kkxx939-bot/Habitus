@@ -28,7 +28,6 @@ FIRST = {"gate": "skipped"}
 def _payload(tmp_path: Path) -> dict[str, Any]:
     payload = yaml.safe_load((REPOSITORY_ROOT / "habitus" / "config" / "example.yaml").read_text(encoding="utf-8"))
     payload["storage"]["root"] = str(tmp_path / "data")
-    payload["observability"]["tracing"]["enabled"] = False
     payload["models"]["chat"]["route"].update(provider="fake", adapter="fake_chat", credential_ref="")
     payload["behavior"] = {"primary_subject": "家庭成员A"}
     payload["scene"] = {"enabled": True}

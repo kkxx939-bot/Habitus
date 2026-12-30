@@ -22,7 +22,10 @@ def valid_mapping(tmp_path: Path) -> dict[str, object]:
 
 
 def test_example_yaml_declares_a_complete_cross_domain_configuration(tmp_path) -> None:
-    config = HabitusConfig.from_mapping(valid_mapping(tmp_path))
+    payload = valid_mapping(tmp_path)
+    assert "tracing" not in payload["observability"]
+    config = HabitusConfig.from_mapping(payload)
+    assert not config.observability.tracing.enabled
     assert config.storage_root == configured_storage_root(tmp_path / "data")
     assert config.tree_root == config.storage_root / "habitus"
     assert config.conversation_root == config.storage_root / "conversation"

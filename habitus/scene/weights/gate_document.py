@@ -7,20 +7,21 @@ from collections.abc import Mapping
 from datetime import date, datetime
 from typing import Any
 
-from habitus.foundation.integrity import CanonicalSerializationError, canonical_json
-from habitus.scene.weights.gate_day import GateDay, GateEntry
+from habitus.foundation.integrity import CanonicalSerializationError, canonical_digest, canonical_json
+from habitus.scene.weights.gate_day import GateDay, GateEntry, GateReplayState
 from habitus.scene.weights.gate_model import Bucket, GateTable, Result, WordGate
 from habitus.scene.weights.model import Answer
 
 GATE_SCHEMA = "habitus.scene.gate/v2"
+REPLAY_SCHEMA = "habitus.scene.gate_replay/v1"
 
 
 class GateDocumentError(ValueError):
     """提醒表记录文件和我们自己写出的形状对不上。"""
 
 
-def encode_day(record: GateDay) -> str:
-    body = {
+def _encode_body(record: GateDay, *, include_previous_digest: bool) -> str:
+    body: dict[str, Any] = {
         "schema": GATE_SCHEMA,
         "lane": record.lane,
         "day": record.day,
@@ -31,10 +32,34 @@ def encode_day(record: GateDay) -> str:
         "segments": [_segment(item) for item in record.segments],
         "table": _table(record.table),
     }
+    if include_previous_digest:
+        body["previous_digest"] = record.previous_digest
+    if record.carried_input is not None:
+        body["carried_input"] = _table(record.carried_input)
+        body["bypassed_digest"] = record.bypassed_digest
+    if record.evidence_counts is not None:
+        body["evidence_counts"] = [record.evidence_counts[0], record.evidence_counts[1]]
+    if record.previous_evidence_counts is not None:
+        body["previous_evidence_counts"] = [
+            record.previous_evidence_counts[0],
+            record.previous_evidence_counts[1],
+        ]
     try:
         return canonical_json(body)
     except CanonicalSerializationError as exc:
         raise GateDocumentError(f"gate record cannot be encoded: {exc}") from exc
+
+
+def _validate_carried_digest(record: GateDay) -> None:
+    if record.carried_input is not None and canonical_digest(_table(record.carried_input)) != record.previous_digest:
+        raise GateDocumentError("carried_input digest does not match previous_digest")
+
+
+def encode_day(record: GateDay) -> str:
+    if record.previous is not None and record.previous_digest is None:
+        raise GateDocumentError("non-root gate record requires previous_digest")
+    _validate_carried_digest(record)
+    return _encode_body(record, include_previous_digest=True)
 
 
 def decode_day(text: str, *, lane: str, day: date) -> GateDay:
@@ -52,8 +77,30 @@ def decode_day(text: str, *, lane: str, day: date) -> GateDay:
     raw_segments = payload.get("segments")
     if not isinstance(raw_segments, list):
         raise GateDocumentError("gate record segments must be a list")
+    has_previous_digest = "previous_digest" in payload
+    has_carried = "carried_input" in payload
+    has_bypassed = "bypassed_digest" in payload
+    has_evidence_counts = "evidence_counts" in payload
+    has_prev_evidence_counts = "previous_evidence_counts" in payload
+    if has_carried != has_bypassed:
+        raise GateDocumentError("gate record must include carried_input and bypassed_digest together")
     try:
         previous = payload["previous"]
+        previous_digest = payload["previous_digest"] if has_previous_digest else None
+        if previous_digest is not None and not isinstance(previous_digest, str):
+            raise TypeError("previous_digest must be a string or null")
+        if has_previous_digest and previous is not None and previous_digest is None:
+            raise ValueError("non-root gate record requires previous_digest")
+        carried_input = _table_from(payload["carried_input"]) if has_carried else None
+        bypassed_digest = payload["bypassed_digest"] if has_bypassed else None
+        if has_bypassed and not isinstance(bypassed_digest, str):
+            raise TypeError("bypassed_digest must be a string")
+        evidence_counts = _counts_from(payload["evidence_counts"], "evidence_counts") if has_evidence_counts else None
+        previous_evidence_counts = (
+            _counts_from(payload["previous_evidence_counts"], "previous_evidence_counts")
+            if has_prev_evidence_counts
+            else None
+        )
         said_digest = payload["said_digest"]
         if not isinstance(said_digest, str):
             raise TypeError("said_digest must be a string")
@@ -66,6 +113,11 @@ def decode_day(text: str, *, lane: str, day: date) -> GateDay:
             segments=tuple(_segment_from(item) for item in raw_segments),
             table=_table_from(payload["table"]),
             said_digest=said_digest,
+            previous_digest=previous_digest,
+            carried_input=carried_input,
+            bypassed_digest=bypassed_digest,
+            evidence_counts=evidence_counts,
+            previous_evidence_counts=previous_evidence_counts,
         )
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as exc:
         raise GateDocumentError(f"gate record is not valid: {exc}") from exc
@@ -73,7 +125,9 @@ def decode_day(text: str, *, lane: str, day: date) -> GateDay:
         raise GateDocumentError(
             f"gate record is for lane {record.lane!r} on {record.day}, not the file's {lane!r} {day}"
         )
-    if encode_day(record) != text:
+    _validate_carried_digest(record)
+    expected = encode_day(record) if has_previous_digest else _encode_body(record, include_previous_digest=False)
+    if expected != text:
         raise GateDocumentError("gate record is not in canonical form")
     return record
 
@@ -82,6 +136,16 @@ def _strict_float(value: Any, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"{name} must be a number")
     return float(value)
+
+
+def _counts_from(value: Any, name: str) -> tuple[int, int]:
+    if (
+        not isinstance(value, list)
+        or len(value) != 2
+        or any(isinstance(item, bool) or not isinstance(item, int) for item in value)
+    ):
+        raise TypeError(f"{name} must be a two-integer list")
+    return (value[0], value[1])
 
 
 def _segment(item: GateEntry) -> dict[str, Any]:
@@ -167,4 +231,59 @@ def _flag(value: Any) -> bool:
     return value
 
 
-__all__ = ["GATE_SCHEMA", "GateDocumentError", "decode_day", "encode_day"]
+def encode_replay(state: GateReplayState) -> str:
+    body: dict[str, Any] = {
+        "schema": REPLAY_SCHEMA,
+        "lane": state.lane,
+        "from_day": state.from_day,
+        "base_day": state.base_day,
+        "base_table": _table(state.base_table),
+        "old_base_table": None if state.old_base_table is None else _table(state.old_base_table),
+        "old_from_table": None if state.old_from_table is None else _table(state.old_from_table),
+    }
+    try:
+        return canonical_json(body)
+    except CanonicalSerializationError as exc:
+        raise GateDocumentError(f"gate replay checkpoint cannot be encoded: {exc}") from exc
+
+
+def decode_replay(text: str, *, lane: str) -> GateReplayState:
+    try:
+        payload = json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise GateDocumentError(f"gate replay checkpoint is not JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise GateDocumentError("gate replay checkpoint must be a JSON object")
+    schema = payload.get("schema")
+    if schema != REPLAY_SCHEMA:
+        raise GateDocumentError(f"gate replay checkpoint has an unsupported schema: {schema!r}")
+    try:
+        base_day_raw = payload["base_day"]
+        old_raw = payload["old_base_table"]
+        old_from_raw = payload["old_from_table"]
+        state = GateReplayState(
+            lane=str(payload["lane"]),
+            from_day=date.fromisoformat(payload["from_day"]),
+            base_day=None if base_day_raw is None else date.fromisoformat(base_day_raw),
+            base_table=_table_from(payload["base_table"]),
+            old_base_table=None if old_raw is None else _table_from(old_raw),
+            old_from_table=None if old_from_raw is None else _table_from(old_from_raw),
+        )
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as exc:
+        raise GateDocumentError(f"gate replay checkpoint is not valid: {exc}") from exc
+    if state.lane != lane:
+        raise GateDocumentError(f"gate replay checkpoint is for lane {state.lane!r}, not {lane!r}")
+    if encode_replay(state) != text:
+        raise GateDocumentError("gate replay checkpoint is not in canonical form")
+    return state
+
+
+__all__ = [
+    "GATE_SCHEMA",
+    "REPLAY_SCHEMA",
+    "GateDocumentError",
+    "decode_day",
+    "decode_replay",
+    "encode_day",
+    "encode_replay",
+]

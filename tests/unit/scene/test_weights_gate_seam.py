@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from habitus.conditions import DayType, DayTypeCalendar
-from habitus.runtime.generation_gate import LaneGate
+from habitus.runtime.generation_gate import LaneGate, compute_table_digest
 from habitus.scene.concepts.model import ConceptSet
 from habitus.scene.weights import (
     DayCalendar,
@@ -327,7 +327,18 @@ def _direct_records(days: list[date]) -> dict[date, GateDay]:
             *by_day.get(day + timedelta(days=1), ()),
         ]
         calendar = DayCalendar(day=day, day_type=history.calendars[day].day_type if day in history.calendars else None)
-        record = settle_day(table, events, calendar, history.unseen, _config(prefix), rules, last, previous, {}).record
+        record = settle_day(
+            table,
+            events,
+            calendar,
+            history.unseen,
+            _config(prefix),
+            rules,
+            last,
+            previous,
+            {},
+            previous_digest=None if previous is None else compute_table_digest(last),
+        ).record
         found[day] = record
         last, previous = record.table, day
     return found

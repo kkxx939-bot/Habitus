@@ -311,7 +311,6 @@ def record_number(text: str, said: str) -> int:
 def example_mapping(tmp_path: Path) -> dict[str, Any]:
     raw: dict[str, Any] = yaml.safe_load(EXAMPLE_CONFIG.read_text(encoding="utf-8"))
     raw["storage"]["root"] = str(tmp_path / "data")
-    raw["observability"]["tracing"]["enabled"] = False
     raw["models"]["chat"]["route"].update(provider="fake", adapter="fake_chat", credential_ref="")
     return raw
 

@@ -153,10 +153,12 @@ def lane_weights(config: HabitusConfig, lane: str) -> LaneWeights:
         if wired
         else config.lifecycle.fallback_generations
     )
-    store = WeightStore(scene_branch_root(config, lane), lane=lane, fallback_generations=kept_fallback)
+    branch_root = scene_branch_root(config, lane)
+    store = WeightStore(branch_root, lane=lane, fallback_generations=kept_fallback)
     said = said_log_of(config, lane) if wired else None
     feedback = FeedbackLog(said.root, lane=lane) if said is not None else None
-    return LaneWeights(store, weights_config(config), said=said, feedback=feedback)
+    gate = GateStore(branch_root, lane=lane) if lane == Lane.SESSION.value else None
+    return LaneWeights(store, weights_config(config), said=said, feedback=feedback, gate=gate)
 
 
 def lane_gate(config: HabitusConfig, lane: str) -> LaneGate:
