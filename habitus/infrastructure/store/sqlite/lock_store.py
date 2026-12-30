@@ -248,12 +248,11 @@ class SQLiteLockStore:
             conn.close()
 
     def discard_idle(self, lock_key: str) -> bool:
-        """在同一个写事务里读出那一行，空闲（已释放或租约已过期）才删。"""
-
-        self.initialize()
-        now = datetime.now(UTC)
-        conn = self._connect()
+        """在同一个写事务里读出那一行，空闲（已释放或租约已过期）才删；锁库忙时放弃本次清理返回 False。"""
+        conn: sqlite3.Connection | None = None
         try:
+            self.initialize()
+            now, conn = datetime.now(UTC), self._connect()
             conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute("SELECT * FROM locks WHERE lock_key = ?", (lock_key,)).fetchone()
             if existing is None or (existing["token"] and self._lease_active(str(existing["expires_at"]), now)):
@@ -263,13 +262,14 @@ class SQLiteLockStore:
             conn.commit()
             return True
         except sqlite3.OperationalError as exc:
-            if conn.in_transaction:
+            if conn is not None and conn.in_transaction:
                 conn.rollback()
             if self._is_contention(exc):
-                raise TimeoutError(f"Lock store busy while discarding: {lock_key}") from exc
+                return False
             raise
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
 
     def observability_snapshot(self, *, warning_seconds: float) -> LockStoreSnapshot:
         """只聚合有效租约和持有时长，不返回锁键、owner 或 token。"""
